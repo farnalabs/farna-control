@@ -26,7 +26,9 @@ Farna Control lets each pipeline choose a default **autonomy level** for its HIT
 
 Each pipeline also carries an optional **ceiling** (`max_autonomy_level`). At
 every HITL review, a context-setter's `autonomy_recommendation` may *lower* the
-level freely, but may *raise* it only up to that ceiling. When no ceiling is
+level freely. When the pipeline has an earned level (section 1.1) and
+`autonomy_gating` is on, it may not *raise* it above the gate's base level.
+Otherwise it may *raise* it only up to that ceiling. When no ceiling is
 configured, the effective ceiling is the pipeline's own default level, so a
 recommendation can only lower autonomy, never escalate a `manual_approval`
 pipeline toward `fully_autonomous`. Every clamp is recorded as a
@@ -54,6 +56,12 @@ because it must change between runs without a pipeline edit. Behind the
   approves it, capped at `max_autonomy_level`, and it applies only to runs
   created after the approval. In-flight runs keep the lower level: the gate
   resolves `min(pinned-at-run-start, live earned)`.
+- **Unreadable state requires a human** - if the flag or the live earned level
+  cannot be read, the gate resolves `manual_approval` and interrupts, and a
+  publish-review step refuses to post without a recorded approval. The reason
+  is logged and added to the gate's `run.autonomy_level_applied` event. This
+  also applies to installations with the flag off when the flag read itself
+  fails, because whether gating is on is then unknown.
 
 The manual surfaces are `POST /api/v1/pipelines/{id}/autonomy/demote` and
 `.../promote` (plus the MCP `demote_pipeline_autonomy` /
@@ -77,7 +85,7 @@ Discovered by reading the codebase at implementation time:
 |---|---|---|
 | Pipeline autonomy **level *configured*** | ✅ | `pipeline.autonomy_level_changed` audit event (`api/routes/pipelines.py:_maybe_audit_autonomy_change`) |
 | HITL review **decisions** (claimed/approved/rejected/expired) | ✅ | `hitl_review_*` events; `core/hitl_manager` |
-| HITL review **eval result** (LLM-judge before interrupt) | ✅ | `hitl_review.eval_result` telemetry |
+| HITL review **check result** (LLM-judge before interrupt) | ✅ | `hitl_review.check_result` telemetry |
 | **Per-run effective autonomy** actually applied | ✅ | `run.autonomy_level_applied` (`core/run_context/autonomy_telemetry.py`) |
 | **Gate-fire** (human path taken vs bypassed) per run | ✅ | `gate_outcome` in the same event |
 | **Defect-escape** (autonomous change later reverted/fixed) | ❌ | Not yet – see §6 |
@@ -205,7 +213,7 @@ this document simply has not published a window yet.*
    *is* that record, now extended to per-run autonomy.
 2. **Cross-agent evidence is the moat.** Autonomy decisions in Farna Control are made
    by agents (context-setter recommends, pipeline defaults, hitl-gate
-   eval-before-interrupt). The evidence record spans *every* agent touchpoint,
+   check-before-interrupt). The evidence record spans *every* agent touchpoint,
    not a single CI job – so the learning signal is richer than a human-review
    log could ever be.
 3. **Progressive autonomy is measurable, therefore governable.** Because each

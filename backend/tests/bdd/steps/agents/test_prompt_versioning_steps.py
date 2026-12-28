@@ -39,10 +39,20 @@ def _make_agent(name: str = "reviewer", prompt: str = "Version 1") -> MagicMock:
     a.prompt_template = prompt
     a.model_backend_id = uuid.uuid4()
     a.connector_type_refs = []
-    a.evals = []
+    a.checks = []
     a.retry_policy = {}
     a.token_budget = None
+    a.max_input_length = None
     a.library_id = None
+    a.prompt_always_visible = False
+    a.required_environment_capabilities = []
+    a.template_id = None
+    a.agent_commands = None
+    a.parameter_schema_id = None
+    a.schema_profile = None
+    a.kind = "inline_llm"
+    a.slug = name.lower().replace(" ", "-")
+    a.current_version_id = None
     a.created_by = uuid.uuid4()
     a.account_id = uuid.uuid4()
     a.prompt_version_history = [
@@ -52,7 +62,7 @@ def _make_agent(name: str = "reviewer", prompt: str = "Version 1") -> MagicMock:
             "created_at": "2025-01-01T00:00:00",
             "notes": "Original",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         }
     ]
     a.created_at = "2025-01-01T00:00:00"
@@ -70,7 +80,7 @@ def _update_agent_prompt(agent: MagicMock, new_prompt: str) -> MagicMock:
             "created_at": "2025-01-01T00:01:00",
             "notes": f"Updated to {new_prompt}",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         }
     )
     return agent

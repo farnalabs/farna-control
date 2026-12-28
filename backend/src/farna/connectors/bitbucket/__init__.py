@@ -2,10 +2,13 @@
 
 from collections.abc import Sequence
 from typing import Any, cast
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
 from farna.connectors._egress import egress_ssl_context
+from farna.connectors._safe_cursor import safe_cursor as _safe_cursor
+from farna.connectors._safe_page import bounded_page
 from farna.connectors._safe_page import safe_paging_total as _safe_paging_total
 from farna.connectors._safe_page import safe_records as _safe_records
 from farna.connectors.base import (
@@ -16,11 +19,36 @@ from farna.connectors.base import (
     ConnectorType,
     HealthResult,
     health_check_failure,
+    validate_code_source_number,
+    validate_code_source_ref,
+    validate_code_source_segment,
 )
 from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
 
 _BITBUCKET_API = "https://api.bitbucket.org/2.0"
+
+
+def _page_params(cursor: str | None, limit: int) -> dict[str, Any]:
+    params: dict[str, Any] = {"pagelen": limit}
+    if not cursor:
+        return params
+    page: int | None = None
+    if cursor.isdigit():
+        page = int(cursor)
+    else:
+        values = parse_qs(urlparse(cursor).query).get("page")
+        if values and values[0].isdigit():
+            page = int(values[0])
+    if page is not None:
+        params["page"] = page
+    return params
+
+
+def _next_cursor(body: Any) -> str | None:
+    if isinstance(body, dict):
+        return _safe_cursor(body.get("next"))
+    return None
 
 
 class BitbucketConnector(ConnectorBase):
@@ -124,6 +152,52 @@ class BitbucketConnector(ConnectorBase):
             match q.resource:
                 case "repos":
                     return await self._query_repos(client, q)
+                case "repo":
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "repo"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "repo"), "repo"), safe="")
+                    r = await client.get(f"/repositories/{workspace}/{repo}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
+                case "ref":
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "ref"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "ref"), "repo"), safe="")
+                    ref = validate_code_source_ref(self._require_filter(q.filters, "ref", "ref"))
+                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(ref, safe='')}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
+                case "branches":
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "branches"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "branches"), "repo"), safe="")
+                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches", params=_page_params(q.cursor, q.limit))
+                    r.raise_for_status()
+                    body = r.json()
+                    return ConnectorResult(records=_safe_records(body, "values"), total=_safe_paging_total(body, "size"), next_cursor=_next_cursor(body))
+                case "tree":
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "tree"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "tree"), "repo"), safe="")
+                    ref = validate_code_source_ref(q.filters.get("ref", "main"))
+                    path = q.filters.get("path", "")
+                    r = await client.get(
+                        f"/repositories/{workspace}/{repo}/src/{quote(ref, safe='')}/{quote(path, safe='/')}",
+                        headers={**self._headers(), "Accept": "application/json"},
+                    )
+                    r.raise_for_status()
+                    try:
+                        body = r.json()
+                    except ValueError:
+                        return ConnectorResult(records=[{"path": path, "content": r.text, "ref": ref}])
+                    if not isinstance(body, dict) or not isinstance(body.get("values"), list):
+                        return ConnectorResult(records=[{"path": path, "content": r.text, "ref": ref}])
+                    entries = [{"path": item} if isinstance(item, str) else item for item in body["values"]]
+                    page, next_cursor = bounded_page(entries, q.cursor, q.limit)
+                    return ConnectorResult(records=page, total=len(entries), next_cursor=next_cursor)
+                case "pull":
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "pull"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "pull"), "repo"), safe="")
+                    number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+                    r = await client.get(f"/repositories/{workspace}/{repo}/pullrequests/{number}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
                 case "file":
                     return await self._query_file(client, q)
                 case "pulls":
@@ -134,8 +208,9 @@ class BitbucketConnector(ConnectorBase):
                     raise ValueError(f"Unsupported Bitbucket resource: {q.resource!r}")
 
     @staticmethod
-    def _require_filter(q: ConnectorQuery, key: str, resource: str) -> str:
-        value = q.filters.get(key)
+    def _require_filter(q: ConnectorQuery | dict[str, Any], key: str, resource: str) -> str:
+        filters = q.filters if isinstance(q, ConnectorQuery) else q
+        value = filters.get(key)
         if not value:
             raise ValueError(f"Bitbucket {resource} query requires '{key}' filter")
         return cast(str, value)
@@ -144,13 +219,14 @@ class BitbucketConnector(ConnectorBase):
         workspace = q.filters.get("workspace", "")
         r = await client.get(
             f"/repositories/{workspace}",
-            params={"pagelen": q.limit},
+            params=_page_params(q.cursor, q.limit),
         )
         r.raise_for_status()
         body = r.json()
         return ConnectorResult(
             records=_safe_records(body, "values"),
             total=_safe_paging_total(body, "size"),
+            next_cursor=_next_cursor(body),
         )
 
     async def _query_file(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
@@ -159,7 +235,7 @@ class BitbucketConnector(ConnectorBase):
         path = self._require_filter(q, "path", "file")
         ref = q.filters.get("ref", "main")
         r = await client.get(
-            f"/repositories/{workspace}/{repo}/src/{ref}/{path}",
+            f"/repositories/{workspace}/{repo}/src/{quote(ref, safe='')}/{quote(path, safe='/')}",
             headers={**self._headers(), "Accept": "*/*"},
         )
         r.raise_for_status()
@@ -169,7 +245,8 @@ class BitbucketConnector(ConnectorBase):
         workspace = self._require_filter(q, "workspace", "pulls")
         repo = self._require_filter(q, "repo", "pulls")
         state = q.filters.get("state", "OPEN")
-        params: dict[str, Any] = {"pagelen": q.limit, "state": state}
+        params = _page_params(q.cursor, q.limit)
+        params["state"] = state
         r = await client.get(
             f"/repositories/{workspace}/{repo}/pullrequests",
             params=params,
@@ -179,12 +256,13 @@ class BitbucketConnector(ConnectorBase):
         return ConnectorResult(
             records=_safe_records(body, "values"),
             total=_safe_paging_total(body, "size"),
+            next_cursor=_next_cursor(body),
         )
 
     async def _query_issues(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
         workspace = self._require_filter(q, "workspace", "issues")
         repo = self._require_filter(q, "repo", "issues")
-        params: dict[str, Any] = {"pagelen": q.limit}
+        params = _page_params(q.cursor, q.limit)
         if "state" in q.filters:
             params["state"] = q.filters["state"]
         r = await client.get(
@@ -196,11 +274,45 @@ class BitbucketConnector(ConnectorBase):
         return ConnectorResult(
             records=_safe_records(body, "values"),
             total=_safe_paging_total(body, "size"),
+            next_cursor=_next_cursor(body),
         )
 
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         async with self._client() as client:
             match payload.resource:
+                case "branch":
+                    workspace = quote(validate_code_source_segment(payload.data["workspace"], "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
+                    source_ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
+                    source_r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(source_ref, safe='')}")
+                    source_r.raise_for_status()
+                    source_body = source_r.json()
+                    target_hash = source_body.get("target", {}).get("hash", "")
+                    r = await client.post(
+                        f"/repositories/{workspace}/{repo}/refs/branches",
+                        json={"name": validate_code_source_ref(payload.data["branch"]), "target": {"hash": target_hash}},
+                    )
+                    r.raise_for_status()
+                    created_branch: dict[str, Any] = r.json()
+                    return created_branch
+                case "pull_review":
+                    workspace = quote(validate_code_source_segment(payload.data["workspace"], "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
+                    number = validate_code_source_number(payload.data["pull_number"])
+                    decision = payload.data.get("decision")
+                    if decision in {"approve", "request_changes"}:
+                        action = "approve" if decision == "approve" else "request-changes"
+                        r = await client.post(f"/repositories/{workspace}/{repo}/pullrequests/{number}/{action}")
+                    elif decision == "comment":
+                        r = await client.post(
+                            f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
+                            json={"content": {"raw": payload.data.get("body", "")}},
+                        )
+                    else:
+                        raise ValueError("Bitbucket review decision must be one of approve, request_changes, comment")
+                    r.raise_for_status()
+                    review_result: dict[str, Any] = r.json()
+                    return review_result
                 case "file":
                     workspace = payload.data["workspace"]
                     repo = payload.data["repo"]

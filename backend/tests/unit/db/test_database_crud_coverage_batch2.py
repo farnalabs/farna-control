@@ -10,8 +10,8 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.check_run import get_checks_for_runs, get_run_checks
 from farna.db.crud.connector_instance import list_connector_instances
-from farna.db.crud.eval_run import get_evals_for_runs, get_run_evals
 from farna.db.crud.template import _preview_data_from_content
 from farna.db.crud.trigger import apply_trigger_event_cursor
 from farna.db.repositories import RepositoryHub
@@ -39,23 +39,23 @@ def test_template_preview_applies_defaults() -> None:
     }
 
 
-async def test_eval_run_empty_inputs_are_real_noops() -> None:
+async def test_check_run_empty_inputs_are_real_noops() -> None:
     session = AsyncMock(spec=AsyncSession)
-    assert not await get_evals_for_runs(session, org_id=uuid.uuid4(), run_ids=[])
+    assert not await get_checks_for_runs(session, org_id=uuid.uuid4(), run_ids=[])
     session.execute.assert_not_awaited()
 
 
-async def test_eval_run_query_uses_descending_evaluation_order() -> None:
+async def test_check_run_query_uses_descending_evaluation_order() -> None:
     result = MagicMock()
     result.scalars.return_value.all.return_value = []
     session = AsyncMock(spec=AsyncSession)
     session.execute.return_value = result
 
-    await get_run_evals(session, uuid.uuid4())
+    await get_run_checks(session, uuid.uuid4())
 
     statement = session.execute.await_args.args[0]
     assert isinstance(statement, Select)
-    assert "eval_results.evaluated_at DESC" in str(statement)
+    assert "check_results.evaluated_at DESC" in str(statement)
 
 
 async def test_repository_hub_dispatches_generic_and_proxies_calls() -> None:

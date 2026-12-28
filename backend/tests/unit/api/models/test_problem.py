@@ -356,6 +356,17 @@ class TestProblemFromHttpException:
         assert problem.code is None
         assert problem.detail == "bad"
 
+    def test_string_detail_with_exception_error_code_surfaces_named_code(self) -> None:
+        """A named refusal carried on the exception class reaches ProblemDetail.code."""
+        from farna.core.model_class_registry import ModelClassNotServedError
+        from farna.model_class_resolution import MODEL_CLASS_NOT_SERVED_ERROR_CODE
+
+        exc = ModelClassNotServedError("model endpoint gateway refused the class")
+        problem = problem_from_http_exception(_Request(), exc)  # type: ignore[arg-type]
+        assert problem.code == MODEL_CLASS_NOT_SERVED_ERROR_CODE
+        assert problem.detail == "model endpoint gateway refused the class"
+        assert problem.status == 422
+
     def test_to_response_serializes_code_extension_member_when_present(self) -> None:
         problem = ProblemDetail.from_type(ProblemType.NOT_FOUND, detail="gone", code="invalid_token")
         body = _body(problem.to_response())

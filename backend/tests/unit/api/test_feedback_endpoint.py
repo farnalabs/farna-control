@@ -18,11 +18,13 @@ from farna.api.routes.feedback import (
 )
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.feedback_manager.exceptions import (
     ConcurrentModificationError,
     InvalidTransitionError,
 )
 from farna.db.models.feedback_record import FeedbackRecord
+from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -57,7 +59,7 @@ def _make_mock_record(**overrides: object) -> MagicMock:
     r.feedback_status = overrides.get("feedback_status", "pending")
     r.feedback_handler_type = overrides.get("feedback_handler_type", "human")
     r.correction_run_id = overrides.get("correction_run_id")
-    r.eval_gap = overrides.get("eval_gap")
+    r.check_gap = overrides.get("check_gap")
     r.created_at = overrides.get("created_at", _NOW)
     r.updated_at = overrides.get("updated_at", _NOW)
     return r
@@ -136,6 +138,28 @@ class TestCreateFeedback:
         body = resp.json()
         assert body["feedback_status"] == "pending"
         assert body["review_id"] == "gate-1"
+
+    def test_creates_feedback_unbound_slot_returns_409_naming_slot_and_requirement(self, client: TestClient) -> None:
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.create_feedback_record", new_callable=AsyncMock, side_effect=error),
+        ):
+            resp = client.post(
+                f"/api/v1/runs/{_RUN_ID}/feedback",
+                json={
+                    "review_id": "gate-1",
+                    "rejection_reason": "Wrong output",
+                    "rejected_output": {"result": "bad"},
+                    "producing_node_id": "node-b",
+                    "feedback_handler_type": "human",
+                },
+            )
+
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert error.slot in detail
+        assert error.requirement in detail
 
     def test_creates_feedback_emits_feedback_created_audit(self, client: TestClient) -> None:
         mock_record = _make_mock_record()
@@ -530,14 +554,14 @@ class TestUpdateStatus:
         assert resp.status_code == 422
 
 
-class TestDetectEvalGap:
-    def test_detects_eval_gap(self, client: TestClient) -> None:
+class TestDetectCheckGap:
+    def test_detects_check_gap(self, client: TestClient) -> None:
         mock_record = _make_mock_record(run_id=None)
 
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
-            patch("farna.api.routes.feedback.FeedbackManager.detect_eval_gap") as mock_detect,
+            patch("farna.api.routes.feedback.FeedbackManager.detect_check_gap") as mock_detect,
         ):
             mock_get.return_value = mock_record
             mock_detect.return_value = True
@@ -545,7 +569,7 @@ class TestDetectEvalGap:
             resp = client.post(f"/api/v1/feedback/{_RECORD_ID}/detect-gap")
 
         assert resp.status_code == 200
-        assert resp.json()["eval_gap"] is True
+        assert resp.json()["check_gap"] is True
 
     def test_returns_404_when_record_not_found(self, client: TestClient) -> None:
         with (
@@ -558,27 +582,27 @@ class TestDetectEvalGap:
 
         assert resp.status_code == 404
 
-    def test_round_trips_orm_eval_definitions_through_endpoint(self, client: TestClient) -> None:
-        """ORM ``Eval`` rows loaded by /detect-gap are converted to the DTO shape
-        before EvalEngine runs (FAR-233 review MAJOR-1). A failing regex eval must report
-        eval_gap=False — before the fix the ORM row raised AttributeError inside
-        evaluate(), was swallowed, and every record came back eval_gap=True.
-        FAR-1729: the loader reads the live ``evals`` table."""
-        from farna.db.models.eval import Eval
+    def test_round_trips_orm_check_definitions_through_endpoint(self, client: TestClient) -> None:
+        """ORM ``Check`` rows loaded by /detect-gap are converted to the DTO shape
+        before CheckEngine runs (FAR-233 review MAJOR-1). A failing regex check must report
+        check_gap=False — before the fix the ORM row raised AttributeError inside
+        evaluate(), was swallowed, and every record came back check_gap=True.
+        FAR-1729: the loader reads the live ``checks`` table."""
+        from farna.db.models.check import Check
 
         pipeline_id = uuid.uuid4()
         run_mock = MagicMock()
         run_mock.pipeline_id = pipeline_id
         run_result = MagicMock()
         run_result.scalar_one_or_none.return_value = run_mock
-        eval_result = MagicMock()
-        eval_result.scalars.return_value.all.return_value = [
-            Eval(
+        check_result = MagicMock()
+        check_result.scalars.return_value.all.return_value = [
+            Check(
                 id=uuid.uuid4(),
                 organisation_id=_ORG_ID,
                 pipeline_id=pipeline_id,
                 name="answer-must-mention-42",
-                eval_type="regex",
+                check_type="regex",
                 config_json={"pattern": "42", "field": "answer"},
                 account_id=uuid.uuid4(),
             )
@@ -588,8 +612,8 @@ class TestDetectEvalGap:
             stmt_str = str(stmt)
             if "authz_enforce" in stmt_str:
                 return MagicMock(scalar_one_or_none=MagicMock(return_value=None))
-            if "FROM evals" in stmt_str:
-                return eval_result
+            if "FROM checks" in stmt_str:
+                return check_result
             return run_result
 
         mock_session = _make_mock_session()
@@ -610,7 +634,7 @@ class TestDetectEvalGap:
             resp = client.post(f"/api/v1/feedback/{_RECORD_ID}/detect-gap")
 
         assert resp.status_code == 200
-        assert resp.json()["eval_gap"] is False
+        assert resp.json()["check_gap"] is False
 
 
 class TestListFeedbackInbox:
@@ -932,13 +956,13 @@ class TestReviewFeedback:
         assert "archived" in resp.json()["detail"]
 
 
-class TestListEvalProposals:
+class TestListCheckProposals:
     def test_returns_proposals(self, client: TestClient) -> None:
-        mock_record = _make_mock_record(eval_gap=True, run_id=None)
+        mock_record = _make_mock_record(check_gap=True, run_id=None)
 
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
-            patch("farna.api.routes.feedback.FeedbackManager.get_eval_proposals") as mock_proposals,
+            patch("farna.api.routes.feedback.FeedbackManager.get_check_proposals") as mock_proposals,
         ):
             mock_proposals.return_value = {
                 "items": [mock_record],
@@ -959,7 +983,7 @@ class TestListEvalProposals:
     def test_returns_empty_when_no_proposals(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
-            patch("farna.api.routes.feedback.FeedbackManager.get_eval_proposals") as mock_proposals,
+            patch("farna.api.routes.feedback.FeedbackManager.get_check_proposals") as mock_proposals,
         ):
             mock_proposals.return_value = {"items": [], "total": 0, "page": 1, "page_size": 20, "has_more": False}
 
@@ -970,9 +994,9 @@ class TestListEvalProposals:
         assert resp.json()["has_more"] is False
 
 
-class TestPublishEvalProposal:
-    """PRD §8.20 ¶Eval suite growth #3 — publishing an eval proposal creates a live
-    EvalDefinition scoped to the pipeline + node, immediately active for future runs."""
+class TestPublishCheckProposal:
+    """PRD §8.20 ¶Check suite growth #3 — publishing an check proposal creates a live
+    CheckDefinition scoped to the pipeline + node, immediately active for future runs."""
 
     def _make_run_session(self, pipeline_id: uuid.UUID) -> AsyncMock:
         mock_session = _make_mock_session()
@@ -996,7 +1020,7 @@ class TestPublishEvalProposal:
         mock_session = self._make_run_session(pipeline_id)
         self._override_session(mock_session)
 
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="pending")
+        mock_record = _make_mock_record(check_gap=True, feedback_status="pending")
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.set_rls_user_context"),
@@ -1011,7 +1035,7 @@ class TestPublishEvalProposal:
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
                 json={
                     "name": "answer-must-mention-42",
-                    "eval_type": "regex",
+                    "check_type": "regex",
                     "config": {"pattern": "42", "field": "answer"},
                     "node_id": str(node_id),
                 },
@@ -1021,14 +1045,14 @@ class TestPublishEvalProposal:
         body = resp.json()
         assert body["pipeline_id"] == str(pipeline_id)
         assert body["node_id"] == str(node_id)
-        assert body["eval_type"] == "regex"
+        assert body["check_type"] == "regex"
         assert body["feedback_status"] == "resolved"
 
         created = mock_session.add.call_args.args[0]
         assert created.pipeline_id == pipeline_id
         assert created.node_id == node_id
         assert created.name == "answer-must-mention-42"
-        assert created.eval_type == "regex"
+        assert created.check_type == "regex"
         assert created.config_json == {"pattern": "42", "field": "answer"}
 
     def test_publish_rejects_a_legacy_judge_config(self, client: TestClient) -> None:
@@ -1038,7 +1062,7 @@ class TestPublishEvalProposal:
         mock_session = self._make_run_session(pipeline_id)
         self._override_session(mock_session)
 
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="pending")
+        mock_record = _make_mock_record(check_gap=True, feedback_status="pending")
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.set_rls_user_context"),
@@ -1053,7 +1077,7 @@ class TestPublishEvalProposal:
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
                 json={
                     "name": "legacy-judge",
-                    "eval_type": "model_judge",
+                    "check_type": "model_judge",
                     "config": {"field": "output", "model_backend_id": str(uuid.uuid4())},
                     "node_id": str(node_id),
                 },
@@ -1068,7 +1092,7 @@ class TestPublishEvalProposal:
         mock_session = self._make_run_session(pipeline_id)
         self._override_session(mock_session)
 
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="pending", producing_node_id=str(node_id))
+        mock_record = _make_mock_record(check_gap=True, feedback_status="pending", producing_node_id=str(node_id))
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.set_rls_user_context"),
@@ -1081,7 +1105,7 @@ class TestPublishEvalProposal:
 
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "mentions-42", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "mentions-42", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
 
         assert resp.status_code == 201
@@ -1095,7 +1119,7 @@ class TestPublishEvalProposal:
         mock_session = self._make_run_session(pipeline_id)
         self._override_session(mock_session)
 
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="routing")
+        mock_record = _make_mock_record(check_gap=True, feedback_status="routing")
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.set_rls_user_context"),
@@ -1110,7 +1134,7 @@ class TestPublishEvalProposal:
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
                 json={
                     "name": "mentions-42",
-                    "eval_type": "json_schema",
+                    "check_type": "json_schema",
                     "config": {"schema": {"type": "object"}},
                     "node_id": str(node_id),
                 },
@@ -1144,7 +1168,7 @@ class TestPublishEvalProposal:
         mock_session.execute = AsyncMock(side_effect=execute_side_effect)
         self._override_session(mock_session)
 
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="pending", producing_node_id="node-b")
+        mock_record = _make_mock_record(check_gap=True, feedback_status="pending", producing_node_id="node-b")
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.set_rls_user_context"),
@@ -1157,7 +1181,7 @@ class TestPublishEvalProposal:
 
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "mentions-42", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "mentions-42", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
 
         assert resp.status_code == 201
@@ -1170,7 +1194,7 @@ class TestPublishEvalProposal:
         self._override_session(mock_session)
         audit = AsyncMock(return_value=MagicMock())
 
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="pending")
+        mock_record = _make_mock_record(check_gap=True, feedback_status="pending")
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.set_rls_user_context"),
@@ -1185,7 +1209,7 @@ class TestPublishEvalProposal:
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
                 json={
                     "name": "mentions-42",
-                    "eval_type": "regex",
+                    "check_type": "regex",
                     "config": {"pattern": "42", "field": "answer"},
                     "node_id": str(node_id),
                 },
@@ -1199,11 +1223,11 @@ class TestPublishEvalProposal:
         assert kwargs["resource_id"] == _RECORD_ID
         assert kwargs["payload"]["pipeline_id"] == str(pipeline_id)
         assert kwargs["payload"]["node_id"] == str(node_id)
-        assert kwargs["payload"]["eval_type"] == "regex"
+        assert kwargs["payload"]["check_type"] == "regex"
         assert kwargs["log_key"] == "feedback.audit_append_failed"
 
-    def test_publish_requires_eval_gap_record(self, client: TestClient) -> None:
-        mock_record = _make_mock_record(eval_gap=False, feedback_status="pending")
+    def test_publish_requires_check_gap_record(self, client: TestClient) -> None:
+        mock_record = _make_mock_record(check_gap=False, feedback_status="pending")
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
@@ -1211,12 +1235,12 @@ class TestPublishEvalProposal:
             mock_get.return_value = mock_record
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 422
 
     def test_publish_rejects_non_pending_status(self, client: TestClient) -> None:
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="resolved")
+        mock_record = _make_mock_record(check_gap=True, feedback_status="resolved")
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
@@ -1224,7 +1248,7 @@ class TestPublishEvalProposal:
             mock_get.return_value = mock_record
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 409
 
@@ -1236,7 +1260,7 @@ class TestPublishEvalProposal:
             mock_get.return_value = None
             resp = client.post(
                 f"/api/v1/feedback/proposals/{uuid.uuid4()}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 404
 
@@ -1245,7 +1269,7 @@ class TestPublishEvalProposal:
         mock_session = self._make_run_session(pipeline_id)
         self._override_session(mock_session)
 
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="pending", producing_node_id="node-b")
+        mock_record = _make_mock_record(check_gap=True, feedback_status="pending", producing_node_id="node-b")
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.set_rls_user_context"),
@@ -1254,20 +1278,20 @@ class TestPublishEvalProposal:
             mock_get.return_value = mock_record
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 422
 
-    def test_publish_rejects_invalid_eval_type(self, client: TestClient) -> None:
+    def test_publish_rejects_invalid_check_type(self, client: TestClient) -> None:
         resp = client.post(
             f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-            json={"name": "x", "eval_type": "guardrail", "config": {}},
+            json={"name": "x", "check_type": "guardrail", "config": {}},
         )
         assert resp.status_code == 422
 
     def test_publish_returns_422_when_no_run(self, client: TestClient) -> None:
         """A record with no associated run_id cannot resolve the pipeline (422)."""
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="pending", run_id=None)
+        mock_record = _make_mock_record(check_gap=True, feedback_status="pending", run_id=None)
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
@@ -1275,13 +1299,13 @@ class TestPublishEvalProposal:
             mock_get.return_value = mock_record
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 422
 
     def test_publish_returns_404_when_run_not_found(self, client: TestClient) -> None:
         """The associated run was deleted — 404 on the run lookup."""
-        mock_record = _make_mock_record(eval_gap=True, feedback_status="pending")
+        mock_record = _make_mock_record(check_gap=True, feedback_status="pending")
         mock_session = _make_mock_session()
         run_result = MagicMock()
         run_result.scalar_one_or_none.return_value = None
@@ -1299,7 +1323,7 @@ class TestPublishEvalProposal:
             mock_get.return_value = mock_record
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 404
 
@@ -1544,7 +1568,7 @@ class TestUpdateFeedbackStatusDBErrors:
         assert resp.status_code == 500
 
 
-class TestDetectEvalGapDBErrors:
+class TestDetectCheckGapDBErrors:
     def test_returns_409_on_integrity_error(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
@@ -1587,18 +1611,18 @@ class TestDetectEvalGapDBErrors:
         assert resp.status_code == 500
 
     def test_returns_empty_when_no_run_id(self, client: TestClient) -> None:
-        """A record with no run_id returns eval_gap=True without querying eval suite."""
+        """A record with no run_id returns check_gap=True without querying check suite."""
         mock_record = _make_mock_record(run_id=None)
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
-            patch("farna.api.routes.feedback.FeedbackManager.detect_eval_gap") as mock_detect,
+            patch("farna.api.routes.feedback.FeedbackManager.detect_check_gap") as mock_detect,
         ):
             mock_get.return_value = mock_record
             mock_detect.return_value = True
             resp = client.post(f"/api/v1/feedback/{_RECORD_ID}/detect-gap")
         assert resp.status_code == 200
-        assert resp.json()["eval_gap"] is True
+        assert resp.json()["check_gap"] is True
 
 
 class TestGetInboxItemDBErrors:
@@ -1734,12 +1758,12 @@ class TestReviewFeedbackDBErrors:
         assert resp.status_code == 200
 
 
-class TestListEvalProposalsDBErrors:
+class TestListCheckProposalsDBErrors:
     def test_returns_409_on_integrity_error(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch(
-                "farna.api.routes.feedback.FeedbackManager.get_eval_proposals",
+                "farna.api.routes.feedback.FeedbackManager.get_check_proposals",
                 side_effect=IntegrityError("mock", "mock", "mock"),
             ),
         ):
@@ -1750,7 +1774,7 @@ class TestListEvalProposalsDBErrors:
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch(
-                "farna.api.routes.feedback.FeedbackManager.get_eval_proposals",
+                "farna.api.routes.feedback.FeedbackManager.get_check_proposals",
                 side_effect=ProgrammingError("mock", "mock", "mock"),
             ),
         ):
@@ -1761,7 +1785,7 @@ class TestListEvalProposalsDBErrors:
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
             patch(
-                "farna.api.routes.feedback.FeedbackManager.get_eval_proposals",
+                "farna.api.routes.feedback.FeedbackManager.get_check_proposals",
                 side_effect=SQLAlchemyError("mock", "mock", "mock"),
             ),
         ):
@@ -1771,13 +1795,13 @@ class TestListEvalProposalsDBErrors:
     def test_returns_500_on_unexpected_error(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
-            patch("farna.api.routes.feedback.FeedbackManager.get_eval_proposals", side_effect=RuntimeError("unexpected")),
+            patch("farna.api.routes.feedback.FeedbackManager.get_check_proposals", side_effect=RuntimeError("unexpected")),
         ):
             resp = client.get("/api/v1/feedback/proposals")
         assert resp.status_code == 500
 
 
-class TestPublishEvalProposalDBErrors:
+class TestPublishCheckProposalDBErrors:
     def test_returns_409_on_integrity_error(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.feedback.set_rls_org"),
@@ -1789,7 +1813,7 @@ class TestPublishEvalProposalDBErrors:
         ):
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 409
 
@@ -1804,7 +1828,7 @@ class TestPublishEvalProposalDBErrors:
         ):
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 501
 
@@ -1819,7 +1843,7 @@ class TestPublishEvalProposalDBErrors:
         ):
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 503
 
@@ -1831,7 +1855,7 @@ class TestPublishEvalProposalDBErrors:
         ):
             resp = client.post(
                 f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
-                json={"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}},
+                json={"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}},
             )
         assert resp.status_code == 500
 
@@ -1872,20 +1896,20 @@ class TestSerialiseRecord:
 
 
 # --------------------------------------------------------------------------- #
-# FAR-1729: source-table pin — the feedback eval-suite loader reads ``evals`` #
+# FAR-1729: source-table pin — the feedback check-suite loader reads ``checks`` #
 # --------------------------------------------------------------------------- #
-class TestFar1729EvalSuiteLoaderSourcePin:
-    """``_load_eval_suite`` must query ``evals``, never the frozen table.
+class TestFar1729CheckSuiteLoaderSourcePin:
+    """``_load_check_suite`` must query ``checks``, never the frozen table.
 
-    ``eval_definitions`` was frozen by the 0254 cutover (no production write
+    ``check_definitions`` was frozen by the 0254 cutover (no production write
     path post-cutover); reading it means gap-detection never sees a
     post-cutover definition. The pin fails if the source is reverted.
     """
 
-    async def test_load_eval_suite_compiles_against_evals_table(self) -> None:
+    async def test_load_check_suite_compiles_against_checks_table(self) -> None:
         from types import SimpleNamespace
 
-        from farna.api.routes.feedback import _load_eval_suite
+        from farna.api.routes.feedback import _load_check_suite
 
         org_id = uuid.uuid4()
         pipeline_id = uuid.uuid4()
@@ -1906,11 +1930,29 @@ class TestFar1729EvalSuiteLoaderSourcePin:
         session = AsyncMock()
         session.execute = AsyncMock(side_effect=_execute)
 
-        suite = await _load_eval_suite(session, record, org_id)
+        suite = await _load_check_suite(session, record, org_id)
         assert suite == []
 
-        defs_reads = [s for s in captured if "FROM evals" in s or "eval_definitions" in s]
+        defs_reads = [s for s in captured if "FROM checks" in s or "check_definitions" in s]
         assert defs_reads, f"no definition read captured: {captured}"
-        stale = [s for s in defs_reads if "eval_definitions" in s]
-        assert not stale, f"_load_eval_suite must not read the frozen table: {stale}"
-        assert all("FROM evals" in s for s in defs_reads), f"loader must read evals: {defs_reads}"
+        stale = [s for s in defs_reads if "check_definitions" in s]
+        assert not stale, f"_load_check_suite must not read the frozen table: {stale}"
+        assert all("FROM checks" in s for s in defs_reads), f"loader must read checks: {defs_reads}"
+
+
+def test_create_correction_run_unbound_slot_returns_409_naming_slot_and_requirement(client: TestClient) -> None:
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    with (
+        patch("farna.api.routes.feedback.set_rls_org"),
+        patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record", return_value=_make_mock_record(feedback_status="pending")),
+        patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run", new_callable=AsyncMock, side_effect=error),
+    ):
+        resp = client.post(
+            f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+            json={"action": "create_correction_run"},
+        )
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert error.slot in detail
+    assert error.requirement in detail

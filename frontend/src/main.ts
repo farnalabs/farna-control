@@ -13,6 +13,7 @@ import { loadMonitorConfig, loadBackends } from './monitor'
 import { VueQueryPlugin } from '@tanstack/vue-query'
 import { onAuthChange } from './lib/api/client'
 import { withTimeout } from './lib/asyncUtils'
+import { installChunkLoadRecovery } from './lib/chunkRecovery'
 // Self-hosted fonts (FAR-1253): Modulo is self-hosted only, so the SPA must
 // never call a third-party font CDN. These bundle Inter and JetBrains Mono as
 // same-origin woff2 assets (font families 'Inter Variable' /
@@ -39,6 +40,12 @@ const BOOTSTRAP_SURFACE_ID = 'modulo-bootstrap-surface'
 // initial navigation degrades to a visible app that may need a reload, never
 // a permanent blank screen.
 const ROUTER_READY_TIMEOUT_MS = 10_000
+
+// FAR-3337: recover lazy component/dependency chunk failures that occur
+// outside a route navigation. Router-owned failures are deferred/handled by
+// router/index.ts; this listener covers the remaining dynamic imports and is
+// guarded by sessionStorage so a broken release cannot reload forever.
+installChunkLoadRecovery()
 
 function bootstrapSurface(): HTMLElement {
   const existing = document.getElementById(BOOTSTRAP_SURFACE_ID)

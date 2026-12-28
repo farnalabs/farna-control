@@ -81,7 +81,7 @@ _BACKOFF_CAP_SECONDS = 300.0
 # (per-node or per-edge) MUST NOT re-execute these:
 #   * asyncio.CancelledError — framework control, always re-raise.
 #   * FAR-296 Phase 2 Script*Error — script PROCESS started → exactly-once.
-#   * Superseded / rejected / evaled / runaway / interrupt — already finalised
+#   * Superseded / rejected / checked / runaway / interrupt — already finalised
 #     or must flow to the run-level terminal path, not a node retry.
 #   * FAR-592 D6 Local-tier refusal — a deterministic config fault (the profile
 #     opt-in cannot change mid-run); re-executing the node body would re-hit
@@ -94,7 +94,7 @@ _NEVER_RETRYABLE_NAMES: frozenset[str] = frozenset(
         "ScriptBudgetKilledError",
         "SupersededNodeError",
         "OutputRejectedError",
-        "EvalBlockedError",
+        "CheckBlockedError",
         "RunCancelledError",
         "RunawayRunError",
         "GraphInterrupt",
@@ -118,7 +118,7 @@ def _is_never_retryable(exc: BaseException) -> bool:
 
 # Control-flow terminal faults that MUST reach the run-level terminal path and
 # must NEVER be absorbed by a compensation edge (which would continue the run).
-# These are run-lifecycle signals — operator cancel, HITL interrupt, eval-block,
+# These are run-lifecycle signals — operator cancel, HITL interrupt, check-block,
 # superseded, output-rejected, runaway — not node-body execution faults. The
 # script-execution terminal faults (``Script*Error``) are deliberately excluded:
 # a script that failed exactly-once is a genuine TERMINAL node failure a
@@ -126,7 +126,7 @@ def _is_never_retryable(exc: BaseException) -> bool:
 # MAJOR — a control-flow fault must re-raise instead of running compensation).
 _CONTROL_FLOW_NO_COMPENSATION_NAMES: frozenset[str] = frozenset(
     {
-        "EvalBlockedError",
+        "CheckBlockedError",
         "SupersededNodeError",
         "OutputRejectedError",
         "RunawayRunError",
@@ -142,7 +142,7 @@ def _is_control_flow_fault(exc: BaseException) -> bool:
     """True for a run-lifecycle fault that must bypass compensation and re-raise.
 
     Mirrors the edge-retry guard (``failure_event`` returns None for these) so a
-    watched node that was cancelled / interrupted / eval-blocked / superseded /
+    watched node that was cancelled / interrupted / check-blocked / superseded /
     output-rejected / runaway is NOT silently continued by a compensation edge.
     """
     return isinstance(exc, asyncio.CancelledError) or type(exc).__name__ in _CONTROL_FLOW_NO_COMPENSATION_NAMES
@@ -531,7 +531,7 @@ async def _handle_compensation(ctx: _RetryContext, state: dict[str, Any], exc: B
     Returns ``True`` if compensation succeeded (caller should return the
     compensated marker) and ``False`` if no compensation applies (caller
     should re-raise the original exception). Control-flow terminal faults
-    (RunCancelledError / GraphInterrupt / EvalBlockedError /
+    (RunCancelledError / GraphInterrupt / CheckBlockedError /
     SupersededNodeError / OutputRejectedError / RunawayRunError) bypass
     compensation entirely and re-raise so the executor can terminalize
     the run as designed.

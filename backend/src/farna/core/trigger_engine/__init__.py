@@ -101,7 +101,11 @@ from farna.db.crud.run import WorkItemRefsRequiredError, coalesce_pending_run, c
 from farna.db.lifecycle_refs import _RESERVED_INPUT_PAYLOAD_KEYS, canonical_work_item_id
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
-from farna.db.models.trigger import Trigger
+from farna.db.models.trigger import (
+    OBSERVABILITY_ALERT_STORED_TYPE,
+    OBSERVABILITY_ALERT_TRIGGER_TYPE,
+    Trigger,
+)
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
 from farna.db.rls import set_rls_execution_context
@@ -531,6 +535,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "tracker_actions",
         "tracker_states",
         "tracker_mapping",
+        "ticket_to_pr",
         # Rate-limit keying (TriggerEngine._compute_rate_limit_key)
         "key_fields",
         "match_mode",
@@ -555,7 +560,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "cost_per_llm_case",
         "suite_ceiling",
         "entity_thresholds",
-        "eval_definition_version",
+        "check_definition_version",
         # No-delivery streak config (core/trigger_streak.py — FAR-190/FAR-1387)
         # threshold + legacy fallback + per-trigger min window + cron opt-in
         "max_no_delivery_streak",
@@ -1258,6 +1263,12 @@ class TriggerEngine:
             raise
         return configured_provider
 
+    @staticmethod
+    def ticket_to_pr_config(trigger: Any) -> Any:
+        """Return the trigger's governed ticket-to-PR opt-in block, or ``None``."""
+        cfg = getattr(trigger, "config_json", None) or {}
+        return cfg.get("ticket_to_pr")
+
     async def handle_tracker_event(
         self,
         session: AsyncSession,
@@ -1953,12 +1964,12 @@ class TriggerEngine:
         """
         if not guardrail_results:
             return
-        from farna.core.eval_engine.evidence_layer import append_evidence
+        from farna.core.check_engine.evidence_layer import append_evidence
         from farna.db.models.trigger_event_finding import TriggerEventFinding
 
-        # ``EvalResult`` is intentionally run- or suite-run-scoped. Intake
+        # ``CheckResult`` is intentionally run- or suite-run-scoped. Intake
         # blocks create neither, so writing one here would violate
-        # ``ck_eval_results_run_xor_suite`` and roll back the committed
+        # ``ck_check_results_run_xor_suite`` and roll back the committed
         # TriggerEvent. The generic evidence store supports this runless
         # subject directly; the TriggerEvent remains the durable intake finding
         # and the evidence row records the guardrail decision against it.
@@ -1967,7 +1978,7 @@ class TriggerEngine:
                 TriggerEventFinding(
                     organisation_id=org_id,
                     trigger_event_id=trigger_event_id,
-                    eval_id=result.eval_id,
+                    check_id=result.check_id,
                     passed=result.passed,
                     outcome=str(result.outcome),
                     score=result.score,
@@ -1977,12 +1988,12 @@ class TriggerEngine:
             append_evidence(
                 session,
                 organisation_id=org_id,
-                key=f"eval_guardrail_{result.eval_id}",
+                key=f"check_guardrail_{result.check_id}",
                 subject_type="trigger_event",
                 subject_id=str(trigger_event_id),
                 value=result.passed,
-                producer_type="eval",
-                producer_id=result.eval_id,
+                producer_type="check",
+                producer_id=result.check_id,
             )
 
     async def _store_raw_payload(
@@ -2072,10 +2083,18 @@ class TriggerEngine:
         error_detail: str | None = None,
         trigger_type: str | None = None,
     ) -> TriggerEvent:
+        resolved_type = trigger_type if trigger_type is not None else trigger.trigger_type
+        if resolved_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+            stored_type = OBSERVABILITY_ALERT_STORED_TYPE
+            alert_provider = getattr(trigger, "alert_provider", None)
+        else:
+            stored_type = resolved_type
+            alert_provider = None
         event = TriggerEvent(
             organisation_id=org_id,
             trigger_id=trigger.id,
-            trigger_type=trigger_type or trigger.trigger_type,
+            stored_trigger_type=stored_type,
+            alert_provider=alert_provider,
             raw_payload_hash=payload_hash,
             validation_result=result,
             run_id=run_id,
@@ -2274,7 +2293,7 @@ class TriggerEngine:
             )
             raise GuardrailBlockedAtIntakeError(
                 outcome.block_message,
-                guardrail_name=outcome.blocking_eval_name,
+                guardrail_name=outcome.blocking_check_name,
             )
         if is_replay:
             _log.info(
@@ -2560,17 +2579,23 @@ class TriggerEngine:
 async def is_guardrail_blocked_run(session: AsyncSession, run_id: uuid.UUID) -> bool:
     """True when *run_id* is a guardrail-blocked terminal run.
 
-    A guardrail block is terminal ``eval_failed`` with ``error_code``
-    ``eval_blocked``. Dependent triggers (e.g. agent_signal children fired on a
+    A guardrail block is terminal ``check_failed`` with ``error_code``
+    ``check_blocked``. Dependent triggers (e.g. agent_signal children fired on a
     source node's completion) must never fire as a consequence of such a run —
     its side effects are compensated, not published. Read-only; org-scoped via
     the caller's RLS context.
     """
+    # Imported lazily: importing ``farna.core.pipeline_engine.error_codes``
+    # executes the pipeline_engine package __init__, which imports executor.py
+    # and then agent_signal.py, which imports this package while it is still
+    # initialising. A module-level import here would create that cycle.
+    from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES
+
     result = await session.execute(
         select(func.count()).where(
             Run.id == run_id,
-            Run.status == "eval_failed",
-            Run.error_code == "eval_blocked",
+            Run.status == "check_failed",
+            Run.error_code.in_(sorted(CHECK_BLOCKED_RAW_CODES)),
         )
     )
     return int(result.scalar_one() or 0) > 0

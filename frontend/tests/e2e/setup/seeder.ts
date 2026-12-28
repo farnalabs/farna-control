@@ -1,4 +1,5 @@
 ﻿import { getBaseUrl, getTestEnv, type TestEnv } from './env'
+import { bindPipelineEnvironmentProfile, ensureLocalBindingProfile } from './realstack-api'
 
 export interface SeedContext {
   pipelineId?: string
@@ -24,6 +25,11 @@ interface ApiPipeline {
 interface PaginatedResponse<T> {
   items: T[]
   total: number
+}
+
+interface StarterPipelineResponse {
+  pipeline_id: string
+  name: string
 }
 
 function getApiBaseUrl(target: string): string {
@@ -92,15 +98,32 @@ async function createPipeline(
       headers: authHeaders(token),
       signal: AbortSignal.timeout(15000),
     })
-    if (fallbackRes.ok) {
-      return (await fallbackRes.json()) as ApiPipeline
+    if (!fallbackRes.ok) {
+      throw new Error('Pipeline creation failed (primary=501, fallback=' + fallbackRes.status + ')')
     }
-    throw new Error('Pipeline creation failed (primary=501, fallback=' + fallbackRes.status + ')')
+    const starter = (await fallbackRes.json()) as StarterPipelineResponse
+    if (!starter.pipeline_id) {
+      throw new Error('Pipeline creation failed (primary=501, fallback returned no pipeline_id)')
+    }
+    const detailRes = await fetch(apiBase + '/api/v1/pipelines/' + starter.pipeline_id, {
+      headers: authHeaders(token),
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!detailRes.ok) {
+      throw new Error('Pipeline creation failed (starter pipeline detail returned ' + detailRes.status + ')')
+    }
+    const fallbackPipeline = (await detailRes.json()) as ApiPipeline
+    const profileId = await ensureLocalBindingProfile(apiBase, token)
+    await bindPipelineEnvironmentProfile(apiBase, token, fallbackPipeline.id, profileId)
+    return fallbackPipeline
   }
   if (!res.ok) {
     throw new Error('Pipeline creation failed: ' + res.status)
   }
-  return (await res.json()) as ApiPipeline
+  const pipeline = (await res.json()) as ApiPipeline
+  const profileId = await ensureLocalBindingProfile(apiBase, token)
+  await bindPipelineEnvironmentProfile(apiBase, token, pipeline.id, profileId)
+  return pipeline
 }
 
 async function seedPipeline(
@@ -110,6 +133,8 @@ async function seedPipeline(
   try {
     const existing = await findExistingPipeline(apiBase, token)
     if (existing) {
+      const profileId = await ensureLocalBindingProfile(apiBase, token)
+      await bindPipelineEnvironmentProfile(apiBase, token, existing.id, profileId)
       console.log('[seeder] Found existing pipeline: ' + existing.id)
       return existing
     }

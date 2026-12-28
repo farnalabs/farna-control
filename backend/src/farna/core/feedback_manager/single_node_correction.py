@@ -19,6 +19,7 @@ from farna.core.feedback_manager.exceptions import (
     InvalidTransitionError,
 )
 from farna.core.feedback_manager.status import CORRECTION_TERMINAL_STATUSES
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ class CorrectionRunContext:
     """Immutable parameters describing one single-node correction run.
 
     Bundles the correction definition, its guardrail, the restricted backend,
-    the violating node input, and the bound guardrails / eval config so the
+    the violating node input, and the bound guardrails / check config so the
     retry loop and resume path do not thread a long argument list between
     helpers.
     """
@@ -176,7 +177,10 @@ async def run_correction_attempts(
             bound_guardrails=ctx.bound_guardrails,
         )
         outcome.state["produced_output"] = outcome.produced_output
-        record.correction_state = outcome.state
+        # OBS-02: scrub credentials before the correction state is persisted
+        # onto the durable feedback_records.correction_state JSONB column.
+        scrubbed_state, _state_changed = scrub_credentials(outcome.state, sentinel=REDACTED_VALUE, scrub_keys=True)
+        record.correction_state = scrubbed_state
         prior_states.append(dict(outcome.state))
         if outcome.verdict != CorrectionVerdict.STILL_VIOLATING:
             break

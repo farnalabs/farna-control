@@ -1,0 +1,115 @@
+"""FAR-1465 audit-chain lapse event vocabulary wiring.
+
+The notifier vocabulary is spread across places that must stay in sync (the
+``notifier`` constants, ``event_mapper._EVENT_CONFIG`` and
+``admin_notifications.AVAILABLE_EVENTS``); a value added to one and not the
+others silently drops the event. These tests pin the whole set, the
+severity/scope, the render templates and render the mapper against the REAL
+payload the continuity sweep builds.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from farna.api.routes.admin_notifications import AVAILABLE_EVENTS
+from farna.core import notifier as notifier_module
+from farna.core.audit_logger.continuity import STATUS_LAPSE_DETECTED, build_lapse_payload
+from farna.core.notifier.event_mapper import (
+    _ACTION_URL_TEMPLATES,
+    _BODY_TEMPLATES,
+    _EVENT_CONFIG,
+    _TITLE_TEMPLATES,
+    NotificationEventMapper,
+    notification_categories,
+)
+from farna.db.models.notification import Notification
+
+_EVENT = "audit_chain_lapse"
+
+
+def _payload() -> dict[str, Any]:
+    now = datetime(2026, 3, 10, 12, 0, 0, tzinfo=UTC)
+    return build_lapse_payload(
+        {
+            "status": STATUS_LAPSE_DETECTED,
+            "reason": "no new audit events for 120 minutes while 1 run(s) are active",
+            "last_verified_at": now.isoformat(),
+            "last_event_at": "2026-03-10T10:00:00+00:00",
+            "continuous_since": None,
+            "gap": {
+                "started_at": "2026-03-10T10:00:00+00:00",
+                "ended_at": now.isoformat(),
+                "reason": "no new audit events for 120 minutes while 1 run(s) are active",
+            },
+            "expected_activity": {"active_runs": 1, "gap_threshold_minutes": 60},
+        }
+    )
+
+
+def test_event_constant_exported() -> None:
+    assert "EVENT_AUDIT_CHAIN_LAPSE" in notifier_module.__all__
+    assert notifier_module.EVENT_AUDIT_CHAIN_LAPSE == _EVENT
+
+
+def test_event_has_render_config() -> None:
+    assert _EVENT in _EVENT_CONFIG
+    config = _EVENT_CONFIG[_EVENT]
+    assert config["category"] == "audit.chain_lapse"
+    assert config["level"] == "error"
+    assert config["scope"] == "admin"
+    assert config["ttl_hours"] > 0
+
+
+def test_event_has_templates_and_action_url() -> None:
+    assert _EVENT in _TITLE_TEMPLATES
+    assert _EVENT in _BODY_TEMPLATES
+    assert _ACTION_URL_TEMPLATES[_EVENT] == "/admin/audit"
+
+
+def test_event_is_webhook_subscribable() -> None:
+    assert _EVENT in AVAILABLE_EVENTS
+
+
+def test_category_is_user_opt_out_able() -> None:
+    assert _EVENT_CONFIG[_EVENT]["category"] in notification_categories()
+
+
+def test_templates_render_the_sweeps_real_payload() -> None:
+    payload = _payload()
+    title = _TITLE_TEMPLATES[_EVENT].format(**payload)
+    body = _BODY_TEMPLATES[_EVENT].format(**payload)
+    assert "[unknown]" not in title
+    assert "[unknown]" not in body
+    assert "None" not in title
+    assert "None" not in body
+    assert STATUS_LAPSE_DETECTED in title
+    assert payload["reason"] in body
+
+
+async def test_mapper_creates_notification_without_unknown_placeholder() -> None:
+    mapper = NotificationEventMapper()
+    session = AsyncMock()
+    payload = _payload()
+    with patch(
+        "farna.core.notifier.event_mapper.create_notification",
+        new_callable=AsyncMock,
+        return_value=MagicMock(spec=Notification),
+    ) as mock_create:
+        result = await mapper.create_from_event(
+            session,
+            org_id=uuid.uuid4(),
+            event_type=_EVENT,
+            payload=dict(payload),
+        )
+
+    assert result is not None
+    kwargs = mock_create.call_args.kwargs
+    assert "[unknown]" not in kwargs["title"]
+    assert "[unknown]" not in kwargs["body"]
+    assert kwargs["level"] == "error"
+    assert kwargs["scope"] == "admin"
+    assert kwargs["action_url"] == "/admin/audit"

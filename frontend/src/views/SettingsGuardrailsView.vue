@@ -299,12 +299,12 @@ interface GuardrailItem {
   pipeline_id: string
   node_id?: string | null
   name: string
-  eval_type: string
+  check_type: string
   config_json?: Record<string, unknown> | null
 }
 
 const { error, data: guardrailsData, load: loadGuardrails, fetched: guardrailsLoaded } = useDataFetch(
-  () => api.GET('/api/v1/evals', { params: { query: { page: 1, page_size: 100, eval_type: 'guardrail' } } }),
+  () => api.GET('/api/v1/checks', { params: { query: { page: 1, page_size: 100, check_type: 'guardrail' } } }),
 )
 const { data: pipelinesData, load: loadPipelines, fetched: pipelinesLoaded } = useDataFetch(
   () => api.GET('/api/v1/pipelines', {}),
@@ -447,7 +447,7 @@ function detectionBadgeClass(g: GuardrailItem): string {
 
 function fieldLabel(g: GuardrailItem): string {
   // A guardrail row can arrive without a config (a legacy/malformed row, or a
-  // non-guardrail eval leaked into this projection); a missing config must
+  // non-guardrail check leaked into this projection); a missing config must
   // render the em dash, never crash the whole route.
   const field = g.config_json?.field
   return typeof field === 'string' && field ? field : '\u2014'
@@ -512,12 +512,12 @@ async function saveGuardrail() {
 
   saving.value = true
   try {
-    const { error: err } = await api.POST('/api/v1/evals', {
+    const { error: err } = await api.POST('/api/v1/checks', {
       body: {
         pipeline_id: form.value.pipeline_id,
         node_id: null,
         name: form.value.name,
-        eval_type: 'guardrail',
+        check_type: 'guardrail',
         config_json: configJson,
       },
     })

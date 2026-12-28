@@ -57,7 +57,7 @@ from farna.compliance.artifacts import (
     ARTIFACT_AUDIT_CHAIN,
     ARTIFACT_AUTONOMY_CHANGE,
     ARTIFACT_BUILD_IDENTITY,
-    ARTIFACT_EVAL_RESULT,
+    ARTIFACT_CHECK_RESULT,
     ARTIFACT_HITL_DECISION,
     ARTIFACT_RELEASE_SBOM,
     ARTIFACT_RUN_SNAPSHOT,
@@ -68,6 +68,7 @@ from farna.compliance.artifacts import (
 )
 from farna.compliance.pack import MappingPack, load_mapping_pack
 from farna.core.audit_logger import get_chain_head
+from farna.core.audit_logger.continuity import GAP_STATUSES, evaluate_chain_continuity
 from farna.db.crud.hitl_review_config import human_only_effective
 
 # The single UTC normaliser used for naive timestamps; imported by its private
@@ -75,7 +76,7 @@ from farna.db.crud.hitl_review_config import human_only_effective
 # baseline is shrink-only (FAR-2055).
 from farna.db.crud.token_family import _as_utc_aware
 from farna.db.models.audit_event import AuditEvent
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check_result import CheckResult
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -326,7 +327,8 @@ async def _collect_audit_chain(
         "and the single-run evidence pack need only audit.manage and are available on Community; "
         "the events themselves are recorded on every tier"
     )
-    head = await get_chain_head(session, organisation_id)
+    loaded_head = await get_chain_head(session, organisation_id)
+    head_snapshot = (loaded_head.last_event_hash, loaded_head.last_event_id, int(loaded_head.event_count)) if loaded_head is not None else None
     # Served by ix_audit_events_org_created_at (migration 0155): the count and
     # both min/max bounds are answered from one (organisation_id, created_at)
     # btree, with the period a range on its second column.
@@ -337,6 +339,7 @@ async def _collect_audit_chain(
     ).where(AuditEvent.organisation_id == organisation_id)
     stats = (await session.execute(_apply_period(stats_stmt, AuditEvent.created_at, period_from, period_to))).one()
     event_count = int(stats[0] or 0)
+    continuity = await evaluate_chain_continuity(session, organisation_id)
     if event_count == 0:
         # No events in this window: the instance holds nothing to evidence for
         # the period. The reason names the period when one was requested - a
@@ -346,9 +349,9 @@ async def _collect_audit_chain(
             artifact_type=ARTIFACT_AUDIT_CHAIN,
             location=location,
             reason=("this instance holds no audit events for the organisation" + (_window_suffix(period_from, period_to) or " yet")),
-            detail={"event_count": event_count},
+            detail={"event_count": event_count, **_continuity_marker(continuity)},
         )
-    if head is None:
+    if head_snapshot is None:
         # Events exist but no chain head does. That is NOT "no events yet" -
         # saying so next to a positive event_count would be a provably false
         # reason, and it is a materially different finding: the trail exists but
@@ -358,12 +361,17 @@ async def _collect_audit_chain(
             artifact_type=ARTIFACT_AUDIT_CHAIN,
             location=location,
             reason=("audit events exist for the organisation" + _window_suffix(period_from, period_to) + " but no audit chain head is recorded, so chain integrity cannot be evidenced"),
-            detail={"event_count": event_count, "chain_head_present": False},
+            detail={
+                "event_count": event_count,
+                "chain_head_present": False,
+                **_continuity_marker(continuity),
+            },
         )
 
-    identifiers = [f"audit-chain-head:{head.last_event_hash}"]
-    if head.last_event_id is not None:
-        identifiers.append(f"audit-chain-last-event:{head.last_event_id}")
+    head_last_event_hash, head_last_event_id, head_event_count = head_snapshot
+    identifiers = [f"audit-chain-head:{head_last_event_hash}"]
+    if head_last_event_id is not None:
+        identifiers.append(f"audit-chain-last-event:{head_last_event_id}")
     return _present(
         pack=pack,
         artifact_type=ARTIFACT_AUDIT_CHAIN,
@@ -371,18 +379,29 @@ async def _collect_audit_chain(
         identifiers=identifiers,
         record_count=event_count,
         detail={
-            "chain_head_hash": head.last_event_hash,
+            "chain_head_hash": head_last_event_hash,
             # The chain head is organisation-wide by definition; it is not
             # period-scoped. event_count IS the windowed count, so the two
             # numbers can legitimately differ on a scoped index and
             # event_count_scope states which is which.
-            "chain_head_event_count": int(head.event_count),
+            "chain_head_event_count": head_event_count,
             "event_count": event_count,
             "event_count_scope": ("organisation-wide full history" if period_from is None and period_to is None else "organisation-wide, limited to the requested audit period"),
             "first_event_at": _iso(stats[1]),
             "last_event_at": _iso(stats[2]),
+            **_continuity_marker(continuity),
         },
     )
+
+
+def _continuity_marker(continuity: dict[str, Any]) -> dict[str, Any]:
+    """Additive gap marker: a detected chain gap is never silently omitted."""
+    status = str(continuity.get("status") or "")
+    return {
+        "continuity": continuity,
+        "continuity_status": status,
+        "continuity_gap": status in GAP_STATUSES,
+    }
 
 
 async def _collect_run_snapshots(
@@ -541,7 +560,7 @@ async def _collect_hitl_decisions(
     )
 
 
-async def _collect_eval_results(
+async def _collect_check_results(
     session: AsyncSession,
     organisation_id: uuid.UUID,
     pack: MappingPack,
@@ -549,48 +568,48 @@ async def _collect_eval_results(
     period_from: datetime | None = None,
     period_to: datetime | None = None,
 ) -> ArtifactEntry:
-    location = "GET /api/v1/runs/{run_id}/evals and GET /api/v1/eval-suites; each result records the eval-definition version that scored it"
+    location = "GET /api/v1/runs/{run_id}/checks and GET /api/v1/check-suites; each result records the check-definition version that scored it"
     # ADR 066 D18: a judge row with ``outcome='error'`` produced no verdict —
     # an instrument failure, not a failed check. It stays in ``record_count``
     # (a row WAS recorded) but is excluded from both the passed and failed
     # tallies so the compliance evidence never reports an instrument failure as
     # a quality failure.
-    not_an_error = EvalResult.outcome.is_distinct_from("error")
-    # The count/sum/max legs are served by ix_eval_results_org_evaluated_at
-    # (migration 0218); count(DISTINCT eval_id) by ix_eval_results_org_eval_id
+    not_an_error = CheckResult.outcome.is_distinct_from("error")
+    # The count/sum/max legs are served by ix_check_results_org_evaluated_at
+    # (migration 0218); count(DISTINCT check_id) by ix_check_results_org_check_id
     # (migration 0328). Both are index-only for the org, and the period is a
     # range on the second column of the first.
     stats_stmt = select(
-        func.count(EvalResult.id),
-        func.sum(case((and_(EvalResult.passed.is_(True), not_an_error), 1), else_=0)),
-        func.sum(case((and_(EvalResult.passed.is_(False), not_an_error), 1), else_=0)),
-        func.max(EvalResult.evaluated_at),
-        func.count(func.distinct(EvalResult.eval_id)),
-    ).where(EvalResult.organisation_id == organisation_id)
-    stats = (await session.execute(_apply_period(stats_stmt, EvalResult.evaluated_at, period_from, period_to))).one()
+        func.count(CheckResult.id),
+        func.sum(case((and_(CheckResult.passed.is_(True), not_an_error), 1), else_=0)),
+        func.sum(case((and_(CheckResult.passed.is_(False), not_an_error), 1), else_=0)),
+        func.max(CheckResult.evaluated_at),
+        func.count(func.distinct(CheckResult.check_id)),
+    ).where(CheckResult.organisation_id == organisation_id)
+    stats = (await session.execute(_apply_period(stats_stmt, CheckResult.evaluated_at, period_from, period_to))).one()
     total = int(stats[0] or 0)
     if total == 0:
         return _absent(
             pack=pack,
-            artifact_type=ARTIFACT_EVAL_RESULT,
+            artifact_type=ARTIFACT_CHECK_RESULT,
             location=location,
             reason=("no evaluation has been recorded in this instance" + _window_suffix(period_from, period_to)),
         )
 
     passed = int(stats[1] or 0)
     failed = int(stats[2] or 0)
-    sample_stmt = select(EvalResult.id).where(EvalResult.organisation_id == organisation_id)
-    sample_ids = (await session.execute(_apply_period(sample_stmt, EvalResult.evaluated_at, period_from, period_to).order_by(EvalResult.evaluated_at.desc()).limit(_SAMPLE_LIMIT))).scalars().all()
+    sample_stmt = select(CheckResult.id).where(CheckResult.organisation_id == organisation_id)
+    sample_ids = (await session.execute(_apply_period(sample_stmt, CheckResult.evaluated_at, period_from, period_to).order_by(CheckResult.evaluated_at.desc()).limit(_SAMPLE_LIMIT))).scalars().all()
     return _present(
         pack=pack,
-        artifact_type=ARTIFACT_EVAL_RESULT,
+        artifact_type=ARTIFACT_CHECK_RESULT,
         location=location,
-        identifiers=[f"eval-result:{result_id}" for result_id in sample_ids],
+        identifiers=[f"check-result:{result_id}" for result_id in sample_ids],
         record_count=total,
         detail={
             "passed": passed,
             "failed": failed,
-            "distinct_eval_definitions": int(stats[4] or 0),
+            "distinct_check_definitions": int(stats[4] or 0),
             "latest_evaluated_at": _iso(stats[3]),
         },
     )
@@ -727,7 +746,7 @@ async def build_evidence_index(
         await _collect_audit_chain(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_run_snapshots(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_hitl_decisions(session, organisation_id, pack, period_from=period_from, period_to=period_to),
-        await _collect_eval_results(session, organisation_id, pack, period_from=period_from, period_to=period_to),
+        await _collect_check_results(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_autonomy_changes(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         _collect_release_sbom(pack),
         _collect_build_identity(pack),

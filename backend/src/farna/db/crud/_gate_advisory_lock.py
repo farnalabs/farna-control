@@ -1,8 +1,8 @@
-"""Shared per-eval policy-gate advisory lock (FAR-1666 / FAR-1688).
+"""Shared per-check policy-gate advisory lock (FAR-1666 / FAR-1688).
 
 The declarative graph writer (``farna.db.crud.pipeline``) and the in-product
-authoring routes (``farna.api.routes.evals``) must serialise on the SAME
-transaction-scoped advisory lock — key ``policy_gate:<eval_id>`` through
+authoring routes (``farna.api.routes.checks``) must serialise on the SAME
+transaction-scoped advisory lock — key ``policy_gate:<check_id>`` through
 Postgres ``hashtext`` — so a graph write and a concurrent authoring write can
 never race the create/load-and-mutate sequence.
 
@@ -15,6 +15,7 @@ from here, and a future edit to the key/timeout can only happen in one place.
 
 import uuid
 from collections.abc import Awaitable, Callable
+from typing import TypeVar
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,17 +24,18 @@ _GATE_LOCK_TIMEOUT_SQL = "SET LOCAL statement_timeout = '5s'"
 _GATE_ADVISORY_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext(:key))"
 GATE_LOCK_KEY_PREFIX = "policy_gate:"
 DEPLOYMENT_DRAIN_LOCK_KEY = "deployment_drain"
+_T = TypeVar("_T")
 
 
-def policy_gate_lock_key(eval_id: uuid.UUID) -> str:
-    """Return the canonical advisory-lock key for *eval_id*.
+def policy_gate_lock_key(check_id: uuid.UUID) -> str:
+    """Return the canonical advisory-lock key for *check_id*.
 
     The SINGLE derivation site: both the DB graph writer and the API authoring
     routes reach the lock through :func:`acquire_gate_advisory_lock` (directly,
     or via :func:`with_gate_advisory_lock`), never by building the key
     themselves.
     """
-    return f"{GATE_LOCK_KEY_PREFIX}{eval_id}"
+    return f"{GATE_LOCK_KEY_PREFIX}{check_id}"
 
 
 async def acquire_deployment_drain_lock(session: AsyncSession) -> None:
@@ -44,8 +46,8 @@ async def acquire_deployment_drain_lock(session: AsyncSession) -> None:
     await session.execute(text(_GATE_ADVISORY_LOCK_SQL), {"key": DEPLOYMENT_DRAIN_LOCK_KEY})
 
 
-async def acquire_gate_advisory_lock(eval_id: uuid.UUID, session: AsyncSession) -> None:
-    """Acquire the transaction-scoped per-eval advisory lock on *session*.
+async def acquire_gate_advisory_lock(check_id: uuid.UUID, session: AsyncSession) -> None:
+    """Acquire the transaction-scoped per-check advisory lock on *session*.
 
     The lock releases when the surrounding transaction commits or rolls back.
     ``SET LOCAL statement_timeout`` bounds how long the session waits on
@@ -61,15 +63,15 @@ async def acquire_gate_advisory_lock(eval_id: uuid.UUID, session: AsyncSession) 
     the key or the timeout statement.
     """
     await session.execute(text(_GATE_LOCK_TIMEOUT_SQL))
-    await session.execute(text(_GATE_ADVISORY_LOCK_SQL), {"key": policy_gate_lock_key(eval_id)})
+    await session.execute(text(_GATE_ADVISORY_LOCK_SQL), {"key": policy_gate_lock_key(check_id)})
 
 
-async def with_gate_advisory_lock[T](
-    eval_id: uuid.UUID,
+async def with_gate_advisory_lock(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    check_id: uuid.UUID,
     session: AsyncSession,
-    fn: Callable[..., Awaitable[T]],
-) -> T:
-    """Run *fn* while holding the transaction-scoped per-eval advisory lock.
+    fn: Callable[..., Awaitable[_T]],
+) -> _T:
+    """Run *fn* while holding the transaction-scoped per-check advisory lock.
 
     Acquisition (``statement_timeout`` + ``pg_advisory_xact_lock``) is
     delegated to :func:`acquire_gate_advisory_lock` so both entry points share
@@ -79,5 +81,5 @@ async def with_gate_advisory_lock[T](
     Generic over the wrapped callable's return type: callers wrap a
     load-and-mutate closure and expect its value back.
     """
-    await acquire_gate_advisory_lock(eval_id, session)
+    await acquire_gate_advisory_lock(check_id, session)
     return await fn()

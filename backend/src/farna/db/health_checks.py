@@ -8,6 +8,7 @@ by the caller (duck-typed ``connect()``), keeping this module free of
 engine-factory imports.
 """
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,20 @@ def build_alembic_config(alembic_ini: Path | None = None) -> Any:
     return config
 
 
+def _read_alembic_head(ini_path: Path) -> str | None:
+    """Parse the migration tree and return its single head, or None on failure.
+
+    Runs in a worker thread (``asyncio.to_thread``) so the synchronous Alembic
+    script-directory parse never blocks the API event loop.
+    """
+    from alembic.script import ScriptDirectory
+
+    try:
+        return ScriptDirectory.from_config(build_alembic_config(ini_path)).get_current_head()
+    except Exception:
+        return None
+
+
 async def db_is_at_migration_head(engine: Any, alembic_ini: Path | None = None) -> bool:
     """Return True when the DB's ``alembic_version`` already equals the head.
 
@@ -76,14 +91,10 @@ async def db_is_at_migration_head(engine: Any, alembic_ini: Path | None = None) 
     Fail-safe: any failure (missing table, multiple heads, connection error)
     returns False so the caller proceeds through the normal retry/lock path.
     """
-    from alembic.script import ScriptDirectory
     from sqlalchemy import text
 
     ini_path = alembic_ini if alembic_ini is not None else resolve_alembic_ini()
-    try:
-        head = ScriptDirectory.from_config(build_alembic_config(ini_path)).get_current_head()
-    except Exception:
-        return False
+    head = await asyncio.to_thread(_read_alembic_head, ini_path)
     if not head:
         return False
     try:

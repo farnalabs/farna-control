@@ -156,6 +156,7 @@ async def _seed_agent(
     output_schema_id: str = "",
     version: str = "1.0",
     prompt: str = "You are a test agent.",
+    extra_content: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     prim_id = uuid.uuid4()
     content: dict[str, Any] = {
@@ -164,6 +165,8 @@ async def _seed_agent(
         "prompt_template": prompt,
         "connector_type_refs": [],
     }
+    if extra_content:
+        content.update(extra_content)
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text("INSERT INTO library_primitives (id, organisation_id, source, primitive_type, name, slug, author, version, tags, content_json, visibility, tier) VALUES (:id, :oid, 'local', 'agent', :name, :slug, 'test', :version, '[]'::json, :content, 'org', 'native')"),
@@ -179,21 +182,21 @@ async def _seed_agent(
     return prim_id
 
 
-async def _seed_eval(
+async def _seed_check(
     db_engine: AsyncEngine,
     org_id: uuid.UUID,
     slug: str,
     *,
     name: str | None = None,
     version: str = "1.0",
-    eval_type: str = "regex",
+    check_type: str = "regex",
     config: dict[str, Any] | None = None,
     pass_threshold: float | None = 0.5,
 ) -> uuid.UUID:
-    """Seed an ``eval`` library primitive (FAR-2971)."""
+    """Seed an ``check`` library primitive (FAR-2971)."""
     prim_id = uuid.uuid4()
     content: dict[str, Any] = {
-        "eval_type": eval_type,
+        "check_type": check_type,
         "config_json": config or {},
         "pass_threshold": pass_threshold,
     }
@@ -466,13 +469,18 @@ async def test_full_install_verify_uninstall_round_trip(
             )
             assert row.first() is None
 
-        # Verify agent deleted
+        # Verify agent deleted and its versions purged
         for new_aid in agent_id_map.values():
             row = await conn.execute(
                 text("SELECT id FROM agents WHERE id = :id"),
                 {"id": new_aid},
             )
             assert row.first() is None
+            version_rows = await conn.execute(
+                text("SELECT count(*) FROM agent_versions WHERE agent_id = :id"),
+                {"id": new_aid},
+            )
+            assert version_rows.scalar_one() == 0
 
         # Verify pipeline deleted
         row = await conn.execute(
@@ -1157,7 +1165,7 @@ async def test_collection_upgrade_surfaces_delta_reconciles_and_preserves_modifi
     assert report["available_version"] == "1.1"
     delta = report["delta"]
     assert delta is not None
-    assert set(delta) == {"schemas", "agents", "evals", "pipelines"}
+    assert set(delta) == {"schemas", "agents", "checks", "pipelines"}
 
     schema_entries = {e["slug"]: e for e in delta["schemas"]}
     assert schema_entries["input-schema"]["change"] == "changed"
@@ -1517,34 +1525,34 @@ async def test_onboarding_pipeline_endpoint_round_trips_a_real_materialisation(
 
 
 # ---------------------------------------------------------------------------
-# FAR-2971: eval pin survives install -> upgrade -> uninstall with evidence
+# FAR-2971: check pin survives install -> upgrade -> uninstall with evidence
 # ---------------------------------------------------------------------------
 
 
-async def test_eval_pin_upgrade_bumps_definition_and_uninstall_keeps_eval_result(
+async def test_check_pin_upgrade_bumps_definition_and_uninstall_keeps_check_result(
     db_engine: AsyncEngine,
     db_session: AsyncSession,
     org: uuid.UUID,
     user: uuid.UUID,
     model_backend: uuid.UUID,
 ) -> None:
-    """A pinned eval upgrades through the shared update path, and uninstall
-    retains the scored ``eval_results`` row (the pipeline is retired, not
-    hard-deleted, so neither the eval nor its evidence cascades away).
+    """A pinned check upgrades through the shared update path, and uninstall
+    retains the scored ``check_results`` row (the pipeline is retired, not
+    hard-deleted, so neither the check nor its evidence cascades away).
     """
-    schema_slug = "eval-input"
+    schema_slug = "check-input"
     clean_slug = "clean-gate"
     edited_slug = "edited-gate"
-    await _seed_schema(db_engine, org, schema_slug, name="Eval Input")
-    await _seed_eval(db_engine, org, clean_slug, name="Clean Gate", config={"pattern": "^OK"})
-    await _seed_eval(db_engine, org, edited_slug, name="Edited Gate", config={"pattern": "^YES"})
+    await _seed_schema(db_engine, org, schema_slug, name="Check Input")
+    await _seed_check(db_engine, org, clean_slug, name="Clean Gate", config={"pattern": "^OK"})
+    await _seed_check(db_engine, org, edited_slug, name="Edited Gate", config={"pattern": "^YES"})
 
     pins_v1 = [
         {"slug": schema_slug, "version": "1.0"},
         {"slug": clean_slug, "version": "1.0"},
         {"slug": edited_slug, "version": "1.0"},
     ]
-    collection_v1 = await _seed_collection(db_engine, org, pins_v1, slug="eval-collection")
+    collection_v1 = await _seed_collection(db_engine, org, pins_v1, slug="check-collection")
 
     install_result = await install_collection(db_session, org, user, collection_v1)
     install = install_result.install
@@ -1553,11 +1561,11 @@ async def test_eval_pin_upgrade_bumps_definition_and_uninstall_keeps_eval_result
 
     resolved = install.resolved_manifest or {}
     pipeline_id = uuid.UUID(str(resolved["pipeline_id"]))
-    clean_eval_id = uuid.UUID(resolved["pin_entity_ids"][clean_slug]["eval"][0])
-    edited_eval_id = uuid.UUID(resolved["pin_entity_ids"][edited_slug]["eval"][0])
-    assert resolved["entity_fingerprints"].get(str(clean_eval_id)), "eval fingerprint must be snapshotted at install"
+    clean_check_id = uuid.UUID(resolved["pin_entity_ids"][clean_slug]["check"][0])
+    edited_check_id = uuid.UUID(resolved["pin_entity_ids"][edited_slug]["check"][0])
+    assert resolved["entity_fingerprints"].get(str(clean_check_id)), "check fingerprint must be snapshotted at install"
 
-    # A real run + eval result scored by definition version 1.
+    # A real run + check result scored by definition version 1.
     run_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     result_id = uuid.uuid4()
@@ -1584,32 +1592,32 @@ async def test_eval_pin_upgrade_bumps_definition_and_uninstall_keeps_eval_result
             },
         )
         await conn.execute(
-            text("INSERT INTO eval_results (id, organisation_id, run_id, eval_id, eval_definition_version, passed, outcome) VALUES (:id, :oid, :rid, :eid, 1, true, 'pass')"),
-            {"id": str(result_id), "oid": str(org), "rid": str(run_id), "eid": str(clean_eval_id)},
+            text("INSERT INTO check_results (id, organisation_id, run_id, check_id, check_definition_version, passed, outcome) VALUES (:id, :oid, :rid, :eid, 1, true, 'pass')"),
+            {"id": str(result_id), "oid": str(org), "rid": str(run_id), "eid": str(clean_check_id)},
         )
-        # Operator edits one eval's configuration after install.
+        # Operator edits one check's configuration after install.
         await conn.execute(
-            text('UPDATE evals SET config_json = \'{"pattern": "^OPERATOR"}\'::jsonb WHERE id = :id'),
-            {"id": str(edited_eval_id)},
+            text('UPDATE checks SET config_json = \'{"pattern": "^OPERATOR"}\'::jsonb WHERE id = :id'),
+            {"id": str(edited_check_id)},
         )
 
-    # Publish v1.1 with changed config for both evals.
-    await _seed_eval(db_engine, org, clean_slug, name="Clean Gate", version="1.1", config={"pattern": "^OK_V2"})
-    await _seed_eval(db_engine, org, edited_slug, name="Edited Gate", version="1.1", config={"pattern": "^YES_V2"})
+    # Publish v1.1 with changed config for both checks.
+    await _seed_check(db_engine, org, clean_slug, name="Clean Gate", version="1.1", config={"pattern": "^OK_V2"})
+    await _seed_check(db_engine, org, edited_slug, name="Edited Gate", version="1.1", config={"pattern": "^YES_V2"})
     pins_v2 = [
         {"slug": schema_slug, "version": "1.0"},
         {"slug": clean_slug, "version": "1.1"},
         {"slug": edited_slug, "version": "1.1"},
     ]
-    collection_v2 = await _seed_collection(db_engine, org, pins_v2, slug="eval-collection", version="1.1", version_group_id=collection_v1)
+    collection_v2 = await _seed_collection(db_engine, org, pins_v2, slug="check-collection", version="1.1", version_group_id=collection_v1)
 
     preview = await detect_collection_update(db_session, org, install_id, collection_v1)
     await db_session.rollback()
     assert preview["delta"] is not None
-    eval_entries = {e["slug"]: e for e in preview["delta"]["evals"]}
-    assert eval_entries[clean_slug]["action"] == "upgrade"
-    assert eval_entries[clean_slug]["entities"][0]["modified"] is False
-    assert eval_entries[edited_slug]["entities"][0]["modified"] is True
+    check_entries = {e["slug"]: e for e in preview["delta"]["checks"]}
+    assert check_entries[clean_slug]["action"] == "upgrade"
+    assert check_entries[clean_slug]["entities"][0]["modified"] is False
+    assert check_entries[edited_slug]["entities"][0]["modified"] is True
 
     upgrade = await upgrade_collection(
         db_session,
@@ -1623,25 +1631,25 @@ async def test_eval_pin_upgrade_bumps_definition_and_uninstall_keeps_eval_result
     refreshed_install = await db_session.get(CollectionInstall, install_id)
     assert refreshed_install is not None
     assert refreshed_install.collection_id == collection_v2
-    assert ("clean-gate", "eval") in {(r["slug"], r["entity_type"]) for r in upgrade["reconciled"]}
-    assert ("edited-gate", "eval") in {(p["slug"], p["entity_type"]) for p in upgrade["preserved"]}
+    assert ("clean-gate", "check") in {(r["slug"], r["entity_type"]) for r in upgrade["reconciled"]}
+    assert ("edited-gate", "check") in {(p["slug"], p["entity_type"]) for p in upgrade["preserved"]}
 
     async with db_engine.connect() as conn:
         clean_row = (
             await conn.execute(
-                text("SELECT version, config_json, pre_version_raw FROM evals WHERE id = :id"),
-                {"id": str(clean_eval_id)},
+                text("SELECT version, config_json, pre_version_raw FROM checks WHERE id = :id"),
+                {"id": str(clean_check_id)},
             )
         ).one()
         edited_row = (
             await conn.execute(
-                text("SELECT version, config_json FROM evals WHERE id = :id"),
-                {"id": str(edited_eval_id)},
+                text("SELECT version, config_json FROM checks WHERE id = :id"),
+                {"id": str(edited_check_id)},
             )
         ).one()
         result_version = (
             await conn.execute(
-                text("SELECT eval_definition_version FROM eval_results WHERE id = :id"),
+                text("SELECT check_definition_version FROM check_results WHERE id = :id"),
                 {"id": str(result_id)},
             )
         ).scalar_one()
@@ -1652,18 +1660,18 @@ async def test_eval_pin_upgrade_bumps_definition_and_uninstall_keeps_eval_result
     assert clean_row[1] == {"pattern": "^OK_V2"}
     assert clean_row[2] == {"config_json": {"pattern": "^OK"}}
     assert result_version == 1
-    # Finding 2: the operator-edited eval is preserved untouched.
+    # Finding 2: the operator-edited check is preserved untouched.
     assert edited_row[0] == 1
     assert edited_row[1] == {"pattern": "^OPERATOR"}
 
     report = await uninstall_collection(db_session, org, install_id)
     await db_session.commit()
-    assert any(entry["entity_type"] == "eval" for entry in report["deleted"])
+    assert any(entry["entity_type"] == "check" for entry in report["deleted"])
 
     async with db_engine.connect() as conn:
         surviving_results = (
             await conn.execute(
-                text("SELECT count(*) FROM eval_results WHERE id = :id"),
+                text("SELECT count(*) FROM check_results WHERE id = :id"),
                 {"id": str(result_id)},
             )
         ).scalar_one()
@@ -1675,13 +1683,123 @@ async def test_eval_pin_upgrade_bumps_definition_and_uninstall_keeps_eval_result
         ).scalar_one()
         clean_deleted_at = (
             await conn.execute(
-                text("SELECT deleted_at FROM evals WHERE id = :id"),
-                {"id": str(clean_eval_id)},
+                text("SELECT deleted_at FROM checks WHERE id = :id"),
+                {"id": str(clean_check_id)},
             )
         ).scalar_one_or_none()
 
-    # Finding 1: the historical eval result survives; the eval and pipeline
+    # Finding 1: the historical check result survives; the check and pipeline
     # are retired rather than cascaded away.
-    assert surviving_results == 1, "eval_results must survive collection uninstall"
-    assert pipeline_deleted_at is not None, "an eval-bearing install retires its pipeline"
-    assert clean_deleted_at is not None, "the pinned eval is retired with its entry"
+    assert surviving_results == 1, "check_results must survive collection uninstall"
+    assert pipeline_deleted_at is not None, "an check-bearing install retires its pipeline"
+    assert clean_deleted_at is not None, "the pinned check is retired with its entry"
+
+
+async def test_upgrade_publish_failure_rolls_back_agent_version_and_install(
+    db_engine: AsyncEngine,
+    db_session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real-Postgres proof that a version publish failure in upgrade leaves no
+    partial snippets/version, no rewritten agent fields, and no install advance."""
+    from farna.core import agent_version_service
+    from farna.core.library_service.upgrade import CollectionUpgradeError
+    from farna.db.crud.agent_errors import AgentValidationError
+
+    pin_v1 = await _seed_agent(
+        db_engine,
+        org,
+        "upgrade-versioned",
+        name="Upgrade Versioned",
+        prompt="P1 prompt",
+        extra_content={"kind": "harness"},
+    )
+    collection_v1 = await _seed_collection(
+        db_engine,
+        org,
+        [{"slug": "upgrade-versioned", "version": "1.0"}],
+        slug="upgrade-versioned-collection",
+    )
+    install_result = await install_collection(db_session, org, user, collection_v1)
+    install = install_result.install
+    await db_session.commit()
+    install_id = install.install_id
+    local_agent_id = uuid.UUID((install.resolved_manifest or {})["agents"][str(pin_v1)])
+
+    await _seed_agent(
+        db_engine,
+        org,
+        "upgrade-versioned",
+        name="Upgrade Versioned",
+        version="1.1",
+        prompt="P2 prompt",
+        extra_content={
+            "kind": "harness",
+            "agent_version": 1,
+            "agent_version_source": "library",
+            "agent_version_status": "published",
+            "harness": "opencodev1",
+            "model_class": "builder",
+            "snippets": [{"slug": "upgrade-role", "kind": "role", "version": 1, "body": "Role body\n"}],
+            "snippet_refs": [{"slug": "upgrade-role", "version": 1, "mode": "include", "target_key": "upgrade-role", "ordinal": 0}],
+        },
+    )
+    collection_v2 = await _seed_collection(
+        db_engine,
+        org,
+        [{"slug": "upgrade-versioned", "version": "1.1"}],
+        slug="upgrade-versioned-collection",
+        version="1.1",
+        version_group_id=collection_v1,
+    )
+    monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
+    monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+    monkeypatch.setattr(
+        agent_version_service,
+        "publish_agent_version_service",
+        AsyncMock(side_effect=AgentValidationError("publish rejected")),
+    )
+
+    with pytest.raises(CollectionUpgradeError, match="publish rejected"):
+        await upgrade_collection(
+            db_session,
+            org_id=org,
+            created_by=user,
+            install_id=install_id,
+            collection_id=collection_v1,
+        )
+    await db_session.rollback()
+
+    async with db_engine.connect() as conn:
+        prompt = (
+            await conn.execute(
+                text("SELECT prompt_template FROM agents WHERE id = :id"),
+                {"id": str(local_agent_id)},
+            )
+        ).scalar_one()
+        assert prompt == "P1 prompt"
+        version_count = (
+            await conn.execute(
+                text("SELECT count(*) FROM agent_versions WHERE agent_id = :id"),
+                {"id": str(local_agent_id)},
+            )
+        ).scalar_one()
+        assert version_count == 0
+        snippet_count = (
+            await conn.execute(
+                text("SELECT count(*) FROM snippets WHERE organisation_id = :oid AND slug = 'upgrade-role'"),
+                {"oid": str(org)},
+            )
+        ).scalar_one()
+        assert snippet_count == 0
+        install_row = (
+            await conn.execute(
+                text("SELECT collection_version, collection_id FROM collection_install WHERE install_id = :id"),
+                {"id": str(install_id)},
+            )
+        ).one()
+        assert install_row[0] == "1.0"
+        assert str(install_row[1]) == str(collection_v1)
+        assert collection_v2 != collection_v1

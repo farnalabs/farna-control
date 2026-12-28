@@ -6,7 +6,7 @@ import hashlib
 import logging
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import func, select, text
@@ -14,20 +14,64 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from farna.core.composite_engine.expander import expand_composites_in_graph
+from farna.core.composite_engine.expander import (
+    ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION,
+    ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD,
+    NODE_ENV_PROFILE_INVALID,
+    RESOLVED_ENVIRONMENT_PROFILE_FIELD,
+    AgentVersionBindingError,
+    EnvironmentProfileBindingError,
+    build_pin_entry,
+    canonical_profile_id_text,
+    canonical_profile_runtime_digest,
+    expand_composites_in_graph,
+    is_environment_profile_team_mismatch,
+    profile_missing_error,
+    profile_team_mismatch_error,
+    resolve_node_environment_profile_binding_for_mint,
+    validate_effective_environment_profile_capabilities,
+)
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.model_class_registry import ModelClassResolutionError, resolve_graph_model_classes
+from farna.db.crud.agent_version import load_agent_versions
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.schema import Schema
+from farna.db.models.snapshot_agent_pin import (
+    AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT,
+    AGENT_NOT_EXECUTABLE,
+    AGENT_VERSION_AGENT_MISMATCH,
+    AGENT_VERSION_ENVIRONMENT_PROFILE_MISSING,
+    AGENT_VERSION_KIND_MISMATCH,
+    AGENT_VERSION_KIND_NODE_TYPES,
+    AGENT_VERSION_MODEL_CLASS_MISMATCH,
+    AGENT_VERSION_NOT_FOUND,
+    AGENT_VERSION_NOT_PUBLISHED,
+    NODE_AGENT_VERSION_INVALID,
+    RESOLVED_AGENT_VERSION_FIELD,
+    AgentVersionDefinitionError,
+    SnapshotAgentPin,
+    agent_version_required_capabilities,
+    build_agent_pins_summary,
+    capability_mismatch_error_code,
+    effective_harness_for_version,
+    effective_model_class_for_version,
+    missing_profile_capabilities,
+    required_capabilities_for_version,
+    validate_agent_version_shape_definition,
+)
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
+from farna.db.soft_delete import include_soft_deleted
 from farna.db.sqlstates import is_row_lock_timeout, sqlstate_of
 from farna.db.url_utils import split_engine_sslmode
 from farna.settings import get_settings
@@ -549,7 +593,52 @@ async def _load_pipeline_and_edges(session: AsyncSession, pipeline_id: uuid.UUID
     return (pipeline, nodes, edge_dicts)
 
 
-def _apply_agent_fields(node: dict[str, Any], agent: Agent) -> uuid.UUID | None:
+def _apply_agent_version_fields(node: dict[str, Any], version: AgentVersion) -> uuid.UUID | None:
+    """Overlay a frozen pinned agent version's fields onto a snapshot node.
+
+    A versioned node never reads the live Agent row, live snippets or a
+    regenerated harness bundle: every overlaid field comes from the immutable
+    ``agent_versions`` row.  For a harness version the model class is copied so
+    the existing mint-time registry resolution bakes ``_resolved_model``.
+    """
+    if version.token_budget is not None:
+        node["token_budget"] = version.token_budget
+    if version.prompt_template is not None:
+        node["prompt_template"] = version.prompt_template
+    if version.model_backend_id is not None:
+        node["model_backend_id"] = str(version.model_backend_id)
+    if version.agent_commands is not None:
+        node["agent_commands"] = version.agent_commands
+    if version.parameter_schema_id is not None:
+        node["parameter_schema_id"] = str(version.parameter_schema_id)
+    if getattr(version, "schema_profile", None) is not None:
+        node.setdefault("schema_profile", version.schema_profile)
+    if version.input_schema_id is not None and version.input_schema_version is not None:
+        node["input_schema_pin"] = {
+            "schema_id": str(version.input_schema_id),
+            "schema_version": version.input_schema_version,
+        }
+    if version.output_schema_id is not None and version.output_schema_version is not None:
+        node["output_schema_pin"] = {
+            "schema_id": str(version.output_schema_id),
+            "schema_version": version.output_schema_version,
+        }
+    if node.get("agent_id") is None:
+        node["agent_id"] = str(version.agent_id)
+    if version.kind == "harness":
+        effective_model_class = effective_model_class_for_version(version)
+        if effective_model_class is not None:
+            node["model_class"] = effective_model_class
+    node[RESOLVED_AGENT_VERSION_FIELD] = str(version.id)
+    return version.parameter_schema_id if version.parameter_schema_id is not None else None
+
+
+def _apply_agent_fields(
+    node: dict[str, Any],
+    agent: Agent | None = None,
+    *,
+    version: AgentVersion | None = None,
+) -> uuid.UUID | None:
     """Overlay the bound Agent's settings onto a snapshot node (FAR-2008 contract).
 
     Field ownership, which every graph writer's save/restore sync must respect:
@@ -560,6 +649,10 @@ def _apply_agent_fields(node: dict[str, Any], agent: Agent) -> uuid.UUID | None:
     * NODE-AUTHORITATIVE — ``schema_profile``: an explicit node value wins; the
       Agent row only supplies a default (``setdefault``).
 
+    A node carrying ``agent_version_id`` is materialised through *version* from
+    the immutable ``agent_versions`` row (never the live Agent row or snippets);
+    the legacy unversioned path passes *agent* and behaves unchanged.
+
     Of the five Agent-authoritative fields only ``agent_commands`` is exposed
     as a node-level editable field on the typed graph model, so it is the only
     one a graph save/restore syncs back into the Agent row
@@ -568,6 +661,10 @@ def _apply_agent_fields(node: dict[str, Any], agent: Agent) -> uuid.UUID | None:
     historical snapshot's stale value onto it would silently revert an Agent
     edit made after that snapshot was taken.
     """
+    if version is not None:
+        return _apply_agent_version_fields(node, version)
+    if agent is None:
+        raise ValueError("_apply_agent_fields requires an agent row or a pinned version")
     if agent.token_budget is not None:
         node["token_budget"] = agent.token_budget
     if agent.prompt_template is not None:
@@ -585,26 +682,123 @@ def _apply_agent_fields(node: dict[str, Any], agent: Agent) -> uuid.UUID | None:
     return agent.parameter_schema_id if agent.parameter_schema_id is not None else None
 
 
-async def _materialize_agent_fields(session: AsyncSession, nodes: list[dict[str, Any]]) -> tuple[list[Agent], dict[uuid.UUID, Agent], set[uuid.UUID]]:
-    agent_ids = _ids(node.get("agent_id") for node in nodes)
+def _agent_version_mint_error(node_id: str, error_code: str, detail: str) -> AgentVersionBindingError:
+    return AgentVersionBindingError(f"{error_code}: node '{node_id}' {detail}", error_code=error_code)
+
+
+def _validate_agent_version_for_node(node: dict[str, Any], version: AgentVersion) -> None:  # NOSONAR S3776 - one node agent-version validation contract over pin and kind arms
+    node_id = str(node.get("id") or "")
+    node_type = str(node.get("node_type") or "")
+    version_id = str(version.id)
+    if node_type not in ("sandbox_agent", "agent"):
+        raise _agent_version_mint_error(node_id, NODE_AGENT_VERSION_INVALID, "agent_version_id is only allowed on sandbox_agent and agent nodes")
+    try:
+        uuid.UUID(node_id)
+    except (TypeError, ValueError):
+        raise _agent_version_mint_error(node_id, NODE_AGENT_VERSION_INVALID, "node id must be a UUID when agent_version_id is pinned") from None
+    if str(version.status) != "published":
+        raise _agent_version_mint_error(node_id, AGENT_VERSION_NOT_PUBLISHED, f"pinned agent version '{version_id}' is {version.status!r}, not published")
+    if AGENT_VERSION_KIND_NODE_TYPES.get(str(version.kind)) != node_type:
+        raise _agent_version_mint_error(node_id, AGENT_VERSION_KIND_MISMATCH, f"pinned agent version '{version_id}' has kind {version.kind!r}, incompatible with node type {node_type!r}")
+    raw_agent_id = node.get("agent_id")
+    if raw_agent_id is not None and str(raw_agent_id) != str(version.agent_id):
+        raise _agent_version_mint_error(node_id, AGENT_VERSION_AGENT_MISMATCH, f"agent_id '{raw_agent_id}' does not match pinned version agent '{version.agent_id}'")
+    if version.kind == "harness":
+        effective_model_class = effective_model_class_for_version(version)
+        declared_model_class = node.get("model_class")
+        if declared_model_class is not None and str(declared_model_class) != str(effective_model_class):
+            raise _agent_version_mint_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{effective_model_class}'")
+        try:
+            validate_agent_version_shape_definition(
+                kind="harness",
+                harness=version.harness,
+                model_class=version.model_class,
+                required_environment_capabilities=version.required_environment_capabilities,
+                resolved_json=version.resolved_json if isinstance(getattr(version, "resolved_json", None), dict) else None,
+                subject=f"harness version '{version_id}'",
+            )
+        except AgentVersionDefinitionError as exc:
+            raise _agent_version_mint_error(node_id, exc.code, exc.detail) from None
+
+
+async def _load_pinned_agent_versions(
+    session: AsyncSession,
+    version_ids: set[uuid.UUID],
+    organisation_id: uuid.UUID | None,
+) -> dict[uuid.UUID, AgentVersion]:
+    return await load_agent_versions(session, organisation_id, version_ids)
+
+
+async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass over pinned agent fields and overrides
+    session: AsyncSession,
+    nodes: list[dict[str, Any]],
+    *,
+    organisation_id: uuid.UUID | None = None,
+) -> tuple[list[Agent], dict[uuid.UUID, Agent], set[uuid.UUID], list[AgentVersion], dict[str, AgentVersion]]:
+    version_ids: set[uuid.UUID] = set()
+    for node in nodes:
+        raw_version_id = node.get("agent_version_id")
+        if raw_version_id is None:
+            continue
+        try:
+            version_ids.add(uuid.UUID(str(raw_version_id)))
+        except (TypeError, ValueError):
+            raise _agent_version_mint_error(str(node.get("id") or ""), NODE_AGENT_VERSION_INVALID, f"has an invalid agent_version_id value {raw_version_id!r}") from None
+    versions_by_id = await _load_pinned_agent_versions(session, version_ids, organisation_id)
+    pinned_agent_ids = {version.agent_id for version in versions_by_id.values() if getattr(version, "agent_id", None) is not None}
+    pinned_agents_by_id: dict[uuid.UUID, Agent] = {}
+    if pinned_agent_ids:
+        pinned_stmt = include_soft_deleted(select(Agent).where(Agent.id.in_(pinned_agent_ids)))
+        if organisation_id is not None:
+            pinned_stmt = pinned_stmt.where(Agent.organisation_id == organisation_id)
+        pinned_agents_by_id = {row.id: row for row in (await session.execute(pinned_stmt)).scalars().all()}
+
+    agent_ids = _ids(node.get("agent_id") for node in nodes if node.get("agent_version_id") is None)
     agents: list[Agent] = []
     agents_by_id: dict[uuid.UUID, Agent] = {}
     if agent_ids:
-        agents = list((await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars())
+        agents = list((await session.execute(include_soft_deleted(select(Agent).where(Agent.id.in_(agent_ids))))).scalars())
         agents_by_id = {a.id: a for a in agents}
 
     parameter_schema_ids: set[uuid.UUID] = set()
+    agent_version_by_node: dict[str, AgentVersion] = {}
+    pinned_versions: list[AgentVersion] = []
+    seen_versions: set[uuid.UUID] = set()
     for node in nodes:
+        raw_version_id = node.get("agent_version_id")
+        node_id = str(node.get("id") or "")
+        if raw_version_id is not None:
+            version = versions_by_id.get(uuid.UUID(str(raw_version_id)))
+            if version is None:
+                raise _agent_version_mint_error(node_id, AGENT_VERSION_NOT_FOUND, f"agent_version_id '{raw_version_id}' does not resolve to an agent version in this organisation")
+            pinned_agent = pinned_agents_by_id.get(version.agent_id)
+            if pinned_agent is not None and getattr(pinned_agent, "is_executable", True) is False:
+                raise _agent_version_mint_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{version.agent_id}'")
+            _validate_agent_version_for_node(node, version)
+            schema_id = _apply_agent_version_fields(node, version)
+            if schema_id is not None:
+                parameter_schema_ids.add(schema_id)
+            agent_version_by_node[node_id] = version
+            if version.id not in seen_versions:
+                seen_versions.add(version.id)
+                pinned_versions.append(version)
+            continue
         agent_id = node.get("agent_id")
         if agent_id is None:
             continue
         agent = agents_by_id.get(uuid.UUID(str(agent_id)))
         if agent is None:
             continue
+        if getattr(agent, "is_executable", True) is False:
+            raise _agent_version_mint_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{agent.id}'")
+        if getattr(agent, "deleted_at", None) is not None:
+            continue
         schema_id = _apply_agent_fields(node, agent)
         if schema_id is not None:
             parameter_schema_ids.add(schema_id)
-    return (agents, agents_by_id, parameter_schema_ids)
+    active_agents = [agent for agent in agents if getattr(agent, "deleted_at", None) is None]
+    active_agents_by_id = {agent.id: agent for agent in active_agents}
+    return (active_agents, active_agents_by_id, parameter_schema_ids, pinned_versions, agent_version_by_node)
 
 
 async def _load_parameter_schemas(session: AsyncSession, parameter_schema_ids: set[uuid.UUID]) -> dict[uuid.UUID, ParameterSchema]:
@@ -689,20 +883,28 @@ async def _resolve_parameter_bindings(
     return parameter_bindings
 
 
-async def _load_reference_models(session: AsyncSession, nodes: list[dict[str, Any]], agents: list[Agent]) -> tuple[dict[uuid.UUID, ConnectorInstance], dict[uuid.UUID, Schema], dict[uuid.UUID, ModelBackend]]:
+async def _load_reference_models(
+    session: AsyncSession,
+    nodes: list[dict[str, Any]],
+    agents: list[Agent],
+    agent_versions: list[AgentVersion] | None = None,
+) -> tuple[dict[uuid.UUID, ConnectorInstance], dict[uuid.UUID, Schema], dict[uuid.UUID, ModelBackend]]:
     connector_ids = _ids(binding.get("instance_id") for node in nodes if (binding := node.get("connector_binding")) is not None)
     connectors: list[ConnectorInstance] = []
     if connector_ids:
         connectors = list((await session.execute(select(ConnectorInstance).where(ConnectorInstance.id.in_(connector_ids)))).scalars())
     connectors_by_id = {connector.id: connector for connector in connectors}
 
+    versions = list(agent_versions or [])
     schema_ids = {schema_id for agent in agents for schema_id in (agent.input_schema_id, agent.output_schema_id)}
+    schema_ids.update(schema_id for version in versions for schema_id in (version.input_schema_id, version.output_schema_id) if schema_id is not None)
     schemas: list[Schema] = []
     if schema_ids:
         schemas = list((await session.execute(select(Schema).where(Schema.id.in_(schema_ids)))).scalars())
     schema_models_by_id: dict[uuid.UUID, Schema] = {schema.id: schema for schema in schemas}
 
     backend_ids = {agent.model_backend_id for agent in agents if agent.model_backend_id is not None}
+    backend_ids.update(version.model_backend_id for version in versions if version.model_backend_id is not None)
     backends: list[ModelBackend] = []
     if backend_ids:
         backends = list((await session.execute(select(ModelBackend).where(ModelBackend.id.in_(backend_ids)))).scalars())
@@ -729,33 +931,45 @@ def _build_connector_bindings(nodes: list[dict[str, Any]], connectors_by_id: dic
     return connector_bindings
 
 
-def _build_schema_pins(agents: list[Agent], schema_models_by_id: dict[uuid.UUID, Schema]) -> list[dict[str, Any]]:
+def _build_schema_pins(
+    agents: list[Agent],
+    schema_models_by_id: dict[uuid.UUID, Schema],
+    agent_versions: list[AgentVersion] | None = None,
+) -> list[dict[str, Any]]:
     schema_pins: list[dict[str, Any]] = []
     seen_schema_pins: set[tuple[uuid.UUID, str]] = set()
+
+    def _append(schema_pin_id: uuid.UUID | None, schema_pin_version: str | None) -> None:
+        if schema_pin_id is None or schema_pin_version is None:
+            return
+        key = (schema_pin_id, schema_pin_version)
+        if key in seen_schema_pins:
+            return
+        seen_schema_pins.add(key)
+        schema_model = schema_models_by_id.get(schema_pin_id)
+        schema_pins.append(
+            {
+                "schema_id": str(schema_pin_id),
+                "version": schema_pin_version,
+                "abstract_name": schema_model.abstract_name if schema_model is not None else None,
+            }
+        )
+
     for agent in agents:
-        for schema_pin_id, schema_pin_version in (
-            (agent.input_schema_id, agent.input_schema_version),
-            (agent.output_schema_id, agent.output_schema_version),
-        ):
-            if schema_pin_id is None or schema_pin_version is None:
-                continue
-            key = (schema_pin_id, schema_pin_version)
-            if key in seen_schema_pins:
-                continue
-            seen_schema_pins.add(key)
-            schema_model = schema_models_by_id.get(schema_pin_id)
-            schema_pins.append(
-                {
-                    "schema_id": str(schema_pin_id),
-                    "version": schema_pin_version,
-                    "abstract_name": schema_model.abstract_name if schema_model is not None else None,
-                }
-            )
+        _append(agent.input_schema_id, agent.input_schema_version)
+        _append(agent.output_schema_id, agent.output_schema_version)
+    for version in agent_versions or []:
+        _append(version.input_schema_id, version.input_schema_version)
+        _append(version.output_schema_id, version.output_schema_version)
     return schema_pins
 
 
-def _build_prompt_and_backend_pins(agents: list[Agent], backends_by_id: dict[uuid.UUID, ModelBackend]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    prompt_pins = [
+def _build_prompt_and_backend_pins(
+    agents: list[Agent],
+    backends_by_id: dict[uuid.UUID, ModelBackend],
+    agent_versions: list[AgentVersion] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    prompt_pins: list[dict[str, Any]] = [
         {
             "agent_id": str(agent.id),
             "prompt_version_hash": hashlib.sha256(agent.prompt_template.encode()).hexdigest(),
@@ -763,7 +977,7 @@ def _build_prompt_and_backend_pins(agents: list[Agent], backends_by_id: dict[uui
         }
         for agent in agents
     ]
-    model_backend_pins = [
+    model_backend_pins: list[dict[str, Any]] = [
         {
             "agent_id": str(agent.id),
             "model_backend_id": str(agent.model_backend_id),
@@ -772,6 +986,24 @@ def _build_prompt_and_backend_pins(agents: list[Agent], backends_by_id: dict[uui
         for agent in agents
         if agent.model_backend_id is not None and (backend := backends_by_id.get(agent.model_backend_id)) is not None
     ]
+    for version in agent_versions or []:
+        prompt_pins.append(
+            {
+                "agent_id": str(version.agent_id),
+                "agent_version_id": str(version.id),
+                "prompt_version_hash": version.bundle_digest,
+                "prompt_version_at": version.published_at.isoformat() if version.published_at is not None else None,
+            }
+        )
+        if version.model_backend_id is not None and (backend := backends_by_id.get(version.model_backend_id)) is not None:
+            model_backend_pins.append(
+                {
+                    "agent_id": str(version.agent_id),
+                    "agent_version_id": str(version.id),
+                    "model_backend_id": str(version.model_backend_id),
+                    "model_id": backend.model_id,
+                }
+            )
     return (prompt_pins, model_backend_pins)
 
 
@@ -810,19 +1042,19 @@ async def _load_policy_gate_rows_for_pipeline(
     pipeline_id: uuid.UUID,
     organisation_id: uuid.UUID,
 ) -> list[PolicyGate]:
-    """Load live, enabled PolicyGate rows bound to a pipeline's evals.
+    """Load live, enabled PolicyGate rows bound to a pipeline's checks.
 
-    Joins through ``evals`` (PolicyGate.eval_id → Eval.id) to scope to the
+    Joins through ``checks`` (PolicyGate.check_id → Check.id) to scope to the
     pipeline.  Excludes soft-deleted gates AND disabled gates (§3.1 /
     criterion 14: disabled gates are NOT pinned at creation).
     """
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
     stmt = (
         select(PolicyGate)
-        .join(Eval, (PolicyGate.eval_id == Eval.id) & (PolicyGate.organisation_id == Eval.organisation_id))
+        .join(Check, (PolicyGate.check_id == Check.id) & (PolicyGate.organisation_id == Check.organisation_id))
         .where(
-            Eval.pipeline_id == pipeline_id,
+            Check.pipeline_id == pipeline_id,
             PolicyGate.organisation_id == organisation_id,
             PolicyGate.deleted_at.is_(None),
             PolicyGate.enabled.is_(True),
@@ -834,7 +1066,7 @@ async def _load_policy_gate_rows_for_pipeline(
 def _build_policy_gate_pins(rows: list[PolicyGate]) -> list[dict[str, Any]]:
     """Serialize PolicyGate rows into snapshot pin entries (§3.2).
 
-    Each entry carries ``policy_gate_id``, ``eval_id``, ``action``,
+    Each entry carries ``policy_gate_id``, ``check_id``, ``action``,
     ``node_id``, and ``evaluation_mode`` — enough identity to reconstruct the
     gate's evaluation context, detect accidental corruption of the action
     field, and freeze the run's evaluation mode for the gate's whole
@@ -851,7 +1083,7 @@ def _build_policy_gate_pins(rows: list[PolicyGate]) -> list[dict[str, Any]]:
     return [
         {
             "policy_gate_id": str(row.id),
-            "eval_id": str(row.eval_id),
+            "check_id": str(row.check_id),
             "action": row.action,
             "node_id": str(row.node_id),
             # FAR-1749: carry the gate's evaluation mode so a run-time gate
@@ -879,7 +1111,7 @@ def _fingerprint_policy_gate_pins(pins: list[dict[str, Any]] | None) -> str | No
     **Different empty-set semantics from the guardrail predecessor:**
     an empty list ``[]`` produces a deterministic digest (empty ≠ absent).
     """
-    from farna.core.eval_engine.policy_gate import fingerprint_policy_gate_pins
+    from farna.core.check_engine.policy_gate import fingerprint_policy_gate_pins
 
     return fingerprint_policy_gate_pins(pins)
 
@@ -946,6 +1178,9 @@ class _SnapshotSource:
     connectors_by_id: dict[uuid.UUID, ConnectorInstance]
     schema_models_by_id: dict[uuid.UUID, Schema]
     backends_by_id: dict[uuid.UUID, ModelBackend]
+    environment_profile_pins: dict[str, Any] | None = None
+    agent_versions: list[AgentVersion] = field(default_factory=list)
+    agent_version_by_node: dict[str, AgentVersion] = field(default_factory=dict)
 
 
 @dataclass
@@ -953,6 +1188,206 @@ class _SnapshotAttempt:
     """Per-attempt state: did the version read complete before an error?"""
 
     version_read_completed: bool = False
+
+
+def _coerce_profile_id_text(value: Any) -> str | None:
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, str):
+        try:
+            return str(uuid.UUID(value))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+async def _load_profiles_for_pins(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    profile_ids: set[str],
+) -> dict[str, EnvironmentProfile]:
+    if not profile_ids:
+        return {}
+    parsed: dict[uuid.UUID, str] = {}
+    for raw in profile_ids:
+        canonical = canonical_profile_id_text(raw)
+        if canonical is None:
+            continue
+        try:
+            parsed[uuid.UUID(canonical)] = canonical
+        except (TypeError, ValueError):
+            continue
+    if not parsed:
+        return {}
+    # Team-blind, org-scoped read: the caller's team RLS context must not hide
+    # a team-private profile owned by the pipeline's owner team (the explicit
+    # team-visibility check in the caller then judges the match).
+    async with team_blind_org_scope(session, org_id):
+        rows = (
+            (
+                await session.execute(
+                    select(EnvironmentProfile).where(
+                        EnvironmentProfile.id.in_(list(parsed)),
+                        EnvironmentProfile.organisation_id == org_id,
+                        EnvironmentProfile.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return {str(row.id): row for row in rows}
+
+
+async def _build_environment_profile_pins(  # NOSONAR S3776 - one documented snapshot pin builder contract
+    session: AsyncSession,
+    pipeline: Pipeline,
+    nodes: list[dict[str, Any]],
+    *,
+    agent_version_by_node: dict[str, AgentVersion] | None = None,
+) -> dict[str, Any] | None:
+    pipeline_default = getattr(pipeline, "environment_profile_id", None)
+    pipeline_default_text = _coerce_profile_id_text(pipeline_default)
+    leaves = [n for n in nodes if n.get("node_type") == "sandbox_agent"]
+    if not leaves and pipeline_default_text is None:
+        return None
+    version_by_node = agent_version_by_node or {}
+    flag_on = False
+    if leaves:
+        flag_on = await resolve_node_environment_profile_binding_for_mint(org_id=getattr(pipeline, "organisation_id", None), session=session)
+    owner_team_id = getattr(pipeline, "owner_team_id", None)
+    leaf_meta: list[tuple[dict[str, Any], str, str | None, str | None]] = []
+    alias_declared = False
+    for node in leaves:
+        node_id = str(node.get("id"))
+        effective_raw = node.get(RESOLVED_ENVIRONMENT_PROFILE_FIELD)
+        effective = canonical_profile_id_text(effective_raw)
+        scope_source = node.get(ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD)
+        node.pop(ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD, None)
+        if not flag_on:
+            node.pop(RESOLVED_ENVIRONMENT_PROFILE_FIELD, None)
+        if node.get("environment_profile_id") is not None or (isinstance(scope_source, str) and scope_source.startswith("composite:")):
+            alias_declared = True
+        leaf_meta.append((node, node_id, effective, str(scope_source) if scope_source is not None else None))
+
+    if not flag_on and alias_declared:
+        raise EnvironmentProfileBindingError(
+            "node and composite environment_profile_id bindings require the node_environment_profile_binding feature flag to be enabled",
+            error_code=NODE_ENV_PROFILE_INVALID,
+        )
+
+    profile_ids: set[str] = set()
+    if pipeline_default_text is not None:
+        profile_ids.add(pipeline_default_text)
+    if flag_on:
+        profile_ids.update(effective for _, _, effective, _ in leaf_meta if effective is not None)
+    profiles_by_id = await _load_profiles_for_pins(session, pipeline.organisation_id, profile_ids)
+
+    if pipeline_default_text is not None:
+        default_profile = profiles_by_id.get(pipeline_default_text)
+        if default_profile is None:
+            raise profile_missing_error(node_id="pipeline_default", effective_profile_id=pipeline_default_text, scope_source="pipeline_default")
+        if is_environment_profile_team_mismatch(default_profile, owner_team_id):
+            raise profile_team_mismatch_error(node_id="pipeline_default", effective_profile_id=pipeline_default_text, scope_source="pipeline_default")
+
+    # FAR-3512: mint validates capability compatibility and the profile's
+    # wall-clock ceiling for every effective leaf (node, composite-inherited or
+    # pipeline-default), before any snapshot/run row is persisted. Composite
+    # bindings can only be expanded here, so save-time validation cannot see
+    # the leaves.
+    legacy_agent_ids = _ids(node.get("agent_id") for node, *_ in leaf_meta if node.get("agent_id") is not None and str(node.get("id")) not in version_by_node)
+    agents_by_id: dict[uuid.UUID, Agent] = {}
+    if legacy_agent_ids:
+        agent_rows = (await session.execute(select(Agent).where(Agent.id.in_(legacy_agent_ids), Agent.organisation_id == pipeline.organisation_id))).scalars().all()
+        agents_by_id = {row.id: row for row in agent_rows if getattr(row, "id", None) is not None}
+    transport_cap = int(get_settings().saq_run_timeout)
+
+    def _validate_versioned_profile(node_id: str, version: AgentVersion, profile: Any) -> None:
+        if version.kind == "harness":
+            try:
+                validate_agent_version_shape_definition(
+                    kind="harness",
+                    harness=version.harness,
+                    model_class=version.model_class,
+                    required_environment_capabilities=version.required_environment_capabilities,
+                    resolved_json=version.resolved_json if isinstance(getattr(version, "resolved_json", None), dict) else None,
+                    subject=f"pinned harness version '{version.id}'",
+                )
+            except AgentVersionDefinitionError as exc:
+                raise _agent_version_mint_error(node_id, exc.code, exc.detail) from None
+        required = required_capabilities_for_version(version)
+        missing = missing_profile_capabilities(required, profile)
+        if missing:
+            raise _agent_version_mint_error(
+                node_id,
+                capability_mismatch_error_code(missing),
+                f"pinned agent version '{version.id}' requires capabilities {missing} not declared by EnvironmentProfile '{getattr(profile, 'name', profile)}' ({getattr(profile, 'id', 'unknown')})",
+            )
+
+    def _validate_leaf_profile(node: dict[str, Any], node_id: str, scope_source: str | None, profile: Any) -> None:
+        version = version_by_node.get(node_id)
+        if version is not None:
+            _validate_versioned_profile(node_id, version, profile)
+            validate_effective_environment_profile_capabilities(
+                node_id=node_id,
+                scope_source=scope_source,
+                node=node,
+                profile=profile,
+                agent=None,
+                transport_cap=transport_cap,
+            )
+            return
+        agent = None
+        raw_agent_id = node.get("agent_id")
+        if raw_agent_id is not None:
+            try:
+                agent = agents_by_id.get(uuid.UUID(str(raw_agent_id)))
+            except (TypeError, ValueError):
+                agent = None
+        validate_effective_environment_profile_capabilities(
+            node_id=node_id,
+            scope_source=scope_source,
+            node=node,
+            profile=profile,
+            agent=agent,
+            transport_cap=transport_cap,
+        )
+
+    if not flag_on:
+        for node, node_id, effective, scope_source in leaf_meta:
+            version = version_by_node.get(node_id)
+            if version is not None and node.get("node_type") == "sandbox_agent" and effective is None:
+                raise _agent_version_mint_error(node_id, AGENT_VERSION_ENVIRONMENT_PROFILE_MISSING, f"pinned harness agent version '{version.id}' requires an effective environment profile")
+            if effective is None:
+                continue
+            profile = profiles_by_id.get(effective)
+            if profile is not None:
+                _validate_leaf_profile(node, node_id, scope_source, profile)
+        return None
+
+    entries: dict[str, Any] = {}
+    for _node, node_id, effective, scope_source in leaf_meta:
+        digest: str | None = None
+        version = version_by_node.get(node_id)
+        if effective is None and version is not None:
+            raise _agent_version_mint_error(node_id, AGENT_VERSION_ENVIRONMENT_PROFILE_MISSING, f"pinned harness agent version '{version.id}' requires an effective environment profile")
+        if effective is not None:
+            profile = profiles_by_id.get(effective)
+            if profile is None:
+                raise profile_missing_error(node_id=node_id, effective_profile_id=effective, scope_source=scope_source)
+            if is_environment_profile_team_mismatch(profile, owner_team_id):
+                raise profile_team_mismatch_error(node_id=node_id, effective_profile_id=effective, scope_source=scope_source)
+            _validate_leaf_profile(_node, node_id, scope_source, profile)
+            digest = canonical_profile_runtime_digest(profile)
+        entries[node_id] = build_pin_entry(
+            effective_profile_id=effective,
+            scope_source=scope_source if effective is not None else None,
+            profile_runtime_digest=digest,
+        )
+    return {
+        "schemaVersion": ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION,
+        "leaves": entries,
+    }
 
 
 async def _copy_live_graph_for_snapshot(
@@ -973,11 +1408,21 @@ async def _copy_live_graph_for_snapshot(
         org_id=pipeline.organisation_id,
         nodes=nodes,
         edges=edge_dicts,
+        pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
     )
-
-    agents, _, parameter_schema_ids = await _materialize_agent_fields(session, nodes)
+    agents, _, parameter_schema_ids, agent_versions, agent_version_by_node = await _materialize_agent_fields(
+        session,
+        nodes,
+        organisation_id=pipeline.organisation_id,
+    )
+    environment_profile_pins = await _build_environment_profile_pins(
+        session,
+        pipeline,
+        nodes,
+        agent_version_by_node=agent_version_by_node,
+    )
     parameter_bindings = await _resolve_parameter_bindings(session, nodes, parameter_schema_ids)
-    connectors_by_id, schema_models_by_id, backends_by_id = await _load_reference_models(session, nodes, agents)
+    connectors_by_id, schema_models_by_id, backends_by_id = await _load_reference_models(session, nodes, agents, agent_versions)
     return _SnapshotSource(
         pipeline=pipeline,
         nodes=nodes,
@@ -988,6 +1433,9 @@ async def _copy_live_graph_for_snapshot(
         connectors_by_id=connectors_by_id,
         schema_models_by_id=schema_models_by_id,
         backends_by_id=backends_by_id,
+        environment_profile_pins=environment_profile_pins,
+        agent_versions=agent_versions,
+        agent_version_by_node=agent_version_by_node,
     )
 
 
@@ -1039,6 +1487,160 @@ async def _policy_gate_pin_set(
     return policy_gate_pins, _fingerprint_policy_gate_pins(policy_gate_pins)
 
 
+def _version_snippet_pins(resolved: dict[str, Any]) -> list[dict[str, Any]]:
+    pins: list[dict[str, Any]] = []
+    for field_name, key in (("roleSnippets", "role"), ("guidanceSnippets", "guidance")):
+        raw_entries = resolved.get(field_name)
+        if not isinstance(raw_entries, list):
+            continue
+        for entry in raw_entries:
+            if not isinstance(entry, dict):
+                continue
+            pins.append(
+                {
+                    "field": key,
+                    "targetKey": entry.get("targetKey"),
+                    "snippetId": entry.get("snippetId"),
+                    "snippetVersionId": entry.get("snippetVersionId"),
+                    "kind": entry.get("kind"),
+                    "slug": entry.get("slug"),
+                    "bodySha256": entry.get("bodySha256"),
+                    "origin": entry.get("origin"),
+                    "versionId": entry.get("versionId"),
+                }
+            )
+    return pins
+
+
+def _version_file_pins(resolved: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_entries = resolved.get("files")
+    if not isinstance(raw_entries, list):
+        return []
+    return [
+        {
+            "path": entry.get("path"),
+            "sha256": entry.get("sha256"),
+            "origin": entry.get("origin"),
+            "versionId": entry.get("versionId"),
+        }
+        for entry in raw_entries
+        if isinstance(entry, dict)
+    ]
+
+
+def _version_mcp_pins(resolved: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_entries = resolved.get("mcpServers")
+    if not isinstance(raw_entries, list):
+        return []
+    return [
+        {
+            "mcpServerId": entry.get("mcpServerId"),
+            "toolsHash": entry.get("toolsHash"),
+            "allowedTools": list(entry.get("allowedTools") or []),
+            "transport": entry.get("transport"),
+            "origin": entry.get("origin"),
+            "versionId": entry.get("versionId"),
+        }
+        for entry in raw_entries
+        if isinstance(entry, dict)
+    ]
+
+
+def _version_capabilities(version: AgentVersion) -> list[str]:
+    return agent_version_required_capabilities(version)
+
+
+def _version_model_id(source: _SnapshotSource, node: dict[str, Any], version: AgentVersion) -> str | None:
+    if version.kind == "harness":
+        resolved_model = node.get("_resolved_model")
+        return str(resolved_model) if isinstance(resolved_model, str) and resolved_model else None
+    if version.model_backend_id is None:
+        return None
+    backend = source.backends_by_id.get(version.model_backend_id)
+    return str(backend.model_id) if backend is not None and backend.model_id is not None else None
+
+
+def _node_addendum_hash(node: dict[str, Any], version: AgentVersion) -> str | None:
+    if version.kind != "harness":
+        return None
+    addendum = node.get("agent_prompt")
+    if not isinstance(addendum, str) or not addendum:
+        return None
+    return hashlib.sha256(addendum.encode()).hexdigest()
+
+
+def _version_agent_name(resolved: dict[str, Any]) -> str | None:
+    agent = resolved.get("agent")
+    if not isinstance(agent, dict):
+        return None
+    raw = agent.get("displayName")
+    return raw if isinstance(raw, str) and raw else None
+
+
+def _build_agent_pin_entries(source: _SnapshotSource) -> dict[str, dict[str, Any]]:
+    entries: dict[str, dict[str, Any]] = {}
+    for node in source.nodes:
+        node_id = str(node.get("id"))
+        version = source.agent_version_by_node.get(node_id)
+        if version is None:
+            continue
+        resolved = version.resolved_json if isinstance(version.resolved_json, dict) else {}
+        entries[node_id] = {
+            "node_id": node_id,
+            "agent_id": str(version.agent_id),
+            "agent_name": _version_agent_name(resolved),
+            "agent_version_id": str(version.id),
+            "agent_version_no": int(version.version_no),
+            "resolved_digest": str(version.resolved_digest),
+            "bundle_digest": str(version.bundle_digest),
+            "parent_version_id": str(version.parent_version_id) if version.parent_version_id is not None else None,
+            "kind": str(version.kind),
+            "harness": effective_harness_for_version(version),
+            "model_class": effective_model_class_for_version(version),
+            "model_id": _version_model_id(source, node, version),
+            "bootstrap_version_requirement": AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT if version.kind == "harness" else None,
+            "capabilities": _version_capabilities(version),
+            "snippets": _version_snippet_pins(resolved),
+            "files": _version_file_pins(resolved),
+            "mcp_servers": _version_mcp_pins(resolved),
+            "node_addendum_hash": _node_addendum_hash(node, version),
+        }
+    return entries
+
+
+def _add_snapshot_agent_pins(
+    session: AsyncSession,
+    organisation_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    entries: dict[str, dict[str, Any]],
+) -> None:
+    for node_id, entry in entries.items():
+        parent_version_id = entry.get("parent_version_id")
+        session.add(
+            SnapshotAgentPin(
+                organisation_id=organisation_id,
+                snapshot_id=snapshot_id,
+                node_id=uuid.UUID(node_id),
+                agent_id=uuid.UUID(str(entry["agent_id"])),
+                agent_version_id=uuid.UUID(str(entry["agent_version_id"])),
+                agent_version_no=int(entry["agent_version_no"]),
+                parent_version_id=uuid.UUID(str(parent_version_id)) if parent_version_id is not None else None,
+                kind=str(entry["kind"]),
+                harness=entry.get("harness"),
+                model_class=entry.get("model_class"),
+                model_id=entry.get("model_id"),
+                resolved_digest=str(entry["resolved_digest"]),
+                bundle_digest=str(entry["bundle_digest"]),
+                bootstrap_version_requirement=entry.get("bootstrap_version_requirement"),
+                capabilities_json=list(entry.get("capabilities") or []),
+                snippet_pins_json=list(entry.get("snippets") or []),
+                file_pins_json=list(entry.get("files") or []),
+                mcp_pins_json=list(entry.get("mcp_servers") or []),
+                node_addendum_hash=entry.get("node_addendum_hash"),
+            )
+        )
+
+
 async def _insert_snapshot_once(
     session: AsyncSession,
     source: _SnapshotSource,
@@ -1056,8 +1658,10 @@ async def _insert_snapshot_once(
     attempt_state.version_read_completed = True
 
     connector_bindings = _build_connector_bindings(source.nodes, source.connectors_by_id)
-    schema_pins = _build_schema_pins(source.agents, source.schema_models_by_id)
-    prompt_pins, model_backend_pins = _build_prompt_and_backend_pins(source.agents, source.backends_by_id)
+    schema_pins = _build_schema_pins(source.agents, source.schema_models_by_id, source.agent_versions)
+    prompt_pins, model_backend_pins = _build_prompt_and_backend_pins(source.agents, source.backends_by_id, source.agent_versions)
+    agent_pin_entries = _build_agent_pin_entries(source)
+    agent_pins_json = build_agent_pins_summary(agent_pin_entries) if agent_pin_entries else None
 
     graph_json = {
         "nodes": source.nodes,
@@ -1074,6 +1678,7 @@ async def _insert_snapshot_once(
     # Only live, enabled gates are pinned (criterion 14);
     # disabled gates are excluded from the pin set at creation.
     policy_gate_pins, policy_gate_pins_fingerprint = await _policy_gate_pin_set(session, pipeline)
+    pipeline_config = read_pipeline_config(pipeline)
 
     snapshot = PipelineSnapshot(
         organisation_id=pipeline.organisation_id,
@@ -1091,6 +1696,7 @@ async def _insert_snapshot_once(
         guardrail_pins_fingerprint=guardrail_pins_fingerprint,
         policy_gate_pins_json=policy_gate_pins,
         policy_gate_pins_fingerprint=policy_gate_pins_fingerprint,
+        config_json=copy.deepcopy(pipeline_config) if pipeline_config is not None else {},
         run_context_defaults=copy.deepcopy(pipeline.run_context_defaults),
         default_autonomy_level=pipeline.default_autonomy_level,
         max_autonomy_level=pipeline.max_autonomy_level,
@@ -1101,6 +1707,8 @@ async def _insert_snapshot_once(
         # was simply never written. NULL = unbound, i.e. the historical default
         # route (provider_type "none").
         environment_profile_id=pipeline.environment_profile_id,
+        environment_profile_pins_json=source.environment_profile_pins,
+        agent_pins_json=agent_pins_json,
         version_kind=version_kind,
         created_kind=created_kind,
         draft=draft,
@@ -1112,6 +1720,7 @@ async def _insert_snapshot_once(
     # Inside the savepoint: a rolled-back attempt expunges these rows together
     # with the snapshot row, so a retry can never duplicate them.
     _add_snapshot_schema_pins(session, pipeline.organisation_id, snapshot.id, source.nodes)
+    _add_snapshot_agent_pins(session, pipeline.organisation_id, snapshot.id, agent_pin_entries)
     return snapshot
 
 

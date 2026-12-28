@@ -1,6 +1,6 @@
 <template>
   <BackLink to="/library" :label="$t('views.CompositeEditorView.back_to_library')" />
-  <div class="flex h-[calc(100vh-3.5rem)] h-chrome-dvh">
+  <div class="relative flex h-[calc(100vh-3.5rem)] h-chrome-dvh">
     <div v-if="loading" class="flex flex-1 flex-col gap-4 p-6">
       <!-- The live region carries only the loading status; the skeleton
            blocks are layout, not phrasing content, so they are siblings. -->
@@ -42,7 +42,7 @@
       </div>
 
       <!-- Vue Flow Canvas -->
-      <div class="relative flex-1">
+      <div ref="canvasHostRef" class="relative flex-1" tabindex="-1">
         <VueFlow
           v-model:nodes="flowNodes"
           v-model:edges="flowEdges"
@@ -85,6 +85,65 @@
           </template>
         </VueFlow>
       </div>
+
+      <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- mobile node sheet: a role="dialog" container whose Escape/Tab focus-trap needs the keydown handler -->
+      <aside
+        v-if="selectedNodeData"
+        ref="nodePanelRef"
+        v-bind="sheetDialogAttrs(NODE_SHEET_TITLE_ID)"
+        data-testid="composite-editor-node-panel"
+        class="w-96 overflow-y-auto overscroll-contain border-l bg-card p-4 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-auto max-md:border-l-0"
+        @keydown.capture="onSheetKeydown"
+      >
+        <div class="mb-4 flex items-center justify-between">
+          <h2 :id="NODE_SHEET_TITLE_ID" class="text-sm font-semibold">{{ $t('views.CompositeEditorView.node_properties') }}</h2>
+          <Button
+            type="button"
+            size="small"
+            data-testid="composite-editor-node-close"
+            :aria-label="$t('common.close')"
+            @click="clearSelectedNode"
+          >{{ $t('common.close') }}</Button>
+        </div>
+        <dl class="space-y-4 text-sm">
+          <div>
+            <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.CompositeEditorView.node_id_label') }}</dt>
+            <dd class="font-mono text-xs text-muted-foreground break-all select-all">{{ shortId(selectedNodeId) }}</dd>
+          </div>
+          <div>
+            <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.CompositeEditorView.node_type_label') }}</dt>
+            <dd>{{ nodeTypeLabel(selectedNodeType) }}</dd>
+          </div>
+          <NodeRunnerSection
+            v-if="showNodeRunnerControl && (selectedNodeType === 'sandbox_agent' || selectedNodeType === 'composite')"
+            :node-id="selectedNodeId"
+            :node-type="selectedNodeType"
+            :environment-profile-id="selectedNodeEnvironmentProfileId"
+            :pipeline-default-profile-id="pipelineDefaultProfileId"
+            :enclosing-composite-scopes="enclosingCompositeScopes"
+            :profiles="environmentProfilesStore.profiles"
+            :read-only="!canManage"
+            :save-error="runnerSaveError"
+            :run-error="null"
+            :snapshot-pins="null"
+            :profiles-error="environmentProfilesStore.error"
+            @update:environment-profile-id="updateSelectedNodeEnvironmentProfile"
+            @retry-profiles="retryEnvironmentProfiles"
+          />
+        </dl>
+        <output
+          v-if="runnerSaveStatus"
+          class="mt-3 block text-xs text-muted-foreground"
+          aria-live="polite"
+          data-testid="composite-editor-runner-status"
+        >{{ runnerSaveStatus }}</output>
+        <p
+          v-if="runnerSaveError && !runnerErrorShownInline"
+          role="alert"
+          class="mt-3 break-words text-xs text-destructive"
+          data-testid="composite-editor-runner-error"
+        >{{ $t('views.CompositeEditorView.runner_save_failed', { error: runnerSaveError }) }}</p>
+      </aside>
 
       <!-- Port Definition Panel -->
       <aside v-if="showPortPanel" class="w-96 overflow-y-auto border-l bg-card p-4">
@@ -148,7 +207,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, shallowRef, computed } from 'vue'
+import { ref, shallowRef, computed, watch } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow } from '@vue-flow/core'
@@ -163,6 +223,7 @@ import FormDialog from '../../components/shared/FormDialog.vue'
 import FlowControls from '../../components/shared/FlowControls.vue'
 import SkeletonBlock from '../../components/shared/SkeletonBlock.vue'
 import { useDataFetch } from '../../composables/useDataFetch'
+import { FOCUSABLE_SELECTOR, trapTabInElement } from '../../composables/useFocusTrap'
 import { shortId } from '../../utils/format'
 import { CANVAS_EDGE_STROKE } from '../../constants/canvas'
 import PortDefinitionPanel from '../../components/pipeline/composite/PortDefinitionPanel.vue'
@@ -174,6 +235,18 @@ import { useCurrentUser } from '../../composables/useCurrentUser'
 import Field from '../../components/ui/Field.vue'
 import Input from '../../components/ui/Input.vue'
 import Button from 'primevue/button'
+import NodeRunnerSection from '../../components/pipeline/NodeRunnerSection.vue'
+import {
+  normalizeRunnerProfileId,
+  resolveCompositeRunnerScope,
+  resolveSandboxNodeRunner,
+  selectNodeRunnerServerError,
+  type CompositeRunnerScope,
+  type RunnerResolution,
+} from '../../components/pipeline/nodeRunner'
+import { usePlanStore } from '../../stores/planStore'
+import { useEnvironmentProfilesStore } from '../../stores/environmentProfiles'
+import { runnerProfileLabel } from '../../lib/runnerTiers'
 
 const route = useRoute()
 const router = useRouter()
@@ -220,6 +293,86 @@ const flowNodes = shallowRef<FlowNode[]>([])
 const flowEdges = shallowRef<FlowEdge[]>([])
 const rawNodes = ref<Record<string, unknown>[]>([])
 const rawEdges = ref<Record<string, unknown>[]>([])
+const selectedNodeData = ref<Record<string, unknown> | null>(null)
+const runnerSaveStatus = ref<string | null>(null)
+const runnerSaveError = ref<string | null>(null)
+const DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
+const isDesktopViewport = useMediaQuery(DESKTOP_MEDIA_QUERY)
+const isMobileSheet = computed(() => !isDesktopViewport.value)
+const NODE_SHEET_TITLE_ID = 'composite-editor-node-sheet-title'
+const nodePanelRef = ref<HTMLElement | null>(null)
+const canvasHostRef = ref<HTMLElement | null>(null)
+let sheetReturnFocus: HTMLElement | null = null
+const planStore = usePlanStore()
+const environmentProfilesStore = useEnvironmentProfilesStore()
+const showEnvironmentProfileControl = computed(() => planStore.featureEnabled('environment_profiles'))
+const showNodeRunnerControl = computed(
+  () => showEnvironmentProfileControl.value && planStore.featureEnabled('node_environment_profile_binding'),
+)
+const selectedNodeId = computed(() => (typeof selectedNodeData.value?.id === 'string' ? selectedNodeData.value.id : ''))
+const selectedNodeType = computed(() =>
+  typeof selectedNodeData.value?.node_type === 'string' ? selectedNodeData.value.node_type : '',
+)
+const selectedNodeEnvironmentProfileId = computed(() =>
+  normalizeRunnerProfileId(selectedNodeData.value?.environment_profile_id),
+)
+const pipelineDefaultProfileId = computed(() =>
+  typeof route.query?.pipeline_default_profile_id === 'string'
+    ? normalizeRunnerProfileId(route.query.pipeline_default_profile_id)
+    : null,
+)
+const enclosingCompositeScopes = computed<CompositeRunnerScope[]>(() => {
+  const profileId =
+    typeof route.query?.composite_profile_id === 'string'
+      ? normalizeRunnerProfileId(route.query.composite_profile_id)
+      : null
+  if (!profileId) return []
+  const nodeId = typeof route.query?.composite_node_id === 'string' ? route.query.composite_node_id : null
+  return [{ nodeId, environmentProfileId: profileId }]
+})
+const selectedNodeRunnerResolution = computed<RunnerResolution>(() => {
+  if (selectedNodeType.value === 'composite') {
+    return resolveCompositeRunnerScope({
+      environmentProfileId: selectedNodeEnvironmentProfileId.value,
+      enclosingComposites: enclosingCompositeScopes.value,
+      pipelineDefaultProfileId: pipelineDefaultProfileId.value,
+    })
+  }
+  return resolveSandboxNodeRunner({
+    environmentProfileId: selectedNodeEnvironmentProfileId.value,
+    enclosingComposites: enclosingCompositeScopes.value,
+    pipelineDefaultProfileId: pipelineDefaultProfileId.value,
+  })
+})
+const selectedNodeEffectiveProfileName = computed(() => {
+  const profileId = selectedNodeRunnerResolution.value.profileId
+  if (!profileId) return null
+  return environmentProfilesStore.profiles.find((profile) => profile.id === profileId)?.name ?? null
+})
+const runnerErrorShownInline = computed(() => {
+  if (!runnerSaveError.value) return false
+  if (!showNodeRunnerControl.value) return false
+  if (selectedNodeType.value !== 'sandbox_agent' && selectedNodeType.value !== 'composite') return false
+  return (
+    selectNodeRunnerServerError({
+      nodeId: selectedNodeId.value,
+      effectiveSource: selectedNodeRunnerResolution.value.source,
+      effectiveProfileId: selectedNodeRunnerResolution.value.profileId,
+      effectiveProfileName: selectedNodeEffectiveProfileName.value,
+      saveError: runnerSaveError.value,
+      validationIssues: [],
+    }) !== null
+  )
+})
+watch(
+  showNodeRunnerControl,
+  (show) => {
+    if (show && environmentProfilesStore.profiles.length === 0) {
+      void environmentProfilesStore.fetchProfiles()
+    }
+  },
+  { immediate: true },
+)
 const ports = ref<ParameterPort[]>([])
 const showPortPanel = ref(true)
 const showSaveAsComposite = ref(false)
@@ -316,16 +469,150 @@ const { loading, error: pageError, load: retry } = useDataFetch(
   { initialValue: {} },
 )
 
-function onNodeClick() {
-  // Node selection handled by parent if needed
+function onNodeClick(event?: { node?: { id?: string } | null }) {
+  const nodeId = event?.node?.id
+  selectedNodeData.value = nodeId ? rawNodes.value.find((node) => node.id === nodeId) ?? null : null
+  runnerSaveStatus.value = null
+  runnerSaveError.value = null
 }
 
 function onEdgeClick() {
   // Edge selection handled by parent if needed
 }
 
+function clearSelectedNode() {
+  selectedNodeData.value = null
+  runnerSaveStatus.value = null
+  runnerSaveError.value = null
+}
+
 function onPaneClick() {
-  // Deselect
+  clearSelectedNode()
+}
+
+function sheetDialogAttrs(titleId: string): Record<string, string> {
+  return isMobileSheet.value
+    ? { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1' }
+    : {}
+}
+
+function onSheetKeydown(event: KeyboardEvent) {
+  if (!isMobileSheet.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    clearSelectedNode()
+    return
+  }
+  if (event.key !== 'Tab') return
+  const panel = nodePanelRef.value
+  if (!panel) return
+  trapTabInElement(event, panel)
+}
+
+watch(
+  [selectedNodeData, isMobileSheet],
+  () => {
+    if (!isMobileSheet.value) return
+    const panel = nodePanelRef.value
+    if (!panel) {
+      sheetReturnFocus?.focus()
+      sheetReturnFocus = null
+      return
+    }
+    if (!panel.contains(document.activeElement)) {
+      const active = document.activeElement as HTMLElement | null
+      sheetReturnFocus = active && active !== document.body ? active : canvasHostRef.value
+      const firstControl = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
+      ;(firstControl ?? panel).focus()
+    }
+  },
+  { flush: 'post' },
+)
+
+function nodeTypeLabel(nodeType: string): string {
+  if (nodeType === 'manual') return t('views.PipelineEditorView.manual')
+  if (nodeType === 'sandbox_agent') return t('views.PipelineEditorView.sandbox_agent')
+  if (nodeType === 'composite') return t('views.CompositeEditorView.node_type_composite')
+  if (nodeType === 'router') return t('views.PipelineEditorView.node_router_label')
+  if (nodeType === 'hitl') return t('views.PipelineEditorView.node_hitl_label')
+  if (nodeType === 'dispatch') return t('views.PipelineEditorView.node_dispatch_label')
+  if (nodeType === 'connector') return t('views.PipelineEditorView.node_connector_label')
+  if (nodeType === 'agent') return t('views.PipelineEditorView.node_type_agent')
+  return t('views.CompositeEditorView.node_type_unknown')
+}
+
+function syncRawNodePositionsFromFlow(): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>()
+  for (const node of flowNodes.value) {
+    positions.set(node.id, { x: node.position.x, y: node.position.y })
+  }
+  for (const raw of rawNodes.value) {
+    const id = typeof raw.id === 'string' ? raw.id : ''
+    const position = positions.get(id)
+    if (position) raw.position = { ...position }
+  }
+  return positions
+}
+
+function retryEnvironmentProfiles(): void {
+  void environmentProfilesStore.fetchProfiles()
+}
+
+function profileLabelForId(id: string): string {
+  const profile = environmentProfilesStore.profiles.find((candidate) => candidate.id === id)
+  if (!profile) return id
+  return runnerProfileLabel(profile.name, profile.provider_type, (key) => t(key))
+}
+
+function restoreNodeEnvironmentProfile(node: Record<string, unknown>, previous: unknown) {
+  if (previous === undefined) {
+    delete node.environment_profile_id
+    return
+  }
+  node.environment_profile_id = previous
+}
+
+async function updateSelectedNodeEnvironmentProfile(value: string | null) {
+  if (!canManage.value) return
+  const node = selectedNodeData.value
+  if (!node) return
+  const previous = node.environment_profile_id
+  node.environment_profile_id = value
+  const livePositions = syncRawNodePositionsFromFlow()
+  runnerSaveStatus.value = null
+  runnerSaveError.value = null
+  try {
+    const { data, error } = await api.PUT('/api/v1/composite-templates/{template_id}/editor', {
+      params: { path: { template_id: compositeId } },
+      body: { nodes: rawNodes.value, edges: rawEdges.value },
+    })
+    if (error) {
+      restoreNodeEnvironmentProfile(node, previous)
+      runnerSaveError.value = formatApiError(error)
+      return
+    }
+    const saved = data as { nodes?: Record<string, unknown>[]; edges?: Record<string, unknown>[] } | undefined
+    if (saved?.nodes) rawNodes.value = saved.nodes
+    if (saved?.edges) rawEdges.value = saved.edges
+    const currentPositions = new Map<string, { x: number; y: number }>()
+    for (const flowNode of flowNodes.value) {
+      currentPositions.set(flowNode.id, { x: flowNode.position.x, y: flowNode.position.y })
+    }
+    for (const raw of rawNodes.value) {
+      const id = typeof raw.id === 'string' ? raw.id : ''
+      const position = currentPositions.get(id) ?? livePositions.get(id)
+      if (position) raw.position = { ...position }
+    }
+    flowNodes.value = (rawNodes.value as CompositeBackendNode[]).map(convertBackendNode)
+    flowEdges.value = (rawEdges.value as CompositeBackendEdge[]).map((edge, i) => convertBackendEdge(edge, i))
+    selectedNodeData.value = rawNodes.value.find((candidate) => candidate.id === node.id) ?? null
+    runnerSaveStatus.value = value
+      ? t('views.CompositeEditorView.runner_saved', { label: profileLabelForId(value) })
+      : t('views.CompositeEditorView.runner_cleared')
+  } catch (e: unknown) {
+    restoreNodeEnvironmentProfile(node, previous)
+    runnerSaveError.value = formatApiError(e)
+  }
 }
 
 function onPortsUpdate(updatedPorts: ParameterPort[]) {
@@ -334,6 +621,7 @@ function onPortsUpdate(updatedPorts: ParameterPort[]) {
 
 async function handleSaveAs() {
   if (!saveAsName.value) return
+  syncRawNodePositionsFromFlow()
   saving.value = true
   saveAsError.value = null
   try {

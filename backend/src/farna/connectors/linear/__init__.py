@@ -30,7 +30,7 @@ working client issues).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -45,6 +45,7 @@ from farna.connectors.base import (
     HealthResult,
     health_check_failure,
 )
+from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.connectors.ticket_tracker.base import Ticket, TicketTrackerBase
 from farna.core.ssrf import pinned_async_client_sync
@@ -80,6 +81,51 @@ _BASE_DELAY = 0.5
 _MAX_DELAY = 10.0
 
 
+_MAX_COMMENT_PAGES = 100
+
+
+def _comments_page_records(issue: Any, issue_ref: str) -> tuple[list[dict[str, Any]], Any]:
+    """Validate one comments page and return its records and pageInfo block."""
+    if not issue:
+        raise ValueError(f"Linear issue not found: {issue_ref}")
+    raw_comments = issue.get("comments")
+    comments: Mapping[str, Any] = {} if raw_comments is None else raw_comments
+    if not isinstance(comments, Mapping):
+        raise ValueError("Linear comments response has a non-mapping comments block")
+    nodes = comments.get("nodes")
+    if not isinstance(nodes, list):
+        raise ValueError("Linear comments response has a non-list nodes payload")
+    records = [
+        {
+            "id": node.get("id"),
+            "body": node.get("body"),
+            "created_at": node.get("createdAt"),
+        }
+        for node in nodes
+        if isinstance(node, dict)
+    ]
+    return records, comments.get("pageInfo")
+
+
+def _next_comments_cursor(page_info: Any, seen_cursors: set[str]) -> str | None:
+    """Return the next page cursor, or ``None`` when pagination is complete."""
+    if page_info is None:
+        return None
+    if not isinstance(page_info, Mapping):
+        raise ValueError("Linear comments response has a malformed pageInfo block")
+    has_next_page = page_info.get("hasNextPage")
+    if has_next_page is False:
+        return None
+    if has_next_page is not True:
+        raise ValueError("Linear comments response has a missing or non-boolean pageInfo.hasNextPage")
+    cursor = page_info.get("endCursor")
+    if not isinstance(cursor, str) or not cursor:
+        raise ValueError("Linear comments response declares another page without a usable endCursor")
+    if cursor in seen_cursors:
+        raise ValueError("Linear comments pagination repeated an endCursor")
+    return cursor
+
+
 class _RetrySignalError(Exception):
     """Internal signal that a GraphQL request should be retried on the next attempt."""
 
@@ -96,10 +142,11 @@ def _retry_delay(attempt: int) -> float:
 class LinearConnector(TicketTrackerBase):
     """Thin Linear GraphQL adapter for resolve / read / scoped status+comment writes."""
 
-    def __init__(self, token: str | None = None) -> None:
+    def __init__(self, token: str | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         if not token:
             raise ValueError("LinearConnector requires a 'token' credential (Linear API key)")
         self._token = token
+        self._transport = transport
         self._redactor = CredentialRedactor([token])
 
     def _credential_values(self) -> Sequence[str]:
@@ -116,6 +163,13 @@ class LinearConnector(TicketTrackerBase):
         }
 
     def _client(self) -> httpx.AsyncClient:
+        if self._transport is not None:
+            return injected_transport_client(
+                self._transport,
+                base_url=_LINEAR_GRAPHQL_URL,
+                headers=self._headers(),
+                timeout=30,
+            )
         # PINNED TRANSPORT (FAR-512): validate + resolve the GraphQL endpoint's
         # host and pin the validated IP onto the transport so the connection
         # never re-resolves at connect time (closes DNS-rebind).
@@ -278,32 +332,38 @@ class LinearConnector(TicketTrackerBase):
         return body if isinstance(body, str) else ""
 
     async def get_comments(self, issue_ref: str) -> list[dict[str, Any]]:
-        """T2 - fetch the issue comments (read-only)."""
-        args = self._issue_args(issue_ref)
-        data = await self._graphql(
-            """
-            query ($id: ID!) {
-              issue(id: $id) {
-                comments { nodes { id body createdAt } }
-              }
-            }
-            """,
-            args,
-        )
-        issue = data.get("issue")
-        if not issue:
-            raise ValueError(f"Linear issue not found: {issue_ref}")
-        comments = issue.get("comments") or {}
-        nodes = comments.get("nodes") or []
-        return [
-            {
-                "id": node.get("id"),
-                "body": node.get("body"),
-                "created_at": node.get("createdAt"),
-            }
-            for node in nodes
-            if isinstance(node, dict)
-        ]
+        """T2 - fetch every page of an issue's comments (read-only)."""
+        base_args = self._issue_args(issue_ref)
+        collected: list[dict[str, Any]] = []
+        after: str | None = None
+        seen_cursors: set[str] = set()
+        page_count = 0
+        while True:
+            page_count += 1
+            if page_count > _MAX_COMMENT_PAGES:
+                raise ValueError("Linear comments pagination exceeded the page limit")
+            variables = dict(base_args)
+            variables["after"] = after
+            data = await self._graphql(
+                """
+                query ($id: ID!, $after: String) {
+                  issue(id: $id) {
+                    comments(first: 100, after: $after) {
+                      nodes { id body createdAt }
+                      pageInfo { hasNextPage endCursor }
+                    }
+                  }
+                }
+                """,
+                variables,
+            )
+            records, page_info = _comments_page_records(data.get("issue"), issue_ref)
+            collected.extend(records)
+            cursor = _next_comments_cursor(page_info, seen_cursors)
+            if cursor is None:
+                return collected
+            seen_cursors.add(cursor)
+            after = cursor
 
     async def update_status(self, issue_ref: str, status: str) -> dict[str, Any]:
         """T3 - scoped status update.

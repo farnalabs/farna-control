@@ -84,6 +84,13 @@ def _write_n1_state_and_secrets(data_dir: Path) -> None:
     secrets_path.write_text(json.dumps(secrets), encoding="utf-8")
     if os.name == "posix":
         secrets_path.chmod(0o600)
+    else:
+        # The launcher's secrets reader verifies an owner-only DACL on Windows;
+        # a test-written file inherits the temp dir's DACL unless it is hardened
+        # the way the launcher's own writer does.
+        from farna.launcher import win_acl
+
+        win_acl.harden_owner_only(secrets_path)
 
 
 def _n1_data_dir(tmp_path: Path) -> Path:
@@ -434,6 +441,9 @@ class TestStateOnlyRestoreEntersTheBundledWindow:
         monkeypatch.setattr(backup_mod, "_restore_cluster", lambda *_a, **_k: order.append("replay"))
         monkeypatch.setattr(backup_mod, "_ensure_restore_posture", lambda *_a, **_k: order.append("posture"))
         monkeypatch.setattr(backup_mod, "_restore_data_dir", lambda *_a, **_k: order.append("adopt"))
+        monkeypatch.setattr(backup_mod, "_begin_restore_protocol", lambda *_a, **_k: None)
+        monkeypatch.setattr(backup_mod, "_mark_restore_committed", lambda *_a, **_k: None)
+        monkeypatch.setattr(backup_mod, "_mark_restore_step", lambda *_a, **_k: None)
 
         backup_mod._run_restore(_restore_options(archive, data_dir))
 

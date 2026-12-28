@@ -96,7 +96,7 @@ describe('main bootstrap', () => {
     })
 
     // The locale/i18n instance (see installI18nMock) needs message catalogs to
-    // version-hash ≥60 locale files at eval time; each test installs its own
+    // version-hash ≥60 locale files at check time; each test installs its own
     // composer mock so the module graph never inherits a previous test's.
 
     // Monitor backends are external SDKs (Datadog RUM, Grafana FARO, Sentry).

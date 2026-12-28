@@ -91,6 +91,27 @@ describe('createBlankPipeline', () => {
     expect(secondOptions.body).not.toHaveProperty('folder_id')
   })
 
+  it('sends the Idempotency-Key header when an idempotency key is supplied', async () => {
+    await createBlankPipeline('Untitled pipeline', { idempotencyKey: 'key-1' })
+
+    expect(mockPost).toHaveBeenCalledTimes(1)
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/pipelines', {
+      body: {
+        name: 'Untitled pipeline',
+        description: null,
+        ...blankDefaults,
+      },
+      params: { header: { 'Idempotency-Key': 'key-1' } },
+    })
+  })
+
+  it('omits the params option when no idempotency key is supplied', async () => {
+    await createBlankPipeline('Untitled pipeline', { folderId: 'f1' })
+
+    const [, options] = mockPost.mock.calls[0]
+    expect(options).not.toHaveProperty('params')
+  })
+
   it('returns the api.POST result unchanged', async () => {
     const result = { data: { id: 'p1' }, error: undefined, response: new Response(null, { status: 201 }) }
     mockPost.mockResolvedValueOnce(result)

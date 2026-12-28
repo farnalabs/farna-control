@@ -29,6 +29,49 @@ on:
         description: "Build mode: dry-run, cut, recut, promote"
         type: string
         default: dry-run
+      release_call:
+        description: "True when called by the release workflow. A called workflow sees the caller event, so this explicit input is the release-only discriminator."
+        type: boolean
+        required: false
+        default: false
+      # FAR-3126: the exact SHA-256 of windows-native-artifacts.zip as built by
+      # windows-artifacts.yml (needs.windows-native-artifacts.outputs.payload_sha256).
+      # Required for every non-dry-run build: the build job fails closed if the
+      # downloaded payload does not match this digest or carries no verifiable
+      # build provenance attestation.
+      payload_sha256:
+        description: "SHA-256 digest of windows-native-artifacts.zip expected for this build"
+        type: string
+        required: false
+        default: ""
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version in X.Y.Z form (validation/rehearsal only; nothing is published)"
+        type: string
+        required: true
+      rc_tag:
+        description: "Release-candidate tag label for this validation run"
+        type: string
+        required: false
+        default: manual
+      ref:
+        description: "Git ref to validate; blank uses the dispatch ref"
+        type: string
+        required: false
+        default: ""
+      mode:
+        description: "Manual dispatch mode"
+        type: choice
+        required: true
+        default: dry-run
+        options:
+          - dry-run
+      rehearse_native_bundle:
+        description: "Run the unsigned native Windows bundle rehearsal without signing secrets"
+        type: boolean
+        required: true
+        default: false
   pull_request:
     paths:
       - 'deploy/windows/**'
@@ -49,57 +92,38 @@ permissions:
   contents: read
 
 jobs:
+  native-artifacts-rehearsal:
+    name: Build native Windows payload (dispatch rehearsal)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/windows-artifacts.yml
+    with:
+      ref: ${{ inputs.ref || github.ref }}
+      require_runner_image_pin: false
+
   compile-check:
     name: Compile installer (Inno Setup)
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
-      - name: Install Inno Setup (preinstalled, choco fallback)
+      - name: Install pinned Inno Setup
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-
-          # FAR-2331: the windows-latest image already ships Inno Setup (6.7.1 at
-          # the time of writing). Chocolatey refuses to replace a newer install with
-          # an older pin, so use the preinstalled ISCC.exe when it exists and only
-          # fall back to a Chocolatey install when it is missing.
-          function Find-Iscc {
-            $found = Get-Command -Name 'ISCC.exe' -ErrorAction SilentlyContinue
-            if ($found) {
-              return $found.Source
-            }
-            foreach ($programFiles in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
-              if ($programFiles) {
-                $candidate = Join-Path $programFiles 'Inno Setup 6\ISCC.exe'
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                  return $candidate
-                }
-              }
-            }
-            return $null
-          }
-
-          $isccPath = Find-Iscc
-          if ($isccPath) {
-            Write-Host "Using preinstalled Inno Setup: $isccPath"
-          } else {
-            Write-Host 'Inno Setup is not preinstalled; installing it with Chocolatey.'
-            choco install innosetup --yes --no-progress
-            if ($LASTEXITCODE -ne 0) {
-              throw "choco install innosetup exited $LASTEXITCODE"
-            }
-            $isccPath = Find-Iscc
-          }
-          if (-not $isccPath) {
-            throw 'ISCC.exe is not available: it is not on PATH or under Program Files\Inno Setup 6, and the Chocolatey install did not provide it.'
-          }
-
-          $versionInfo = (Get-Item -LiteralPath $isccPath).VersionInfo
-          Write-Host "ISCC: $isccPath (product version: $($versionInfo.ProductVersion), file version: $($versionInfo.FileVersion))"
-          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $isccPath)
+          # FAR-3126: pin Inno Setup to the exact version and SHA-256 recorded in
+          # scripts/bundle-versions-windows.env. The helper verifies the hash
+          # before running the installer, installs silently and proves the
+          # resolved compiler reports the pinned engine version.
+          . ./scripts/windows/inno-setup.ps1
+          Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'
       - name: Compile the installer and run the contract tests
         run: |
           $ErrorActionPreference = 'Stop'
@@ -138,8 +162,8 @@ jobs:
 
   version-parity:
     name: Assert bundle versions match
-    if: ${{ github.event_name == 'workflow_call' }}
-    runs-on: windows-latest
+    if: ${{ inputs.release_call == true }}
+    runs-on: windows-2025
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,39 +180,35 @@ jobs:
 
   build:
     name: Build Windows installer
-    if: ${{ github.event_name == 'workflow_call' }}
-    needs: [version-parity, compile-check]
-    runs-on: windows-latest
+    needs: [version-parity, compile-check, native-artifacts-rehearsal]
+    if: ${{ always() && ((inputs.release_call == true && needs.version-parity.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true && needs.native-artifacts-rehearsal.result == 'success')) && needs.compile-check.result == 'success' }}
+    runs-on: windows-2025
     timeout-minutes: 30
+    environment: release
+    # attestations: read lets the build job verify the payload's build-provenance
+    # attestation (gh attestation verify) with the run's own token.
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
     env:
       VERSION_NUM: ${{ inputs.version }}
+      REHEARSE_NATIVE_BUNDLE: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - name: Install Inno Setup
+      - name: Install pinned Inno Setup
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          function Find-Iscc {
-            $found = Get-Command -Name 'ISCC.exe' -ErrorAction SilentlyContinue
-            if ($found) { return $found.Source }
-            foreach ($programFiles in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
-              if ($programFiles) {
-                $candidate = Join-Path $programFiles 'Inno Setup 6\ISCC.exe'
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-              }
-            }
-            return $null
-          }
-          $isccPath = Find-Iscc
-          if (-not $isccPath) {
-            choco install innosetup --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup exited $LASTEXITCODE" }
-            $isccPath = Find-Iscc
-          }
-          if (-not $isccPath) { throw 'ISCC.exe is unavailable' }
-          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $isccPath)
+          # FAR-3126: pin Inno Setup to the exact version and SHA-256 recorded in
+          # scripts/bundle-versions-windows.env. The helper verifies the hash
+          # before running the installer, installs silently and proves the
+          # resolved compiler reports the pinned engine version.
+          . ./scripts/windows/inno-setup.ps1
+          Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'
       - name: Dry-run contract summary
         if: ${{ inputs.mode == 'dry-run' }}
         run: |
@@ -200,13 +220,31 @@ jobs:
           Installer contract compiled successfully. Native release payload download, signing, attestation, and publication were skipped.
           '@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY
       - name: Download native Windows payload
-        if: ${{ inputs.mode != 'dry-run' }}
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-native-artifacts
           path: ${{ runner.temp }}\windows-native-artifacts
-      - name: Stage native Windows payload
+      # FAR-3126: fail closed before staging unless the downloaded payload's
+      # SHA-256 equals the digest windows-artifacts.yml reported through the
+      # reusable-workflow output, AND the payload carries a build-provenance
+      # attestation that verifies for this repository. The payload attestation
+      # job in windows-artifacts.yml has already completed because this job's
+      # `needs` waits for the whole called workflow.
+      - name: Verify payload digest and attestation
         if: ${{ inputs.mode != 'dry-run' }}
+        env:
+          PAYLOAD_SHA256: ${{ inputs.payload_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/windows/windows-payload-verify.ps1
+          $archive = Join-Path $env:RUNNER_TEMP 'windows-native-artifacts\windows-native-artifacts.zip'
+          $actual = Assert-WindowsPayloadVerified -ArchivePath $archive -ExpectedSha256 "$env:PAYLOAD_SHA256" -Repository '${{ github.repository }}'
+          "VERIFIED_PAYLOAD_SHA256=$actual" | Add-Content -Path $env:GITHUB_ENV
+      - name: Stage native Windows payload
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $archive = Join-Path $env:RUNNER_TEMP 'windows-native-artifacts\windows-native-artifacts.zip'
@@ -223,12 +261,120 @@ jobs:
           # replaces the old pg\ and redis\ copies: the bundled executables now
           # live in bin\ next to the launcher, where farna.launcher.entry resolves
           # them, and PostgreSQL finds share\ and lib\ beside bin\.
-          Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM -PostgresSource $payload
-          if (-not (Test-Path -LiteralPath (Join-Path $staged 'modulo-runtime.json') -PathType Leaf)) { throw 'staged runtime marker is missing' }
-          if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/modulo.exe') -PathType Leaf)) { throw 'staged native launcher is missing' }
+          $payloadManifest = Get-Content -LiteralPath (Join-Path $payload 'manifest.json') -Raw | ConvertFrom-Json
+          if ($null -eq $payloadManifest.mxc -or $payloadManifest.mxc.platform -ne 'windows-x64') { throw 'payload manifest has no verified windows-x64 MXC record' }
+          Invoke-WindowsBundleStaging -StagePath $staged -PythonRoot (Join-Path $payload 'runtime/python') -BackendSource (Join-Path $payload 'backend/src') -SitePackagesSource (Join-Path $payload 'runtime/python/Lib/site-packages') -FrontendDistSource (Join-Path $payload 'frontend-dist') -LauncherPath (Join-Path $payload 'bin/modulo.exe') -Version $env:VERSION_NUM -PostgresSource $payload -MxcSource (Join-Path $payload 'mxc')
+          $runtimeMarkerRel = 'modulo-runtime.json'
+          $launcherRel = 'bin/modulo.exe'
+
+          if (-not (Test-Path -LiteralPath (Join-Path $staged $runtimeMarkerRel) -PathType Leaf)) { throw 'staged runtime marker is missing' }
+          if (-not (Test-Path -LiteralPath (Join-Path $staged $launcherRel) -PathType Leaf)) { throw 'staged native launcher is missing' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin/initdb.exe') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: bin/initdb.exe' }
           if (-not (Test-Path -LiteralPath (Join-Path $staged 'share/postgres.bki') -PathType Leaf)) { throw 'staged bundled PostgreSQL payload is missing: share/postgres.bki' }
           "BUNDLE_DIR=$staged" | Add-Content -Path $env:GITHUB_ENV
+          # Record the install-root-relative paths the provenance manifest hashes
+          # into program_files, so it hashes the same paths staged here.
+          "STAGED_RUNTIME_MARKER_REL=$runtimeMarkerRel" | Add-Content -Path $env:GITHUB_ENV
+          "STAGED_LAUNCHER_REL=$launcherRel" | Add-Content -Path $env:GITHUB_ENV
+      - name: Validate the staged launcher and MXC bundle contract
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/create-windows-launcher.ps1 -Version $env:VERSION_NUM -OutputPath (Join-Path $env:BUNDLE_DIR $env:STAGED_LAUNCHER_REL) -BundleRoot $env:BUNDLE_DIR -RequireBinary
+      - name: Stage MXC executables for signing
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
+          if (Test-Path -LiteralPath $signDir) { Remove-Item -LiteralPath $signDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $signDir | Out-Null
+          $mxcInfo = Get-Content -LiteralPath (Join-Path $env:BUNDLE_DIR 'mxc/build-info.json') -Raw | ConvertFrom-Json
+          $mxcAssets = @($mxcInfo.assets | Where-Object { [string]$_.name -like '*.exe' })
+          if ($mxcAssets.Count -ne 4) { throw "mxc/build-info.json must record exactly four MXC executables, found $($mxcAssets.Count)" }
+          foreach ($asset in $mxcAssets) {
+            $name = [string]$asset.name
+            $expected = [string]$asset.sha256
+            if ([string]::IsNullOrWhiteSpace($expected)) { throw "mxc/build-info.json records no pre-sign sha256 for $name" }
+            $target = Join-Path $signDir $name
+            Copy-Item -LiteralPath (Join-Path $env:BUNDLE_DIR "mxc\$name") -Destination $target -Force
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+            if ($actual -ne $expected.ToLowerInvariant()) { throw "MXC binary $name sha256 $actual does not match the pre-sign manifest $expected; refusing to hand it to the signer" }
+          }
+      - name: Log in to Azure (OIDC)
+        if: ${{ inputs.mode != 'dry-run' }}
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign MXC executor binaries with Azure Trusted Signing
+        if: ${{ inputs.mode != 'dry-run' }}
+        uses: Azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: farnasigning
+          certificate-profile-name: farna-public-trust
+          files-folder: ${{ runner.temp }}\\mxc-signing
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Install and verify the signed MXC executor binaries
+        if: ${{ inputs.mode != 'dry-run' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signDir = Join-Path $env:RUNNER_TEMP 'mxc-signing'
+          $mxcDir = Join-Path $env:BUNDLE_DIR 'mxc'
+          $mxcInfo = Get-Content -LiteralPath (Join-Path $mxcDir 'build-info.json') -Raw | ConvertFrom-Json
+          $mxcExecutables = @($mxcInfo.assets | ForEach-Object { [string]$_.name } | Where-Object { $_ -like '*.exe' })
+          if ($mxcExecutables.Count -ne 4) { throw "mxc/build-info.json must record exactly four MXC executables, found $($mxcExecutables.Count)" }
+          foreach ($name in $mxcExecutables) {
+            $signed = Join-Path $signDir $name
+            $sig = Get-AuthenticodeSignature -FilePath $signed
+            if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { throw "MXC binary $name has no valid Authenticode signature after Azure Trusted Signing (status=$($sig.Status))" }
+            Copy-Item -LiteralPath $signed -Destination (Join-Path $mxcDir $name) -Force
+          }
+          $signedAssets = ($mxcExecutables -join ',')
+          & python scripts/mxc_gates.py refresh-after-sign --pin deploy/mxc/PIN.json --platform windows-x64 --directory $mxcDir --method azure-trusted-signing --signed-assets $signedAssets
+          if ($LASTEXITCODE -ne 0) { throw "Post-sign MXC manifest refresh/verification failed (exit $LASTEXITCODE)" }
+          $manifestPath = Join-Path $env:RUNNER_TEMP 'windows-native-payload\manifest.json'
+          if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "Payload manifest.json is missing from the extracted windows-native-artifacts payload: $manifestPath" }
+          $payloadManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          $mxcAfter = Get-Content -LiteralPath (Join-Path $mxcDir 'build-info.json') -Raw | ConvertFrom-Json
+          $payloadManifest | Add-Member -NotePropertyName mxc -NotePropertyValue ([ordered]@{ platform=$mxcAfter.platform; executor=$mxcAfter.executor; containment=$mxcAfter.containment; tag=$mxcAfter.mxc.tag; commit=$mxcAfter.mxc.commit; licence=$mxcAfter.licence; assets=$mxcAfter.assets; gates=$mxcAfter.gates; build_source=$mxcAfter.build_source; signing=$mxcAfter.signing }) -Force
+          $payloadManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+      - name: Re-verify the signed Windows bundle contract
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = $env:BUNDLE_DIR
+          $gatePython = Join-Path $stage 'runtime/bin/python3.exe'
+          if (-not (Test-Path -LiteralPath $gatePython -PathType Leaf)) { throw "Signed bundle contract gate cannot run: $gatePython is missing" }
+          $gateScript = Join-Path $PWD 'scripts/windows/check_windows_bundle_payload.py'
+          if (-not (Test-Path -LiteralPath $gateScript -PathType Leaf)) { throw "Signed bundle contract gate is missing: $gateScript" }
+          $savedPythonHome = $env:PYTHONHOME
+          $savedPythonPath = $env:PYTHONPATH
+          try {
+            # Run the gate with the bundle's own interpreter and source tree so
+            # the tuple under test is the one that ships to the operator.
+            $env:PYTHONHOME = Join-Path $stage 'runtime/python'
+            $env:PYTHONPATH = (@(
+              (Join-Path $stage 'backend/src'),
+              (Join-Path $stage 'runtime/python/Lib/site-packages'),
+              (Join-Path $stage 'runtime/Lib')
+            ) -join ';')
+            & $gatePython -B $gateScript --bundle $stage --pin (Join-Path $PWD 'deploy/mxc/PIN.json')
+            $gateExit = [int]$LASTEXITCODE
+          } finally {
+            $env:PYTHONHOME = $savedPythonHome
+            $env:PYTHONPATH = $savedPythonPath
+          }
+          if ($gateExit -ne 0) { throw "Signed bundle payload contract gate failed (exit $gateExit)" }
+      - name: Smoke the signed bundled MXC executor
+        if: ${{ inputs.mode != 'dry-run' || env.REHEARSE_NATIVE_BUNDLE == 'true' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python scripts/mxc_bundle_smoke.py --pin deploy/mxc/PIN.json --platform windows-x64 --install-root $env:BUNDLE_DIR --out (Join-Path $env:RUNNER_TEMP 'mxc-bundle-smoke-probe.out')
+          if ($LASTEXITCODE -ne 0) { throw "Signed bundled MXC executor smoke failed (exit $LASTEXITCODE)" }
       - name: Compile Windows installer
         if: ${{ inputs.mode != 'dry-run' }}
         run: |
@@ -240,6 +386,102 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $output "farna-control-$env:VERSION_NUM-windows-amd64.exe") -PathType Leaf)) {
             throw 'compiled Windows installer is missing'
           }
+      # FAR-3126: the payload manifest (with its native digests and toolchain)
+      # plus the installer toolchain are written to a separate directory so the
+      # signing folder holds only the installer executable (the signing step's
+      # parameters stay identical to the verifier/canary workflows). The
+      # manifest travels as its own artifact to the sign job, which adds the
+      # signed installer digest before attesting and publishing the final
+      # artifact.
+      - name: Write installer provenance manifest
+        if: ${{ inputs.mode != 'dry-run' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $versionNum = "$env:VERSION_NUM".Trim()
+          if (-not $versionNum) { throw 'VERSION_NUM is empty; cannot record the installer version' }
+          # FAR-3124: record the commit the checkout actually built (inputs.ref).
+          $commitSha = (& git rev-parse HEAD 2>&1 | Out-String).Trim().ToLowerInvariant()
+          if ($LASTEXITCODE -ne 0 -or $commitSha -notmatch '^[a-f0-9]{40}$') {
+            throw "Could not resolve the built commit SHA from git rev-parse HEAD (exit $LASTEXITCODE): '$commitSha'"
+          }
+          $imageOs = "$env:ImageOS".Trim()
+          $imageVersion = "$env:ImageVersion".Trim()
+          if (-not $imageOs -or -not $imageVersion) { throw 'GitHub runner ImageOS/ImageVersion env vars are missing; cannot record the installer runner image' }
+          $payloadManifestPath = Join-Path $env:RUNNER_TEMP 'windows-native-payload\manifest.json'
+          if (-not (Test-Path -LiteralPath $payloadManifestPath -PathType Leaf)) { throw "Payload manifest.json is missing from the extracted windows-native-artifacts payload: $payloadManifestPath" }
+          $payloadManifest = Get-Content -LiteralPath $payloadManifestPath -Raw | ConvertFrom-Json
+          $payloadToolchain = $payloadManifest.toolchain
+          if (-not $payloadToolchain) { throw 'Payload manifest.json carries no toolchain block; cannot record the payload toolchain in the installer provenance manifest' }
+          $verifiedPayloadSha256 = "$env:VERIFIED_PAYLOAD_SHA256".Trim().ToLowerInvariant()
+          if ($verifiedPayloadSha256 -notmatch '^[a-f0-9]{64}$') { throw "Verified payload digest is missing or malformed: '$verifiedPayloadSha256'" }
+          $innoVersion = "$env:INNO_SETUP_VERSION".Trim()
+          $innoSha256 = "$env:INNO_SETUP_SHA256".Trim().ToLowerInvariant()
+          if (-not $innoVersion -or $innoSha256 -notmatch '^[a-f0-9]{64}$') { throw 'Pinned Inno Setup version/SHA-256 were not recorded by the install step' }
+          # FAR-3124: the installer manifest is the release identity record the
+          # Windows journey driver reads, so it names the compiled installer by
+          # SHA-256 and the installed program files it hashes from the staged bundle.
+          $installerPath = Join-Path (Join-Path $env:RUNNER_TEMP 'native-installer') "farna-control-$versionNum-windows-amd64.exe"
+          if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw "Compiled Windows installer is missing: $installerPath" }
+          $installerSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $installerPath).Hash.ToLowerInvariant()
+          if ($installerSha256 -notmatch '^[a-f0-9]{64}$') { throw "Compiled Windows installer SHA-256 is malformed: '$installerSha256'" }
+          $stagedBundleDir = "$env:BUNDLE_DIR".Trim()
+          if (-not $stagedBundleDir -or -not (Test-Path -LiteralPath $stagedBundleDir -PathType Container)) { throw "Staged Windows bundle directory is missing: '$stagedBundleDir'" }
+          if (-not "$env:STAGED_LAUNCHER_REL".Trim() -or -not "$env:STAGED_RUNTIME_MARKER_REL".Trim()) {
+            throw 'Staged program file relative paths were not recorded by the staging step'
+          }
+          $programFiles = @()
+          foreach ($relative in @("$env:STAGED_LAUNCHER_REL".Trim(), "$env:STAGED_RUNTIME_MARKER_REL".Trim(), 'manifest.json')) {
+            $candidate = Join-Path $stagedBundleDir $relative
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+              $programSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $candidate).Hash.ToLowerInvariant()
+              if ($programSha256 -notmatch '^[a-f0-9]{64}$') { throw "Staged program file $relative SHA-256 is malformed: '$programSha256'" }
+              $programFiles += [ordered]@{ path = $relative; sha256 = $programSha256 }
+            } elseif ($relative -eq 'manifest.json') {
+              # The payload manifest normally travels inside payload.manifest
+              # below; it is listed here only when staging carried it too.
+              Write-Output 'NOTICE: staged Windows bundle does not include manifest.json; it is omitted from program_files'
+            } else {
+              throw "Staged Windows bundle is missing required program file: $relative"
+            }
+          }
+          $manifest = [ordered]@{
+            schema = 'windows-installer-provenance-v1'
+            version = $versionNum
+            commit_sha = $commitSha
+            installer_sha256 = $installerSha256
+            installer = [ordered]@{
+              filename = (Split-Path -Leaf $installerPath)
+              sha256 = $installerSha256
+              signed = $false
+            }
+            program_files = $programFiles
+            payload = [ordered]@{
+              artifact = 'windows-native-artifacts'
+              archive = 'windows-native-artifacts.zip'
+              sha256 = $verifiedPayloadSha256
+              attestation_verified = $true
+              manifest = $payloadManifest
+            }
+            toolchain = [ordered]@{
+              inno_setup_version = $innoVersion
+              inno_setup_sha256 = $innoSha256
+              runner_label = 'windows-2025'
+              image_os = $imageOs
+              image_version = $imageVersion
+              dotnet_sdk = $payloadToolchain.dotnet_sdk
+              msvc_toolset = $payloadToolchain.msvc_toolset
+              msvc_compiler_version = $payloadToolchain.msvc_compiler_version
+              visual_studio_version = $payloadToolchain.visual_studio_version
+              python = $payloadToolchain.python
+              node = $payloadToolchain.node
+              uv = $payloadToolchain.uv
+              pnpm = $payloadToolchain.pnpm
+            }
+          }
+          $manifestDir = Join-Path $env:RUNNER_TEMP 'installer-manifest'
+          New-Item -ItemType Directory -Force -Path $manifestDir | Out-Null
+          $manifestPath = Join-Path $manifestDir 'windows-installer-manifest.json'
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
       - name: Upload unsigned Windows installer
         if: ${{ inputs.mode != 'dry-run' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -248,24 +490,44 @@ jobs:
           path: ${{ runner.temp }}\native-installer
           if-no-files-found: error
           retention-days: 30
+      - name: Upload installer provenance manifest
+        if: ${{ inputs.mode != 'dry-run' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-manifest-${{ inputs.version }}
+          path: ${{ runner.temp }}\installer-manifest
+          if-no-files-found: error
+          retention-days: 30
 
   sign:
     name: Sign Windows installer (Azure Trusted Signing)
     needs: [build, compile-check]
-    if: ${{ github.event_name == 'workflow_call' && inputs.mode != 'dry-run' && needs.build.result == 'success' }}
-    runs-on: windows-latest
+    if: ${{ inputs.release_call == true && inputs.mode != 'dry-run' && needs.build.result == 'success' }}
+    runs-on: windows-2025
     timeout-minutes: 15
+    environment: release
+    # FAR-3126: the job that produces the final signed installer (not a separate
+    # job that only downloaded it) mints the build-provenance attestation and
+    # publishes the release-named windows-installer-<version> artifact.
     permissions:
       contents: read
       id-token: write
+      attestations: write
+    env:
+      VERSION_NUM: ${{ inputs.version }}
     steps:
       - name: Download unsigned Windows installer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-installer-unsigned-${{ inputs.version }}
           path: ${{ runner.temp }}\native-installer
+      - name: Download installer provenance manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installer-manifest-${{ inputs.version }}
+          path: ${{ runner.temp }}\installer-manifest
       - name: Log in to Azure (OIDC)
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -280,45 +542,153 @@ jobs:
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
-      - name: Upload signed Windows installer
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-installer-signed-${{ inputs.version }}
-          path: ${{ runner.temp }}\native-installer
-          if-no-files-found: error
-          retention-days: 30
-
-  attest:
-    name: Attest Windows installer
-    needs: [build, sign]
-    if: ${{ github.event_name == 'workflow_call' && inputs.mode != 'dry-run' && needs.build.result == 'success' && needs.sign.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - name: Download signed Windows installer
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-installer-signed-${{ inputs.version }}
-          path: release-artefacts
-      - name: Verify the signed installer is present
-        env:
-          VERSION: ${{ inputs.version }}
+      # FAR-3125: verify the EMBEDDED signer, not just `Get-AuthenticodeSignature`.
+      # `Get-AuthenticodeSignature` reports the Windows catalog signature for a
+      # catalog-signed PE, which belongs to Microsoft and not to the certificate
+      # Azure applied. This reuses the signing canary's exact verification: walk
+      # every PE certificate table entry, verify each signature cryptographically,
+      # traverse nested signatures (SPC_NESTED_SIGNATURE, OID
+      # 1.3.6.1.4.1.311.2.4.1) and require a FARNA LABS signer certificate.
+      - name: Verify embedded signer certificate (envelope + nested)
         run: |
-          set -euo pipefail
-          installer="release-artefacts/farna-control-${VERSION}-windows-amd64.exe"
-          test -s "$installer"
-          sha256sum "$installer"
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path (Join-Path $env:RUNNER_TEMP 'native-installer') "farna-control-$env:VERSION_NUM-windows-amd64.exe"
+
+          # 1) OS-level Authenticode verdict (chain/trust/timestamp).
+          $sig = Get-AuthenticodeSignature -FilePath $path
+          if (-not $sig.SignerCertificate) {
+            Write-Error "No signer certificate found (status: $($sig.Status))"
+            exit 1
+          }
+          Write-Host "Envelope Status  : $($sig.Status)"
+          Write-Host "Envelope Type    : $($sig.SignatureType)"
+          Write-Host "Envelope Subject : $($sig.SignerCertificate.Subject)"
+          Write-Host "Envelope Thumbprint: $($sig.SignerCertificate.Thumbprint)"
+          if ($sig.Status -ne 'Valid') {
+            Write-Error "Signature status is $($sig.Status), expected Valid"
+            exit 1
+          }
+
+          # 2) Collect the signer certificates that actually signed something:
+          #    every embedded signature (a PE may carry several WIN_CERTIFICATE
+          #    entries) plus every nested signature inside each. Azure Artifact
+          #    Signing dual-signs: the outer PKCS#7 is signed by the service
+          #    ("CN=Microsoft Windows ..."), the customer certificate is a nested
+          #    signature in the SPC_NESTED_SIGNATURE attribute (OID 1.3.6.1.4.1.311.2.4.1).
+          function Get-PeSignedDataBlobs([string]$Path) {
+            $bytes = [IO.File]::ReadAllBytes($Path)
+            $lfanew = [BitConverter]::ToInt32($bytes, 0x3C)
+            if ([BitConverter]::ToUInt32($bytes, $lfanew) -ne 0x00004550) { throw "not a PE file: $Path" }
+            $optHeader = $lfanew + 24
+            $magic = [BitConverter]::ToUInt16($bytes, $optHeader)
+            $ddOffset = if ($magic -eq 0x20B) { $optHeader + 112 } else { $optHeader + 96 }
+            $securityDir = $ddOffset + (4 * 8)
+            $certOffset = [BitConverter]::ToUInt32($bytes, $securityDir)
+            $certSize = [BitConverter]::ToUInt32($bytes, $securityDir + 4)
+            if ($certOffset -eq 0 -or $certSize -eq 0) { throw "no certificate table (file is unsigned)" }
+            $blobs = [System.Collections.Generic.List[byte[]]]::new()
+            $pos = $certOffset
+            $end = $certOffset + $certSize
+            while ($pos + 8 -le $end) {
+              $length = [BitConverter]::ToUInt32($bytes, $pos)
+              if ($length -lt 8) { break }
+              $blob = New-Object byte[] ($length - 8)
+              [Array]::Copy($bytes, $pos + 8, $blob, 0, $blob.Length)
+              $blobs.Add($blob)
+              $pos += [int](($length + 7) -band -bnot 7) # WIN_CERTIFICATE entries are 8-byte aligned
+            }
+            return , $blobs
+          }
+
+          function Get-SignerSubjects([byte[]]$SignedData, [string]$Label) {
+            $subjects = [System.Collections.Generic.List[string]]::new()
+            $queue = [System.Collections.Generic.Queue[object]]::new()
+            $cms = [System.Security.Cryptography.Pkcs.SignedCms]::new()
+            $cms.Decode($SignedData)
+            $queue.Enqueue([pscustomobject]@{ Cms = $cms; Label = $Label })
+            while ($queue.Count -gt 0) {
+              $entry = $queue.Dequeue()
+              $current = $entry.Cms
+              # Verify the signature itself: `Get-AuthenticodeSignature` reports the
+              # CATALOG signature for a catalog-signed file, so a status of Valid does
+              # not prove the EMBEDDED signature is sound.
+              if ($current.Detached) {
+                Write-Host "WARN $($entry.Label): detached signature, cannot verify standalone"
+              } else {
+                try {
+                  $current.CheckSignature($true) # signature only; trust is covered by the status check
+                  Write-Host "$($entry.Label): signature verified"
+                } catch {
+                  Write-Error "$($entry.Label): signature failed to verify: $($_.Exception.Message)"
+                  exit 1
+                }
+              }
+              foreach ($signer in $current.SignerInfos) {
+                if ($null -ne $signer.Certificate) { $subjects.Add($signer.Certificate.Subject) }
+                foreach ($attr in $signer.UnsignedAttributes) {
+                  if ($attr.Oid.Value -ne '1.3.6.1.4.1.311.2.4.1') { continue }
+                  foreach ($value in $attr.Values) {
+                    $nested = [System.Security.Cryptography.Pkcs.SignedCms]::new()
+                    try { $nested.Decode($value.RawData) }
+                    catch { Write-Host "WARN nested signature decode failed: $($_.Exception.Message)"; continue }
+                    $queue.Enqueue([pscustomobject]@{ Cms = $nested; Label = "$($entry.Label)/nested" })
+                  }
+                }
+              }
+            }
+            return , $subjects
+          }
+
+          $blobs = Get-PeSignedDataBlobs $path
+          Write-Host "embedded signatures: $($blobs.Count)"
+          $signerSubjects = [System.Collections.Generic.List[string]]::new()
+          for ($i = 0; $i -lt $blobs.Count; $i++) {
+            Write-Host "signature[$i] : $($blobs[$i].Length) bytes"
+            foreach ($subject in (Get-SignerSubjects $blobs[$i] "signature[$i]")) { $signerSubjects.Add($subject) }
+          }
+          Write-Host "signer certs     : $($signerSubjects.Count) (envelope + nested)"
+          $signerSubjects | ForEach-Object { Write-Host "  - $_" }
+
+          # 3) Assert the company identity in ANY signer certificate (case-insensitive,
+          #    tolerant of "FARNA LABS LTD" vs "Farnalabs Ltd" etc.).
+          $companyPattern = '(?i)FARNA\s*LABS'
+          $matching = $signerSubjects | Where-Object { $_ -match $companyPattern }
+          if (-not $matching) {
+            Write-Error "No signer certificate contains the company identity (pattern: $companyPattern)."
+            exit 1
+          }
+          Write-Host "Company identity verified in: $($matching -join '; ')"
+      - name: Verify signed installer and record its digest
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = Join-Path $env:RUNNER_TEMP 'native-installer'
+          $exe = Join-Path $output "farna-control-$env:VERSION_NUM-windows-amd64.exe"
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Signed Windows installer is missing: $exe" }
+          if ((Get-Item -LiteralPath $exe).Length -le 0) { throw "Signed Windows installer is empty: $exe" }
+          $manifestSource = Join-Path (Join-Path $env:RUNNER_TEMP 'installer-manifest') 'windows-installer-manifest.json'
+          if (-not (Test-Path -LiteralPath $manifestSource -PathType Leaf)) { throw "Installer provenance manifest is missing: $manifestSource" }
+          $manifest = Get-Content -LiteralPath $manifestSource -Raw | ConvertFrom-Json
+          $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+          if ($sha256 -notmatch '^[a-f0-9]{64}$') { throw "Signed Windows installer SHA-256 is malformed: '$sha256'" }
+          $installerInfo = [ordered]@{ filename = (Split-Path -Leaf $exe); sha256 = $sha256; signed = $true }
+          $manifest | Add-Member -NotePropertyName installer -NotePropertyValue $installerInfo -Force
+          $manifest | Add-Member -NotePropertyName installer_sha256 -NotePropertyValue $sha256 -Force
+          # FAR-3124: the installer is signed by Azure Trusted Signing in this job.
+          $signatureInfo = [ordered]@{ kind = 'authenticode' }
+          $manifest | Add-Member -NotePropertyName signature -NotePropertyValue $signatureInfo -Force
+          # The signing folder holds only the installer executable; the updated
+          # manifest is placed beside the signed installer for the final artifact.
+          $manifestPath = Join-Path $output 'windows-installer-manifest.json'
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+          Write-Output "Signed installer: $(Split-Path -Leaf $exe) sha256=$sha256"
+      - name: Attest the signed Windows installer
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release-artefacts/farna-control-*-windows-amd64.exe
+          subject-path: ${{ runner.temp }}/native-installer/farna-control-*-windows-amd64.exe
       - name: Upload attested Windows installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer-${{ inputs.version }}
-          path: release-artefacts/farna-control-*-windows-amd64.exe
+          path: ${{ runner.temp }}\native-installer
           if-no-files-found: error
           retention-days: 30

@@ -115,6 +115,7 @@ def _nginx_template() -> str:
         "        try_files $uri $uri/ /index.html;\n"
         "    }\n"
         "    location = /scim {\n"
+        "        absolute_redirect off;\n"
         "        return 308 /scim/;\n"
         "    }\n"
         "    location ^~ /scim/ {\n"
@@ -139,7 +140,7 @@ def test_nginx_template_is_valid() -> None:
 def test_nginx_missing_bare_redirect_is_rejected() -> None:
     """The bare `/scim` path needs its own exact location or it hits the SPA."""
     text = _nginx_template().replace(
-        "    location = /scim {\n        return 308 /scim/;\n    }\n",
+        "    location = /scim {\n        absolute_redirect off;\n        return 308 /scim/;\n    }\n",
         "",
         1,
     )
@@ -147,6 +148,26 @@ def test_nginx_missing_bare_redirect_is_rejected() -> None:
     problems = _module.check_nginx(text)
 
     assert any("bare /scim" in problem for problem in problems), problems
+
+
+def test_nginx_bare_redirect_without_absolute_redirect_off_is_rejected() -> None:
+    """A bare `/scim` redirect must stay relative so the client's port is preserved (FAR-3493)."""
+    text = _nginx_template().replace("        absolute_redirect off;\n", "", 1)
+
+    problems = _module.check_nginx(text)
+
+    assert any("absolute_redirect off" in problem for problem in problems), problems
+
+
+def test_nginx_bare_proxy_does_not_require_absolute_redirect_off() -> None:
+    """A bare location that proxies to the API emits no redirect, so the directive is unnecessary."""
+    text = _nginx_template().replace(
+        "        absolute_redirect off;\n        return 308 /scim/;\n",
+        "        proxy_pass http://backend:8000;\n",
+        1,
+    )
+
+    assert not _module.check_nginx(text)
 
 
 def test_nginx_bare_location_without_redirect_target_is_rejected() -> None:

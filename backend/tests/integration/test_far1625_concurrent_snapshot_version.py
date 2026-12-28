@@ -70,20 +70,24 @@ def _session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
 
 async def _insert_pipeline(engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
     """Minimal committed pipelines row owned by this test (never a shared fixture)."""
+    from tests.helpers.run_binding import insert_local_profile
+
     pipeline_id = uuid.uuid4()
     async with engine.begin() as conn:
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
                 "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, "
-                "graph_nodes_json, default_autonomy_level) "
-                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval')",
+                "graph_nodes_json, default_autonomy_level, environment_profile_id) "
+                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', :profile)",
             ),
             {
                 "id": str(pipeline_id),
                 "oid": str(org_id),
                 "aid": str(account_id),
                 "name": f"far1625-{pipeline_id.hex[:8]}",
+                "profile": str(profile_id),
             },
         )
     return pipeline_id

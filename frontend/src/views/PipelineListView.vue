@@ -452,6 +452,7 @@ import { ChevronRight, Folder, FolderOpen, MoreVertical, FileStack } from '@luci
 import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
 import { createBlankPipeline } from '../lib/api/pipelines'
+import { randomUuid } from '../lib/randomId'
 import Button from 'primevue/button'
 import Select from '../components/shared/AppSelect.vue'
 import Menu from 'primevue/menu'
@@ -747,6 +748,13 @@ const search = ref('')
 // none when it may not.
 const creating = ref(false)
 const createError = ref<string | null>(null)
+// FAR-3291: one Idempotency-Key per user create action. The inline manual
+// retry reuses it to replay a create that may have committed before the
+// response was lost; the automatic numbered-name retry reuses it because the
+// failed attempt's transaction rolled back, leaving the key free. A successful
+// create, and a terminal (non-retryable) failure, clear it so the next user
+// action mints a fresh key.
+const pendingCreateKey = ref<string | null>(null)
 // Whether the create-failure banner offers a retry. A transient failure can be
 // retried; an exhausted name-conflict run cannot (the same names are taken), so
 // it hides the control rather than inviting a futile click.
@@ -770,65 +778,90 @@ function isConflict(err: unknown): boolean {
   return problem?.status === 409 && problem.code === 'pipeline_name_conflict'
 }
 
-async function createPipeline() {
-  if (creating.value || !canCreatePipeline.value) return
-  creating.value = true
-  createError.value = null
-  createRetryable.value = true
+function acquireCreateKey(): string {
+  if (pendingCreateKey.value === null) pendingCreateKey.value = randomUuid()
+  return pendingCreateKey.value
+}
+
+interface CreateAttemptOutcome {
+  id: string | null
+  error: unknown
+  conflicted: boolean
+}
+
+async function createBlankPipelineWithRetry(idempotencyKey: string): Promise<CreateAttemptOutcome> {
   // The POST loop only creates. Navigation happens afterwards, so a failed
   // push is reported as "created but not opened" rather than a create failure
   // that would invite a retry and a duplicate pipeline.
-  let createdId: string | null = null
-  try {
-    for (let attempt = 1; attempt <= CREATE_NAME_ATTEMPTS; attempt += 1) {
-      const name = attempt === 1
-        ? t('views.PipelineListView.untitled_pipeline')
-        : t('views.PipelineListView.untitled_pipeline_numbered', { n: attempt })
-      // Shared blank-pipeline body (createBlankPipeline), filed into the folder
-      // the empty state is scoped to. Bounded like the row-action toggles so a
-      // stalled create surfaces an error.
-      const { data, error: err } = await withTimeout(
-        createBlankPipeline(name, { folderId: selectedFolderId.value ?? null }),
-        TOGGLE_REQUEST_TIMEOUT_MS,
-        'Create pipeline',
-      )
-      if (data?.id) {
-        createdId = data.id
-        break
-      }
-      // A name collision is expected (another "Untitled pipeline" exists) and
-      // retries with the next numbered name. Any other failure is surfaced,
-      // never navigated past.
-      const conflicted = isConflict(err)
-      if (!conflicted || attempt === CREATE_NAME_ATTEMPTS) {
-        createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(err) })
-        createRetryable.value = !conflicted
-        return
-      }
+  let attempt = 1
+  for (;;) {
+    const name = attempt === 1
+      ? t('views.PipelineListView.untitled_pipeline')
+      : t('views.PipelineListView.untitled_pipeline_numbered', { n: attempt })
+    // Shared blank-pipeline body (createBlankPipeline), filed into the folder
+    // the empty state is scoped to. Bounded like the row-action toggles so a
+    // stalled create surfaces an error.
+    const { data, error: err } = await withTimeout(
+      createBlankPipeline(name, {
+        folderId: selectedFolderId.value ?? null,
+        idempotencyKey,
+      }),
+      TOGGLE_REQUEST_TIMEOUT_MS,
+      'Create pipeline',
+    )
+    if (data?.id) return { id: data.id, error: null, conflicted: false }
+    // A name collision is expected (another "Untitled pipeline" exists) and
+    // retries with the next numbered name. Any other failure is surfaced,
+    // never navigated past.
+    const conflicted = isConflict(err)
+    if (!conflicted || attempt === CREATE_NAME_ATTEMPTS) {
+      return { id: null, error: err, conflicted }
     }
+    attempt += 1
+  }
+}
+
+async function createPipeline() {
+  if (creating.value || !canCreatePipeline.value) return
+  const idempotencyKey = acquireCreateKey()
+  creating.value = true
+  createError.value = null
+  createRetryable.value = true
+  let outcome: CreateAttemptOutcome
+  try {
+    outcome = await createBlankPipelineWithRetry(idempotencyKey)
   } catch (e: unknown) {
     createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(e) })
     return
   } finally {
     creating.value = false
   }
-  if (createdId) {
-    // FAR-3292: pipelines created from this primary CTA were missing from the
-    // `pipeline_created` metric. Mirror the onboarding blank-pipeline path:
-    // emit AFTER the POST succeeds (never on a failed create or a denied role,
-    // both of which return above) and BEFORE navigating, so the event is
-    // attributed even when the navigation itself fails. The loop retries name
-    // conflicts, so emitting inside it would double-count a retried create.
-    track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: createdId })
-    try {
-      await router.push(`/pipelines/${createdId}/editor`)
-    } catch (e) {
-      // The pipeline exists; say so and do not offer a retry that would create
-      // another one. Reload the list so the new row is visible.
-      createError.value = t('views.PipelineListView.open_failed', { error: formatApiError(e) })
-      createRetryable.value = false
-      await loadPipelines()
-    }
+  if (outcome.id === null) {
+    createError.value = t('views.PipelineListView.create_failed', { error: formatApiError(outcome.error) })
+    createRetryable.value = !outcome.conflicted
+    // An exhausted name-conflict run is terminal, so the next user action
+    // starts fresh; a retryable failure keeps the key for the manual retry.
+    if (outcome.conflicted) pendingCreateKey.value = null
+    return
+  }
+  pendingCreateKey.value = null
+  const createdId = outcome.id
+  // FAR-3292: pipelines created from this primary CTA were missing from the
+  // `pipeline_created` metric. Mirror the onboarding blank-pipeline path:
+  // emit AFTER the POST succeeds (never on a failed create or a denied role,
+  // both of which return above) and BEFORE navigating, so the event is
+  // attributed even when the navigation itself fails. The loop retries name
+  // conflicts, so emitting inside it would double-count a retried create.
+  track(ANALYTICS_EVENTS.PIPELINE_CREATED, { pipeline_id: createdId })
+  try {
+    await router.push(`/pipelines/${createdId}/editor`)
+  } catch (e) {
+    // The pipeline exists; say so and do not offer a retry that would create
+    // another one. Reload the list so the new row is visible.
+    createError.value = t('views.PipelineListView.open_failed', { error: formatApiError(e) })
+    createRetryable.value = false
+    pendingCreateKey.value = null
+    await loadPipelines()
   }
 }
 

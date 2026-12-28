@@ -30,7 +30,7 @@ from farna.api.constants import (
     MSG_PIPELINE_NOT_FOUND,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     deny_break_glass_mint,
@@ -53,6 +53,7 @@ from farna.api.routes.runs import (
     pipeline_not_runnable_http,
     triggers_paused_http,
 )
+from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.api.team_scope import (
     enforce_principal_team_scope,
     evaluate_team_gate,
@@ -68,6 +69,7 @@ from farna.core.cron_helpers import (
     compute_next_fire,
     validate_cron_expression,
 )
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -78,6 +80,10 @@ from farna.core.exceptions import (
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
 from farna.core.team_visibility import find_connector_team_mismatches
 from farna.core.trigger_engine import TriggerEngine
+from farna.core.trigger_engine.observability_alert import (
+    ObservabilityAlertConfigError,
+    resolve_alert_provider_from_config,
+)
 from farna.core.trigger_streak import (
     _streak_config,
     anchor_trigger_streak_epoch,
@@ -93,10 +99,15 @@ from farna.db.crud.team_scope import account_team_scope_clause, team_scope_claus
 from farna.db.crud.trigger import apply_trigger_event_cursor
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
-from farna.db.models.trigger import Trigger
+from farna.db.models.trigger import (
+    OBSERVABILITY_ALERT_STORED_TYPE,
+    OBSERVABILITY_ALERT_TRIGGER_TYPE,
+    Trigger,
+)
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import org_row_is_paused
+from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import Settings, get_settings
 
 _CODE_TRIGGER_LIST = "trigger.list"
@@ -148,6 +159,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "tracker_actions",
         "tracker_states",
         "tracker_mapping",
+        "ticket_to_pr",
         # Rate-limit keying (TriggerEngine._compute_rate_limit_key)
         "key_fields",
         "match_mode",
@@ -172,7 +184,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "cost_per_llm_case",
         "suite_ceiling",
         "entity_thresholds",
-        "eval_definition_version",
+        "check_definition_version",
         # No-delivery streak config (core/trigger_streak.py — FAR-190/FAR-1387)
         # threshold + legacy fallback + per-trigger min window + cron opt-in
         "max_no_delivery_streak",
@@ -411,6 +423,34 @@ async def _require_team_gate_in_txn(
     return current
 
 
+def _connector_binding_id(raw: Any) -> str | None:
+    """Parse a connector id as a UUID string, or return ``None`` when invalid."""
+    try:
+        return str(uuid.UUID(str(raw)))
+    except ValueError:
+        return None
+
+
+def _ticket_to_pr_bindings(config: dict[str, Any] | None) -> list[dict[str, Any]]:
+    ticket_to_pr = (config or {}).get("ticket_to_pr")
+    if not isinstance(ticket_to_pr, dict):
+        return []
+    bindings: list[dict[str, Any]] = []
+    for field in ("tracker_connector_instance_id", "source_host_connector_instance_id"):
+        nested = ticket_to_pr.get(field)
+        if nested in (None, ""):
+            continue
+        parsed = _connector_binding_id(nested)
+        if parsed is None:
+            _log.warning(
+                "triggers.ticket_to_pr_connector_not_a_uuid",
+                extra={"field": field, "value": str(nested)[:100]},
+            )
+            continue
+        bindings.append({"node_id": f"ticket_to_pr.{field}", "connector_instance_id": parsed})
+    return bindings
+
+
 async def _validate_connector_instance_team_scope(
     session: AsyncSession,
     *,
@@ -452,26 +492,23 @@ async def _validate_connector_instance_team_scope(
     unchanged reference is not re-judged, so an unrelated edit to a trigger
     that already carries one can never be blocked by this gate.
     """
+    bindings: list[dict[str, Any]] = []
     raw = (config or {}).get("connector_instance_id")
-    if raw is None or raw == "":
-        return
-    if previous_connector_instance_id is not None and str(raw) == str(previous_connector_instance_id):
-        return
-    try:
-        connector_id = uuid.UUID(str(raw))
-    except ValueError:
-        # Not a UUID: it can never resolve to a connector row, so it can never
-        # read one's credentials — the fire job's own parse fails loudly.
-        _log.warning(
-            "triggers.connector_instance_id_not_a_uuid",
-            extra={"value": str(raw)[:100]},
-        )
+    unchanged = previous_connector_instance_id is not None and str(raw) == str(previous_connector_instance_id)
+    if raw not in (None, "") and not unchanged:
+        parsed = _connector_binding_id(raw)
+        if parsed is None:
+            _log.warning("triggers.connector_instance_id_not_a_uuid", extra={"value": str(raw)[:100]})
+        else:
+            bindings.append({"node_id": None, "connector_instance_id": parsed})
+    bindings.extend(_ticket_to_pr_bindings(config))
+    if not bindings:
         return
     await enforce_connector_team_gate(
         session,
         org_id=org_id,
         owner_team_id=pipeline_owner_team_id,
-        bindings=[{"node_id": None, "connector_instance_id": str(connector_id)}],
+        bindings=bindings,
         find_mismatches=find_connector_team_mismatches,
     )
 
@@ -628,6 +665,21 @@ def _bump_ongoing_next_fire(trigger: Trigger, changed: bool) -> None:
 def _serialize_trigger_detail(trigger: Trigger, *, in_flight: int, streak_status: dict[str, Any]) -> dict[str, Any]:
     """The full single-trigger API shape shared by the create/update/restore responses."""
     return _trigger_to_dict(trigger, in_flight=in_flight, streak_status=streak_status)
+
+
+async def _resolve_observability_provider(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    config: dict[str, Any] | None,
+) -> str:
+    try:
+        return await resolve_alert_provider_from_config(session, config=config, org_id=org_id)
+    except ObservabilityAlertConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.reason,
+        ) from None
 
 
 def _resolve_cron_next_fire(
@@ -1268,7 +1320,7 @@ async def _require_unique_trigger_name(session: AsyncSession, pipeline_id: uuid.
 class TriggerCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    trigger_type: str = Field(..., pattern=r"^(manual|webhook|cron|polling|agent_signal|ongoing|slack_app_mention)$")
+    trigger_type: str = Field(..., pattern=r"^(manual|webhook|cron|polling|agent_signal|ongoing|slack_app_mention|observability_alert)$")
     # FAR-2227: REQUIRED. Identity within (pipeline, name) for humans, MCP and
     # declarative apply alike. Whitespace is stripped before the 1..255 check.
     name: str = Field(..., min_length=1, max_length=255)
@@ -1327,6 +1379,15 @@ async def create_trigger(
                 pipeline_owner_team_id=pipeline_row.owner_team_id,
                 config=req.config_json,
             )
+            stored_trigger_type = req.trigger_type
+            alert_provider: str | None = None
+            if req.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+                alert_provider = await _resolve_observability_provider(
+                    session,
+                    org_id=principal.organisation_id,
+                    config=req.config_json,
+                )
+                stored_trigger_type = OBSERVABILITY_ALERT_STORED_TYPE
             next_fire_at = _resolve_cron_next_fire(req.trigger_type, req.cron_expression, req.cron_timezone)
             if req.trigger_type == "ongoing":
                 # FAR-158 ongoing guard: validated BEFORE creating (the shared
@@ -1354,7 +1415,8 @@ async def create_trigger(
                 # cannot tell an explicit NULL from unset.
                 owner_team_id=pipeline_row.owner_team_id,
                 name=req.name,
-                trigger_type=req.trigger_type,
+                trigger_type=stored_trigger_type,
+                alert_provider=alert_provider,
                 active=req.active,
                 max_concurrent_runs=req.max_concurrent_runs,
                 daily_spend_limit=req.daily_spend_limit,
@@ -1420,6 +1482,23 @@ async def _apply_trigger_rename(session: AsyncSession, trigger: Trigger, name: s
         trigger.name = name
 
 
+async def _apply_trigger_config_update(
+    session: AsyncSession,
+    settings: Settings,
+    trigger: Trigger,
+    config_json: dict[str, Any],
+) -> None:
+    merged = _merge_trigger_config(trigger.config_json, config_json)
+    _validate_trigger_config_keys(merged, context="merged config_json")
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        trigger.alert_provider = await _resolve_observability_provider(
+            session,
+            org_id=trigger.organisation_id,
+            config=merged,
+        )
+    trigger.config_json = _encrypt_trigger_config_secrets(merged, settings.fernet_key, settings.fernet_key_old)
+
+
 async def _apply_trigger_update(
     session: AsyncSession,
     settings: Settings,
@@ -1453,9 +1532,7 @@ async def _apply_trigger_update(
     if "daily_spend_limit" in req.model_fields_set:
         trigger.daily_spend_limit = req.daily_spend_limit
     if req.config_json is not None:
-        merged = _merge_trigger_config(trigger.config_json, req.config_json)
-        _validate_trigger_config_keys(merged, context="merged config_json")
-        trigger.config_json = _encrypt_trigger_config_secrets(merged, settings.fernet_key, settings.fernet_key_old)
+        await _apply_trigger_config_update(session, settings, trigger, req.config_json)
     if req.cron_expression is not None:
         trigger.cron_expression = req.cron_expression
     if req.cron_timezone is not None:
@@ -1765,6 +1842,13 @@ class TestTriggerRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+def _event_trigger_provenance(trigger: Trigger) -> tuple[str, str | None]:
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        return OBSERVABILITY_ALERT_STORED_TYPE, getattr(trigger, "alert_provider", None)
+    stored_trigger_type = getattr(trigger, "stored_trigger_type", None)
+    return stored_trigger_type if isinstance(stored_trigger_type, str) else trigger.trigger_type, None
+
+
 async def _record_manual_test_run(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -1776,7 +1860,13 @@ async def _record_manual_test_run(
 
     Raised as part of the ``manual`` dispatch branch in ``test_trigger``.
     """
-    snapshot = await create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=principal.account_id)
+    try:
+        snapshot = await create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=principal.account_id)
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: typed 422 for a mint-time node environment-profile refusal;
+        # the route transaction unwinds so no snapshot/run/event row persists.
+        _log.warning("triggers.test_trigger environment_profile_binding_invalid trigger=%s: %s", trigger.id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1791,6 +1881,7 @@ async def _record_manual_test_run(
         input_payload=payload,
         account_id=principal.account_id,
         trigger_id=trigger.id,
+        connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
     )
     event.run_id = run.id
     return str(run.id)
@@ -1836,10 +1927,12 @@ async def test_trigger(
             raw_body = json.dumps(req.payload, sort_keys=True).encode()
             payload_hash = hashlib.sha256(raw_body).hexdigest()
 
+            event_trigger_type, event_alert_provider = _event_trigger_provenance(trigger)
             event = TriggerEvent(
                 organisation_id=principal.organisation_id,
                 trigger_id=trigger.id,
-                trigger_type=trigger.trigger_type,
+                trigger_type=event_trigger_type,
+                alert_provider=event_alert_provider,
                 raw_payload_hash=payload_hash,
                 validation_result="test",
                 error_detail=None,
@@ -1910,6 +2003,8 @@ async def test_trigger(
         ) from exc
     except StorageExhaustedError:
         raise
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception:

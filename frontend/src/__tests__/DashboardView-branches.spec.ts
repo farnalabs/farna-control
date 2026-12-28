@@ -1,12 +1,12 @@
 /**
  * Branch coverage tests for DashboardView.vue (FAR-835).
  *
- * Targets uncovered branches: cardValue edge cases, evalRateDisplay null
- * paths, evalTrend flat/less-than-2, evalDeltaPctText non-finite/null,
+ * Targets uncovered branches: cardValue edge cases, checkRateDisplay null
+ * paths, checkTrend flat/less-than-2, checkDeltaPctText non-finite/null,
  * spendDeltaPctText null, deltaDirection zero, loadTrendWindow edge cases,
  * localStorage unavailable, selectWindow null, trendData null/missing,
  * summary recent_runs/teams empty, team row expansion, expandedTeamData
- * mismatch, error+no summary, loading skeleton, eval null display.
+ * mismatch, error+no summary, loading skeleton, check null display.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -17,21 +17,21 @@ const mockSummaryData = {
   active_pipelines: 8,
   run_counts_by_status: { running: 3, awaiting_human: 2, failed: 5, idle: 12 },
   teams: [],
-  eval_pass_rate: {
+  check_pass_rate: {
     overall_pass_rate: 82.5,
-    total_evals: 70,
-    passed_evals: 56,
+    total_checks: 70,
+    passed_checks: 56,
     per_pipeline: {},
     per_team_pipeline: {},
   },
   trend: [
-    { date: '2026-06-23', run_count: 18, eval_pass_rate: 80.0, token_spend_usd: 12.50 },
-    { date: '2026-06-24', run_count: 22, eval_pass_rate: 85.0, token_spend_usd: 15.20 },
-    { date: '2026-06-25', run_count: 15, eval_pass_rate: 78.0, token_spend_usd: 10.10 },
-    { date: '2026-06-26', run_count: 20, eval_pass_rate: 82.0, token_spend_usd: 14.00 },
-    { date: '2026-06-27', run_count: 25, eval_pass_rate: 88.0, token_spend_usd: 18.75 },
-    { date: '2026-06-28', run_count: 19, eval_pass_rate: 81.0, token_spend_usd: 13.30 },
-    { date: '2026-06-29', run_count: 23, eval_pass_rate: 84.0, token_spend_usd: 16.40 },
+    { date: '2026-06-23', run_count: 18, check_pass_rate: 80.0, token_spend_usd: 12.50 },
+    { date: '2026-06-24', run_count: 22, check_pass_rate: 85.0, token_spend_usd: 15.20 },
+    { date: '2026-06-25', run_count: 15, check_pass_rate: 78.0, token_spend_usd: 10.10 },
+    { date: '2026-06-26', run_count: 20, check_pass_rate: 82.0, token_spend_usd: 14.00 },
+    { date: '2026-06-27', run_count: 25, check_pass_rate: 88.0, token_spend_usd: 18.75 },
+    { date: '2026-06-28', run_count: 19, check_pass_rate: 81.0, token_spend_usd: 13.30 },
+    { date: '2026-06-29', run_count: 23, check_pass_rate: 84.0, token_spend_usd: 16.40 },
   ],
   recent_runs: [
     { id: 'run-1', pipeline_name: 'Deploy Pipeline', status: 'complete', created_at: '2026-06-29T10:30:00Z', trigger_type: 'manual' },
@@ -91,7 +91,7 @@ describe('DashboardView branches — cardValue', () => {
                   failed: { current: 0, previous: 0, delta_pct: null },
                   idle: { current: 0, previous: 0, delta_pct: null },
                 },
-                eval_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
+                check_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
                 spend: { current: 50, previous: 60, delta_pct: -16.7 },
               },
             },
@@ -129,7 +129,7 @@ describe('DashboardView branches — cardValue', () => {
                   failed: { current: 0, previous: 0, delta_pct: null },
                   idle: { current: 0, previous: 0, delta_pct: null },
                 },
-                eval_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
+                check_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
                 spend: { current: 50, previous: 60, delta_pct: -16.7 },
               },
             },
@@ -167,7 +167,7 @@ describe('DashboardView branches — cardValue', () => {
                   failed: { current: null, previous: 0, delta_pct: null },
                   idle: { current: null, previous: 0, delta_pct: null },
                 },
-                eval_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
+                check_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
                 spend: { current: 50, previous: 60, delta_pct: -16.7 },
               },
             },
@@ -189,8 +189,8 @@ describe('DashboardView branches — cardValue', () => {
   })
 })
 
-// ── evalRateDisplay edge cases ──────────────────────────────────────────
-describe('DashboardView branches — evalRateDisplay', () => {
+// ── checkRateDisplay edge cases ──────────────────────────────────────────
+describe('DashboardView branches — checkRateDisplay', () => {
   it('shows dash when period has null current', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
@@ -208,7 +208,7 @@ describe('DashboardView branches — evalRateDisplay', () => {
                   failed: { current: 5, previous: 3, delta_pct: 67 },
                   idle: { current: 12, previous: 10, delta_pct: 20 },
                 },
-                eval_pass_rate: { current: null, previous: 80, delta_pct: null },
+                check_pass_rate: { current: null, previous: 80, delta_pct: null },
                 spend: { current: 100, previous: 90, delta_pct: 11 },
               },
             },
@@ -223,19 +223,19 @@ describe('DashboardView branches — evalRateDisplay', () => {
     await flushPromises()
     await wrapper.find('[data-testid="trend-toggle-7"]').trigger('click')
     await flushPromises()
-    // A selected period with no eval observations shows the translated n/a state.
-    const evalCard = wrapper.find('[data-testid="dashboard-eval-rate"]')
-    expect(evalCard.text()).toContain('n/a')
+    // A selected period with no check observations shows the translated n/a state.
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.text()).toContain('n/a')
     wrapper.unmount()
   })
 
-  it('shows dash when allTime eval_pass_rate is null', async () => {
+  it('shows dash when allTime check_pass_rate is null', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
         return Promise.resolve({
           data: {
             ...mockSummaryData,
-            eval_pass_rate: null,
+            check_pass_rate: null,
           },
           error: undefined,
         })
@@ -245,25 +245,25 @@ describe('DashboardView branches — evalRateDisplay', () => {
     })
     const wrapper = mount(DashboardView)
     await flushPromises()
-    const evalCard = wrapper.find('[data-testid="dashboard-eval-rate"]')
-    expect(evalCard.text()).toContain('No eval data yet')
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.text()).toContain('No check data yet')
     wrapper.unmount()
   })
 })
 
-// ── evalTrend flat case ────────────────────────────────────────────────
-describe('DashboardView branches — evalTrend flat', () => {
-  it('shows stable when eval rates are equal (flat)', async () => {
+// ── checkTrend flat case ────────────────────────────────────────────────
+describe('DashboardView branches — checkTrend flat', () => {
+  it('shows stable when check rates are equal (flat)', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
         return Promise.resolve({
           data: {
             ...mockSummaryData,
             trend: [
-              { date: '2026-06-23', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
-              { date: '2026-06-24', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
-              { date: '2026-06-25', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
-              { date: '2026-06-26', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-23', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-24', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-25', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-26', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
             ],
           },
           error: undefined,
@@ -285,7 +285,7 @@ describe('DashboardView branches — evalTrend flat', () => {
           data: {
             ...mockSummaryData,
             trend: [
-              { date: '2026-06-23', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-23', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
             ],
           },
           error: undefined,
@@ -301,8 +301,8 @@ describe('DashboardView branches — evalTrend flat', () => {
   })
 })
 
-// ── evalDeltaPctText edge cases ─────────────────────────────────────────
-describe('DashboardView branches — evalDeltaPctText', () => {
+// ── checkDeltaPctText edge cases ─────────────────────────────────────────
+describe('DashboardView branches — checkDeltaPctText', () => {
   it('returns empty for non-finite delta', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
@@ -320,7 +320,7 @@ describe('DashboardView branches — evalDeltaPctText', () => {
                   failed: { current: 5, previous: 3, delta_pct: 67 },
                   idle: { current: 12, previous: 10, delta_pct: 20 },
                 },
-                eval_pass_rate: { current: 80, previous: 0, delta_pct: Infinity },
+                check_pass_rate: { current: 80, previous: 0, delta_pct: Infinity },
                 spend: { current: 100, previous: 90, delta_pct: 11 },
               },
             },
@@ -335,9 +335,9 @@ describe('DashboardView branches — evalDeltaPctText', () => {
     await flushPromises()
     await wrapper.find('[data-testid="trend-toggle-7"]').trigger('click')
     await flushPromises()
-    // evalDeltaPctText returns '' for non-finite (Infinity)
-    const evalCard = wrapper.find('[data-testid="dashboard-eval-rate"]')
-    expect(evalCard.exists()).toBe(true)
+    // checkDeltaPctText returns '' for non-finite (Infinity)
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -358,7 +358,7 @@ describe('DashboardView branches — evalDeltaPctText', () => {
                   failed: { current: 5, previous: 3, delta_pct: 67 },
                   idle: { current: 12, previous: 10, delta_pct: 20 },
                 },
-                eval_pass_rate: { current: 80, previous: 75, delta_pct: null },
+                check_pass_rate: { current: 80, previous: 75, delta_pct: null },
                 spend: { current: 100, previous: 90, delta_pct: 11 },
               },
             },
@@ -373,8 +373,10 @@ describe('DashboardView branches — evalDeltaPctText', () => {
     await flushPromises()
     await wrapper.find('[data-testid="trend-toggle-7"]').trigger('click')
     await flushPromises()
-    const evalCard = wrapper.find('[data-testid="dashboard-eval-rate"]')
-    expect(evalCard.exists()).toBe(true)
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.exists()).toBe(true)
+    // The arrow direction resolves the nullish delta to no direction.
+    expect((wrapper.vm as unknown as { checkDeltaDirection: string | null }).checkDeltaDirection).toBeNull()
     wrapper.unmount()
   })
 })
@@ -398,7 +400,7 @@ describe('DashboardView branches — spendDeltaPctText', () => {
                   failed: { current: 5, previous: 3, delta_pct: 67 },
                   idle: { current: 12, previous: 10, delta_pct: 20 },
                 },
-                eval_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
+                check_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
                 spend: { current: 100, previous: 90, delta_pct: null },
               },
             },
@@ -440,7 +442,7 @@ describe('DashboardView branches — deltaDirection', () => {
                   failed: { current: 5, previous: 5, delta_pct: 0 },
                   idle: { current: 12, previous: 12, delta_pct: 0 },
                 },
-                eval_pass_rate: { current: 80, previous: 80, delta_pct: 0 },
+                check_pass_rate: { current: 80, previous: 80, delta_pct: 0 },
                 spend: { current: 100, previous: 100, delta_pct: 0 },
               },
             },
@@ -568,13 +570,13 @@ describe('DashboardView branches — trendData', () => {
     wrapper.unmount()
   })
 
-  it('handles missing eval/spend/hitl/rejection data in trends', async () => {
+  it('handles missing check/spend/hitl/rejection data in trends', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
         return Promise.resolve({
           data: {
             ...mockSummaryData,
-            trend: mockSummaryData.trend.map(d => ({ ...d, eval_pass_rate: null, token_spend_usd: 0 })),
+            trend: mockSummaryData.trend.map(d => ({ ...d, check_pass_rate: null, token_spend_usd: 0 })),
           },
           error: undefined,
         })
@@ -584,7 +586,7 @@ describe('DashboardView branches — trendData', () => {
     })
     const wrapper = mount(DashboardView)
     await flushPromises()
-    // Should not crash with null eval rates
+    // Should not crash with null check rates
     expect(wrapper.text()).toContain('Dashboard')
     wrapper.unmount()
   })
@@ -597,7 +599,7 @@ describe('DashboardView branches — trendData', () => {
           data: {
             days: 7,
             run_counts: [{ date: '2026-06-23', run_count: 1 }],
-            eval_pass_rates: [],
+            check_pass_rates: [],
             token_spend: [],
             hitl_volume: [],
             rejection_trend: [],
@@ -750,7 +752,7 @@ describe('DashboardView branches — team expansion', () => {
           total_runs: 80,
           active_pipelines: 4,
           run_counts_by_status: { running: 2, awaiting_human: 1, failed: 3, idle: 7 },
-          eval_pass_rate: { total_evals: 40, passed_evals: 32, pass_rate: 80.0 },
+          check_pass_rate: { total_checks: 40, passed_checks: 32, pass_rate: 80.0 },
         },
       ],
     }
@@ -842,15 +844,15 @@ describe('DashboardView branches — loading skeleton', () => {
   })
 })
 
-// ── eval pass rate null shows "No eval data yet" ────────────────────────
-describe('DashboardView branches — eval null display', () => {
-  it('shows no eval data yet when eval_pass_rate is null', async () => {
+// ── check pass rate null shows "No check data yet" ────────────────────────
+describe('DashboardView branches — check null display', () => {
+  it('shows no check data yet when check_pass_rate is null', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
         return Promise.resolve({
           data: {
             ...mockSummaryData,
-            eval_pass_rate: null,
+            check_pass_rate: null,
           },
           error: undefined,
         })
@@ -860,7 +862,7 @@ describe('DashboardView branches — eval null display', () => {
     })
     const wrapper = mount(DashboardView)
     await flushPromises()
-    expect(wrapper.text()).toContain('No eval data yet')
+    expect(wrapper.text()).toContain('No check data yet')
     wrapper.unmount()
   })
 })
@@ -877,8 +879,8 @@ describe('DashboardView branches — onMounted', () => {
   })
 })
 
-// ── evalTrendClass branches ─────────────────────────────────────────────
-describe('DashboardView branches — evalTrendClass', () => {
+// ── checkTrendClass branches ─────────────────────────────────────────────
+describe('DashboardView branches — checkTrendClass', () => {
   it('shows muted-foreground for flat trend', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
@@ -886,10 +888,10 @@ describe('DashboardView branches — evalTrendClass', () => {
           data: {
             ...mockSummaryData,
             trend: [
-              { date: '2026-06-23', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
-              { date: '2026-06-24', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
-              { date: '2026-06-25', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
-              { date: '2026-06-26', run_count: 10, eval_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-23', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-24', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-25', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
+              { date: '2026-06-26', run_count: 10, check_pass_rate: 80, token_spend_usd: 5 },
             ],
           },
           error: undefined,
@@ -901,8 +903,8 @@ describe('DashboardView branches — evalTrendClass', () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
     // Flat trend -> text-muted-foreground
-    const evalCard = wrapper.find('[data-testid="dashboard-eval-rate"]')
-    const trendSpan = evalCard.find('span.text-muted-foreground')
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    const trendSpan = checkCard.find('span.text-muted-foreground')
     expect(trendSpan.exists()).toBe(true)
     wrapper.unmount()
   })
@@ -927,7 +929,7 @@ describe('DashboardView branches — spendDeltaClass', () => {
                   failed: { current: 5, previous: 3, delta_pct: 67 },
                   idle: { current: 12, previous: 10, delta_pct: 20 },
                 },
-                eval_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
+                check_pass_rate: { current: 80, previous: 75, delta_pct: 6.7 },
                 spend: { current: 100, previous: 90, delta_pct: null },
               },
             },
@@ -950,8 +952,8 @@ describe('DashboardView branches — spendDeltaClass', () => {
   })
 })
 
-// ── evalDeltaArrow for flat ─────────────────────────────────────────────
-describe('DashboardView branches — evalDeltaArrow', () => {
+// ── checkDeltaArrow for flat ─────────────────────────────────────────────
+describe('DashboardView branches — checkDeltaArrow', () => {
   it('shows right arrow for flat delta', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
@@ -969,7 +971,7 @@ describe('DashboardView branches — evalDeltaArrow', () => {
                   failed: { current: 5, previous: 3, delta_pct: 67 },
                   idle: { current: 12, previous: 10, delta_pct: 20 },
                 },
-                eval_pass_rate: { current: 80, previous: 80, delta_pct: 0 },
+                check_pass_rate: { current: 80, previous: 80, delta_pct: 0 },
                 spend: { current: 100, previous: 90, delta_pct: 11 },
               },
             },
@@ -985,23 +987,23 @@ describe('DashboardView branches — evalDeltaArrow', () => {
     await wrapper.find('[data-testid="trend-toggle-7"]').trigger('click')
     await flushPromises()
     // Flat delta -> right arrow
-    const evalCard = wrapper.find('[data-testid="dashboard-eval-rate"]')
-    expect(evalCard.text()).toContain('→')
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.text()).toContain('→')
     wrapper.unmount()
   })
 })
 
-// ── Eval trend + team eval edge cases ──────────────────────────────────
-describe('DashboardView branches — eval trend and team eval display', () => {
-  it('shows an improving indicator when windowed eval rates rise without a period delta', async () => {
+// ── Check trend + team check edge cases ──────────────────────────────────
+describe('DashboardView branches — check trend and team check display', () => {
+  it('shows an improving indicator when windowed check rates rise without a period delta', async () => {
     const dates = ['2026-06-27', '2026-06-28', '2026-06-29']
     const summaryTrend = dates.map((date, i) => ({
-      date, run_count: 10 + i, eval_pass_rate: [50, 70, 90][i], token_spend_usd: 1,
+      date, run_count: 10 + i, check_pass_rate: [50, 70, 90][i], token_spend_usd: 1,
     }))
     const trendsResponse = {
       days: 3,
       run_counts: dates.map((date, i) => ({ date, run_count: 10 + i })),
-      eval_pass_rates: dates.map((date, i) => ({ date, total_evals: 1, passed_evals: 1, pass_rate: [50, 70, 90][i] })),
+      check_pass_rates: dates.map((date, i) => ({ date, total_checks: 1, passed_checks: 1, pass_rate: [50, 70, 90][i] })),
       token_spend: [],
       hitl_volume: [],
       rejection_trend: [],
@@ -1016,7 +1018,7 @@ describe('DashboardView branches — eval trend and team eval display', () => {
             trend: summaryTrend,
             // A period exists (so the windowed trend is used) but has no baseline
             // delta, forcing the improving/flat/declining label path.
-            period: { days: 3, metrics: { eval_pass_rate: { current: 90, previous: null, delta_pct: null } } },
+            period: { days: 3, metrics: { check_pass_rate: { current: 90, previous: null, delta_pct: null } } },
           },
           error: undefined,
         })
@@ -1027,12 +1029,12 @@ describe('DashboardView branches — eval trend and team eval display', () => {
     })
     const wrapper = mount(DashboardView)
     await flushPromises()
-    const evalCard = wrapper.find('[data-testid="dashboard-eval-rate"]')
-    expect(evalCard.text()).toContain('Improving')
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.text()).toContain('Improving')
     wrapper.unmount()
   })
 
-  it('renders n/a for a team row without an eval pass rate', async () => {
+  it('renders n/a for a team row without an check pass rate', async () => {
     const { usePlanStore } = await import('../stores/planStore')
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -1043,8 +1045,8 @@ describe('DashboardView branches — eval trend and team eval display', () => {
           data: {
             ...mockSummaryData,
             teams: [{
-              id: 'team-no-eval',
-              name: 'No Eval Team',
+              id: 'team-no-check',
+              name: 'No Check Team',
               total_runs: 5,
               active_pipelines: 1,
               run_counts_by_status: { running: 0, awaiting_human: 0, failed: 0, idle: 5 },
@@ -1058,19 +1060,19 @@ describe('DashboardView branches — eval trend and team eval display', () => {
     })
     const wrapper = mount(DashboardView)
     await flushPromises()
-    const row = wrapper.find('[data-testid="dashboard-team-row-team-no-eval"]')
+    const row = wrapper.find('[data-testid="dashboard-team-row-team-no-check"]')
     expect(row.exists()).toBe(true)
     expect(row.text()).toContain('n/a')
     wrapper.unmount()
   })
 
-  it('shows n/a when eval observations exist but the overall pass rate is null', async () => {
+  it('shows n/a when check observations exist but the overall pass rate is null', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/api/v1/dashboard/summary') {
         return Promise.resolve({
           data: {
             ...mockSummaryData,
-            eval_pass_rate: { overall_pass_rate: null, total_evals: 3, passed_evals: 2, per_pipeline: {}, per_team_pipeline: {} },
+            check_pass_rate: { overall_pass_rate: null, total_checks: 3, passed_checks: 2, per_pipeline: {}, per_team_pipeline: {} },
           },
           error: undefined,
         })
@@ -1080,16 +1082,16 @@ describe('DashboardView branches — eval trend and team eval display', () => {
     })
     const wrapper = mount(DashboardView)
     await flushPromises()
-    const evalCard = wrapper.find('[data-testid="dashboard-eval-rate"]')
-    expect(evalCard.text()).toContain('n/a')
-    expect(evalCard.text()).toContain('3')
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.text()).toContain('n/a')
+    expect(checkCard.text()).toContain('3')
     wrapper.unmount()
   })
 })
 
 // ── Computed guard branches ────────────────────────────────────────────
 describe('DashboardView branches — computed guards', () => {
-  it('handles a null summary and a selected window with a null eval current', async () => {
+  it('handles a null summary and a selected window with a null check current', async () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
     const { useDashboardStore } = await import('../stores/dashboard')
@@ -1098,15 +1100,15 @@ describe('DashboardView branches — computed guards', () => {
 
     store.summary = null
     await flushPromises()
-    expect(vm.hasEvalData).toBe(false)
-    expect(vm.evalSparklineData).toEqual([])
+    expect(vm.hasCheckData).toBe(false)
+    expect(vm.checkSparklineData).toEqual([])
 
     store.summary = {
       ...mockSummaryData,
-      period: { days: 7, metrics: { eval_pass_rate: { current: null, previous: 80, delta_pct: null } } },
+      period: { days: 7, metrics: { check_pass_rate: { current: null, previous: 80, delta_pct: null } } },
     } as any
     await flushPromises()
-    expect(vm.evalRateDisplay).toBe('n/a')
+    expect(vm.checkRateDisplay).toBe('n/a')
     wrapper.unmount()
   })
 
@@ -1221,6 +1223,87 @@ describe('DashboardView branches — team breakdown canonical table shell', () =
     expect(headerCells[0].classes()).toContain('table-header')
     expect(firstBodyCells[0].classes()).toContain('table-cell')
 
+    wrapper.unmount()
+  })
+})
+
+// ── checkTrend declining path ───────────────────────────────────────────
+describe('DashboardView branches — checkTrend declining', () => {
+  it('shows declining when the later check rates fall below the earlier ones', async () => {
+    const dates = ['2026-06-27', '2026-06-28', '2026-06-29']
+    const summaryTrend = dates.map((date, i) => ({
+      date, run_count: 10 + i, check_pass_rate: [90, 70, 50][i], token_spend_usd: 1,
+    }))
+    const trendsResponse = {
+      days: 3,
+      run_counts: dates.map((date, i) => ({ date, run_count: 10 + i })),
+      check_pass_rates: dates.map((date, i) => ({ date, total_checks: 1, passed_checks: 1, pass_rate: [90, 70, 50][i] })),
+      token_spend: [],
+      hitl_volume: [],
+      rejection_trend: [],
+      correlation: [],
+      feedback_volume: [],
+    }
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/dashboard/summary') {
+        return Promise.resolve({
+          data: {
+            ...mockSummaryData,
+            trend: summaryTrend,
+            period: { days: 3, metrics: { check_pass_rate: { current: 50, previous: null, delta_pct: null } } },
+          },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/dashboard/trends') return Promise.resolve({ data: trendsResponse, error: undefined })
+      if (url === '/api/v1/plan') return Promise.resolve({ data: mockPlanData, error: undefined })
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Declining')
+    wrapper.unmount()
+  })
+})
+
+// ── checkDelta down path ────────────────────────────────────────────────
+describe('DashboardView branches — checkDelta down', () => {
+  it('renders the down arrow and destructive class for a negative check delta', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/dashboard/summary') {
+        return Promise.resolve({
+          data: {
+            ...mockSummaryData,
+            period: {
+              days: 7,
+              metrics: {
+                total_runs: { current: 50, previous: 40, delta_pct: 25 },
+                active_pipelines: { current: 8, previous: 9, delta_pct: -11 },
+                run_counts_by_status: {
+                  running: { current: 3, previous: 2, delta_pct: 50 },
+                  awaiting_human: { current: 2, previous: 1, delta_pct: 100 },
+                  failed: { current: 5, previous: 3, delta_pct: 67 },
+                  idle: { current: 12, previous: 10, delta_pct: 20 },
+                },
+                check_pass_rate: { current: 70, previous: 80, delta_pct: -12.5 },
+                spend: { current: 100, previous: 90, delta_pct: 11 },
+              },
+            },
+          },
+          error: undefined,
+        })
+      }
+      if (url === '/api/v1/plan') return Promise.resolve({ data: mockPlanData, error: undefined })
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    await wrapper.find('[data-testid="trend-toggle-7"]').trigger('click')
+    await flushPromises()
+    const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
+    expect(checkCard.text()).toContain('▼')
+    expect(checkCard.text()).toContain('12.5%')
+    expect(checkCard.find('.text-destructive').exists()).toBe(true)
     wrapper.unmount()
   })
 })

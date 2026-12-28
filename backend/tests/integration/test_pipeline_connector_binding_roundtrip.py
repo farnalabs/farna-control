@@ -23,6 +23,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
+from tests.integration._agent_cleanup import delete_agent_rows
 
 os.environ.setdefault("FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED", "false")
 os.environ.setdefault("REDIS_URL", "")
@@ -128,7 +129,7 @@ async def _cleanup(
         await conn.execute(text("DELETE FROM pipelines WHERE id = :id"), {"id": str(pipeline_id)})
         await conn.execute(text("DELETE FROM connector_instances WHERE id = :id"), {"id": str(connector_id)})
         if agent_id is not None:
-            await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
+            await delete_agent_rows(conn, org_id=org_id, agent_ids=[agent_id])
 
 
 async def test_binding_resource_filters_data_survive_a_graph_round_trip(

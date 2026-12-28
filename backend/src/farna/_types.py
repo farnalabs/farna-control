@@ -10,5 +10,5 @@ from typing import Any
 
 __all__ = ["_DICT_STR_ANY", "_LIST_DICT_STR_ANY"]
 
-type _DICT_STR_ANY = dict[str, Any]
-type _LIST_DICT_STR_ANY = list[dict[str, Any]]
+_DICT_STR_ANY = dict[str, Any]
+_LIST_DICT_STR_ANY = list[dict[str, Any]]

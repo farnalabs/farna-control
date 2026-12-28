@@ -4,20 +4,21 @@ on:
     branches: [main]
   workflow_dispatch:
   # NOTE (2026-11-27): there is deliberately NO `push:` trigger. main can only
-  # change through the merge train, which validates the exact composed tree with
-  # the FULL suite in merge-validate.yml before anything merges, so re-running
-  # this workflow on every push to main would only repeat a subset of work the
-  # train already proved. `workflow_dispatch` stays and is load-bearing:
-  #   - merge-queue.yml dispatches this workflow on main after a merge
+  # change through the batch merge pipeline, which validates the exact composed
+  # tree with the FULL suite in merge-validate.yml before anything merges, so
+  # re-running this workflow on every push to main would only repeat a subset of
+  # work the validation already proved. `workflow_dispatch` stays and is
+  # load-bearing:
+  #   - the batch merge pipeline dispatches this workflow on main after a merge
   #     (`gh workflow run ci.yml --ref main`);
   #   - release-unified.yml dispatches it on a release branch and requires a
   #     green "Schema freshness" job in that run before it will tag.
   #
-  # WHAT THIS WORKFLOW IS, on a pull request: the fast tier only. The merge
-  # train admits a PR solely on THIS workflow's run conclusion for the PR's
-  # exact head SHA (.github/scripts/merge_train_admit.py), so it must stay green
-  # and quick. Every whole-repo suite lives in merge-validate.yml and runs once
-  # per train instead of ~150 times a day per PR:
+  # WHAT THIS WORKFLOW IS, on a pull request: the fast tier only. The batch
+  # merge pipeline admits a PR on THIS workflow's run conclusion for the PR's
+  # exact head SHA, so it must stay green and quick. Every whole-repo suite
+  # lives in merge-validate.yml and runs once per validation instead of ~150
+  # times a day per PR:
   #   backend unit shards, connector/BDD-module suites, integration shards,
   #   Tier 1b testcontainers, full frontend vitest + WCAG + build, the
   #   Playwright mobile-nav / visual-token / canvas @visual / route-coverage
@@ -26,21 +27,21 @@ on:
   #   BACKEND (the frontend leg of that gate now also runs per PR, in
   #   `frontend-lint` - see that job's comment).
   #
-  # ONE deliberate exception to "the train owns the whole-repo suites": the
-  # backend architecture suite ALSO runs per PR, as the `backend-architecture`
-  # job (backend changes only). It is fully deterministic and takes about 13
-  # minutes with -n 4, whereas a violation found only at train time fails a
-  # 40-70 minute composed batch and lands nothing: 11 of the last 14 train runs
-  # failed, and the architecture gate (e.g. retired-brand drift in a new file)
-  # was one of the two dominant classes. The train still runs the suite on the
-  # composed tree as the final proof.
+  # ONE deliberate exception to "the composed-tree validation owns the
+  # whole-repo suites": the backend architecture suite ALSO runs per PR, as the
+  # `backend-architecture` job (backend changes only). It is fully deterministic
+  # and takes about 13 minutes with -n 4, whereas a violation found only at
+  # validation time fails a 40-70 minute composed batch and lands nothing: 11
+  # of the last 14 validation runs failed, and the architecture gate (e.g.
+  # retired-brand drift in a new file) was one of the two dominant classes. The
+  # composed-tree validation still runs the suite as the final proof.
   # The PR tier ALSO runs its own SonarCloud PR analysis + new-issues COUNT gate
-  # (the `sonarcloud` job, FAR-2949). The train validates a composed BRANCH and
-  # passes no PR number, so a train-only count gate could neither attribute a
-  # Sonar problem to a PR nor let the Branch Fixer fix it on that PR. The PR job
-  # imports no coverage and does not wait on the quality gate (a PR tier has no
-  # full coverage report), so the COUNT gate is its signal; the train still
-  # enforces the new-code quality gate on the composed tree.
+  # (the `sonarcloud` job, FAR-2949). A composed validation validates a BRANCH
+  # and passes no PR number, so a validation-only count gate could neither
+  # attribute a Sonar problem to a PR nor let the Branch Fixer fix it on that
+  # PR. The PR job imports no coverage and does not wait on the quality gate (a
+  # PR tier has no full coverage report), so the COUNT gate is its signal; the
+  # composed-tree validation still enforces the new-code quality gate.
   # A check that is cheap, deterministic and cheap to repeat still runs here:
   # gitleaks, migration-heads (incl. the numeric-prefix collision check), schema
   # freshness, copy consistency, and the deploy-critical E2E route-method guard.
@@ -68,6 +69,15 @@ env:
   GIT_CONFIG_COUNT: "1"
   GIT_CONFIG_KEY_0: 'url.https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/.insteadOf'
   GIT_CONFIG_VALUE_0: "https://github.com/"
+  # Canonical Branch Fixer commit identity (FAR-3603). Every new Branch Fixer
+  # commit is authored as "Branch Fixer Bot", and pr-conflict-reconcile.yml
+  # carries the identical pair (a test compares them so they cannot drift).
+  # The legacy aliases below are TRANSITIONAL: they are kept ONLY so Branch
+  # Fixer commits authored under an old name that are still inside the rolling
+  # 24h retry window are counted, and are to be removed once every such commit
+  # has aged out of the window.
+  BRANCH_FIXER_CANONICAL_COMMITTER: "Branch Fixer Bot"
+  BRANCH_FIXER_LEGACY_COMMITTERS: "modulo-branch-fixer,Branch Fixer"
 
 permissions:
   contents: read
@@ -75,7 +85,7 @@ permissions:
 # A newer push to the same PR cancels the in-flight run so a Branch Fixer /
 # reviewer push storm does not bill a full run for every intermediate SHA.
 # Cancellation is scoped to pull_request events ONLY: every other event
-# (workflow_dispatch, including the merge queue's post-merge dispatch on main)
+# (workflow_dispatch, including the post-merge dispatch on main)
 # gets a group keyed on the unique run id, so it can never be cancelled - nor
 # can a queued run be displaced as the single "pending" run of a shared group.
 # notify-pr-failure treats `cancelled()` as a failure, so it carries a
@@ -115,18 +125,19 @@ jobs:
             echo "current=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          API_RC=0
-          CURRENT_HEAD_SHA="$(gh api "/repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha')" || API_RC=$?
-          if [ "$API_RC" -ne 0 ] || [ -z "$CURRENT_HEAD_SHA" ]; then
-            echo "::warning::Could not read the current PR head (rc=${API_RC}); failing open with current=true."
+          HEAD_SHA=""
+          GH_RC=0
+          HEAD_SHA=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha' 2>/tmp/current_head.err) || GH_RC=$?
+          if [ "$GH_RC" -ne 0 ] || [ -z "$HEAD_SHA" ]; then
+            echo "::warning::Could not read the current PR head; failing open with current=true."
             echo "current=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$CURRENT_HEAD_SHA" = "$RUN_HEAD_SHA" ]; then
+          if [ "$HEAD_SHA" = "$RUN_HEAD_SHA" ]; then
             echo "PR #${PR_NUMBER} still points at ${RUN_HEAD_SHA}; current=true."
             echo "current=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::PR #${PR_NUMBER} moved from ${RUN_HEAD_SHA} to ${CURRENT_HEAD_SHA}; this run is superseded and expensive validation will be skipped."
+            echo "::notice::PR #${PR_NUMBER} moved from ${RUN_HEAD_SHA} to ${HEAD_SHA}; this run is superseded and expensive validation will be skipped."
             echo "current=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -139,7 +150,7 @@ jobs:
     #                        to validate: anything under frontend/, or this
     #                        workflow itself. (The e2e route-coverage script is
     #                        no longer a frontend trigger here: nothing in this
-    #                        workflow invokes it - the merge train's frontend
+    #                        workflow invokes it - the composed-tree validation's frontend
     #                        job does - so its path was a dead trigger.)
     #   backend            - the change is NOT confined to frontend/ + docs, so
     #                        the affected-backend-tests job has something to
@@ -155,9 +166,15 @@ jobs:
     #   workflow_contract  - a workflow file, the pipeline-heartbeat manifest,
     #                        or its checker changed, so the scheduled-workflow
     #                        manifest test has something to validate.
+    #   scim_frontdoor_e2e - a SCIM surface, shipped front-door, backend image
+    #                        or compose input changed, so the Docker-backed SCIM
+    #                        front-door end-to-end suite has something to prove.
+    #   scim_conformance_gate - the SCIM conformance gate, its compose stack or a
+    #                           SCIM surface changed, so the pinned python-scim
+    #                           conformance gate has something to validate.
     #
     # Every output is "true" for every event except pull_request (workflow
-    # dispatch, merge-queue dispatches, release dispatches ALWAYS run
+    # dispatch, post-merge dispatches, release dispatches ALWAYS run
     # everything), and the detector FAILS OPEN: any API error, a 3000+ file PR
     # (the API's cap), or an empty list sets every output to true with a
     # ::warning::. Gated jobs skip at STEP level, never job level, so their
@@ -176,6 +193,8 @@ jobs:
       e2e_route_methods: ${{ steps.detect.outputs.e2e_route_methods }}
       renovate: ${{ steps.detect.outputs.renovate }}
       workflow_contract: ${{ steps.detect.outputs.workflow_contract }}
+      scim_frontdoor_e2e: ${{ steps.detect.outputs.scim_frontdoor_e2e }}
+      scim_conformance_gate: ${{ steps.detect.outputs.scim_conformance_gate }}
     steps:
       - name: Detect changed paths
         id: detect
@@ -193,6 +212,8 @@ jobs:
               echo "e2e_route_methods=true"
               echo "renovate=true"
               echo "workflow_contract=true"
+              echo "scim_frontdoor_e2e=true"
+              echo "scim_conformance_gate=true"
             } >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -216,12 +237,18 @@ jobs:
           echo "Changed files (${COUNT}):"
           printf '%s\n' "$FILES" | sort -u | sed 's/^/  /'
           FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false; RENOVATE=false
-          WORKFLOW_CONTRACT=false
+          WORKFLOW_CONTRACT=false; SCIM_FRONTDOOR_E2E=false; SCIM_CONFORMANCE_GATE=false
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
             FRONTEND=true
           fi
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/tests/e2e/|backend/src/farna/api/|scripts/run_check_e2e_route_methods\.py$|\.github/workflows/ci\.yml$|\.pre-commit-config\.yaml$)'; then
             E2E_ROUTE_METHODS=true
+          fi
+          if printf '%s\n' "$FILES" | grep -qE '^(backend/tests/e2e/scim_frontdoor/|backend/Dockerfile$|backend/entrypoint\.sh$|backend/src/farna/api/routes/scim\.py$|backend/src/farna/api/scim/|backend/src/farna/auth/scim_auth\.py$|backend/src/farna/api/main\.py$|backend/src/farna/settings\.py$|backend/src/farna/api/middleware/rate_limiter\.py$|deploy/nginx/|deploy/fly/nginx\.conf$|deploy/caddy/Caddyfile$|deploy/helm/farna-control/templates/frontend-nginx-configmap\.yaml$|frontend/Dockerfile\.prod$|docker-compose\.yml$|scripts/check_scim_frontdoor_parity\.py$|scripts/scim_frontdoor_e2e|\.github/workflows/ci\.yml$)'; then
+            SCIM_FRONTDOOR_E2E=true
+          fi
+          if printf '%s\n' "$FILES" | grep -qE '^(backend/tests/e2e/scim_conformance/|scripts/scim_conformance/|backend/tests/e2e/scim_frontdoor/|backend/Dockerfile$|backend/entrypoint\.sh$|backend/src/farna/api/routes/scim\.py$|backend/src/farna/api/scim/|backend/src/farna/auth/scim_auth\.py$|backend/src/farna/api/main\.py$|backend/src/farna/settings\.py$|backend/src/farna/api/middleware/rate_limiter\.py$|deploy/nginx/|deploy/fly/nginx\.conf$|deploy/caddy/Caddyfile$|docker-compose\.yml$|\.github/workflows/ci\.yml$)'; then
+            SCIM_CONFORMANCE_GATE=true
           fi
           if printf '%s\n' "$FILES" | grep -qxE 'renovate\.json'; then
             RENOVATE=true
@@ -240,8 +267,10 @@ jobs:
             echo "e2e_route_methods=${E2E_ROUTE_METHODS}"
             echo "renovate=${RENOVATE}"
             echo "workflow_contract=${WORKFLOW_CONTRACT}"
+            echo "scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E}"
+            echo "scim_conformance_gate=${SCIM_CONFORMANCE_GATE}"
           } >> "$GITHUB_OUTPUT"
-          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT}"
+          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT} scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E} scim_conformance_gate=${SCIM_CONFORMANCE_GATE}"
 
   renovate-config:
     name: Validate Renovate configuration
@@ -303,6 +332,8 @@ jobs:
       - run: uv run --no-build --no-sync ruff check .
       - name: Ruff format check
         run: uv run --no-build --no-sync ruff format --check .
+      - name: CI cell matrix and live parity evidence check
+        run: uv run --no-build --no-sync python ../scripts/generate_ci_cell_matrix.py
       - run: uv run --no-build --no-sync mypy src/farna/
       - run: uv run --no-build --no-sync bandit -r src/farna/ -ll
       - name: Deptry (dependency contract)
@@ -480,22 +511,8 @@ jobs:
             # never ships to production (`uv sync --no-dev` in the Dockerfile) and semgrep
             # pins `wcmatch~=8.3`, so the fixed 11.2 cannot be installed. Reviewed exception
             # documented in docs/security/dependency-policy.md (Approved CVE Override List).
-            #
-            # PYSEC-2026-4403/-4404/-4405/-4406: four advisories against orjson 3.13.0
-            # (key-cache hash-collision auth bypass, two serializer heap overflows and a
-            # released-memoryview use-after-free). No fixed release exists upstream: 3.13.0
-            # is both the newest version on PyPI and the advisories' `last_affected`. orjson
-            # is transitive (langgraph-sdk / langsmith / langgraph-checkpoint-postgres) and
-            # is not imported directly by farna-control. Unfixed upstream, so it is carried
-            # on the Approved CVE Override List (docs/security/dependency-policy.md) pending
-            # a patched release and suppressed here so the gate stays meaningful for every
-            # other package. Tracked in FAR-3143.
             uv run --no-build --no-sync pip-audit \
               --ignore-vuln GHSA-53pm-wgxf-c6qf \
-              --ignore-vuln PYSEC-2026-4403 \
-              --ignore-vuln PYSEC-2026-4404 \
-              --ignore-vuln PYSEC-2026-4405 \
-              --ignore-vuln PYSEC-2026-4406 \
               2>&1 | tee "$LOG"
             RC=${PIPESTATUS[0]}
             set -e
@@ -579,7 +596,7 @@ jobs:
         # frontend specs, docs and every other tracked file too. So a
         # frontend-only PR used to skip it entirely: a literal spelling of the
         # retired product name injected in a frontend spec passed PR CI and
-        # only failed the merge train, withholding the whole composed batch
+        # only failed the composed-tree validation, withholding the whole composed batch
         # (FAR-3187). The scan is a pure source scan (no app imports, ~seconds),
         # so it belongs on every PR here. This runs the ONE file, never the
         # ~13-minute `tests/architecture/` suite; the train still runs the whole
@@ -595,14 +612,14 @@ jobs:
         # frontend-only change that added a bracketed id to
         # `frontend/src/components/FeatureGate.vue`) and PR #4300 (the backend
         # equivalent, in `backend/src/farna/api/middleware/sensitive_mask.py`)
-        # both passed every PR check and then failed the merge train at
+        # both passed every PR check and then failed the composed-tree validation at
         # `tests/unit/scripts/test_run_check_ticket_id_comments.py::test_repository_tree_has_no_new_bracketed_ticket_ids`
         # (train runs 49216830878, 49223255224), withholding the whole composed
         # batch for a one-line comment. The pre-commit hook catches it only when a
         # contributor has installed the hooks; this makes the PR itself the gate.
         #
         # This runs the ONE scanner file, never the whole `tests/unit/scripts/`
-        # directory (that is the merge train's `backend-unit` job): the sibling
+        # directory (that is the composed-tree validation's `backend-unit` job): the sibling
         # script tests are unrelated to this class and would add minutes to every
         # PR. The real-tree scan is ~1400 files; it measured 57 s on a Windows
         # workstation (antivirus-dominated) and is a few seconds on the Linux
@@ -637,7 +654,7 @@ jobs:
           exit-code: '1'
           ignore-unfixed: true
           format: 'table'
-          skip-dirs: '**/.venv,**/node_modules,**/.git,**/.agents,**/.pytest_cache,**/dist,**/build'
+          skip-dirs: '**/.venv,**/node_modules,**/.git,**/.agents,**/.pytest_cache,**/dist,**/build,**/__pycache__'
 
   uv-lock-check:
     # FAR-2308: backend/uv.lock records the project version and the resolved
@@ -671,7 +688,7 @@ jobs:
     # The PR-tier backend test gate: the test files the change actually touches,
     # selected by scripts/run_affected_tests.py (changed test modules plus
     # candidate test modules for changed source modules). This is NOT a unit
-    # shard and NOT the full suite - the full suite is the merge train's job,
+    # shard and NOT the full suite - the full suite is the composed-tree validation's job,
     # validated once on the composed branch by merge-validate.yml.
     #
     # Why it exists here: unit tests catch a broken import or a changed contract
@@ -702,7 +719,7 @@ jobs:
           persist-credentials: false
       # FAR-3268: tests/unit/scripts/test_verify_release_checksums.py runs the
       # shipped release-checksum verifier against a committed fixture and skips
-      # with an explicit reason when minisign is absent (so a merge train using
+      # with an explicit reason when minisign is absent (so a composed-tree validation using
       # main's workflow copy cannot deadlock). Install the same pinned binary
       # the release signer uses, so the auditor script is proven here.
       - name: Install the pinned minisign verifier
@@ -802,13 +819,13 @@ jobs:
     # The ratchet guards are vitest specs, but they are pure-JS file scans that
     # finish in seconds, so the fast PR tier can afford them - and they must run
     # here, because a frontend PR could otherwise grow a budgeted file or add a
-    # hand-rolled primitive and only fail when the merge train validated the
-    # whole batch, costing a full train cycle (merge-train run 46816628155).
+    # hand-rolled primitive and only fail when the composed-tree validation validated the
+    # whole batch, costing a full train cycle (composed-validation run 46816628155).
     #
     # The changed-lines coverage gate is the SAME gate the train's `coverage`
     # job runs (scripts/run_coverage_gate.py: 98% line and 98% branch on changed
     # lines), applied at PR tier to the JavaScript report. Measured over 28
-    # completed merge-train runs on 2026-12-14: 17 failed, and changed-lines
+    # completed composed-validation runs on 2026-12-14: 17 failed, and changed-lines
     # coverage was the most common failing job (10 of the 17); every such
     # failure was JavaScript branch coverage (run 49204910858: 92.2% line /
     # 72.3% branch; 49228722020: 96.8% branch; 49242089122: 23 uncovered
@@ -851,7 +868,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         if: needs.changes.outputs.frontend == 'true'
         with:
-          version: 12.29.0
+          version: 12.31.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: needs.changes.outputs.frontend == 'true'
         with:
@@ -946,7 +963,7 @@ jobs:
           enable-cache: true
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.29.0
+          version: 12.31.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -1051,6 +1068,92 @@ jobs:
           python-version: "3.12"
       - name: Check SCIM front-door parity
         run: python scripts/check_scim_frontdoor_parity.py
+
+  scim-frontdoor-e2e:
+    # FAR-3237: the parity job above is a static scan of the front-door configs;
+    # this job boots them. It starts the shipped root compose stack (Postgres,
+    # Redis and a backend image built from backend/Dockerfile) plus the shipped
+    # deploy/nginx/default.conf behind an nginx:alpine front door, then asserts
+    # over HTTP that SCIM requests reach the API (401/200/404/413/429 SCIM
+    # responses, never the SPA) while the SPA still serves client routes.
+    #
+    # Dedicated job, never folded into the unit/architecture job: it builds the
+    # backend image (~2 GB) and starts containers, so it is path-gated at STEP
+    # level (job-level skip would report a non-green "skipped" check on every
+    # unrelated PR). Non-PR events set every changes output true, so a main
+    # dispatch runs it. The 45-minute timeout covers a cold backend image build
+    # plus migrations and the test run.
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
+    name: SCIM front door end-to-end
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        working-directory: backend
+        shell: bash
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Run the SCIM front-door end-to-end suite
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync pytest tests/e2e/scim_frontdoor -m e2e -q --tb=short --timeout=1800 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+
+  scim-conformance-gate:
+    # FAR-3553: runs the pinned python-scim conformance gate (scim2-tester
+    # discovery + CRUD/PATCH and the scim2-client synthetic IdP cycle) against
+    # the existing shipped-front-door SCIM e2e compose stack. The scim2-*
+    # packages are ephemeral `uv run --with` pins (never added to the backend
+    # lockfile); the gate generates its own test token and never uses an IdP
+    # token or production access. The gate is strict for the supported SCIM
+    # subset: every ERROR/DEVIATION/CRITICAL fails the job, and only declared
+    # unsupported capabilities (bulk, sort, etag, changePassword) are excluded.
+    # Path gates are
+    # step-level, like scim-frontdoor-e2e, and the timeout bounds the cold
+    # backend image build plus the run; teardown removes containers, volumes,
+    # network and the unique backend image in a finally.
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
+    name: SCIM conformance gate
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.scim_conformance_gate == 'true'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        if: needs.changes.outputs.scim_conformance_gate == 'true'
+        working-directory: backend
+        shell: bash
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Self-test the SCIM conformance classifier
+        if: needs.changes.outputs.scim_conformance_gate == 'true'
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync pytest tests/e2e/scim_conformance/test_gate_classifier.py -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+      - name: Run the SCIM conformance gate against the compose stack
+        if: needs.changes.outputs.scim_conformance_gate == 'true'
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync --with scim2-tester==0.6.6 --with "scim2-client[httpx2]==0.14.1" --with scim2-models==0.12.7 python ../scripts/scim_conformance/gate.py --compose --report "$RUNNER_TEMP/scim-conformance-report.json"
 
   migration-heads-check:
     name: Check migration heads
@@ -1206,7 +1309,7 @@ jobs:
   # constraint + deactivation SQL against real Postgres (FAR-192 FIX 3).
   #
   # FAR-2369 (breadth over speed): this is a DEPLOY gate, not a PR gate, so it
-  # runs only on workflow_dispatch (the merge queue's post-merge dispatch on
+  # runs only on workflow_dispatch (the post-merge dispatch on
   # main, and release dispatches). On a pull_request every step is skipped at
   # STEP level and the job still reports success (a job-level skip surfaces as a
   # non-green "skipped" check the PR Reviewer flags), so it costs a few seconds
@@ -1382,7 +1485,7 @@ jobs:
           fi
           git rev-parse --verify --quiet "$BASE" >/dev/null || { echo "::error::cannot resolve the ratchet base ${BASE}; refusing to report a pass"; exit 1; }
           uv run --no-build --project backend --no-sync python scripts/run_check_ratchet_baseline.py --base "$BASE"
-      # The merge queue merges on GitHub, which never runs pre-commit, so a PR
+      # The merge pipeline merges on GitHub, which never runs pre-commit, so a PR
       # that introduces a new bracketed Linear ticket id in a production
       # comment/docstring (e.g. `(FAR-1234)`) lands green and then fails the
       # shrink-only `check-ticket-id-comments` ratchet for every local commit.
@@ -1483,7 +1586,7 @@ jobs:
 
   sonarcloud:
     # FAR-2949: the PR-tier SonarCloud analysis + new-issues COUNT gate. PR
-    # #3634 moved the analysis into the merge train, which validates a composed
+    # #3634 moved the analysis into the composed-tree validation, which validates a composed
     # BRANCH and passes no PR number - so the PR-scoped count gate went inert and
     # a Sonar problem surfaced only at merge time, on a batch it could not be
     # attributed to, and no Branch Fixer could fix it on the PR. This job runs
@@ -1504,6 +1607,14 @@ jobs:
     needs: [current-head-gate]
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
+    env:
+      # The scanner-security engine OOM'd (`java.lang.OutOfMemoryError: Java
+      # heap space`) on the runner's default heap (~1/4 of RAM) once the tree
+      # exceeded ~44k UCFGs. SonarScanner CLI 6.0+ reads
+      # SONAR_SCANNER_JAVA_OPTS; the legacy SONAR_SCANNER_OPTS is ignored, so
+      # the heap must be set on this name. 4 GB leaves room for the rest of the
+      # runner.
+      SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
     permissions:
       contents: read
     steps:
@@ -1517,12 +1628,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
-            echo "::notice::SonarCloud new-issues gate does not run for fork PRs: SONAR_TOKEN is withheld from fork events, so the scan cannot authenticate. The merge train's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
+            echo "::notice::SonarCloud new-issues gate does not run for fork PRs: SONAR_TOKEN is withheld from fork events, so the scan cannot authenticate. The composed-tree validation's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
             echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "${SONAR_TOKEN:-}" ]; then
-            echo "::notice::SonarCloud new-issues gate does not run: SONAR_TOKEN is unavailable on this PR (e.g. a dependency-bot PR, where GitHub withholds Actions secrets). The merge train's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
+            echo "::notice::SonarCloud new-issues gate does not run: SONAR_TOKEN is unavailable on this PR (e.g. a dependency-bot PR, where GitHub withholds Actions secrets). The composed-tree validation's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
             echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -1537,44 +1648,28 @@ jobs:
           persist-credentials: false
       - name: Install SonarScanner CLI
         if: steps.preflight.outputs.run == 'true'
-        env:
-          SONAR_SCANNER_VERSION: "8.1.0.6389"
-          SONAR_SCANNER_BINARIES_URL: https://binaries.sonarsource.com/Distribution/sonar-scanner-cli
-        run: |
-          set -euo pipefail
-          ZIP_URL="${SONAR_SCANNER_BINARIES_URL}/sonar-scanner-cli-${SONAR_SCANNER_VERSION}-linux-x64.zip"
-          INSTALL_DIR="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/sonar-scanner-cli/manual"
-          mkdir -p "$INSTALL_DIR"
-          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 300 -o /tmp/sonar-cli.zip "$ZIP_URL"
-          curl -sSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 --max-time 60 -o /tmp/sonar-cli.zip.asc "${ZIP_URL}.asc"
-          for attempt in 1 2 3; do
-            if gpg --batch --keyserver hkps://keyserver.ubuntu.com \
-                 --keyserver-options timeout=30 \
-                 --recv-keys 679F1EE92B19609DE816FDE81DB198F93525EC1A; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "::error::gpg keyserver fetch failed after 3 attempts; failing closed (no unverified fallback)."
-              exit 1
-            fi
-            echo "::warning::gpg keyserver fetch failed (attempt ${attempt}/3); retrying."
-            sleep $((attempt * 5))
-          done
-          gpg --batch --verify /tmp/sonar-cli.zip.asc /tmp/sonar-cli.zip
-          unzip -q -o /tmp/sonar-cli.zip -d "$INSTALL_DIR"
-          SCANNER="$INSTALL_DIR/sonar-scanner-${SONAR_SCANNER_VERSION}-linux-x64/bin/sonar-scanner"
-          test -x "$SCANNER"
-          echo "SCANNER=$SCANNER" >> "$GITHUB_ENV"
-          "$SCANNER" --version
+        shell: bash
+        run: bash .github/scripts/install-sonar-scanner.sh
       - name: SonarCloud PR scan (no coverage import, no quality-gate wait)
         id: scan
         if: steps.preflight.outputs.run == 'true'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io
+          # SonarScanner 8.1's default heap is too small for the Python security
+          # taint analysis once the tree exceeds ~44k UCFGs: the scan died with
+          # java.lang.OutOfMemoryError: Java heap space on ubicloud-standard-2
+          # (8 GB), failing closed. Scanner 6.0+ reads JVM options from
+          # SONAR_SCANNER_JAVA_OPTS (not SONAR_SCANNER_OPTS): the CLI launcher
+          # forks a separate analysis engine JVM; bin/sonar-scanner passes
+          # SONAR_SCANNER_OPTS only to the launcher, while the engine's JVM
+          # options come from the scanner property sonar.scanner.javaOpts,
+          # which EnvironmentConfig maps from SONAR_SCANNER_JAVA_OPTS
+          # (SONAR_SCANNER_ + camelCase suffix). 4 GB leaves room for the rest
+          # of the runner.
+          SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
         run: |
-          set -uo pipefail
-          LOG="$(mktemp)"
+          set -euo pipefail
           # Override the properties file: a PR tier has no coverage report, and
           # the count gate below (not the quality gate) is the PR signal. The
           # `sonar.pullrequest.*` parameters are set by the scanner from the
@@ -1588,41 +1683,24 @@ jobs:
           # server-side and posts a FAILING "SonarCloud Code Analysis" check on
           # the PR for any change that adds source — which blocks the PR on a
           # gate this tier is explicitly NOT meant to enforce (FAR-2949: the
-          # COUNT gate is the PR signal; the merge train enforces the coverage
+          # COUNT gate is the PR signal; the composed-tree validation enforces the coverage
           # gate with real coverage on the composed tree). Excluding every file
           # from coverage in THIS scan leaves the new-code coverage condition
           # with no coverable lines to measure, so it is inapplicable and the
           # app check passes. Issues and duplication are unaffected, so the count
           # gate below still sees every new issue.
-          set +e
-          "$SCANNER" \
+          #
+          # `--oneshot` runs a single scan and parses the CE task id from the
+          # output (with qualitygate.wait=false the scanner returns after
+          # upload) into `task_id` so the next step can wait for processing
+          # before the issues API is queried. The shared script fails closed on
+          # a non-zero exit or a missing task id.
+          bash .github/scripts/run-sonar-scan.sh --oneshot \
             -Dsonar.projectBaseDir=. \
             -Dsonar.python.coverage.reportPaths= \
             -Dsonar.javascript.lcov.reportPaths= \
             -Dsonar.coverage.exclusions='**' \
-            -Dsonar.qualitygate.wait=false 2>&1 | tee "$LOG"
-          RC=${PIPESTATUS[0]}
-          set -e
-          if [ "$RC" -ne 0 ]; then
-            echo "::error::SonarCloud PR scan failed (exit ${RC}); failing closed."
-            rm -f "$LOG"
-            exit "$RC"
-          fi
-          # With qualitygate.wait=false the scanner returns after upload; the CE
-          # task URL is in its output. Capture it so the next step can wait for
-          # the report to be processed before the issues API is queried.
-          # `|| true` is deliberate: under `set -e` a no-match grep (exit 1) in
-          # the pipeline would abort the step BEFORE the explicit diagnostic
-          # below and before the temp-log cleanup, leaving only an opaque
-          # failure. The emptiness check below still fails closed afterwards.
-          TASK_ID="$(grep -oE 'api/ce/task\?id=[A-Za-z0-9_-]+' "$LOG" | tail -n 1 | sed 's/.*id=//' || true)"
-          rm -f "$LOG"
-          if [ -z "$TASK_ID" ]; then
-            echo "::error::Could not determine the SonarCloud CE task id from the scan output; failing closed."
-            exit 1
-          fi
-          echo "task_id=${TASK_ID}" >> "$GITHUB_OUTPUT"
-          echo "SonarCloud PR analysis uploaded; CE task ${TASK_ID}."
+            -Dsonar.qualitygate.wait=false
       - name: Wait for the SonarCloud CE task to finish
         if: steps.preflight.outputs.run == 'true'
         shell: bash
@@ -1756,7 +1834,7 @@ jobs:
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
     # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -1765,22 +1843,28 @@ jobs:
       # permissions replace the workflow-level `contents: read`, so it must be
       # granted explicitly or the checkout fails.
       contents: read
+      # The retry check reads the head commit's check-runs to compute the
+      # failure signature; the `github.token` fallback needs this or the read
+      # is a 403 and the fail-safe would skip every dispatch.
+      checks: read
     # Guard predicate below is NEEDS-AWARE, not step-level `failure()`
     # (contains(needs.*.result, 'failure') || cancelled()). Step-level
     # `failure()` sees only THIS job's own previous steps: with every product
     # job listed in `needs` and no failing step within this job, it was ALWAYS
     # false, so the entire guard chain (superseded-check -> retry-check ->
-    # queue-check -> dispatch) skipped on every genuine PR CI failure,
+    # dispatch) skipped on every genuine PR CI failure,
     # dead-ending the CI -> Branch Fixer path onto the PR Housekeeper cron.
     # `cancelled()` is retained so a cancelled (superseded) run still reaches
     # the superseded-check guard unchanged. Same needs-aware pattern as
     # notify-main-failure below.
     #
-    # The consumers test `steps.retry-check.outputs.exhausted != 'true'`, not
-    # `== 'false'`: a skipped/empty output then reads as "not exhausted"
-    # rather than silently suppressing the dispatch. The retry-exhausted
-    # suppression is preserved — `exhausted=true` still blocks the dispatch,
-    # so there is no dispatch loop.
+    # The dispatch steps require `steps.retry-check.outcome == 'success'` AND
+    # `steps.retry-check.outputs.exhausted != 'true'`: the dispatch steps'
+    # `if:` includes `cancelled()`, which disables the implicit `success()`
+    # guard, so an errored or skipped retry-check is blocked explicitly.
+    # `exhausted` is initialised to `true` at the top of the retry-check step
+    # and only the allow path sets it to `false`, so a missing output cannot
+    # read as "not exhausted".
     steps:
       - name: Skip if this run was superseded by a newer push
         id: superseded-check
@@ -1825,6 +1909,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUM: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # PR_NUM / BRANCH are mapped through the step env block (S7630):
           # GitHub expressions inside a run block are interpolated before the
@@ -1832,103 +1917,179 @@ jobs:
           # break out into code execution. Via env: they are data, never code.
           # (Same pattern as the "Trigger Farna Control Branch Fixer" step below.)
 
-          # Count how many times the branch fixer has already pushed fix commits
-          # to this PR. Each successful fix produces exactly one commit with
-          # committer "modulo-branch-fixer".
-          FIX_COUNT=$(gh api "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" \
-            --jq '[.[] | select(.commit.committer.name == "modulo-branch-fixer")] | length' 2>/dev/null || echo "0")
+          # Fail-safe default: any unexpected error below leaves the dispatch
+          # suppressed (the dispatch steps also require this step to succeed)
+          # instead of running unbudgeted. Only the allow path sets false.
+          EXHAUSTED_TRUE="exhausted=true"
+          EXHAUSTED_FALSE="exhausted=false"
+          echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
 
-          echo "fix_attempts=$FIX_COUNT" >> "$GITHUB_OUTPUT"
-          echo "PR #${PR_NUM} on '${BRANCH}' -- branch fixer has pushed $FIX_COUNT fix commit(s)."
+          # Branch Fixer committer identity (FAR-3603): the canonical name and
+          # the transitional legacy aliases come from the workflow-level env
+          # (shared with pr-conflict-reconcile.yml, pinned by a test), so a
+          # prompt/alias change cannot drift between the two workflows.
+          FIXER_NAMES_JSON=$(jq -cn --arg canonical "$BRANCH_FIXER_CANONICAL_COMMITTER" --arg legacy "$BRANCH_FIXER_LEGACY_COMMITTERS" '[$canonical] + ($legacy | split(",") | map(select(length > 0)))')
+          FIXER_MATCH=$(jq -nr --argjson names "$FIXER_NAMES_JSON" '$names | map(".commit.committer.name == " + @json) | join(" or ")')
 
-          if [ "$FIX_COUNT" -ge 3 ]; then
-            echo "exhausted=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Branch fixer exhausted after $FIX_COUNT attempts against PR #${PR_NUM}."
-            # FAR-1997: this job is dispatch-only — it has NO actions/checkout
-            # step — so `gh` cannot infer the repository from a git remote and
-            # an unqualified `gh pr comment` dies with "fatal: not a git
-            # repository" before reaching the API. Pass the repository
-            # explicitly. (Same fix, same class, as the dispatch-failure notice
-            # below.)
-            gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Exhausted
-
-            The automated branch fixer has attempted $FIX_COUNT fixes against this PR but CI is still failing. Manual intervention is required.
-
-            The branch fixer will not retry again on this PR."
-          else
-            echo "exhausted=false" >> "$GITHUB_OUTPUT"
+          # Count Branch Fixer commits on this PR inside a rolling 24-hour
+          # window. The live Branch Fixer prompt commits as "Branch Fixer Bot",
+          # while historic runs used the legacy aliases, so match every
+          # identity in FIXER_MATCH. Only commits whose committer date is inside
+          # the last 24h count: the cap is a rolling rate limit, not a permanent
+          # dead end, so automation resumes automatically as older fixer
+          # commits age out of the window. This rolling-window cap of 8 is the
+          # OUTER bound; the progress-aware per-signature budget below pauses
+          # a PR earlier when it keeps repeating the SAME failure. The commit
+          # list is paged so the endpoint's full result (up to its 250-commit
+          # ceiling) is read instead of only its first page; beyond that
+          # ceiling the oldest-first listing still omits the newest commits.
+          # Fail SAFE: an unreadable commit list skips the dispatch and warns
+          # rather than assuming zero commits.
+          COMMITS_RC=0
+          COMMITS_ERR=$(mktemp)
+          COMMIT_PAGES=$(gh api --paginate --slurp "/repos/${{ github.repository }}/pulls/${PR_NUM}/commits?per_page=100" 2>"$COMMITS_ERR") || COMMITS_RC=$?
+          if [ "$COMMITS_RC" -eq 0 ] && [ -n "$COMMIT_PAGES" ]; then
+            FIX_COUNT=$(printf '%s' "$COMMIT_PAGES" | jq -r "[add // [] | .[] | select(${FIXER_MATCH}) | select((((.commit.committer.date // \"\") | fromdateiso8601?) // 0) >= (now - 86400))] | length" 2>"$COMMITS_ERR") || COMMITS_RC=$?
           fi
-
-      - name: Skip if a merge-queue run is already in flight for this PR
-        id: queue-check
-        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.FARNA_CONTROL_REVIEWBOT_TOKEN || github.token }}
-          BRANCH: ${{ github.event.pull_request.head.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUM: ${{ github.event.pull_request.number }}
-        run: |
-          # A green CI run entered the merge queue, and then a THIRD-PARTY PR's
-          # merge (or a review event) advanced main and cancelled this PR's
-          # now-stale queue run. That cancellation surfaces as
-          # (contains(needs.*.result, 'failure') || cancelled()) here and
-          # dispatches a Branch Fixer run
-          # even though nothing is broken and the queue is already re-running
-          # this branch. If a merge-queue run for this PR is still in flight,
-          # the queue owns the outcome — do not dispatch a competing fixer run.
-          #
-          # How a queue run is associated with THIS PR (verified against the
-          # Actions API): since FAR-1428 the queue runs only on schedule /
-          # workflow_dispatch / repository_dispatch, all of which run on main
-          # (head_branch 'main', prs []), so this guard now matches only legacy
-          # review/check_suite-triggered runs still in flight and is otherwise
-          # a harmless no-op; it is kept (fail-closed) rather than deleted. We
-          # match on head branch, head SHA, OR the run's associated PR - never
-          # on event. A run that has not finished is reported by the
-          # Actions API as `queued`, `in_progress`, `pending`, `requested` or
-          # `waiting` — observed live: the in-flight Merge: Queue run for this
-          # very PR reports status "pending", NOT "queued"/"in_progress", so
-          # keying on those two alone silently misses it. The only terminal run
-          # status is `completed` (cancelled/skipped/failed runs are all
-          # status "completed" with a distinct conclusion), so we treat ANY
-          # non-completed status as in flight. The queue's concurrency group is
-          # FIFO (cancel-in-progress: false), so a fixer racing a still-queued
-          # run is exactly the race this guard must lose.
-          #
-          # Fail CLOSED on any query/parse failure: the old `|| echo 0`
-          # converted an API/jq blip into "no queue run in flight" and re-
-          # dispatched the fixer against a live queue run — silently
-          # reintroducing the bug this guard exists to fix.
-          if ! RUNS_JSON=$(gh api \
-            "/repos/${{ github.repository }}/actions/workflows/merge-queue.yml/runs?per_page=100" \
-            2>/dev/null); then
-            echo "queue_in_flight=true" >> "$GITHUB_OUTPUT"
-            echo "::error::Could not query 'Merge: Queue' runs (GitHub API error) — failing CLOSED and skipping Branch Fixer dispatch to avoid racing the queue."
+          if [ "$COMMITS_RC" -ne 0 ] || [ -z "${FIX_COUNT:-}" ]; then
+            ERR=$(head -c 300 "$COMMITS_ERR" 2>/dev/null | tr '\n' ' ' || true)
+            echo "::warning::Could not read PR #${PR_NUM} fixer commits (rc=${COMMITS_RC}) to apply the rolling 24h retry window; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          IN_FLIGHT=$(printf '%s' "$RUNS_JSON" | jq \
-            --arg branch "${BRANCH}" \
-            --arg sha "${HEAD_SHA}" \
-            --argjson pr "${PR_NUM:-0}" \
-            '[ .workflow_runs[]
-               | select(.status != "completed")
-               | select(
-                   .head_branch == $branch
-                   or .head_sha == $sha
-                   or ([.pull_requests[]?.number] | index($pr) != null)
-                 )
-             ] | length' 2>/dev/null) || IN_FLIGHT=""
-          if [ -z "$IN_FLIGHT" ]; then
-            echo "queue_in_flight=true" >> "$GITHUB_OUTPUT"
-            echo "::error::Could not parse 'Merge: Queue' runs (jq failed) — failing CLOSED and skipping Branch Fixer dispatch to avoid racing the queue."
+
+          echo "fixer_attempts=$FIX_COUNT" >> "$GITHUB_OUTPUT"
+          echo "PR #${PR_NUM} on '${BRANCH}' -- branch fixer has pushed $FIX_COUNT fix commit(s) in the last 24h."
+
+          # Read the PR's comments once: they carry the hidden attempt markers
+          # for the progress-aware budget below and the pause-comment dedupe.
+          # The REST endpoint is paged so a busy PR with more than one page of
+          # comments is read in full (no first-page-only marker gap). Fail SAFE:
+          # without the markers a
+          # repeated failure could not be bounded, so skip the dispatch and
+          # warn rather than guess.
+          COMMENTS_RC=0
+          COMMENTS_ERR=$(mktemp)
+          COMMENT_PAGES=$(gh api --paginate --slurp "/repos/${REPO}/issues/${PR_NUM}/comments?per_page=100" 2>"$COMMENTS_ERR") || COMMENTS_RC=$?
+          if [ "$COMMENTS_RC" -eq 0 ] && [ -n "$COMMENT_PAGES" ]; then
+            COMMENTS_JSON=$(printf '%s' "$COMMENT_PAGES" | jq -c '{"comments": ((add // []) | map({body: .body, createdAt: .created_at, author: (.user.login? // "")}))}' 2>"$COMMENTS_ERR") || COMMENTS_RC=$?
+          fi
+          if [ "$COMMENTS_RC" -ne 0 ] || [ -z "${COMMENTS_JSON:-}" ]; then
+            ERR=$(head -c 300 "$COMMENTS_ERR" 2>/dev/null | tr '\n' ' ' || true)
+            echo "::warning::Could not read PR #${PR_NUM} comments (rc=${COMMENTS_RC}) to read the Branch Fixer attempt markers; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$IN_FLIGHT" -gt 0 ]; then
-            echo "queue_in_flight=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Merge queue run already in flight for PR #${PR_NUM} ('${BRANCH}') — skipping Branch Fixer dispatch (queue owns the outcome)."
+
+          # Progress-aware failure signature (FAR-3609): a stable identity for
+          # THIS head's failure - the sorted names of the failing or cancelled
+          # check runs on the PR head, hashed to one deterministic token. A
+          # cancellation is a failure component (a cancelled check run's
+          # conclusion is "cancelled"). This job's own check run ("Trigger
+          # Branch Fixer") is excluded so the signature never depends on this
+          # job's own state. Fail SAFE on an unreadable check-runs list: skip
+          # the dispatch and warn rather than run unbudgeted.
+          CHECK_RC=0
+          CHECK_ERR=$(mktemp)
+          FAILING_CHECKS=$(gh api --paginate "/repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+            --jq '.check_runs[] | select(.name != "Trigger Branch Fixer") | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required" or .conclusion == "startup_failure") | .name' \
+            2>"$CHECK_ERR") || CHECK_RC=$?
+          if [ "$CHECK_RC" -ne 0 ]; then
+            ERR=$(head -c 300 "$CHECK_ERR" 2>/dev/null | tr '\n' ' ' || true)
+            echo "::warning::Could not read the check runs for ${HEAD_SHA} (rc=${CHECK_RC}) to compute the failure signature; skipping Branch Fixer dispatch this run.${ERR:+ gh api stderr: $ERR}"
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          SIGNATURE=$(printf '%s\n' "${FAILING_CHECKS}" | sed '/^$/d' | LC_ALL=C sort -u | sha256sum | cut -d' ' -f1)
+          # Attempts on the SAME signature inside the same rolling 24h window:
+          # the number of distinct attempt numbers recorded by hidden attempt
+          # marker comments (posted by the dispatch step) whose timestamp is
+          # inside the window. A different signature matches no marker, so a
+          # changed failure resets the count automatically, and attempts whose
+          # markers age out of the window stop counting.
+          ATTEMPT_MARKER_PREFIX="<!-- branch-fixer:attempt signature=${SIGNATURE} attempt="
+          # Only markers posted by the Branch Fixer automation identities count:
+          # the repo is public, so any other commenter's copy of the marker must
+          # not be able to forge attempts or pause the fixer. A marker that does
+          # not parse as an attempt number is ignored, never fatal.
+          TRUSTED_COMMENT_AUTHORS='["farna-reviewbot","github-actions[bot]","farnalabs"]'
+          SIGNATURE_ATTEMPTS=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg prefix "$ATTEMPT_MARKER_PREFIX" --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
+            | select(((.author // "") as $a | $trusted | index($a)) != null)
+            | select((.body // "") | contains($prefix))
+            | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 86400))
+            | (.body | capture("attempt=(?<n>[0-9]+) -->")? | .n | tonumber?)] | unique | length')
+          # Next attempt number is the highest attempt number ever recorded for
+          # this signature plus one (never reused, so markers stay unique even
+          # after earlier attempts age out of the window).
+          SIGNATURE_NEXT_ATTEMPT=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg prefix "$ATTEMPT_MARKER_PREFIX" --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
+            | select(((.author // "") as $a | $trusted | index($a)) != null)
+            | select((.body // "") | contains($prefix))
+            | (.body | capture("attempt=(?<n>[0-9]+) -->")? | .n | tonumber?)] | (max // 0) + 1')
+          {
+            echo "signature=$SIGNATURE"
+            echo "signature_attempts=$SIGNATURE_ATTEMPTS"
+            echo "signature_next_attempt=$SIGNATURE_NEXT_ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+          echo "PR #${PR_NUM} failure signature ${SIGNATURE}: ${SIGNATURE_ATTEMPTS} previous attempt(s) on this signature in the last 24h."
+
+          if [ "$FIX_COUNT" -ge 8 ]; then
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
+            echo "::warning::Branch fixer paused for PR #${PR_NUM}: $FIX_COUNT fixer commit(s) in the last 24h (rolling-window cap: 8)."
+            # Pause notice deduped to at most one per 12h: check existing PR
+            # comments for the marker newer than 12h before posting. The
+            # window rolls, so the notice says automation resumes on its own
+            # and never claims a permanent stop. No cant-autofix label is
+            # applied: this state is temporary and must not exclude the PR
+            # from future automation.
+            RECENT_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
+              | select(((.author // "") as $a | $trusted | index($a)) != null)
+              | select((.body // "") | contains("<!-- branch-fixer:retry-window -->"))
+              | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 43200))] | length')
+            # FAR-1997: this job's checkout has not run at this point (and is
+            # skipped on the pause path), so `gh` cannot infer the repository
+            # from a git remote and an unqualified `gh pr comment` dies with
+            # "fatal: not a git repository" before reaching the API. Pass the
+            # repository explicitly. (Same fix, same class, as the
+            # dispatch-failure notice below.)
+            if [ "$RECENT_PAUSE" = "0" ] && ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (24h Retry Window)
+
+            The automated branch fixer is paused for this PR because $FIX_COUNT fixer commits occurred in the last 24 hours, reaching the rolling-window cap of 8.
+
+            Automation resumes automatically as older fixer commits age out of the 24-hour window. No human action is required.
+
+            <!-- branch-fixer:retry-window -->"; then
+              echo "::error::Failed to post the Branch Fixer retry-window pause comment on PR #${PR_NUM}"
+              exit 1
+            fi
+          elif [ "$SIGNATURE_ATTEMPTS" -ge 3 ]; then
+            # Progress-aware pause: three dispatches against the SAME failing
+            # check set produced no change, so stop retrying that identical
+            # signature. The pause lifts automatically when the failing check
+            # set changes (a new signature matches no attempt markers) or when
+            # the 24h window rolls past these attempts.
+            echo "$EXHAUSTED_TRUE" >> "$GITHUB_OUTPUT"
+            echo "::warning::Branch fixer paused for PR #${PR_NUM}: ${SIGNATURE_ATTEMPTS} attempts already made against the SAME failure signature ${SIGNATURE}."
+            SIGNATURE_PAUSE_MARKER="<!-- branch-fixer:signature-pause -->"
+            RECENT_SIGNATURE_PAUSE=$(printf '%s' "$COMMENTS_JSON" | jq -r --arg sig "$SIGNATURE" --arg marker "$SIGNATURE_PAUSE_MARKER" --argjson trusted "$TRUSTED_COMMENT_AUTHORS" '[.comments[]
+              | select(((.author // "") as $a | $trusted | index($a)) != null)
+              | select((.body // "") | contains($marker))
+              | select((.body // "") | contains("<!-- branch-fixer:signature: " + $sig + " -->"))
+              | select((((.createdAt // "") | fromdateiso8601?) // 0) >= (now - 86400))] | length')
+            if [ "$RECENT_SIGNATURE_PAUSE" = "0" ] && ! gh pr comment "$PR_NUM" --repo "$REPO" --body "## Branch Fixer Paused (repeated identical failure)
+
+            The automated branch fixer has already been dispatched ${SIGNATURE_ATTEMPTS} times for the same failing check set on this PR and the failure has not changed.
+
+            **Failure signature:** \`${SIGNATURE}\`
+
+            Automation resumes automatically when the failing check set changes (a new signature resets the count) or once the 24-hour window rolls past these attempts. No human action is required.
+
+            ${SIGNATURE_PAUSE_MARKER}
+            <!-- branch-fixer:signature: ${SIGNATURE} -->"; then
+              echo "::error::Failed to post the Branch Fixer signature-pause comment on PR #${PR_NUM}"
+              exit 1
+            fi
           else
-            echo "queue_in_flight=false" >> "$GITHUB_OUTPUT"
+            echo "$EXHAUSTED_FALSE" >> "$GITHUB_OUTPUT"
           fi
 
       # FAR-1843 D3 was a Branch Fixer in-flight cap in this job (counting
@@ -1950,7 +2111,7 @@ jobs:
       # pipeline id 6bdf5fca-1b29-4ad2-a273-2b3684e97348 — via its
       # max_concurrent_runs and its webhook trigger's max_concurrent_runs
       # (follow-up tracked separately; FAR-1843). The dispatch guards that
-      # remain below — superseded-run, exhausted, queue-check,
+      # remain below — superseded-run, retry-check-success, exhausted,
       # manual-delivery — are unaffected and still suppress stale, duplicate
       # and hand-managed dispatches.
 
@@ -1961,14 +2122,14 @@ jobs:
       # failure mode (checkout error) even when every guard below suppresses
       # the dispatch and CI is green.
       - name: Check out the dispatch script
-        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && steps.queue-check.outputs.queue_in_flight != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
+        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outcome == 'success' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
 
       - name: Trigger Farna Control Branch Fixer
-        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && steps.queue-check.outputs.queue_in_flight != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
+        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outcome == 'success' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
         env:
           GH_TOKEN: ${{ secrets.FARNA_CONTROL_REVIEWBOT_TOKEN || github.token }}
           REPO: ${{ github.repository }}
@@ -1978,6 +2139,8 @@ jobs:
           DISPATCH_URL: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_WEBHOOK_URL }}
           DISPATCH_SECRET: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_HMAC_SECRET }}
           DISPATCH_LABEL: "Farna Control Branch Fixer"
+          SIGNATURE: ${{ steps.retry-check.outputs.signature }}
+          SIGNATURE_NEXT_ATTEMPT: ${{ steps.retry-check.outputs.signature_next_attempt }}
         shell: bash
         run: |
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
@@ -2154,6 +2317,28 @@ jobs:
               *) echo "::warning::Could not clear the 'fixer-dispatch-pending' label from PR #${PR_NUM} (${LABEL_CLEAR_ERR}) — the dispatch itself was delivered." ;;
             esac
           fi
+          # Record this dispatch against the failure signature (FAR-3609) as a
+          # hidden marker comment, so the NEXT failure inside the rolling 24h
+          # window sees one more attempt against the SAME signature. The
+          # attempt number is the highest ever recorded for this signature plus
+          # one, so markers stay unique even after older attempts age out; a
+          # re-run re-dispatches and records a new attempt. A marker write
+          # failure is retried once and then fails the job closed (exit 1): a
+          # silent undercount would let the per-signature budget be bypassed.
+          NEXT_ATTEMPT="${SIGNATURE_NEXT_ATTEMPT:-1}"
+          if [ -n "${SIGNATURE:-}" ]; then
+            ATTEMPT_ERR=$(mktemp)
+            ATTEMPT_BODY="<!-- branch-fixer:attempt signature=${SIGNATURE} attempt=${NEXT_ATTEMPT} -->"
+            if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "$ATTEMPT_BODY" > /dev/null 2>"$ATTEMPT_ERR"; then
+              ERR=$(head -c 300 "$ATTEMPT_ERR" 2>/dev/null | tr '\n' ' ' || true)
+              echo "::warning::Branch Fixer was dispatched, but the attempt marker post failed; retrying once before failing closed${ERR:+: $ERR}"
+              if ! gh pr comment "$PR_NUM" --repo "$REPO" --body "$ATTEMPT_BODY" > /dev/null 2>"$ATTEMPT_ERR"; then
+                ERR=$(head -c 300 "$ATTEMPT_ERR" 2>/dev/null | tr '\n' ' ' || true)
+                echo "::error::Branch Fixer was dispatched but its attempt marker could not be durably recorded after retry; refusing a green trigger result so the missing retry state cannot be hidden${ERR:+: $ERR}"
+                exit 1
+              fi
+            fi
+          fi
           # Explicit success exit: the dispatch was accepted (202) or was a
           # handled duplicate (400 "Duplicate webhook payload"/coalesced).
           echo "Branch Fixer dispatch delivered (HTTP ${LAST_HTTP})."
@@ -2173,7 +2358,8 @@ jobs:
     # signals this.
     #
     # There is no `push:` trigger on this workflow any more: main only changes
-    # through the merge train, which dispatches this workflow after a merge.
+    # through the batch merge pipeline, which dispatches this workflow after a
+    # merge.
     # The `push` clause below is retained deliberately - it costs nothing while
     # the trigger is absent, and it means re-adding a push trigger cannot
     # silently bypass the dispatcher.
@@ -2188,7 +2374,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -2333,8 +2519,8 @@ jobs:
   # driven by a workflow_run completion trigger on this workflow. When the
   # dispatch lived here with `always()` + `needs:` every failing-capable job,
   # a dispatch outage (e.g. an app HTTP 429) concluded this whole run as
-  # failure — indistinguishable from product-CI failure to merge-queue.yml's
-  # merge gate — and blocked every merge while red CI fanned Branch Fixer runs
+  # failure — indistinguishable from product-CI failure to the merge gate —
+  # and blocked every merge while red CI fanned Branch Fixer runs
   # into the org sandbox cap, starving the reviewer itself. A dispatch failure
   # must never mark product CI red again. Guarded by
   # backend/tests/architecture/test_workflow_structure.py.

@@ -693,7 +693,7 @@ _EXPECTED_PROXY_ENV_KEYS = frozenset(
         "ALLOW_EXPORT",
         "ALLOW_LOGS",
         "ALLOW_TOP",
-        "ALLOW_CHANGE",
+        "ALLOW_CHANGES",
         "LOG_LEVEL",
     }
 )

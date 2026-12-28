@@ -34,7 +34,7 @@ TERMINAL = frozenset(
         "budget_exceeded",
         "router_no_match",
         "failed",
-        "eval_failed",
+        "check_failed",
         "stalled",
         "compensation_failed",
         "complete",

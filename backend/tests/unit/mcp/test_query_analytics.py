@@ -99,18 +99,35 @@ class TestQueryAnalytics(AuthContext):
         assert "dimension=error_code" in result["deep_link"]
         assert str(pid_a) in result["deep_link"]
         assert str(pid_b) in result["deep_link"]
-        assert "error_code=executor_stalled" in result["deep_link"]
+        assert "error_code=agent.stall" in result["deep_link"]
         assert "date_from=2026-08-01T00%3A00%3A00%2B00%3A00" in result["deep_link"]
         mock_run.assert_awaited_once()
         kwargs = mock_run.await_args.kwargs
         params = kwargs["params"]
         assert kwargs["org_id"] == PLACEHOLDER_ORG_ID
         assert params.pipeline_ids == (pid_a, pid_b)
-        assert params.error_code == "executor_stalled"
+        assert params.error_code == "agent.stall"
         assert params.dimension is not None
         assert params.dimension.value == "error_code"
         assert params.group_by is not None
         assert params.group_by.value == "day"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_class_shaped_error_code_uses_write_fallback(
+        self,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        canned = {
+            "group_by": "day",
+            "dimension": "error_code",
+            "date_from": "2026-08-01T00:00:00+00:00",
+            "date_to": "2026-08-07T23:59:59+00:00",
+            "buckets": [],
+        }
+        with service_stub("run_analytics_query", return_value=canned) as mock_run:
+            await query_analytics(dimension="error_code", error_code="SomeMysteryError", group_by="day")
+        params = mock_run.await_args.kwargs["params"]
+        assert params.error_code == "harness.executor_failed"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     async def test_trigger_id_dimension_is_accepted_and_carried_in_deep_link(

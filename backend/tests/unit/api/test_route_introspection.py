@@ -91,16 +91,16 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PUT", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
     ("PATCH", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
     ("DELETE", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
+    ("POST", "/scim/v2/.search"): "SCIM shared-secret channel",
     # Error telemetry: HMAC-signed ingestion + public ingestion + session key.
     ("POST", "/api/v1/errors/ingest/public"): "public error ingestion (telemetry)",
-    # Onboarding: creation-only + user onboarding actions (ADR creation-only rule).
-    ("POST", "/api/v1/onboarding/actions/{action_id}/complete"): "onboarding user action",
-    ("POST", "/api/v1/onboarding/actions/{action_id}/skip"): "onboarding user action",
+    # Onboarding: user onboarding dismissal (ADR creation-only rule).
     ("POST", "/api/v1/onboarding/dismiss"): "onboarding user action",
     # me/*: the user's own profile (get_current_user is the correct gate).
     ("PUT", "/api/v1/me/settings"): "self-profile (get_current_user)",
     ("PUT", "/api/v1/me/password"): "self-profile (get_current_user)",
     ("PUT", "/api/v1/me/hitl-email-preferences"): "self-profile (get_current_tenant_user)",
+    ("PUT", "/api/v1/me/feature-visibility/{flag_name}"): "self-profile (get_current_tenant_user)",
     # Libraries: creation-only + user content (ADR creation-only rule).
     ("POST", "/api/v1/libraries/{primitive_id}/ratings"): "user content",
     ("POST", "/api/v1/libraries/{primitive_id}/ratings/abuse"): "user content",
@@ -169,6 +169,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     # deploy workflow calls it), so a permission tag cannot gate it — the same
     # shared-secret channel as SCIM/webhooks.
     ("POST", "/api/v1/deployment/drain"): "deploy drain shared-secret Bearer channel",
+    ("POST", "/api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}"): "egress broker token (per-run bearer token verified by the broker)",
     # admin.py user/team/publisher/purge/retention routes: inline org_role==admin
     # checks in the handler (gated but not tagged). Tracked for conversion to
     # require_permission dependencies in a follow-up sweep.
@@ -272,7 +273,8 @@ READ_EXEMPT: dict[tuple[str, str], str] = {
     # org-less BY DESIGN (FAR-1720 for the licence view — it reports the
     # deployment-level licence ladder with no org context).
     ("GET", "/api/v1/libraries/ping"): "public liveness ping (no tenant data)",
-    ("GET", "/api/v1/license"): "deployment-level licence view (unauthenticated + org-less by design, FAR-1720)",
+    ("GET", "/api/v1/license"): "deployment-level licence view (unauthenticated and org-less by design, FAR-1720)",
+    ("GET", "/api/v1/agent-versions/{version_id}/bundle"): "runner bundle fetch (dedicated per-attempt agent bundle-fetch grant is the credential; generic keys refused)",
 }
 
 

@@ -329,7 +329,7 @@ describe('runStatusBadgeClass', () => {
     expect(runStatusBadgeClass('running')).toBe('bg-primary/10 text-primary-text')
     expect(runStatusBadgeClass('awaiting_human')).toBe('bg-warning/10 text-warning-text')
     expect(runStatusBadgeClass('cancelled')).toBe('bg-muted text-muted-foreground')
-    expect(runStatusBadgeClass('eval_failed')).toBe('bg-destructive/10 text-destructive-text')
+    expect(runStatusBadgeClass('check_failed')).toBe('bg-destructive/10 text-destructive-text')
     expect(runStatusBadgeClass('claimed')).toBe('bg-warning/10 text-warning-text')
     expect(runStatusBadgeClass('waiting_for_lock')).toBe('bg-muted text-muted-foreground')
   })

@@ -248,7 +248,7 @@ async def test_get_run_stats_generic_empty_window_returns_zero_shape() -> None:
     assert not result["runs_by_day"]
 
 
-async def test_get_run_stats_generic_counts_cancelled_expired_eval_failed_as_failed() -> None:
+async def test_get_run_stats_generic_counts_cancelled_expired_check_failed_as_failed() -> None:
     """Non-complete terminal statuses land in the per-day failed bucket."""
     session = _make_session("sqlite")
     now = datetime.now(UTC)
@@ -266,7 +266,7 @@ async def test_get_run_stats_generic_counts_cancelled_expired_eval_failed_as_fai
             started_at=None,
         ),
         _run(
-            status="eval_failed",
+            status="check_failed",
             created_at=now - timedelta(days=2),
             completed_at=None,
             started_at=None,

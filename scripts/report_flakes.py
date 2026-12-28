@@ -3,7 +3,7 @@
 
 Two integration surfaces retry a failed shard and preserve the attempt-1 junit
 XML as flake evidence: the merge train (``merge-validate.yml``, run from the
-merge queue) and the deploy gate (``deploy.yml``). On an attempt-1 failure of a
+merge pipeline) and the deploy gate (``deploy.yml``). On an attempt-1 failure of a
 retrying shard they copy that XML to a ``flake-*.xml`` file uploaded as an
 artifact named ``integration-flake-shard-<n>`` (merge train) or
 ``deploy-integration-flake-shard-<n>`` (deploy gate). Those artifacts are the
@@ -25,7 +25,7 @@ Granularity
 ``run_conclusion`` is the conclusion of the *whole workflow run* that produced
 the artifact, not of the individual shard job. For the deploy gate that run is
 the deploy workflow; the merge train (``merge-validate.yml``) is a reusable
-workflow run inside the merge-queue run, so its conclusion aggregates every job
+workflow run inside the composed-branch validation, so its conclusion aggregates every job
 in that queue run. A retry-masked flake in a train that failed for an unrelated
 reason is therefore classified as an attempt-1 failure in a failed run, not as a
 flake: a known granularity limitation of the run (not job) conclusion.

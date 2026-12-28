@@ -137,7 +137,7 @@ def okta_full_cycle(session: CaptureSession) -> None:
         )
 
     session.call(
-        "users.filter.unsupported",
+        "users.filter.co",
         "GET",
         USERS_PATH,
         query={"filter": 'userName co "example"'},
@@ -285,7 +285,7 @@ def entra_full_cycle(session: CaptureSession) -> None:
         session.call("users.get.after-reactivate", "GET", f"/scim/v2/Users/{user_id}")
 
     session.call(
-        "users.filter.unsupported",
+        "users.filter.emails-value",
         "GET",
         USERS_PATH,
         query={"filter": 'emails.value eq "user@example.com"'},

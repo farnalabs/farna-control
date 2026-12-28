@@ -20,7 +20,7 @@ records the hash that was approved (``approved_hash`` + ``approved_by`` /
 flips ``approval_status`` to ``approved-stale`` and raises an operator
 notification + audit event — it never auto-blocks (the client is outside
 Modulo's control). ``approval_status`` is a first-class readable field so
-policies/evals can branch on the pin state (ADR 055 §4).
+policies/checks can branch on the pin state (ADR 055 §4).
 
 Scoping: org-scoped with a team-visibility pair, DB-RLS-enforced
 (``rls_team_isolation``, migration ``0314``).
@@ -30,7 +30,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, LargeBinary, String, Uuid
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, LargeBinary, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, ONDELETE_SET_NULL, OrgScoped, SoftDeleteMixin
@@ -66,6 +66,7 @@ class McpServer(SoftDeleteMixin, OrgScoped):
             "approval_status IN ('unapproved', 'approved', 'approved-stale', 'blocked')",
             name="ck_mcp_servers_approval_status",
         ),
+        Index("uq_mcp_servers_id_organisation_id", "id", "organisation_id", unique=True),
     )
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)

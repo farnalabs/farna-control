@@ -10,6 +10,6 @@ from __future__ import annotations
 #: Mirrors the verifier's own TOOL_VERSION (scripts/verify_evidence_pack.py), not
 #: the product release version. Kept in step by
 #: backend/tests/unit/scripts/test_farna_verifier_package_parity.py.
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 __all__ = ["__version__"]

@@ -22,13 +22,13 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import TenantPrincipal
-from farna.core.eval_engine import EvalDefinition, EvalType
-from farna.core.guardrails.config import hash_config_set, load_config_set, to_eval_config
+from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.guardrails.config import hash_config_set, load_config_set, to_check_config
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
 with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../features/evals/guardrail_config.feature")
+    scenarios("../features/checks/guardrail_config.feature")
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -117,16 +117,16 @@ def _clean_overrides() -> None:
     app.dependency_overrides.pop(get_plan_context, None)
 
 
-def _definitions_from_yaml(yaml_text: str) -> list[EvalDefinition]:
+def _definitions_from_yaml(yaml_text: str) -> list[CheckDefinition]:
     """Engine DTOs for the guardrail ids in *yaml_text* (one row per id)."""
     config_set = load_config_set(yaml_text)
     return [
-        EvalDefinition(
+        CheckDefinition(
             id=uuid.uuid4(),
             org_id=_ORG_ID,
             name=item.id,
-            eval_type=EvalType.GUARDRAIL,
-            config=to_eval_config(item),
+            check_type=CheckType.GUARDRAIL,
+            config=to_check_config(item),
             failure_behaviour="warn",
         )
         for item in config_set.guardrails

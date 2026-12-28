@@ -129,7 +129,18 @@ async def create_model_backend(
         org_id = _ctx_org_id_val()
         account_id = _ctx_user_id_val()
 
+        from farna.db.crud.model_backend import get_model_backend_by_name_for_update
+        from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+
         async with _session(org_id) as s:
+            await set_mutation_row_lock_timeout(s)
+            existing = await get_model_backend_by_name_for_update(s, org_id=org_id, name=name)
+            if existing is not None:
+                return {
+                    "error": "conflict",
+                    "field": "name",
+                    "detail": f"A model backend with name {name!r} already exists in this organisation",
+                }
             mb = await db_create_model_backend(
                 s,
                 org_id=org_id,

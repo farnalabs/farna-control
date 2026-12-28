@@ -18,7 +18,7 @@ VALID_EVENT_TYPES: set[str] = {
     "model_backend_added",
     "trigger_created",
     "variant_batch_fired",
-    "eval_created",
+    "check_created",
     "api_error",
 }
 
@@ -41,7 +41,7 @@ EVENT_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
     "model_backend_added": frozenset({"model_backend_id"}),
     "trigger_created": frozenset(),
     "variant_batch_fired": frozenset(),
-    "eval_created": frozenset({"eval_id"}),
+    "check_created": frozenset({"check_id"}),
     "api_error": frozenset({"route", "status"}),
 }
 

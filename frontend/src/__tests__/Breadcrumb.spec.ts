@@ -21,7 +21,6 @@ const mockRouter = {
     if (opts.name === 'schemas') return { path: '/schemas', meta: {} }
     if (opts.name === 'library') return { path: '/library', meta: {} }
     if (opts.name === 'schema-editor') return { path: '/schemas/editor/:id?', meta: {} }
-    if (opts.name === 'onboarding') return { path: '/onboarding', meta: { breadcrumb: 'Onboarding', parent: 'dashboard' } }
     return { path: '/', meta: {} }
   }),
   go: vi.fn(),
@@ -193,13 +192,13 @@ describe('Breadcrumb.vue', () => {
   })
 
   it('falls back to route meta for routes not in manifest', async () => {
-    mockRoute.path = '/onboarding'
-    mockRoute.name = 'onboarding'
-    mockRoute.meta = { breadcrumb: 'Onboarding', parent: 'dashboard' }
+    mockRoute.path = '/legacy'
+    mockRoute.name = 'legacy'
+    mockRoute.meta = { breadcrumb: 'Legacy', parent: 'dashboard' }
 
     mockRouter.resolve.mockImplementation((opts: { name?: string }): { path: string; meta: Record<string, string | undefined> } => {
       if (opts.name === 'dashboard') return { path: '/', meta: { breadcrumb: 'Dashboard', parent: undefined } }
-      if (opts.name === 'onboarding') return { path: '/onboarding', meta: { breadcrumb: 'Onboarding', parent: 'dashboard' } }
+      if (opts.name === 'legacy') return { path: '/legacy', meta: { breadcrumb: 'Legacy', parent: 'dashboard' } }
       return { path: '/', meta: { breadcrumb: undefined, parent: undefined } }
     })
 
@@ -209,7 +208,7 @@ describe('Breadcrumb.vue', () => {
 
     expect(links).toHaveLength(1)
     expect(links[0].text()).toBe('Dashboard')
-    expect(current.text()).toBe('Onboarding')
+    expect(current.text()).toBe('Legacy')
   })
 
   it('terminates on cyclic parent chains using the visited set', async () => {

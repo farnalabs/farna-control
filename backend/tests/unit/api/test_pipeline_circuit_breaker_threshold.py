@@ -362,8 +362,8 @@ class TestRestSurface:
         patch.stopall()
 
     def test_create_passes_threshold_and_returns_it(self, client: TestClient) -> None:
-        create = AsyncMock(return_value=_response_pipeline(Decimal("40.000000")))
-        _enter(_route_patches(create_pipeline=create))
+        create = AsyncMock(return_value=(_response_pipeline(Decimal("40.000000")), False))
+        _enter(_route_patches(create_pipeline_idempotent=create))
 
         resp = client.post("/api/v1/pipelines", json={"name": "p", "circuit_breaker_threshold": 40})
 
@@ -374,8 +374,8 @@ class TestRestSurface:
         assert body["circuit_breaker_tripped"] is False
 
     def test_create_without_threshold_defaults_to_disabled(self, client: TestClient) -> None:
-        create = AsyncMock(return_value=_response_pipeline(None))
-        _enter(_route_patches(create_pipeline=create))
+        create = AsyncMock(return_value=(_response_pipeline(None), False))
+        _enter(_route_patches(create_pipeline_idempotent=create))
 
         resp = client.post("/api/v1/pipelines", json={"name": "p"})
 
@@ -567,8 +567,8 @@ class TestRestThresholdPermission:
     def test_operator_create_with_threshold_allowed(self, client: TestClient) -> None:
         # Rule 1: create is "set where none exists" — operator keeps working.
         self._use_role("operator")
-        create = AsyncMock(return_value=_response_pipeline(Decimal("40.000000")))
-        _enter(_route_patches(create_pipeline=create))
+        create = AsyncMock(return_value=(_response_pipeline(Decimal("40.000000")), False))
+        _enter(_route_patches(create_pipeline_idempotent=create))
 
         resp = client.post("/api/v1/pipelines", json={"name": "p", "circuit_breaker_threshold": 40})
 
@@ -581,10 +581,10 @@ class TestRestThresholdPermission:
         # return 201 -> test fails (prove-the-fix for create).
         self._use_role("operator")
         denial_audit = AsyncMock()
-        create = AsyncMock(return_value=_response_pipeline(Decimal("40.000000")))
+        create = AsyncMock(return_value=(_response_pipeline(Decimal("40.000000")), False))
         _enter(
             _route_patches(
-                create_pipeline=create,
+                create_pipeline_idempotent=create,
                 circuit_breaker_threshold_change_allowed=MagicMock(return_value=False),
                 append_audit_event_isolated=denial_audit,
             )

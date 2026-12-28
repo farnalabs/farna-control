@@ -265,15 +265,19 @@ class TestConcurrentActiveRunCounting:
         snapshot_id = uuid.uuid4()
         async with factory() as session, session.begin():
             await set_rls_org(session, test_org)
+            from tests.helpers.run_binding import insert_local_profile
+
+            profile_id = await insert_local_profile(session, org_id=test_org, account_id=test_user)
             await session.execute(
                 text(
-                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)",
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile)",
                 ),
                 {
                     "id": str(pipeline_id),
                     "oid": str(test_org),
                     "name": "Count Test Pipeline",
                     "uid": str(test_user),
+                    "profile": str(profile_id),
                 },
             )
             await session.execute(
@@ -281,11 +285,11 @@ class TestConcurrentActiveRunCounting:
                     "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                     "snapshot_version, graph_json, connector_bindings_json, "
                     "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                    "run_context_defaults, config_json) "
+                    "run_context_defaults, config_json, environment_profile_id) "
                     "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
-                    "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                    "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
                 ),
-                {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org)},
+                {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org), "profile": str(profile_id)},
             )
 
         run_ids = []
@@ -362,15 +366,19 @@ class TestMaxConcurrentRunsEnforcement:
         trigger_id = uuid.uuid4()
         async with factory() as session, session.begin():
             await set_rls_org(session, test_org)
+            from tests.helpers.run_binding import insert_local_profile
+
+            profile_id = await insert_local_profile(session, org_id=test_org, account_id=test_user)
             await session.execute(
                 text(
-                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)",
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile)",
                 ),
                 {
                     "id": str(pipeline_id),
                     "oid": str(test_org),
                     "name": f"Trigger Test {trigger_id.hex[:8]}",
                     "uid": str(test_user),
+                    "profile": str(profile_id),
                 },
             )
             await session.execute(
@@ -378,11 +386,11 @@ class TestMaxConcurrentRunsEnforcement:
                     "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                     "snapshot_version, graph_json, connector_bindings_json, "
                     "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                    "run_context_defaults, config_json) "
+                    "run_context_defaults, config_json, environment_profile_id) "
                     "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
-                    "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                    "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
                 ),
-                {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org)},
+                {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org), "profile": str(profile_id)},
             )
             await session.execute(
                 text(

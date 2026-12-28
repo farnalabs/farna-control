@@ -43,6 +43,15 @@ jobs:
     # Manual `workflow_dispatch` invocations MUST check the PR's labels
     # themselves before calling this workflow.
     steps:
+      # The dispatch step calls scripts/dispatch_with_retry.sh, which lives in
+      # the repo — a minimal checkout provides it. persist-credentials: false
+      # and fetch-depth: 1 keep it cheap and credential-light.
+      - name: Check out the dispatch script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
       - name: Resolve PR head SHA
         id: head-sha
         env:
@@ -96,14 +105,7 @@ jobs:
           echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT:-/dev/null}"
 
       # The dispatch step calls scripts/dispatch_with_retry.sh, which lives
-      # in the repo — a minimal checkout provides it. persist-credentials:
-      # false and fetch-depth: 1 keep it cheap and credential-light.
-      - name: Check out the dispatch script
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-
+      # in the repo — the checkout at the top of this job provides it.
       - name: Send webhook to Farna Control Branch Fixer
         id: webhook
         env:

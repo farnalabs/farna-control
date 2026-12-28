@@ -44,12 +44,12 @@ function row(over: Partial<Row> = {}): Row {
   return {
     id: 'ev-1',
     organisation_id: 'org-1',
-    key: 'eval.guardrail',
+    key: 'check.guardrail',
     subject_type: 'run',
     subject_id: 'run-1',
     value: { raw_output: '[REDACTED]', status: 'complete' },
     observed_at: '2026-01-01T00:00:00Z',
-    producer_type: 'eval',
+    producer_type: 'check',
     producer_id: null,
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
@@ -277,7 +277,7 @@ describe('EvidenceView', () => {
 
     await wrapper.find('[data-testid="evidence-run-id"]').setValue('run-1')
     await wrapper.find('[data-testid="evidence-node-id"]').setValue('node-1')
-    await wrapper.find('[data-testid="evidence-key"]').setValue('eval.guardrail')
+    await wrapper.find('[data-testid="evidence-key"]').setValue('check.guardrail')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
@@ -285,11 +285,11 @@ describe('EvidenceView', () => {
     expect(mockGet.mock.calls[0][0]).toBe('/api/v1/evidence')
     expect(mockGet.mock.calls[0][1]).toEqual({
       params: {
-        query: { run_id: 'run-1', node_id: 'node-1', key: 'eval.guardrail' },
+        query: { run_id: 'run-1', node_id: 'node-1', key: 'check.guardrail' },
       },
     })
     expect(wrapper.find('[data-testid="evidence-count"]').text()).toBe('1 row')
-    expect(wrapper.text()).toContain('eval.guardrail')
+    expect(wrapper.text()).toContain('check.guardrail')
     expect(wrapper.text()).toContain('run')
     // The value is rendered exactly as returned (server-side redaction).
     expect(wrapper.text()).toContain('"[REDACTED]"')
@@ -444,7 +444,7 @@ describe('EvidenceView', () => {
   })
 
   it('auto-loads from string query params on mount', async () => {
-    routeState.query = { run_id: 'run-q', node_id: 'node-q', key: 'eval.q' }
+    routeState.query = { run_id: 'run-q', node_id: 'node-q', key: 'check.q' }
     mockGet.mockResolvedValue(ok([row()]))
 
     const wrapper = mountView()
@@ -453,7 +453,7 @@ describe('EvidenceView', () => {
     expect(mockGet.mock.calls[0][0]).toBe('/api/v1/evidence')
     expect(mockGet.mock.calls[0][1]).toEqual({
       params: {
-        query: { run_id: 'run-q', node_id: 'node-q', key: 'eval.q' },
+        query: { run_id: 'run-q', node_id: 'node-q', key: 'check.q' },
       },
     })
     expect((wrapper.find('[data-testid="evidence-run-id"]').element as HTMLInputElement).value).toBe(
@@ -463,7 +463,7 @@ describe('EvidenceView', () => {
       'node-q',
     )
     expect((wrapper.find('[data-testid="evidence-key"]').element as HTMLInputElement).value).toBe(
-      'eval.q',
+      'check.q',
     )
     expect(wrapper.find('[data-testid="evidence-count"]').text()).toBe('1 row')
   })

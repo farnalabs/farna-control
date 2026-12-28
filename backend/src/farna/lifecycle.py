@@ -70,7 +70,7 @@ STATUS_HITL_PARKED: Final[str] = "hitl_parked"
 STATUS_COMPLETE: Final[str] = "complete"
 STATUS_FAILED: Final[str] = "failed"
 STATUS_CANCELLED: Final[str] = "cancelled"
-STATUS_EVAL_FAILED: Final[str] = "eval_failed"
+STATUS_CHECK_FAILED: Final[str] = "check_failed"
 STATUS_STALLED: Final[str] = "stalled"
 STATUS_BUDGET_EXCEEDED: Final[str] = "budget_exceeded"
 STATUS_ROUTER_NO_MATCH: Final[str] = "router_no_match"
@@ -138,7 +138,7 @@ STATUSES: tuple[Status, ...] = (
     Status(STATUS_COMPLETE, TERMINAL, "the run finished and delivered its work"),
     Status(STATUS_FAILED, TERMINAL, "the run failed"),
     Status(STATUS_CANCELLED, TERMINAL, "an operator or the agent cancelled the run"),
-    Status(STATUS_EVAL_FAILED, TERMINAL, "a blocking eval (or guardrail) ended the run"),
+    Status(STATUS_CHECK_FAILED, TERMINAL, "a blocking check (or guardrail) ended the run"),
     Status(STATUS_STALLED, TERMINAL, "the run stalled and was terminalised"),
     Status(STATUS_BUDGET_EXCEEDED, TERMINAL, "the run exhausted its configured budget"),
     Status(STATUS_ROUTER_NO_MATCH, TERMINAL, "no model route matched the run's requirements"),
@@ -195,14 +195,14 @@ ACTION_RECONCILE_UNKNOWN: Final[str] = "reconcile_unknown"
 #: flag alone cannot legalise an arbitrary terminal edge (``cancelled ->
 #: failed``, ``complete -> running``), which would smuggle a real terminal
 #: transition past the structural pins.
-RECOVERABLE_TERMINAL_STATUSES: Final[frozenset[str]] = frozenset({STATUS_FAILED, STATUS_EVAL_FAILED})
+RECOVERABLE_TERMINAL_STATUSES: Final[frozenset[str]] = frozenset({STATUS_FAILED, STATUS_CHECK_FAILED})
 RECOVERY_TARGET_STATUSES: Final[frozenset[str]] = frozenset({STATUS_RUNNING, STATUS_PENDING})
 
 
 TRANSITIONS: tuple[Transition, ...] = (
     # --- creation ---------------------------------------------------------
     Transition(None, ACTION_CREATE, STATUS_PENDING, "create_run admits a run as pending"),
-    Transition(None, "create_guardrail_blocked", STATUS_EVAL_FAILED, "create_run stamps a guardrail-blocked run terminal at birth"),
+    Transition(None, "create_guardrail_blocked", STATUS_CHECK_FAILED, "create_run stamps a guardrail-blocked run terminal at birth"),
     # --- pending ----------------------------------------------------------
     Transition(STATUS_PENDING, ACTION_CLAIM, STATUS_RUNNING, "a worker's SAQ claim moves the run to running (the atomic claim UPDATE)"),
     Transition(STATUS_PENDING, "defer_capacity", STATUS_AWAITING_HUMAN, "an admission-capacity denial defers a queued run to a human"),
@@ -217,7 +217,7 @@ TRANSITIONS: tuple[Transition, ...] = (
     Transition(STATUS_RUNNING, ACTION_COMPLETE, STATUS_COMPLETE, "the graph finishes and the run is completed"),
     Transition(STATUS_RUNNING, ACTION_FAIL, STATUS_FAILED, "an execution failure terminal-fails the run"),
     Transition(STATUS_RUNNING, "reject_terminal", STATUS_REJECTED, "a gate rejection with no reject route ends the resumed run rejected"),
-    Transition(STATUS_RUNNING, "eval_fail", STATUS_EVAL_FAILED, "a blocking eval terminal-fails the run"),
+    Transition(STATUS_RUNNING, "check_fail", STATUS_CHECK_FAILED, "a blocking check terminal-fails the run"),
     Transition(STATUS_RUNNING, "stall", STATUS_STALLED, "a stalled run is terminalised"),
     Transition(STATUS_RUNNING, "budget_exceeded", STATUS_BUDGET_EXCEEDED, "the run exhausts its budget"),
     Transition(STATUS_RUNNING, "router_no_match", STATUS_ROUTER_NO_MATCH, "no model route matches"),
@@ -252,8 +252,8 @@ TRANSITIONS: tuple[Transition, ...] = (
     Transition(STATUS_HITL_PARKED, "saq_failure", STATUS_FAILED, "the SAQ job claimed by a parked run died and the fence failed it"),
     # --- operator recovery (deliberately re-opens a terminal run) ----------
     Transition(STATUS_FAILED, "recover_node", STATUS_RUNNING, "an operator recovers a failed run at a node; the recovery lock re-enters execution", True),
-    Transition(STATUS_EVAL_FAILED, "recover_node", STATUS_RUNNING, "an operator recovers a guardrail-blocked run at a started node (recovery lock)", True),
-    Transition(STATUS_EVAL_FAILED, "recover_node_redispatch", STATUS_PENDING, "an operator recovers a zero-node guardrail block for a fresh dispatch", True),
+    Transition(STATUS_CHECK_FAILED, "recover_node", STATUS_RUNNING, "an operator recovers a guardrail-blocked run at a started node (recovery lock)", True),
+    Transition(STATUS_CHECK_FAILED, "recover_node_redispatch", STATUS_PENDING, "an operator recovers a zero-node guardrail block for a fresh dispatch", True),
     # --- cancellation (every non-terminal status can be cancelled) --------
     Transition(STATUS_PENDING, ACTION_CANCEL, STATUS_CANCELLED, "an operator cancels a queued run"),
     Transition(STATUS_RUNNING, ACTION_CANCEL, STATUS_CANCELLED, "an operator cancels a running run (cancel wins over every writer)"),
@@ -442,7 +442,7 @@ ALL_RUN_STATUSES: frozenset[str] = _PROJECTIONS["ALL_RUN_STATUSES"]
 
 #: Terminal statuses: the run is finalised and only ever leaves through a
 #: declared ``reopens_terminal`` operator-recovery edge (``failed`` /
-#: ``eval_failed`` back into execution).
+#: ``check_failed`` back into execution).
 TERMINAL_STATUSES: frozenset[str] = _PROJECTIONS["TERMINAL_STATUSES"]
 
 #: Non-terminal statuses — a run that still holds a slot (queued or otherwise).

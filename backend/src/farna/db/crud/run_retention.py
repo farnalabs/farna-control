@@ -851,7 +851,7 @@ async def purge_terminal_runs(
       ``checkpoint_writes``) are deleted by ``thread_id`` and the SET NULL /
       RESTRICT ``run_id`` rows (``trigger_events``,
       ``notification_delivery_log``) are deleted before the runs themselves.
-      FK CASCADE tables (``eval_results``, ``hitl_claims``,
+      FK CASCADE tables (``check_results``, ``hitl_claims``,
       ``node_observations``, ``feedback_records``, ``run_evidence``) are
       cleaned up by the database. The ``run_node_outputs_quarantine`` rows
       for the batch's run ids are deleted too (qa Major 3a — best-effort, see

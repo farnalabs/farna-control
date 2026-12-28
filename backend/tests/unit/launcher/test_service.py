@@ -80,6 +80,16 @@ def test_unit_runs_the_installed_binary_in_foreground(tmp_path: Path) -> None:
     assert "WantedBy=default.target" in unit
 
 
+def test_unit_checks_the_upgrade_marker_before_start(tmp_path: Path) -> None:
+    """systemd runs the read-only marker check before ExecStart starts the stack."""
+    executable = tmp_path / "bin" / "farna-control"
+    unit = render_unit(executable)
+    pre_check = f"ExecStartPre={executable} start --check-upgrade-marker"
+    start = f"ExecStart={executable} start"
+    assert pre_check in unit
+    assert unit.index(pre_check) < unit.index(start)
+
+
 def test_unit_owns_launchers_restart_not_children(tmp_path: Path) -> None:
     unit = render_unit(tmp_path / "modulo")
     assert "Restart=on-failure" in unit

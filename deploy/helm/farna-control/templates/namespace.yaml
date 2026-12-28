@@ -1,17 +1,17 @@
-{{- if .Values.namespace.create }}
+{{- if and .Values.namespace.create (not .Values.saqRunnerOnly) }}
 apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ include "farna-control.namespace" . }}
   labels:
     {{- include "farna-control.labels" . | nindent 4 }}
+    {{- if .Values.podSecurity.enforce }}
+    pod-security.kubernetes.io/enforce: {{ .Values.podSecurity.enforce | quote }}
+    pod-security.kubernetes.io/audit: {{ .Values.podSecurity.audit | default .Values.podSecurity.enforce | quote }}
+    pod-security.kubernetes.io/warn: {{ .Values.podSecurity.warn | default .Values.podSecurity.enforce | quote }}
+    {{- end }}
   annotations:
     {{- with .Values.namespace.annotations }}
     {{- toYaml . | nindent 4 }}
-    {{- end }}
-    {{- if .Values.podSecurity.enforce }}
-    pod-security.kubernetes.io/enforce: {{ .Values.podSecurity.enforce }}
-    pod-security.kubernetes.io/audit: {{ .Values.podSecurity.audit | default .Values.podSecurity.enforce }}
-    pod-security.kubernetes.io/warn: {{ .Values.podSecurity.warn | default .Values.podSecurity.enforce }}
     {{- end }}
 {{- end }}

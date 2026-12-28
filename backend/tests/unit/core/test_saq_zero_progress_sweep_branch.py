@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import farna.core.cron_helpers as ch
 import farna.core.pipeline_execution as pe
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
 from farna.db.models.run_node_outputs import FINAL_ATTEMPT_KEY
 
 
@@ -159,8 +160,8 @@ class TestSweepOrgSaqZeroProgressRuns:
         assert len(update_params) == 1
         bound = update_params[0]
         assert bound["oid"] == str(org_id)
-        assert bound["code"] == pe.EXECUTOR_STALLED_ERROR_CODE
-        assert bound["code"] == "executor_stalled"
+        assert bound["code"] == "agent.stall"
+        assert bound["code"] == canonicalize_error_code_for_write(pe.EXECUTOR_STALLED_ERROR_CODE)
         assert "stale_run_recovery zero-progress sweep" in str(bound["detail"])
         assert "200m age bound" in str(bound["detail"])
         assert bound["final_key"] == FINAL_ATTEMPT_KEY
@@ -525,7 +526,7 @@ class TestPreCheckpointSchemaTick:
         # the checkpoints relation — never reaches the database at all.
         assert [s for s in conn.statements if "dispatcher='saq'" in s] == []
         # ... while the arms that depend only on the Alembic schema still ran.
-        assert [s for s in conn.statements if "error_code = 'never_dispatched'" in s]
+        assert [s for s in conn.statements if "error_code = 'harness.dispatch_failed'" in s and "claim_count = 0" in s]
         # A deferral, never an error: the tick did not fail.
         assert "error" not in result
         assert result["zero_progress_deferred"] == "checkpointer_schema_missing"

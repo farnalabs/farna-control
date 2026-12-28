@@ -21,7 +21,7 @@
 #
 # It also carries the FAR-3278 two-worker capacity proof as a separate job. That
 # job runs when the caller opts in (`two_worker_capacity: true` - the weekly
-# backstop does) OR when a change touches the proof's own inputs (its test
+# backstop does) OR when a change touches the test's own inputs (its test
 # module, its harness or the shared backend-stack helper), so a PR that edits
 # the proof is validated without every runner-surface PR paying for it. It is
 # NOT run on an ordinary runner-surface PR.
@@ -85,7 +85,7 @@ jobs:
     runs-on: ubicloud-standard-2
     # Surfaced so the opt-in two-worker capacity proof below can ride the same
     # runner-surface verdict instead of duplicating this job's path filter.
-    # ``capacity_changed`` is computed from the two-worker proof's OWN files (and
+    # ``capacity_changed`` is computed from the two-worker test's OWN files (and
     # the shared backend-stack helper it imports) so the proof runs when a PR
     # touches it, not only on the weekly backstop (see the job below).
     outputs:
@@ -141,8 +141,8 @@ jobs:
         # caller-payload class of bug PR #2775 removed from the macOS
         # installer, and it would replace a working filter with a guess.
         #
-        # The ONE deliberate exception is `base_ref`: the merge train's caller
-        # event is `schedule`/`workflow_dispatch` (merge-queue.yml), which this
+        # The ONE deliberate exception is `base_ref`: the composed-branch
+        # validation's caller event is `schedule`/`workflow_dispatch`, which this
         # filter would fail OPEN on, so the train names its base branch
         # explicitly and the filter diffs the composed branch against it. That
         # is a branch NAME the caller controls, not a mutating event fact.
@@ -218,8 +218,8 @@ jobs:
             echo "::warning::unrecognised caller event '${EVENT_NAME}' - running Bundled Runner harness unconditionally (fail open)"
             exit 0
           fi
-          PATHS="backend/src/farna/core/runtime_provider/ backend/src/farna/core/bundled_runner/ backend/src/farna/core/pipeline_engine/executor.py backend/src/farna/core/pipeline_engine/node_runner.py backend/src/farna/core/cron_helpers.py backend/src/farna/core/runner_capacity.py deploy/compose/ backend/tests/docker/test_air_gap_acceptance.py backend/tests/docker/test_air_gap_llm_mode.py backend/tests/docker/test_bundled_runner_harness.py backend/tests/docker/test_runners_strip_e2e.py backend/tests/docker/test_runner_bundled.py backend/tests/docker/test_runner_workspace_network.py backend/tests/docker/test_watchdog_container.py backend/tests/docker/test_two_runners_capacity_e2e.py backend/tests/docker/_two_worker_harness.py backend/tests/docker/_backend_stack.py .github/workflows/runner-ci-harness.yml"
-          # The two-worker capacity proof's OWN inputs (its test module, its
+          PATHS="backend/src/farna/core/runtime_provider/ backend/src/farna/core/bundled_runner/ backend/src/farna/core/agent_bundle_grants.py backend/src/farna/core/agent_bundle.py backend/src/farna/core/pipeline_engine/executor.py backend/src/farna/core/pipeline_engine/node_runner.py backend/src/farna/core/cron_helpers.py backend/src/farna/core/runner_capacity.py deploy/compose/ deploy/docker/ scripts/smoke_runner_wrapper_image.sh scripts/smoke_runner_fixture_server.py backend/tests/unit/core/fixtures/agent_bundles/ backend/tests/docker/test_air_gap_acceptance.py backend/tests/docker/test_air_gap_llm_mode.py backend/tests/docker/test_bundled_runner_harness.py backend/tests/docker/test_docker_host_workspace_control.py backend/tests/docker/test_runners_strip_e2e.py backend/tests/docker/test_runner_bundled.py backend/tests/docker/test_runner_workspace_network.py backend/tests/docker/test_watchdog_container.py backend/tests/docker/test_two_runners_capacity_e2e.py backend/tests/docker/_two_worker_harness.py backend/tests/docker/_backend_stack.py .github/workflows/runner-ci-harness.yml"
+          # The two-worker capacity test's OWN inputs (its test module, its
           # harness, and the shared backend-stack helper it imports). A change to
           # any of them runs the proof even when the caller did not opt in via
           # ``two_worker_capacity`` (so a PR that edits the proof is validated
@@ -350,7 +350,7 @@ jobs:
           FARNA_CONTROL_RUNNER_HARNESS_DIND_HOST: "tcp://127.0.0.1:${{ env.DIND_PORT }}"
           FARNA_CONTROL_RUNNER_HARNESS_NETWORK: "runner-ci-workspace"
         run: |
-          uv run --no-build --no-sync pytest tests/docker/test_bundled_runner_harness.py tests/docker/test_runners_strip_e2e.py tests/docker/test_runner_bundled.py tests/docker/test_runner_workspace_network.py tests/docker/test_watchdog_container.py tests/docker/test_air_gap_acceptance.py tests/docker/test_air_gap_llm_mode.py -m docker --tb=short -q --timeout=600 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+          uv run --no-build --no-sync pytest tests/docker/test_bundled_runner_harness.py tests/docker/test_runners_strip_e2e.py tests/docker/test_runner_bundled.py tests/docker/test_runner_workspace_network.py tests/docker/test_watchdog_container.py tests/docker/test_air_gap_acceptance.py tests/docker/test_air_gap_llm_mode.py tests/docker/test_docker_host_workspace_control.py -m docker --tb=short -q --timeout=600 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
       - name: Proxy log completeness dump (always)
         if: always() && steps.changed.outputs.changed == 'true'
         shell: bash
@@ -367,11 +367,45 @@ jobs:
         run: |
           docker compose -f deploy/compose/runner-ci.yml --profile runner-ci down -v --remove-orphans
 
+  image-smoke:
+    # FAR-3522 / PRD 5.4: build the shipped runner-opencode image and run the
+    # pinned-runtime smoke contract inside it (local-source generate/check,
+    # loopback remote-source generate, digest tamper, auth refusal, wrapper
+    # token isolation, missing-runtime fail-closed, no token in logs). Rides the
+    # harness path filter so it runs on the composed merge train / weekly
+    # backstop, not on every unrelated train.
+    name: Bundled Runner image build + pinned runtime smoke
+    needs: harness
+    if: ${{ !cancelled() && needs.harness.outputs.changed == 'true' }}
+    runs-on: ubicloud-standard-2
+    # Wall-clock budget: image build downloads the pinned Node tarball, opencode
+    # npm package and farna-bootstrapper tarball; smoke itself is a few seconds
+    # of Node CLI work. 20 minutes leaves a wide margin for cold registry/npm.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the runner image
+        working-directory: .
+        run: |
+          docker build --file deploy/docker/runner-opencode.Dockerfile --tag farna-runner-image-smoke .
+      - name: Run the pinned-runtime smoke contract inside the image
+        working-directory: .
+        run: |
+          docker run --rm --entrypoint bash \
+            --volume "$PWD/scripts:/smoke:ro" \
+            --volume "$PWD/backend/src/farna/core:/backend-src:ro" \
+            --volume "$PWD/backend/tests/unit/core/fixtures/agent_bundles:/fixtures:ro" \
+            farna-runner-image-smoke /smoke/smoke_runner_wrapper_image.sh
+
   two-worker-capacity:
     # FAR-3278: the two-worker capacity proof. Two REAL
     # `python -m saq farna.core.saq_worker.runs_settings` workers consume the one
     # `runs` queue against an org runner cap of 2, with four runs queued behind
-    # it, and the proof asserts the cap is reached and never exceeded, that no
+    # it, and the test asserts the cap is reached and never exceeded, that no
     # run gets a second workspace container, that every parked run is recovered,
     # and that no dispatch marker leaks.
     #
@@ -381,14 +415,14 @@ jobs:
     # workspaces), needs no socket-proxy/dind overlay, and takes minutes rather
     # than seconds. It runs when EITHER the caller opts in via
     # `two_worker_capacity` (the weekly backstop does) OR a change touches the
-    # proof's own inputs (`capacity_changed`, computed from its test module, its
+    # test's own inputs (`capacity_changed`, computed from its test module, its
     # harness and the shared backend-stack helper) so a PR that edits the proof
     # is validated without every runner-surface PR paying for it.
     name: Two-worker capacity proof (2 runners, 1 engine, one org cap)
     needs: harness
     # !cancelled() so a harness failure still lets the capacity verdict report.
     # The two triggers are the caller opt-in and `capacity_changed` (a change to
-    # the proof's own inputs); they are OR-ed so the opt-in is a GENUINELY
+    # the test's own inputs); they are OR-ed so the opt-in is a GENUINELY
     # independent trigger. Do NOT add a trailing conjunct on `force` or the broad
     # `changed` output: it would silently nullify the opt-in (opt-in set, force
     # false, no runner-surface change -> skip). Both are provably redundant -
@@ -434,7 +468,7 @@ jobs:
         run: uv sync --frozen  # NOSONAR
       - name: Run the two-worker capacity proof
         env:
-          # The host engine: the proof's workspaces, its Postgres and its Redis
+          # The host engine: the test's workspaces, its Postgres and its Redis
           # all live there. No socket proxy, no nested dind.
           FARNA_CONTROL_DOCKER_HOST: "unix:///var/run/docker.sock"
         run: |

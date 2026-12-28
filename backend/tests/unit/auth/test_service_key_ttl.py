@@ -146,7 +146,7 @@ async def test_update_service_key_beyond_ceiling_is_refused() -> None:
     """QA M1 regression: a >365d EXTENSION of a service-owned key is refused.
 
     Pre-fix ``update_api_key`` set ``key.expires_at`` unconditionally, so any
-    runner/operator (api_key.revoke floor on the PUT route) could extend a
+    runner/operator (api_key.update floor on the PUT route) could extend a
     service-owned key arbitrarily — contradicting the mint-time cap.
     """
     key = _live_key()

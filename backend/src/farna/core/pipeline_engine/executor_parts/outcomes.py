@@ -13,7 +13,12 @@ from typing import Any
 
 from farna.core.hitl_manager.gate_coalescing import SUPERSEDE_REASON
 from farna.core.node_output_split import node_telemetry
-from farna.core.pipeline_engine.error_codes import _CODE_CONNECTOR_FAILED, _CODE_SANDBOX_NO_OUTPUT_JSON
+from farna.core.pipeline_engine.error_codes import (
+    _CODE_CONNECTOR_FAILED,
+    _CODE_SANDBOX_NO_OUTPUT_JSON,
+    canonicalize_error_code_for_write,
+    canonicalize_error_for_write,
+)
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.model_backend_errors import classify_provider_error
 from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
@@ -160,13 +165,16 @@ def _connector_artifact_error_code(artifacts: Any) -> str | None:
 
 
 def _node_output_connector_error_code(node_output: Any) -> str:
-    """Return the error code for a connector failure envelope."""
+    """Return the canonical error code for a connector failure envelope."""
     if not isinstance(node_output, dict):
         return _CODE_CONNECTOR_FAILED
     code = node_output.get("error_code")
     if isinstance(code, str) and code:
-        return code
-    return _connector_artifact_error_code(node_output.get("artifacts")) or _CODE_CONNECTOR_FAILED
+        return canonicalize_error_code_for_write(code) or _CODE_CONNECTOR_FAILED
+    artifact_code = _connector_artifact_error_code(node_output.get("artifacts"))
+    if artifact_code:
+        return canonicalize_error_code_for_write(artifact_code) or _CODE_CONNECTOR_FAILED
+    return _CODE_CONNECTOR_FAILED
 
 
 def _node_output_connector_failure(
@@ -476,9 +484,17 @@ def _terminal_failure(
     detail: str,
     node_token_usage: dict[str, Any] | None,
 ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
-    """Publish ``run_failed`` and return the terminal failure 4-tuple."""
-    broker.publish("run_failed", {"error": code, "detail": detail})
-    return status, code, detail, node_token_usage or None
+    """Publish ``run_failed`` and return the terminal failure 4-tuple.
+
+    *code* is canonicalized through the registry/alias table before it is
+    returned or published, so a raw exception class name never becomes the
+    stored or emitted code; a downgraded raw class name is retained in the
+    detail when it was not already there.
+    """
+    canonical_code, canonical_detail = canonicalize_error_for_write(code, detail)
+    resolved_code = canonical_code or code
+    broker.publish("run_failed", {"error": resolved_code, "detail": canonical_detail if canonical_detail is not None else detail})
+    return status, resolved_code, canonical_detail if canonical_detail is not None else detail, node_token_usage or None
 
 
 def _try_agent_failure_elevation(
@@ -566,7 +582,7 @@ def _stream_terminal_reason(
         return _terminal_failure(
             broker,
             "stalled",
-            "executor_stalled",
+            "agent.stall",
             _sanitize_detail(state.stall_reason, limit=5000),
             usage,
         )

@@ -20,9 +20,13 @@ RUNNER_IMAGE_REF=${4:-}
 # FAR-3045: release builds keep this true. A manual rehearsal that publishes no
 # runner image passes false so the committed placeholder does not fail it.
 REQUIRE_RUNNER_IMAGE_PIN=${5:-true}
+# FAR-3318: the downloaded, attested mxc-<platform> artefact directory built from
+# deploy/mxc/PIN.json for this architecture. Required: the executor is a
+# bundled binary and a build without it must fail closed.
+MXC_ARTIFACT_DIR=${6:-}
 case "${MACOS_ARCH}" in
-  arm64) PBS_ARCH=aarch64; PBS_MACHO_ARCH=arm64 ;;
-  x86_64) PBS_ARCH=x86_64; PBS_MACHO_ARCH=x86_64 ;;
+  arm64) PBS_ARCH=aarch64; PBS_MACHO_ARCH=arm64; MXC_PLATFORM=macos-arm64 ;;
+  x86_64) PBS_ARCH=x86_64; PBS_MACHO_ARCH=x86_64; MXC_PLATFORM=macos-x64 ;;
   *) echo "unsupported macOS architecture: ${MACOS_ARCH}" >&2; exit 2 ;;
 esac
 ROOT_DIR="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -214,6 +218,29 @@ for binary in redis-server redis-cli; do
 done
 # END bundled_bin_layout
 
+# BEGIN mxc_bundle_layout
+# FAR-3318: stage the pinned MXC executor artefact into the bundle's mxc/
+# directory — the path the launcher's install root resolves
+# (<bundle>/mxc/mxc-exec-mac; see mxc_bundle_contract_gate below). The helper
+# owns the whole contract: it re-runs the pin gates, rejects a
+# missing/tampered/symlinked artefact, requires the executor + MIT licence
+# (text checked by mxc_gates) and copies the complete verified tree (assets,
+# LICENSE, SHA256SUMS, build-info.json, provider-def records) with POSIX
+# executable bits. This runs BEFORE the signing step; the workflow then signs
+# every Mach-O under Contents (macho-inventory discovers this tree), refreshes
+# mxc/SHA256SUMS + build-info.json from the signed bytes, and re-seals the app
+# code signature over the refreshed manifests.
+if [[ -z "${MXC_ARTIFACT_DIR}" ]]; then
+  echo "::error::the pinned MXC artefact directory is required as argument 6 (macOS platform ${MXC_PLATFORM})" >&2
+  exit 2
+fi
+python3 "${ROOT_DIR}/scripts/mxc_bundle_stage.py" stage \
+  --pin "${ROOT_DIR}/deploy/mxc/PIN.json" \
+  --platform "${MXC_PLATFORM}" \
+  --artifact-dir "${MXC_ARTIFACT_DIR}" \
+  --destination "${BUNDLE_ROOT}/mxc"
+# END mxc_bundle_layout
+
 # Build and copy the real Vue/Vite distribution. The macOS workflow pins Node
 # 22 and pnpm 11 before invoking this script; never ship an API-only bundle.
 (
@@ -370,6 +397,13 @@ int main(int argc, char **argv) {
     /* The resolver reads exactly this variable name; the build gate below
        compares it with farna.launcher.entry.BUNDLED_BIN_DIR_ENV. */
     setenv("FARNA_CONTROL_BUNDLED_BIN_DIR", bin_dir, 1);
+    /* FAR-3318: the OS-sandbox executor resolver looks under
+       <install_root>/mxc/<executor>, using farna.launcher.env_contract
+       INSTALL_ROOT_ENV. The bundled MXC tree lives at <bundle>/mxc, so the
+       launcher states the bundle root as the install root. The build gate
+       below proves the exported name and that the resolver finds the staged
+       executor there. */
+    setenv("FARNA_CONTROL_INSTALL_ROOT", bundle, 1);
     char frontend_dist[4096];
     snprintf(frontend_dist, sizeof(frontend_dist), "%s/frontend-dist", bundle);
     /* The names are the shared service contract in
@@ -532,6 +566,58 @@ if resolved_dist != exported_dist_dir:
 print(f"spa env contract: one-flags={sorted(exported_one_flags)} dist={FRONTEND_DIST_ENV} dir={resolved_dist}")
 PY
 # END spa_env_contract_gate
+
+# BEGIN mxc_bundle_contract_gate
+# FAR-3318: the launcher must export the install-root env name the product
+# resolver reads (farna.launcher.env_contract.INSTALL_ROOT_ENV) pointing at
+# this bundle, and the staged <bundle>/mxc/mxc-exec-mac must be what the real
+# product resolver returns for that install root. Also prove every staged MXC
+# asset is a Mach-O file (a wrong-OS artefact must fail the build here, before
+# signing and notarization) using the ONE shared Mach-O header parser
+# (mxc_gates.is_macho_file); the licence check is owned by mxc_gates too.
+MXC_INSTALL_ROOT_ENV="$(sed -n 's/.*setenv("\([A-Za-z_][A-Za-z0-9_]*\)", bundle, 1).*/\1/p' "${BUILD_ROOT}/launcher.c")"
+if [[ -z "${MXC_INSTALL_ROOT_ENV}" ]]; then
+  echo "::error::could not read the MXC install-root env contract from ${BUILD_ROOT}/launcher.c (no setenv(..., bundle, 1) export found)" >&2
+  exit 1
+fi
+PYTHONPATH="${BUNDLE_ROOT}/backend/src:${BUNDLE_ROOT}/backend/.venv/lib/python3.12/site-packages" \
+  env -u FARNA_CONTROL_MXC_EXECUTOR "${MXC_INSTALL_ROOT_ENV}=${BUNDLE_ROOT}" \
+  "${BUNDLE_ROOT}/backend/.venv/bin/python" -B - "${BUNDLE_ROOT}" "${MXC_INSTALL_ROOT_ENV}" "${ROOT_DIR}/scripts" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[3])
+
+import mxc_gates  # noqa: E402  (repo scripts dir on sys.path above)
+from farna.core.runtime_provider.process_sandbox import resolve_mxc_executor
+from farna.launcher.env_contract import INSTALL_ROOT_ENV, default_install_root
+
+bundle = Path(sys.argv[1])
+exported_env_name = sys.argv[2]
+errors = []
+if exported_env_name != INSTALL_ROOT_ENV:
+    errors.append(f"launcher exports {exported_env_name!r} but the resolver reads {INSTALL_ROOT_ENV!r}")
+if default_install_root() != bundle:
+    errors.append(f"default_install_root() returned {default_install_root()} for the launcher's export, expected {bundle}")
+resolved = resolve_mxc_executor(install_root=str(bundle), platform="darwin")
+expected = bundle / "mxc" / "mxc-exec-mac"
+if resolved != str(expected):
+    errors.append(f"the product resolver returned {resolved!r}, expected the bundled executor {str(expected)!r}")
+mxc_dir = bundle / "mxc"
+build_info = json.loads((mxc_dir / "build-info.json").read_text(encoding="utf-8"))
+for record in build_info.get("assets", []):
+    name = record["name"]
+    path = mxc_dir / name
+    if not mxc_gates.is_macho_file(path):
+        errors.append(f"staged MXC asset {name} is not a Mach-O file")
+if errors:
+    for error in errors:
+        print(f"::error::{error}", file=sys.stderr)
+    raise SystemExit(1)
+print(f"MXC bundle contract: install_root={bundle} executor={resolved} assets={len(build_info.get('assets', []))}")
+PY
+# END mxc_bundle_contract_gate
 
 # Single source of truth for the app-bundle metadata: the shared helper in
 # scripts/ owns the Info.plist contents (the gate0 filter watches it too).

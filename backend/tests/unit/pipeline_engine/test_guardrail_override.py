@@ -1,6 +1,6 @@
 """Unit tests for guardrail-override remediation (FAR-208 item 6).
 
-``guardrail_override`` extends ``recover_node`` for TERMINAL ``eval_failed``
+``guardrail_override`` extends ``recover_node`` for TERMINAL ``check_failed``
 runs: pipeline FOR UPDATE lock, optimistic status UPDATE (single-flight by
 run_id), re-block safe default (the supplied input is re-run through the
 guardrail pass; a still-violating input never flips the run back to pending),
@@ -38,8 +38,8 @@ _GUARDRAIL_ID = uuid.uuid4()
 
 def _make_run(
     *,
-    status: str = "eval_failed",
-    error_code: str = "eval_blocked",
+    status: str = "check_failed",
+    error_code: str = "check_blocked",
     input_payload: dict[str, Any] | None = None,
     dispatch_phase: str | None = None,
 ) -> MagicMock:
@@ -87,7 +87,7 @@ def _guardrail_row() -> MagicMock:
     row.pipeline_id = _PIPELINE_ID
     row.node_id = None
     row.name = "no-secrets"
-    row.eval_type = "guardrail"
+    row.check_type = "guardrail"
     row.config_json = {
         "action": "block",
         "interception_point": "input",
@@ -194,7 +194,7 @@ async def test_guardrail_override_still_violating_input_is_reblocked():
         )
 
     assert exc_info.value.guardrail_name == "no-secrets"
-    assert run.status == "eval_failed"  # run never flipped
+    assert run.status == "check_failed"  # run never flipped
     assert run.is_replay is False
     mock_audit.assert_not_called()
 
@@ -216,7 +216,7 @@ async def test_guardrail_override_refuses_non_guardrail_failed_run():
             run_id=_RUN_ID,
             input_data={"body": "anything"},
         )
-    assert "eval_failed/eval_blocked" in exc_info.value.reason
+    assert "check_failed/check_blocked" in exc_info.value.reason
 
 
 @pytest.mark.asyncio
@@ -250,7 +250,7 @@ async def test_guardrail_override_persists_post_redaction_payload():
     redact_row.pipeline_id = _PIPELINE_ID
     redact_row.node_id = None
     redact_row.name = "redact-key"
-    redact_row.eval_type = "guardrail"
+    redact_row.check_type = "guardrail"
     redact_row.config_json = {
         "action": "redact",
         "interception_point": "input",
@@ -318,15 +318,15 @@ async def test_guardrail_override_destroy_mechanism_error_fails_closed():
 
     assert exc_info.value.guardrail_name == "<guardrail>"
     assert "guardrail mechanism error" in exc_info.value.detail
-    assert run.status == "eval_failed"  # run never flipped
+    assert run.status == "check_failed"  # run never flipped
     assert run.is_replay is False
     mock_audit.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_guardrail_override_node_started_run_flips_to_running_for_resume():
-    """FAR-1711 regression: a node-STARTED eval-blocked run (durable
-    ``first_node_dispatched`` phase — a node-scoped ``block`` eval
+    """FAR-1711 regression: a node-STARTED check-blocked run (durable
+    ``first_node_dispatched`` phase — a node-scoped ``block`` check
     terminalizes from a completed node) flips to ``running`` (the recover-
     node lock status the resume claim's stale-running arm matches), NOT
     ``pending``. The caller must re-dispatch it as ``resume_run`` — a
@@ -389,7 +389,7 @@ async def test_guardrail_override_node_started_run_without_checkpoint_fails_clos
     """FAR-1711 (M1): a node-STARTED run whose thread carries NO root
     checkpoint cannot be resumed (FAR-1649 forbids re-execution), so the
     override FAILS CLOSED — ``GuardrailOverrideNoCheckpointError``, run left
-    terminal ``eval_failed``/``eval_blocked``, nothing flipped, no dispatch.
+    terminal ``check_failed``/``check_blocked``, nothing flipped, no dispatch.
     The reachable shape is a non-interactive pipeline (FAR-432 attaches no
     checkpointer there, so none was ever persisted)."""
     run = _make_run(
@@ -413,8 +413,8 @@ async def test_guardrail_override_node_started_run_without_checkpoint_fails_clos
 
     # Fail CLOSED before any state write: the run stays the terminal block it
     # was, and no audit event is recorded for a refused override.
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check_blocked"
     assert run.is_replay is False
     mock_audit.assert_not_called()
     # No optimistic status UPDATE was attempted (the last execute is the
@@ -450,8 +450,8 @@ async def test_guardrail_override_node_started_run_without_thread_id_fails_close
         )
 
     # Fail CLOSED before any state write; the run keeps its terminal block state.
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check_blocked"
     assert run.is_replay is False
     mock_audit.assert_not_called()
     # The checkpoint probe short-circuits on the NULL thread id: run, pipeline

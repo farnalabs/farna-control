@@ -11,6 +11,7 @@ rotate_all_encrypted_data orchestration.
 
 import base64
 import json
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -814,16 +815,19 @@ class TestRotateAllEncryptedData:
             await rotate_all_encrypted_data(session, _new_key(), old_key="bad-key")
 
     @pytest.mark.asyncio
-    async def test_failing_rotator_propagates_exception(self) -> None:
+    async def test_failing_rotator_propagates_exception(self, caplog: pytest.LogCaptureFixture) -> None:
+        secret_key = _new_key()
         session = _make_session()
         failures = {
             "secrets": AsyncMock(return_value=5),
-            "connector_instances": AsyncMock(side_effect=RuntimeError("boom")),
+            "connector_instances": AsyncMock(side_effect=RuntimeError(f"boom {secret_key}")),
             **{table: AsyncMock(return_value=0) for table in self._TABLES[2:]},
         }
-        with ExitStack() as stack:
+        with caplog.at_level(logging.ERROR, logger="farna.core.fernet_rotation"), ExitStack() as stack:
             self._enter_rotator_patches(stack, failures)
             with pytest.raises(RuntimeError, match="boom"):
-                await rotate_all_encrypted_data(session, _new_key(), old_key=_new_key())
+                await rotate_all_encrypted_data(session, secret_key, old_key=_new_key())
 
         failures["secrets"].assert_awaited_once()
+        assert "rotation.table_failed" in caplog.text
+        assert secret_key not in caplog.text

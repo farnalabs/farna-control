@@ -436,3 +436,63 @@ async def test_backstop_leaves_executable_and_marker_runs_alone(
     assert aged_saq in remaining
     assert aged_marker in remaining
     assert aged_foreign not in remaining
+
+
+async def test_deferred_admission_run_is_never_terminalised_as_never_dispatched(
+    db_engine: AsyncEngine,
+    far1862_env: _Env,
+) -> None:
+    """FAR-3135: a deploy-drain deferred run is queued behind the drain, not lost.
+
+    The never-dispatched arm collects a pending run with a NULL ``dispatched_at``
+    past the 300s window. A drain can legitimately hold a fire-originated run
+    far longer than that, so a deferred-admission run must be excluded from the
+    arm exactly like the capacity markers — otherwise a long deploy silently
+    terminal-fails the work the deferral existed to preserve.
+    """
+    deferred_id = await _seed_pending_row(
+        db_engine,
+        far1862_env,
+        run_number=1,
+        dispatched_at=None,
+        dispatcher=None,
+        enqueue_failed_at=None,
+        error_code=None,
+        heartbeat_at=None,
+    )
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE runs SET admission_deferred_at = now() WHERE id = :id"),
+            {"id": str(deferred_id)},
+        )
+    # A sibling NOT deferred is the control: it must still be swept.
+    never_dispatched_id = await _seed_pending_row(
+        db_engine,
+        far1862_env,
+        run_number=2,
+        dispatched_at=None,
+        dispatcher=None,
+        enqueue_failed_at=None,
+        error_code=None,
+        heartbeat_at=None,
+    )
+
+    sweep_ids: list[tuple[uuid.UUID, uuid.UUID]] = []
+    expired_ids: list[tuple[uuid.UUID, uuid.UUID]] = []
+    async with db_engine.connect() as conn, conn.begin():
+        await _sweep_org_stale_runs(
+            conn,
+            org_id=far1862_env.org_id,
+            nd_window=_ND_WINDOW,
+            wl_window=_WL_WINDOW,
+            stranded_rows=[],
+            terminalised_run_ids=sweep_ids,
+            queue_expired_run_ids=expired_ids,
+        )
+
+    swept = {run_id for run_id, _ in sweep_ids} | {run_id for run_id, _ in expired_ids}
+    assert deferred_id not in swept, "a drain-deferred run must not be terminalised as never_dispatched"
+    assert never_dispatched_id in swept, "the control run (no deferral) must still be terminalised"
+
+    remaining = await _pending_run_ids(db_engine, far1862_env.org_id)
+    assert deferred_id in remaining

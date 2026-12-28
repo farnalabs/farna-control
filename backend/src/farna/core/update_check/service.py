@@ -3,14 +3,17 @@
 Decision (2026-12-10): no unattended self-upgrade on customer infrastructure.
 The operator is TOLD, not mutated. This service is the telling:
 
-* It defaults OFF. When off it constructs and calls NO HTTP client, so the
-  instance makes zero outbound requests.
-* When on, it is a plain ``GET`` of the operator-configured feed URL. The
-  request carries no instance identifier, no version and no body — only the URL
-  the operator chose. A feed on a private/internal (RFC1918) mirror is reachable
-  only when the shared SSRF policy allows it (``SSRF_ALLOW_PRIVATE_RANGES`` or an
-  explicit ``allow_networks`` list); otherwise the failed check is recorded with
-  an actionable error rather than an opaque 500.
+* The environment setting ``FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED`` is the
+  hard egress ceiling and defaults OFF. While it is false the service constructs
+  and calls NO HTTP client on any path, and the stored admin config can never
+  override it. The stored in-app toggle controls AUTOMATIC checks only; a manual
+  admin run is permitted whenever the ceiling allows egress.
+* When allowed, a check is a plain ``GET`` of the operator-configured feed URL.
+  The request carries no instance identifier, no version and no body — only the
+  URL the operator chose. A feed on a private/internal (RFC1918) mirror is
+  reachable only when the shared SSRF policy allows it (``SSRF_ALLOW_PRIVATE_RANGES``
+  or an explicit ``allow_networks`` list); otherwise the failed check is recorded
+  with an actionable error rather than an opaque 500.
 * The feed (or an imported file) must carry a manifest signed by the pinned
   ed25519 trust anchor. Verification FAILS CLOSED: a tampered, unsigned or
   wrongly-keyed manifest is rejected rather than trusted for TLS alone.
@@ -70,6 +73,14 @@ class UpdateCheckVerificationError(UpdateCheckError):
     """The fetched/imported manifest failed signature or digest verification."""
 
 
+class UpdateCheckEgressDisabledError(UpdateCheckError):
+    """A manual check was requested while the egress ceiling is off.
+
+    The ceiling is ``FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED``; stored admin
+    config can never override it.
+    """
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -94,12 +105,17 @@ class UpdateCheckService:
     # -- configuration ---------------------------------------------------
 
     async def resolve_config(self, store: UpdateCheckStore) -> UpdateCheckConfig:
-        """Return the operator's config, falling back to settings defaults (off)."""
+        """Return the operator's config, falling back to settings defaults.
+
+        The stored config decides only the feed URL, interval and automatic-check
+        toggle. It can never grant egress permission: that ceiling comes from
+        the environment setting alone.
+        """
         stored = await store.get_config()
         if stored is not None:
             return stored
         return UpdateCheckConfig(
-            enabled=self._settings.update_check_enabled,
+            auto_check_enabled=False,
             feed_url=self._settings.update_check_feed_url,
             interval_seconds=self._settings.update_check_interval_seconds,
         )
@@ -109,7 +125,12 @@ class UpdateCheckService:
     async def get_status(self, store: UpdateCheckStore, *, running_version: str) -> UpdateCheckStatus:
         config = await self.resolve_config(store)
         last_result = await store.get_last_result()
-        return self.build_status(running_version=running_version, config=config, last_result=last_result)
+        return self.build_status(
+            running_version=running_version,
+            config=config,
+            last_result=last_result,
+            egress_allowed=self._settings.update_check_egress_allowed,
+        )
 
     def build_status(
         self,
@@ -117,16 +138,18 @@ class UpdateCheckService:
         running_version: str,
         config: UpdateCheckConfig,
         last_result: PersistedCheckResult | None,
+        egress_allowed: bool,
     ) -> UpdateCheckStatus:
         """Compose the admin payload. Never implies up-to-date when unknown."""
-        if not config.enabled:
-            # DISABLED: latest is unknown. Do not surface a cached latest or an
-            # up_to_date verdict, even if an earlier (now-off) check succeeded.
+        if not egress_allowed:
+            # DISABLED: the egress ceiling forbids any check, so latest is
+            # unknown. Do not surface a cached latest or an up_to_date verdict,
+            # even if an earlier check (or an offline import) succeeded.
             return _base_status(
                 running_version=running_version,
                 config=config,
                 last_result=last_result,
-                enabled=False,
+                egress_allowed=False,
                 state=STATUS_DISABLED,
                 message=MESSAGE_DISABLED,
             )
@@ -135,7 +158,7 @@ class UpdateCheckService:
                 running_version=running_version,
                 config=config,
                 last_result=last_result,
-                enabled=True,
+                egress_allowed=True,
                 state=STATUS_UNKNOWN,
                 message=MESSAGE_UNKNOWN,
             )
@@ -144,7 +167,8 @@ class UpdateCheckService:
         relation = compare_versions(running_version, latest) if latest is not None else None
         state, update_available, message = _classify_status(latest, relation)
         return UpdateCheckStatus(
-            enabled=True,
+            egress_allowed=True,
+            auto_check_enabled=config.auto_check_enabled,
             last_check_at=last_result.fetched_at,
             last_check_result="ok",
             last_check_error=None,
@@ -165,19 +189,23 @@ class UpdateCheckService:
     # -- running a check -------------------------------------------------
 
     async def run_check(self, store: UpdateCheckStore, *, running_version: str) -> UpdateCheckStatus:
-        """Run one check (if enabled), persist the result, and return the status.
+        """Run one manual check when egress is allowed, persist it and return status.
 
-        A DISABLED check performs no outbound/network I/O: no HTTP client is
-        constructed and no store write happens (it still reads the stored config
-        and last result). This is the default-deny egress path.
+        Raises :class:`UpdateCheckEgressDisabledError` when the environment
+        egress ceiling is off — no HTTP client is constructed and no store write
+        happens. The stored automatic-check toggle does NOT gate a manual run.
         """
+        if not self._settings.update_check_egress_allowed:
+            raise UpdateCheckEgressDisabledError("update_check.egress_disabled: FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false, so the update check is not permitted to make outbound requests")
         config = await self.resolve_config(store)
-        if not config.enabled:
-            last_result = await store.get_last_result()
-            return self.build_status(running_version=running_version, config=config, last_result=last_result)
         result = await self._fetch_and_verify(config)
         await store.set_last_result(result)
-        return self.build_status(running_version=running_version, config=config, last_result=result)
+        return self.build_status(
+            running_version=running_version,
+            config=config,
+            last_result=result,
+            egress_allowed=True,
+        )
 
     async def _fetch_and_verify(self, config: UpdateCheckConfig) -> PersistedCheckResult:
         fetched_at = _now_iso()
@@ -186,7 +214,7 @@ class UpdateCheckService:
                 fetched_at=fetched_at,
                 ok=False,
                 source="feed",
-                error="update check enabled but no feed URL is configured",
+                error="update check has no feed URL configured",
             )
         # The ONE outbound request: GET the configured URL, nothing else. The
         # client is built through the shared pinned-IP egress factory so a
@@ -263,7 +291,12 @@ class UpdateCheckService:
         result = _result_from_manifest(manifest, fetched_at=fetched_at, source="file")
         await store.set_last_result(result)
         config = await self.resolve_config(store)
-        return self.build_status(running_version=running_version, config=config, last_result=result)
+        return self.build_status(
+            running_version=running_version,
+            config=config,
+            last_result=result,
+            egress_allowed=self._settings.update_check_egress_allowed,
+        )
 
     def _verify_import(self, manifest_bytes: bytes, signature: Any, artifacts: Mapping[str, bytes]) -> ReleaseManifest:
         try:
@@ -292,13 +325,14 @@ def _base_status(
     running_version: str,
     config: UpdateCheckConfig,
     last_result: PersistedCheckResult | None,
-    enabled: bool,
+    egress_allowed: bool,
     state: UpdateCheckState,
     message: str,
 ) -> UpdateCheckStatus:
-    """A status whose latest version is unknown (disabled, or never verified)."""
+    """A status whose latest version is unknown (egress disallowed, or unverified)."""
     return UpdateCheckStatus(
-        enabled=enabled,
+        egress_allowed=egress_allowed,
+        auto_check_enabled=config.auto_check_enabled,
         last_check_at=last_result.fetched_at if last_result is not None else None,
         last_check_result=_result_state(last_result),
         last_check_error=last_result.error if last_result is not None else None,
@@ -360,6 +394,7 @@ def _result_from_manifest(manifest: ReleaseManifest, *, fetched_at: str, source:
 
 __all__ = [
     "DEFAULT_TIMEOUT_SECONDS",
+    "UpdateCheckEgressDisabledError",
     "UpdateCheckError",
     "UpdateCheckService",
     "UpdateCheckVerificationError",

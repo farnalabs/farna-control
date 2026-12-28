@@ -126,9 +126,21 @@ class TestValidateTriggerConfigKeys:
 
     def test_accepted_keys_pass(self) -> None:
         """Every key the engine reads is accepted."""
+        valid_ticket_to_pr = {
+            "repository": "acme/repo",
+            "tracker_connector_instance_id": str(uuid.uuid4()),
+            "source_host_connector_instance_id": str(uuid.uuid4()),
+        }
         for key in _RECOGNISED_TRIGGER_CONFIG_KEYS:
-            result = _validate_trigger_config_keys({key: "value"})
+            value = valid_ticket_to_pr if key == "ticket_to_pr" else "value"
+            result = _validate_trigger_config_keys({key: value})
             assert result is None
+
+    def test_malformed_ticket_to_pr_block_is_rejected(self) -> None:
+        with pytest.raises(HTTPException) as exc_info:
+            _validate_trigger_config_keys({"ticket_to_pr": "not-a-mapping"})
+        assert exc_info.value.status_code == 400
+        assert "ticket_to_pr" in exc_info.value.detail
 
     def test_unrecognised_key_raises_400(self) -> None:
         """A key the engine does not read is rejected with 400."""

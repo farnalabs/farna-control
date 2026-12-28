@@ -8,7 +8,7 @@ runs), so this gate has to be right in two directions:
    same parallel runner — or it will pass locally and fail in CI. The ONE
    deliberate divergence is the per-test ``--timeout`` (FAR-2836): the hook
    raises it above CI's 120s because one architecture test shells out to the
-   whole ``eval_engine`` unit suite (163-178s under load), and a 120s cap there
+   whole ``check_engine`` unit suite (163-178s under load), and a 120s cap there
    makes pytest-timeout kill the xdist worker on a loaded machine. That policy
    is pinned below so it cannot be silently reduced again.
 2. Its scope guard must refuse anything wider than ``tests/architecture``: a
@@ -115,10 +115,10 @@ def test_command_uses_the_ci_parallel_runner():
 
 
 def test_command_carries_a_load_tolerant_per_test_timeout():
-    """FAR-2836: the per-test timeout must be sized for the nested eval_engine suite.
+    """FAR-2836: the per-test timeout must be sized for the nested check_engine suite.
 
-    ``test_eval_engine_unit_suite_passes_unchanged`` subprocess-runs the whole
-    ``tests/unit/core/eval_engine`` suite (18.6s idle, 163-178s under load). At
+    ``test_check_engine_unit_suite_passes_unchanged`` subprocess-runs the whole
+    ``tests/unit/core/check_engine`` suite (18.6s idle, 163-178s under load). At
     CI's 120s cap pytest-timeout kills the xdist worker running it, and the push
     fails while every test would have passed. The hook therefore pins its
     per-test timeout at >= 600s. This guard fails if a future edit lowers it back

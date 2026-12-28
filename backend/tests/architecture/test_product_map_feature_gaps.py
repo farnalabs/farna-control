@@ -699,9 +699,9 @@ def test_no_bdd_citations_for_fully_deselected_features():
     ``@awaiting-implementation`` is deselected at collection time (pyproject
     addopt ``-m 'not awaiting-implementation'``) and therefore never executes --
     the product map claims BDD coverage for behaviour CI does not run. This was
-    exactly the stale ``ui/eval_dashboard.feature`` citation: registered via
+    exactly the stale ``ui/check_dashboard.feature`` citation: registered via
     ``steps/test_ui.py`` but with all four scenarios pinned since 2026-08, so
-    ``feat-evals`` advertised executing BDD coverage that never executed until the
+    ``feat-checks`` advertised executing BDD coverage that never executed until the
     drafts were archived (2026-09-28 Improve Architecture walk). A ``bdd:``
     citation must name at least one executing scenario; fully-deselected drafts
     belong nowhere in the graph and must be archived/re-anchored instead.

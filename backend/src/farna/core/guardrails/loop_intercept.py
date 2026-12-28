@@ -52,7 +52,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from farna.core.audit_logger.labels import SYSTEM_ACTOR
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalResult
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckResult
 from farna.core.guardrails import (
     GuardrailAction,
     GuardrailBlockedError,
@@ -328,11 +328,11 @@ def _consume_future(future: asyncio.Future[Any]) -> None:
 
 
 async def _detect_one_bounded(
-    engine: EvalEngine,
+    engine: CheckEngine,
     payload: dict[str, Any],
-    eval_def: EvalDefinition,
+    check_def: CheckDefinition,
     timeout_seconds: float,
-) -> EvalResult:
+) -> CheckResult:
     """Run one guardrail's detection in a worker thread under a hard timeout.
 
     Detection reuses T1's ``_detect_one`` (validate + mirror + pure
@@ -340,17 +340,17 @@ async def _detect_one_bounded(
     cancellation so a thread-side exception is never an un-retrieved warning.
     """
     loop = asyncio.get_running_loop()
-    future = loop.run_in_executor(None, _detect_one, engine, payload, eval_def)
+    future = loop.run_in_executor(None, _detect_one, engine, payload, check_def)
     future.add_done_callback(_consume_future)
     return await asyncio.wait_for(future, timeout=timeout_seconds)
 
 
 async def _evaluate_event(
-    engine: EvalEngine,
-    definitions: Sequence[EvalDefinition],
+    engine: CheckEngine,
+    definitions: Sequence[CheckDefinition],
     payload: dict[str, Any],
     timeout_seconds: float,
-) -> tuple[list[tuple[EvalDefinition, EvalResult]], str | None]:
+) -> tuple[list[tuple[CheckDefinition, CheckResult]], str | None]:
     """Evaluate ALL bound guardrails against the tool-call payload.
 
     Returns ``(fired, mechanism_error)``. ``fired`` lists ``(def, result)``
@@ -359,28 +359,28 @@ async def _evaluate_event(
     malformed config, misrouting) — the caller then FAILS OPEN (allows the
     call) because the interior interception must never wedge the agent loop.
     """
-    fired: list[tuple[EvalDefinition, EvalResult]] = []
-    for eval_def in definitions:
+    fired: list[tuple[CheckDefinition, CheckResult]] = []
+    for check_def in definitions:
         try:
-            result = await _detect_one_bounded(engine, payload, eval_def, timeout_seconds)
+            result = await _detect_one_bounded(engine, payload, check_def, timeout_seconds)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            reason = f"detection exceeded {timeout_seconds:g}s budget" if isinstance(exc, TimeoutError) else f"detection error on guardrail {eval_def.name!r}: {type(exc).__name__}"
+            reason = f"detection exceeded {timeout_seconds:g}s budget" if isinstance(exc, TimeoutError) else f"detection error on guardrail {check_def.name!r}: {type(exc).__name__}"
             _log.warning(
                 "guardrail.loop_detection_mechanism_error",
-                extra={"guardrail": eval_def.name, "reason": reason},
+                extra={"guardrail": check_def.name, "reason": reason},
             )
             return fired, reason
-        detection_type, _ = _resolve_detection(eval_def)
+        detection_type, _ = _resolve_detection(check_def)
         if _interpret_violation(detection_type, result):
-            fired.append((eval_def, result))
+            fired.append((check_def, result))
     return fired, None
 
 
 def _should_pass_without_evaluation(
     config: LoopInterceptConfig,
-    definitions: Sequence[EvalDefinition],
+    definitions: Sequence[CheckDefinition],
     tool_name: str,
     direction: str,
 ) -> bool:
@@ -392,7 +392,7 @@ def _should_pass_without_evaluation(
     return direction == "after" and not config.intercept_tool_results
 
 
-def _redaction_policies(definitions: Sequence[EvalDefinition]) -> tuple[list[Any], str]:
+def _redaction_policies(definitions: Sequence[CheckDefinition]) -> tuple[list[Any], str]:
     """Collect static redaction policies from redact-action guardrails.
 
     Returns ``(policies, names)`` — ``policies`` is the list of
@@ -403,24 +403,24 @@ def _redaction_policies(definitions: Sequence[EvalDefinition]) -> tuple[list[Any
 
     policies: list[Any] = []
     names: list[str] = []
-    for eval_def in definitions:
-        if eval_def.is_muted or _resolve_action(eval_def) != GuardrailAction.REDACT:
+    for check_def in definitions:
+        if check_def.is_muted or _resolve_action(check_def) != GuardrailAction.REDACT:
             continue
-        names.append(eval_def.name)
-        for raw in eval_def.config.get("redaction", []) or []:
+        names.append(check_def.name)
+        for raw in check_def.config.get("redaction", []) or []:
             try:
                 policies.append(FieldRedactionPolicy.model_validate(raw))
             except ValidationError:
                 _log.warning(
                     "guardrail.loop_redaction_policy_invalid",
-                    extra={"guardrail": eval_def.name},
+                    extra={"guardrail": check_def.name},
                 )
     return policies, ",".join(sorted(set(names)))
 
 
 async def run_loop_interception(
-    engine: EvalEngine,
-    definitions: Sequence[EvalDefinition],
+    engine: CheckEngine,
+    definitions: Sequence[CheckDefinition],
     event: dict[str, Any],
     *,
     config: LoopInterceptConfig,
@@ -475,7 +475,7 @@ async def run_loop_interception(
     if mechanism_error:
         return _bridge_failure_outcome(tool_name, direction, latency_ms, mechanism_error)
 
-    blocking = [eval_def for eval_def, _ in fired if not eval_def.is_muted and _resolve_action(eval_def) == GuardrailAction.BLOCK]
+    blocking = [check_def for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.BLOCK]
     muted_records = _muted_finding_records(tool_name, direction, fired)
     if blocking:
         outcome, records = _blocking_outcome(tool_name, direction, latency_ms, blocking[0], config)
@@ -489,7 +489,7 @@ async def run_loop_interception(
         outcome, records = redaction_outcome
         return outcome, [*muted_records, *records]
 
-    warned = sorted({eval_def.name for eval_def, _ in fired if not eval_def.is_muted and _resolve_action(eval_def) == GuardrailAction.WARN})
+    warned = sorted({check_def.name for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.WARN})
     if warned:
         outcome, records = _warn_outcome(tool_name, direction, latency_ms, warned)
         return outcome, [*muted_records, *records]
@@ -553,7 +553,7 @@ def _blocking_outcome(
     tool_name: str,
     direction: str,
     latency_ms: int,
-    blocking: EvalDefinition,
+    blocking: CheckDefinition,
     config: LoopInterceptConfig,
 ) -> tuple[LoopInterceptOutcome, list[LoopInterceptAuditRecord]]:
     """Build the block outcome for the first blocking guardrail."""
@@ -585,10 +585,10 @@ def _blocking_outcome(
 
 def _redaction_outcome(
     context: _RedactionContext,
-    definitions: Sequence[EvalDefinition],
+    definitions: Sequence[CheckDefinition],
 ) -> tuple[LoopInterceptOutcome, list[LoopInterceptAuditRecord]] | None:
     """Apply static redaction when any redact-action guardrail contributes one."""
-    redact_defs = [eval_def for eval_def in definitions if _resolve_action(eval_def) == GuardrailAction.REDACT]
+    redact_defs = [check_def for check_def in definitions if _resolve_action(check_def) == GuardrailAction.REDACT]
     if not redact_defs:
         return None
     policies, redact_names = _redaction_policies(redact_defs)
@@ -678,7 +678,7 @@ def _redaction_applied_outcome(
 def _muted_finding_records(
     tool_name: str,
     direction: str,
-    fired: Sequence[tuple[EvalDefinition, EvalResult]],
+    fired: Sequence[tuple[CheckDefinition, CheckResult]],
 ) -> list[LoopInterceptAuditRecord]:
     """Record muted violations as evidence without applying their actions."""
     return [
@@ -689,11 +689,11 @@ def _muted_finding_records(
                 "summary": f'Loop detected a muted guardrail finding for tool "{tool_name}" ({direction})',
                 "tool": tool_name,
                 "direction": direction,
-                "guardrail": eval_def.name,
+                "guardrail": check_def.name,
             },
         )
-        for eval_def, _ in fired
-        if eval_def.is_muted
+        for check_def, _ in fired
+        if check_def.is_muted
     ]
 
 
@@ -775,10 +775,10 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             decision = future.result(timeout=max_wait)
         except Exception:
             _log.exception(
-                "guardrail.loop_callback_eval_failed",
+                "guardrail.loop_callback_check_failed",
                 extra={"tool": str(event.get("tool_name") or "")},
             )
-            decision = {"action": "pass", "blocked": False, "masked_args": None, "reason": "server_eval_error"}
+            decision = {"action": "pass", "blocked": False, "masked_args": None, "reason": "server_check_error"}
         self._respond(decision, 200)
 
     def _respond(self, decision: dict[str, Any], status: int) -> None:
@@ -820,8 +820,8 @@ class LoopInterceptCallbackServer:
 
     def __init__(
         self,
-        engine: EvalEngine,
-        definitions: Sequence[EvalDefinition],
+        engine: CheckEngine,
+        definitions: Sequence[CheckDefinition],
         config: LoopInterceptConfig,
         *,
         audit_sink: Callable[[Sequence[LoopInterceptAuditRecord]], Awaitable[None]] | None = None,
@@ -934,7 +934,7 @@ async def load_loop_intercept_guardrails(
     *,
     org_id: Any,
     pipeline_id: Any,
-) -> list[EvalDefinition]:
+) -> list[CheckDefinition]:
     """Load the pipeline's bound guardrails as engine DTOs (org-scoped).
 
     Reuses the T1 row-loading (``load_pipeline_guardrail_rows``) so the loop

@@ -35,7 +35,7 @@ type BuilderVm = {
   showFireDialog: boolean
   fireError: string | null
   selectedPipelineId: string
-  degradedEvals: boolean
+  degradedChecks: boolean
   fireBatch: () => Promise<void>
 }
 
@@ -362,8 +362,8 @@ describe('VariantGroupBuilder', () => {
   }
 
   /**
-   * FAR-2611: the group-level degraded_evals control must round-trip the
-   * operator's choice into CreateVariantGroupRequest.degraded_evals. Default
+   * FAR-2611: the group-level degraded_checks control must round-trip the
+   * operator's choice into CreateVariantGroupRequest.degraded_checks. Default
    * OFF — the flag must never be silently enabled or silently dropped.
    */
   function mockSuccessfulFire() {
@@ -378,42 +378,42 @@ describe('VariantGroupBuilder', () => {
     })
   }
 
-  function createGroupCall(): { body: { degraded_evals?: boolean } } {
-    const calls = (api.POST as unknown as ReturnType<typeof vi.fn>).mock.calls as Array<[string, { body: { degraded_evals?: boolean } }]>
+  function createGroupCall(): { body: { degraded_checks?: boolean } } {
+    const calls = (api.POST as unknown as ReturnType<typeof vi.fn>).mock.calls as Array<[string, { body: { degraded_checks?: boolean } }]>
     const createCall = calls.find(c => c[0] === '/api/v1/variant-groups')
     expect(createCall).toBeDefined()
     return createCall![1]
   }
 
-  it('sends degraded_evals false unless the operator enables it', async () => {
+  it('sends degraded_checks false unless the operator enables it', async () => {
     const wrapper = await mountTwoValidVariants()
     mockSuccessfulFire()
 
     await (wrapper.vm as unknown as BuilderVm).fireBatch()
 
-    expect((wrapper.vm as unknown as BuilderVm).degradedEvals).toBe(false)
-    expect(createGroupCall().body.degraded_evals).toBe(false)
+    expect((wrapper.vm as unknown as BuilderVm).degradedChecks).toBe(false)
+    expect(createGroupCall().body.degraded_checks).toBe(false)
   })
 
-  it('sends degraded_evals true when the operator enables the control', async () => {
+  it('sends degraded_checks true when the operator enables the control', async () => {
     const wrapper = await mountTwoValidVariants()
     mockSuccessfulFire()
-    await wrapper.find('[data-testid="variant-builder-degraded-evals"]').setValue(true)
-    expect((wrapper.vm as unknown as BuilderVm).degradedEvals).toBe(true)
+    await wrapper.find('[data-testid="variant-builder-degraded-checks"]').setValue(true)
+    expect((wrapper.vm as unknown as BuilderVm).degradedChecks).toBe(true)
 
     await (wrapper.vm as unknown as BuilderVm).fireBatch()
 
-    expect(createGroupCall().body.degraded_evals).toBe(true)
+    expect(createGroupCall().body.degraded_checks).toBe(true)
   })
 
-  it('describes the degraded evals flag truthfully and links the help text', async () => {
+  it('describes the degraded checks flag truthfully and links the help text', async () => {
     const wrapper = await mountBuilder()
-    const checkbox = wrapper.find('#variant-builder-degraded-evals')
-    expect(checkbox.attributes('aria-describedby')).toBe('variant-builder-degraded-evals-help')
-    const help = wrapper.find('#variant-builder-degraded-evals-help').text()
-    expect(help).toContain('_degraded_evals: true')
-    // The flag is not an eval-skipping switch: the copy must say so.
-    expect(help).toContain('Farna Control still runs every eval')
+    const checkbox = wrapper.find('#variant-builder-degraded-checks')
+    expect(checkbox.attributes('aria-describedby')).toBe('variant-builder-degraded-checks-help')
+    const help = wrapper.find('#variant-builder-degraded-checks-help').text()
+    expect(help).toContain('_degraded_checks: true')
+    // The flag is not an check-skipping switch: the copy must say so.
+    expect(help).toContain('Farna Control still runs every check')
   })
 
   it('surfaces a create-group error from the API', async () => {

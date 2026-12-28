@@ -15,10 +15,11 @@ check, but no product surface ever wrote it. Every write path now drops it:
 So no product write path can persist ``node_category_id`` into a graph. A
 pipeline stored *before* the retirement may still carry it: there the runtime
 compiler rejects it as an unknown node field
-(``graph_cache._reject_unknown_graph_fields``) so no invalid run is admitted,
-and ``node_category_in_use`` remains the delete-time backstop for such legacy
-rows. Because no write path could ever store the field, the validator's category
-check and its module were unreachable and have been removed.
+(``graph_cache._reject_unknown_graph_fields``) so no invalid run is admitted.
+Category deletion no longer scans pipeline graph JSON for the retired field --
+the leftover value is inert legacy data, not a live delete-time guard. Because
+no write path could ever store the field, the validator's category check and
+its module were unreachable and have been removed.
 
 Node categories remain a real feature as *definitions* (CRUD'd through
 ``/api/v1/node-categories`` and the admin UI). Only the per-node reference is
@@ -85,6 +86,14 @@ def test_validator_has_no_category_check() -> None:
 def test_category_validator_module_is_retired() -> None:
     """The category validator module no longer exists."""
     assert importlib.util.find_spec("farna.core.graph_validator.category_validator") is None
+
+
+def test_delete_time_category_reference_scan_is_retired() -> None:
+    """The delete-time graph scan and its exception are removed."""
+    from farna.db.crud import node_category
+
+    assert not hasattr(node_category, "node_category_in_use")
+    assert not hasattr(node_category, "NodeCategoryInUseError")
 
 
 def test_import_strips_node_category_id() -> None:

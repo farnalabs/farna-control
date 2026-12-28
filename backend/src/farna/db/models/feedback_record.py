@@ -56,7 +56,7 @@ class FeedbackRecord(OrgScoped):
     feedback_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="pending")
     feedback_handler_type: Mapped[str] = mapped_column(String(40), nullable=False, server_default="human")
     correction_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("runs.id", ondelete="SET NULL"), nullable=True, index=True)
-    eval_gap: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    check_gap: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     needs_human_review: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     annotation: Mapped[str | None] = mapped_column(Text, nullable=True)
     # JSONB on Postgres (migration 0112 created this column as JSONB);

@@ -151,28 +151,58 @@ describe('AssistantPanel', () => {
     expect(wrapper.find('.assistant-floating-btn').exists()).toBe(true)
   })
 
-  it('renders the docked panel when explicitly set to docked', async () => {
+  it('renders the docked panel with the chat and no tab strip', async () => {
     const store = useAssistantStore()
     store.panelState = 'docked'
     const wrapper = await mountPanel()
     expect(wrapper.find('.assistant-panel').exists()).toBe(true)
     expect(wrapper.find('[data-testid="assistant-chat-stub"]').isVisible()).toBe(true)
-    // FAR-2825: the strip is the shared StateTabs, so the active tab is the
-    // selected one in the tablist rather than a scoped `.assistant-tab.active`.
-    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Chat')
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(false)
   })
 
-  it('switches tabs between chat, skills, sessions and sources', async () => {
+  it('renders only chat, with no skills, sessions or context-source surfaces', async () => {
     const wrapper = await mountPanelOpen()
-    const tabs = wrapper.findAll('[role="tab"]')
-    await tabs[1].trigger('click')
-    expect(wrapper.find('[data-testid="assistant-skill-manager-stub"]').exists()).toBe(true)
-    await tabs[2].trigger('click')
-    expect(wrapper.find('[data-testid="assistant-session-drawer-stub"]').isVisible()).toBe(true)
-    await tabs[3].trigger('click')
-    expect(wrapper.find('[data-testid="assistant-context-sources-stub"]').isVisible()).toBe(true)
-    await tabs[0].trigger('click')
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="assistant-chat-stub"]').isVisible()).toBe(true)
+    expect(wrapper.find('[data-testid="assistant-skill-manager-stub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-session-drawer-stub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-context-sources-stub"]').exists()).toBe(false)
+  })
+
+  it('starts a new conversation from the titlebar action', async () => {
+    const wrapper = await mountPanelOpen('docked')
+    const store = useAssistantStore()
+    apiPost.mockResolvedValue({ data: makeSession({ id: 'sess-new', session_number: 4 }), error: undefined })
+    const button = wrapper.find('[data-testid="assistant-new-conversation"]')
+    expect(button.exists()).toBe(true)
+    await button.trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/v1/assistant/sessions', expect.objectContaining({ body: expect.anything() }))
+    expect(store.activeSessionId).toBe('sess-new')
+    expect(store.panelState).toBe('docked')
+  })
+
+  it('renders the new conversation action with the named Plus icon', async () => {
+    const wrapper = await mountPanelOpen('docked')
+    const icon = wrapper.find('[data-testid="assistant-new-conversation"] svg')
+    expect(icon.exists()).toBe(true)
+    expect(icon.classes()).toContain('lucide')
+    expect(icon.classes()).toContain('lucide-plus')
+  })
+
+  it('logs an error when creating a new conversation rejects', async () => {
+    const wrapper = await mountPanelOpen('docked')
+    const store = useAssistantStore()
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const createSession = vi.spyOn(store, 'createSession').mockRejectedValueOnce(new Error('session failed'))
+    const button = wrapper.find('[data-testid="assistant-new-conversation"]')
+    await button.trigger('click')
+    await flushPromises()
+    expect(createSession).toHaveBeenCalledTimes(1)
+    expect(consoleError).toHaveBeenCalledWith('Failed to create session:', expect.any(Error))
+    expect(store.activeSessionId).toBe('sess-1')
+    consoleError.mockRestore()
+    createSession.mockRestore()
   })
 
   it('docks a floating panel and undocks a docked panel', async () => {

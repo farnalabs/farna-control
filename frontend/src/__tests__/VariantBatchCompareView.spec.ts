@@ -61,7 +61,7 @@ vi.mock('../lib/api/variantBatches', () => ({
   fetchVariantBatches: batchMocks.fetchVariantBatches,
   softDeleteVariantBatch: batchMocks.softDeleteVariantBatch,
   reFireVariantBatch: batchMocks.reFireVariantBatch,
-  TERMINAL_STATUSES: ['complete', 'failed', 'cancelled', 'eval_failed', 'stalled', 'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected'],
+  TERMINAL_STATUSES: ['complete', 'failed', 'cancelled', 'check_failed', 'stalled', 'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected'],
   NON_TERMINAL_STATUSES: ['pending', 'running', 'awaiting_human', 'claimed', 'unknown'],
 }))
 
@@ -78,7 +78,7 @@ const run = (overrides: Record<string, unknown> = {}) => ({
   pass_rate: 95,
   total_cost_usd: 1.23,
   total_tokens: 4500,
-  eval_results: [{ eval_id: 'e1', node_id: 'node-a', passed: true, score: 0.95 }],
+  check_results: [{ check_id: 'e1', node_id: 'node-a', passed: true, score: 0.95 }],
   node_outputs: { summary: 'x' },
   ...overrides,
 })
@@ -93,7 +93,7 @@ const mockBatch = (overrides: Record<string, unknown> = {}) => ({
   updated_at: '2026-01-01T00:00:00Z',
   runs: [
     run({ run_id: 'r1', variant_name: 'opus' }),
-    run({ run_id: 'r2', variant_name: 'sonnet', run_status: 'complete', pass_rate: 80, total_cost_usd: 0.5, total_tokens: 3000, eval_results: [], node_outputs: { summary: 'y' } }),
+    run({ run_id: 'r2', variant_name: 'sonnet', run_status: 'complete', pass_rate: 80, total_cost_usd: 0.5, total_tokens: 3000, check_results: [], node_outputs: { summary: 'y' } }),
   ],
   ...overrides,
 })
@@ -152,12 +152,12 @@ describe('VariantBatchCompareView', () => {
     expect(batchMocks.fetchVariantBatch).toHaveBeenCalledWith('b1')
   })
 
-  it('styles a failed eval result with the destructive token', async () => {
+  it('styles a failed check result with the destructive token', async () => {
     batchMocks.fetchVariantBatch.mockResolvedValue({
       data: mockBatch({
         runs: [
           run({
-            eval_results: [{ eval_id: 'e1', node_id: 'node-a', passed: false, score: 0.1 }],
+            check_results: [{ check_id: 'e1', node_id: 'node-a', passed: false, score: 0.1 }],
           }),
         ],
       }),
@@ -172,11 +172,11 @@ describe('VariantBatchCompareView', () => {
     await wrapper.find('[data-testid="variant-batch-expand-r1"]').trigger('click')
     await nextTick()
 
-    const evalTag = wrapper
+    const checkTag = wrapper
       .findAll('span')
       .find((s) => s.text().includes('node-a:') && s.text().includes('FAIL'))
-    expect(evalTag).toBeDefined()
-    expect(evalTag!.classes()).toContain('text-destructive')
+    expect(checkTag).toBeDefined()
+    expect(checkTag!.classes()).toContain('text-destructive')
     wrapper.unmount()
   })
 
@@ -185,8 +185,8 @@ describe('VariantBatchCompareView', () => {
       data: mockBatch({
         runs: [
           run({ run_id: 'r1', variant_name: 'a', run_status: 'complete', pass_rate: 100 }),
-          run({ run_id: 'r2', variant_name: 'b', run_status: 'failed', pass_rate: null, total_cost_usd: null, total_tokens: null, eval_results: [], node_outputs: null }),
-          run({ run_id: 'r3', variant_name: 'c', run_status: 'running', pass_rate: null, total_cost_usd: null, total_tokens: null, eval_results: [], node_outputs: null }),
+          run({ run_id: 'r2', variant_name: 'b', run_status: 'failed', pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
+          run({ run_id: 'r3', variant_name: 'c', run_status: 'running', pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
         ],
       }),
       error: undefined,
@@ -209,13 +209,36 @@ describe('VariantBatchCompareView', () => {
     expect(badges[2].classes()).not.toContain('badge-status-info')
   })
 
+  it('renders the warning badge for cancelled and check_failed variants', async () => {
+    batchMocks.fetchVariantBatch.mockResolvedValue({
+      data: mockBatch({
+        runs: [
+          run({ run_id: 'r1', variant_name: 'a', run_status: 'cancelled', pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
+          run({ run_id: 'r2', variant_name: 'b', run_status: 'check_failed', pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
+        ],
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mount(VariantBatchCompareView, {
+      global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const badges = wrapper.findAll('[data-testid="variant-batch-status-badge"]')
+    expect(badges).toHaveLength(2)
+    expect(badges[0].classes()).toContain('badge-status-warning')
+    expect(badges[1].classes()).toContain('badge-status-warning')
+  })
+
   it('renders partial-results notice when some variants fail but others complete', async () => {
     batchMocks.fetchVariantBatch.mockResolvedValue({
       data: mockBatch({
         status: 'partial',
         runs: [
           run({ run_id: 'r1', variant_name: 'a', run_status: 'complete', pass_rate: 90 }),
-          run({ run_id: 'r2', variant_name: 'b', run_status: 'failed', pass_rate: null, total_cost_usd: null, total_tokens: null, eval_results: [], node_outputs: null }),
+          run({ run_id: 'r2', variant_name: 'b', run_status: 'failed', pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
         ],
       }),
       error: undefined,
@@ -260,7 +283,7 @@ describe('VariantBatchCompareView', () => {
     expect(wrapper.text()).toContain('Complete')
   })
 
-  it('expands a row to reveal deep output/eval detail', async () => {
+  it('expands a row to reveal deep output/check detail', async () => {
     const wrapper = mount(VariantBatchCompareView, {
       global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
     })
@@ -273,7 +296,7 @@ describe('VariantBatchCompareView', () => {
     await nextTick()
 
     expect(wrapper.find('[data-testid="variant-batch-detail-r1"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Evals')
+    expect(wrapper.text()).toContain('Checks')
     expect(wrapper.find('[data-testid="variant-batch-run-link-r1"]').exists()).toBe(true)
   })
 
@@ -648,7 +671,7 @@ describe('VariantBatchCompareView', () => {
       data: mockBatch({
         runs: [
           run({ run_id: 'r1', variant_name: 'a', run_status: 'complete', pass_rate: 100 }),
-          run({ run_id: 'r4', variant_name: 'd', run_status: 'skipped', pass_rate: null, total_cost_usd: null, total_tokens: null, eval_results: [], node_outputs: null }),
+          run({ run_id: 'r4', variant_name: 'd', run_status: 'skipped', pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
         ],
       }),
       error: undefined,

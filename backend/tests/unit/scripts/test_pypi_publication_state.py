@@ -119,6 +119,104 @@ def test_both_endpoints_absent_is_absent() -> None:
     assert sleeps == [10.0, 20.0]
 
 
+def test_both_endpoints_404_is_absent_for_a_never_published_package() -> None:
+    """FAR-3548: a brand-new project returns a clean 404 from both endpoints."""
+    json_calls: list[int] = []
+    simple_calls: list[int] = []
+    sleeps: list[float] = []
+
+    def fetch_json(package: str, version: str, *, timeout: float) -> pps.EndpointResult:
+        json_calls.append(1)
+        return pps.EndpointResult(status=404)
+
+    def fetch_simple(package: str, version: str, *, timeout: float) -> pps.EndpointResult:
+        simple_calls.append(1)
+        return pps.EndpointResult(status=404)
+
+    result = pps.determine_state(
+        "farna-verifier",
+        "1.2.0",
+        attempts=3,
+        delay_seconds=10,
+        fetch_json=fetch_json,
+        fetch_simple=fetch_simple,
+        sleep=sleeps.append,
+    )
+
+    assert result.state == "ABSENT"
+    assert result.exit_code == 1
+    assert len(json_calls) == 3
+    assert len(simple_calls) == 3
+    assert sleeps == [10.0, 20.0]
+
+
+def test_main_prints_the_absent_marker_when_both_endpoints_return_404(monkeypatch, capsys) -> None:
+    def both_404(package: str, version: str, *, timeout: float) -> pps.EndpointResult:
+        return pps.EndpointResult(status=404)
+
+    original = pps.determine_state
+
+    def state(*args, **kwargs):
+        return original(*args, **kwargs, fetch_json=both_404, fetch_simple=both_404, sleep=lambda _seconds: None)
+
+    monkeypatch.setattr(pps, "determine_state", state)
+
+    rc = pps.main(["--package", "farna-verifier", "--version", "1.2.0", "--attempts", "2", "--delay-seconds", "0"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == f"{pps.ABSENT_MARKER}\n"
+    assert pps.ABSENT_MARKER == "ABSENT"
+    assert "is ABSENT from both the JSON API and the simple index" in captured.err
+
+
+def test_json_404_with_simple_404_but_a_recorded_error_is_unknown() -> None:
+    """A status code with an error message is not a clean 404."""
+    result = pps.determine_state(
+        "farna-verifier",
+        "1.2.0",
+        attempts=1,
+        delay_seconds=0,
+        fetch_json=lambda package, version, *, timeout: pps.EndpointResult(status=404, error="malformed"),
+        fetch_simple=lambda package, version, *, timeout: pps.EndpointResult(status=404),
+    )
+
+    assert result.state == "UNKNOWN"
+    assert result.exit_code == 2
+    assert result.errors
+
+
+def test_json_404_with_simple_transport_error_is_unknown() -> None:
+    result = pps.determine_state(
+        "farna-verifier",
+        "1.2.0",
+        attempts=1,
+        delay_seconds=0,
+        fetch_json=lambda package, version, *, timeout: pps.EndpointResult(status=404),
+        fetch_simple=lambda package, version, *, timeout: pps.EndpointResult(status=None, error="connection refused"),
+    )
+
+    assert result.state == "UNKNOWN"
+    assert result.exit_code == 2
+    assert result.errors
+
+
+def test_json_5xx_with_simple_404_is_unknown() -> None:
+    """A mixed answer (one endpoint errored, the other 404s) is not absence."""
+    result = pps.determine_state(
+        "farna-verifier",
+        "1.2.0",
+        attempts=1,
+        delay_seconds=0,
+        fetch_json=lambda package, version, *, timeout: pps.EndpointResult(status=503),
+        fetch_simple=lambda package, version, *, timeout: pps.EndpointResult(status=404),
+    )
+
+    assert result.state == "UNKNOWN"
+    assert result.exit_code == 2
+    assert result.errors
+
+
 def test_5xx_on_both_endpoints_is_unknown() -> None:
     def fetch_json(package: str, version: str, *, timeout: float) -> pps.EndpointResult:
         return pps.EndpointResult(status=503)
@@ -222,7 +320,7 @@ def test_main_prints_published_files_and_exits_zero(monkeypatch, capsys) -> None
     assert captured.out == f"{WHEEL_040}\n"
 
 
-def test_main_exits_one_for_absent_and_keeps_stdout_clean(monkeypatch, capsys) -> None:
+def test_main_exits_one_for_absent_and_prints_the_explicit_marker(monkeypatch, capsys) -> None:
     result = pps.PublicationResult("ABSENT", (), None, 2, ())
     monkeypatch.setattr(pps, "determine_state", lambda *args, **kwargs: result)
 
@@ -230,7 +328,25 @@ def test_main_exits_one_for_absent_and_keeps_stdout_clean(monkeypatch, capsys) -
 
     captured = capsys.readouterr()
     assert rc == 1
+    # The explicit marker lets a caller tell a conclusive ABSENT from a crash
+    # that merely exited non-zero.
+    assert captured.out == f"{pps.ABSENT_MARKER}\n"
+    assert pps.ABSENT_MARKER == "ABSENT"
+
+
+def test_an_unexpected_helper_exception_maps_to_unknown_not_absent(monkeypatch, capsys) -> None:
+    def explode(*args, **kwargs):
+        raise RuntimeError("helper bug")
+
+    monkeypatch.setattr(pps, "determine_state", explode)
+
+    rc = pps.main(["--package", "farna-control", "--version", "0.4.0"])
+
+    captured = capsys.readouterr()
+    assert rc == 2
     assert not captured.out
+    assert "UNKNOWN" in captured.err
+    assert "helper bug" in captured.err
 
 
 def test_main_exits_two_for_unknown(monkeypatch, capsys) -> None:

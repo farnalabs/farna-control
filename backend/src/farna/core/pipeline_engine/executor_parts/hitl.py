@@ -29,7 +29,7 @@ routing it through ``_ref`` would resolve an import-time binding instead.
 Host contract
 -------------
 This mixin calls one method from a group that has not been split yet
-(``_frozen_gated_eval_modes``, governance) plus the three instance attributes it
+(``_frozen_gated_check_modes``, governance) plus the three instance attributes it
 reads. They are declared on :class:`_ExecutorHost` so the type checker sees
 them; the declaration is TYPE_CHECKING-only, so at runtime that base is an empty
 placeholder and the real implementation is found on ``PipelineExecutor``
@@ -49,7 +49,7 @@ from .support import _log, _ref, _StreamContext, _StreamState
 
 if TYPE_CHECKING:
     from farna.core.hitl_manager import HITLManager
-    from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
+    from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
     from farna.core.pipeline_engine.hitl_context import HitlReviewContext
 
     class _ExecutorHost:
@@ -62,8 +62,8 @@ if TYPE_CHECKING:
         """
 
         @staticmethod
-        def _frozen_gated_eval_modes(
-            eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None,
+        def _frozen_gated_check_modes(
+            check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
             review_id: str,
         ) -> list[dict[str, Any]]: ...
 
@@ -214,7 +214,7 @@ class HitlMixin(_ExecutorHost):
         subject: str | None = None,
         subject_parent: dict[str, Any] | None = None,
         subject_leaf_key: str | None = None,
-        frozen_gated_eval_modes: list[dict[str, Any]] | None = None,
+        frozen_gated_check_modes: list[dict[str, Any]] | None = None,
     ) -> tuple[str | None, bool]:
         """Create the HITL gate row (or reuse a coalescing open gate).
 
@@ -241,7 +241,7 @@ class HitlMixin(_ExecutorHost):
         FAR-604 coalescing hash is over ``Run.input_hash`` — never this
         payload — so the extra member cannot change reuse/supersede outcomes.
 
-        FAR-939 chunk 12 (M4): ``frozen_gated_eval_modes`` is the source
+        FAR-939 chunk 12 (M4): ``frozen_gated_check_modes`` is the source
         node's evaluation-mode snapshot as of THIS fire — stamped onto
         ``gate_config_json`` so a resume re-freezes the DTO universe
         (§3.3 run-frozen).
@@ -278,7 +278,7 @@ class HitlMixin(_ExecutorHost):
                     subject=subject,
                     subject_parent=subject_parent,
                     subject_leaf_key=subject_leaf_key,
-                    frozen_gated_eval_modes=frozen_gated_eval_modes,
+                    frozen_gated_check_modes=frozen_gated_check_modes,
                 )
         return pipeline_name, coalesce_reused
 
@@ -297,7 +297,7 @@ class HitlMixin(_ExecutorHost):
         subject: str | None,
         subject_parent: dict[str, Any] | None,
         subject_leaf_key: str | None,
-        frozen_gated_eval_modes: list[dict[str, Any]] | None,
+        frozen_gated_check_modes: list[dict[str, Any]] | None,
     ) -> str | None:
         """Resolve the gate's briefing + config + window and create the row.
 
@@ -352,8 +352,8 @@ class HitlMixin(_ExecutorHost):
         # resolver's snapshot/live walk fallback is untouched, and
         # every reader of gate_config_json reads members by key, so
         # the extra member is inert to them.
-        if frozen_gated_eval_modes and isinstance(gate_config, dict):
-            gate_config = {**gate_config, _ref("_GATED_EVAL_MODES_KEY"): frozen_gated_eval_modes}
+        if frozen_gated_check_modes and isinstance(gate_config, dict):
+            gate_config = {**gate_config, _ref("_GATED_CHECK_MODES_KEY"): frozen_gated_check_modes}
 
         await mgr.create_gate(
             session,
@@ -421,8 +421,8 @@ class HitlMixin(_ExecutorHost):
             # evaluation modes AS OF THIS FIRE — stamped onto the claim row
             # inside _create_interrupt_gate so resume() can re-freeze the
             # DTO universe even when a mode flips mid-run.
-            frozen_gated_eval_modes = self._frozen_gated_eval_modes(
-                ctx.eval_definitions_by_node,
+            frozen_gated_check_modes = self._frozen_gated_check_modes(
+                ctx.check_definitions_by_node,
                 review_id,
             )
             pipeline_name, coalesce_reused = await self._create_interrupt_gate(
@@ -436,7 +436,7 @@ class HitlMixin(_ExecutorHost):
                 subject=subject,
                 subject_parent=subject_parent,
                 subject_leaf_key=subject_leaf_key,
-                frozen_gated_eval_modes=frozen_gated_eval_modes,
+                frozen_gated_check_modes=frozen_gated_check_modes,
             )
             if coalesce_reused:
                 detail = f"HITL gate coalesced (FAR-604 D4): an open gate already covers this work item (unchanged payload hash); the existing gate decides. run={run_id} gate={review_id}"

@@ -1,19 +1,19 @@
-"""Contract test — the five authoritative eval_type sites agree (FAR-208 item 1).
+"""Contract test — the five authoritative check_type sites agree (FAR-208 item 1).
 
-The allowed eval_type vocabulary lives in exactly five places:
+The allowed check_type vocabulary lives in exactly five places:
 
-  (a) ``EvalType`` StrEnum (farna.core.eval_engine) — the full universe,
+  (a) ``CheckType`` StrEnum (farna.core.check_engine) — the full universe,
       now including ``guardrail``.
-  (b) the three Pydantic request regexes in ``farna.api.routes.evals`` —
+  (b) the three Pydantic request regexes in ``farna.api.routes.checks`` —
       create / update accept the FULL universe (including ``guardrail``);
       from-run deliberately EXCLUDES ``guardrail`` (a deny-rule cannot be
       pre-populated from run output — a stub would be fail-open).
   (c) ``graph_validator`` composite ``valid_types`` — composite-eligible
       subset; guardrail is NOT composite-eligible (like custom_function).
-  (d) ``composite_binding.EvalDefinitionConfig.type`` Literal — same
+  (d) ``composite_binding.CheckDefinitionConfig.type`` Literal — same
       composite-eligible subset; guardrail deliberately absent.
-  (e) DB CHECK ``ck_evals_type`` on the live ``evals`` table (ORM model) —
-      must include ``guardrail``. The legacy ``ck_eval_definitions_type``
+  (e) DB CHECK ``ck_checks_type`` on the live ``checks`` table (ORM model) —
+      must include ``guardrail``. The legacy ``ck_check_definitions_type``
       remains in immutable migration 0110 and is asserted to carry the same
       value.
 
@@ -24,24 +24,24 @@ Sites (a), (b create/update), (e) must agree on the FULL universe. Sites (c),
 
 import re
 
-from farna.core.composite_engine.composite_binding import EvalDefinitionConfig
-from farna.core.eval_engine import EvalType
+from farna.core.check_engine import CheckType
+from farna.core.composite_engine.composite_binding import CheckDefinitionConfig
 from farna.core.graph_validator import GraphValidator
-from farna.db.models.eval import Eval as EvalModel
+from farna.db.models.check import Check as CheckModel
 
 FULL_UNIVERSE = {"model_judge", "regex", "json_schema", "custom_function", "guardrail", "human_set"}
 COMPOSITE_ELIGIBLE = {"regex", "json_schema", "model_judge"}
 
 
-def test_site_a_evaltype_full_universe():
-    assert set(EvalType) == FULL_UNIVERSE
+def test_site_a_checktype_full_universe():
+    assert set(CheckType) == FULL_UNIVERSE
 
 
-def test_site_b_evals_regexes_accept_guardrail():
-    from farna.api.routes import evals
+def test_site_b_checks_regexes_accept_guardrail():
+    from farna.api.routes import checks
 
-    create_pattern = evals.CreateEvalRequest.model_fields["eval_type"].metadata[0].pattern
-    update_pattern = evals.UpdateEvalRequest.model_fields["eval_type"].metadata[0].pattern
+    create_pattern = checks.CreateCheckRequest.model_fields["check_type"].metadata[0].pattern
+    update_pattern = checks.UpdateCheckRequest.model_fields["check_type"].metadata[0].pattern
     for pattern in (create_pattern, update_pattern):
         assert re.match(f"^{pattern}$", "guardrail"), pattern
     # The full universe must be expressible through the create/update API edge.
@@ -55,9 +55,9 @@ def test_site_b_from_run_regex_excludes_guardrail():
     # guardrail deny-rule (regex pattern / json_schema) cannot be derived from a
     # sample. A stub config would be silently-inert (fail-open) for a
     # data-safety control, so the API edge rejects it outright.
-    from farna.api.routes import evals
+    from farna.api.routes import checks
 
-    from_run_pattern = evals.CreateEvalFromRunRequest.model_fields["eval_type"].metadata[0].pattern
+    from_run_pattern = checks.CreateCheckFromRunRequest.model_fields["check_type"].metadata[0].pattern
     assert not re.match(f"^{from_run_pattern}$", "guardrail"), from_run_pattern
     # The pre-populatable subset remains expressible.
     for value in ("model_judge", "regex", "json_schema", "custom_function"):
@@ -65,14 +65,14 @@ def test_site_b_from_run_regex_excludes_guardrail():
 
 
 def test_site_c_graph_validator_composite_valid_types_exclude_guardrail():
-    # Behavioural check: the graph validator rejects a guardrail-typed eval in
+    # Behavioural check: the graph validator rejects a guardrail-typed check in
     # composite output_validation (guardrail is NOT composite-eligible).
     from farna.core.graph_validator._types import ValidationResult
 
     result = ValidationResult()
     GraphValidator()._check_output_validation(
         "node-1",
-        {"eval_definitions": [{"id": "gr", "name": "guardrail-eval", "type": "guardrail", "config": {}, "failure_behaviour": "block"}]},
+        {"check_definitions": [{"id": "gr", "name": "guardrail-check", "type": "guardrail", "config": {}, "failure_behaviour": "block"}]},
         result,
     )
     codes = [issue.code for issue in result.issues]
@@ -83,10 +83,10 @@ def test_site_c_graph_validator_composite_valid_types_exclude_guardrail():
     GraphValidator()._check_output_validation(
         "node-1",
         {
-            "eval_definitions": [
-                {"id": "r", "name": "regex-eval", "type": "regex", "config": {"field": "x", "pattern": "y"}},
-                {"id": "s", "name": "schema-eval", "type": "json_schema", "config": {"schema": {}}},
-                {"id": "l", "name": "judge-eval", "type": "model_judge", "config": {}},
+            "check_definitions": [
+                {"id": "r", "name": "regex-check", "type": "regex", "config": {"field": "x", "pattern": "y"}},
+                {"id": "s", "name": "schema-check", "type": "json_schema", "config": {"schema": {}}},
+                {"id": "l", "name": "judge-check", "type": "model_judge", "config": {}},
             ]
         },
         clean,
@@ -95,7 +95,7 @@ def test_site_c_graph_validator_composite_valid_types_exclude_guardrail():
 
 
 def test_site_d_composite_binding_literal_excludes_guardrail():
-    allowed = EvalDefinitionConfig.model_fields["type"].annotation.__args__
+    allowed = CheckDefinitionConfig.model_fields["type"].annotation.__args__
     assert set(allowed) == COMPOSITE_ELIGIBLE
     assert "guardrail" not in allowed
     assert "custom_function" not in allowed  # pre-existing drift, documented
@@ -108,5 +108,5 @@ def test_site_e_orm_check_includes_guardrail():
     collapsed into the Stage 6 baselines; its source contract is no longer
     reachable. See RETIRED.md ledger for the migration-level assertion.
     """
-    orm_check = next(c for c in EvalModel.__table_args__ if getattr(c, "name", None) == "ck_evals_type")
+    orm_check = next(c for c in CheckModel.__table_args__ if getattr(c, "name", None) == "ck_checks_type")
     assert "guardrail" in orm_check.sqltext.text

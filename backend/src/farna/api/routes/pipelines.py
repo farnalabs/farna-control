@@ -12,7 +12,7 @@ shared write transaction itself
 ``reconcile_graph_policy_gates``), so EVERY graph writer — these REST routes,
 the MCP ``update_pipeline_graph`` tool, node conversions, snapshot rollback,
 onboarding and the demo seed — translates. The row operations acquire the
-per-eval advisory lock shared with the FAR-1106 authoring routes so the
+per-check advisory lock shared with the FAR-1106 authoring routes so the
 declarative and in-product surfaces serialise against each other.
 """
 
@@ -29,9 +29,11 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, NoReturn, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from pydantic import (
+    AliasChoices,
     BaseModel,
+    ConfigDict,
     Field,
     StrictBool,
     ValidationError,
@@ -66,6 +68,7 @@ from farna.api.pagination_params import invalid_cursor_http_exception, validate_
 from farna.api.team_scope import (
     TeamScopedResource,
     enforce_principal_team_scope,
+    evaluate_team_gate,
     resolve_pipeline_team_scope,
     team_membership_exists,
     validate_owner_team_for_create,
@@ -90,6 +93,7 @@ from farna.core.agent_command_sync import (
     extract_agent_command_sync_updates,
     sync_agent_row_commands,
 )
+from farna.core.agent_resolution import validate_node_agent_version_bindings
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event, append_audit_event_isolated
 from farna.core.capability_scope import (
@@ -99,6 +103,10 @@ from farna.core.capability_scope import (
     validate_allowed_connectors_not_blank,
     validate_allowed_connectors_subset,
     validate_no_self_tools,
+)
+from farna.core.environment_profile_pinning import (
+    EnvironmentProfileBindingError,
+    validate_node_environment_profile_bindings,
 )
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.graph_validator import HITL_DESCRIPTION_MIN_LENGTH, GraphValidator
@@ -125,6 +133,14 @@ from farna.core.run_context.autonomy import (
     validate_autonomy_ceiling,
 )
 from farna.core.schema_registry.rendering import SchemaProfile
+from farna.core.secret_use import (
+    SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    SecretUsePolicy,
+    actor_from_principal,
+    enforce_graph_secret_use,
+    record_graph_secret_ref_stamps,
+)
 from farna.core.stdout_retention import StdoutRetentionValidatorMixin
 from farna.core.team_visibility import (
     ENVIRONMENT_PROFILE_TEAM_MISMATCH,
@@ -152,7 +168,7 @@ from farna.db.crud.pipeline import (
     check_pipeline_name_available,
     circuit_breaker_threshold_change_allowed,
     clone_pipeline,
-    create_pipeline,
+    create_pipeline_idempotent,
     get_pipeline,
     get_pipeline_graph,
     list_pipelines,
@@ -184,7 +200,7 @@ from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.notification_endpoint import NotificationEndpoint
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import Schema
@@ -227,6 +243,15 @@ _SnapshotVersion = Annotated[int, Path(ge=1, le=2**31 - 1)]
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/pipelines", tags=["pipelines"])
+_CLI_APPLY_HEADER = "X-Farna-Control-Apply"
+
+
+def _is_cli_apply_request(request: Request | None) -> bool:
+    """True when the write originates from the declarative ``farna-control apply`` CLI."""
+    if request is None:
+        return False
+    return (request.headers.get(_CLI_APPLY_HEADER) or "").strip().lower() == "cli"
+
 
 # Shared context dict passed to Pydantic model_validate() when re-validating
 # STORED data on graph READs.  The ``legacy_read`` flag skips per-type
@@ -485,6 +510,10 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
     was advisory on save and the snapshot-introduced conflict only surfaced at
     run time.)
 
+    ``ONBOARDING_JOB_POLICY_INVALID`` is hard-blocking: a persisted
+    ``onboarding_job`` policy declaration must be valid at save time, matching
+    the run-start check so an over-scoped policy can never be authored.
+
     Everything else stays advisory on purpose: a pre-existing inactive connector
     or a legacy topology issue must not block an unrelated edit of a live
     pipeline (the editor surfaces those separately).
@@ -498,6 +527,7 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "EDGE_RETRY_COMPENSATION_EXCLUSIVE",
             "COMPENSATION_TARGET_NOT_FOUND",
             "SANDBOX_MISSING_COMMAND",
+            "ONBOARDING_JOB_POLICY_INVALID",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -768,6 +798,24 @@ def _validate_max_autonomy_level_field(v: str | None) -> str | None:
     return _normalise_autonomy_level(v, "max_autonomy_level")
 
 
+def _validate_pipeline_config_json(value: Any) -> dict[str, Any]:
+    """Validate a pipeline ``config_json`` payload fail-closed at the API edge.
+
+    The optional ``onboarding_job`` safety contract is parsed here so a
+    malformed or over-scoped declaration is refused with 422 rather than
+    persisted; the same parser re-runs in GraphValidator at save and run time.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("config_json must be an object")
+    from farna.core.onboarding_jobs import OnboardingJobPolicyError, parse_onboarding_job_policy
+
+    try:
+        parse_onboarding_job_policy(value)
+    except OnboardingJobPolicyError as exc:
+        raise ValueError(str(exc)) from exc
+    return value
+
+
 class PipelineCreate(TeamVisibilityMixin):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(None, max_length=2000)
@@ -807,6 +855,10 @@ class PipelineCreate(TeamVisibilityMixin):
         ),
     )
     run_context_defaults: dict[str, Any] = Field(default_factory=dict)
+    config_json: dict[str, Any] = Field(
+        default_factory=dict,
+        description=("Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration."),
+    )
     default_autonomy_level: str = "manual_approval"
     max_autonomy_level: str | None = Field(
         None,
@@ -826,7 +878,7 @@ class PipelineCreate(TeamVisibilityMixin):
     retry_policy: dict[str, Any] | None = Field(
         None,
         description=(
-            f"Retry policy: {{on: [stall|timeout|failure|eval_failed], "
+            f"Retry policy: {{on: [stall|timeout|failure|check_failed], "
             f"max_retries: 0-{RETRY_POLICY_MAX_RETRIES}, "
             "backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. "
             "'on' absent (or null) = ALL retryable events; an explicit list = granular; "
@@ -913,6 +965,11 @@ class PipelineCreate(TeamVisibilityMixin):
 
         return validate_stdout_retention_config(v)
 
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _validate_config_json(cls, v: Any) -> dict[str, Any]:
+        return _validate_pipeline_config_json(v)
+
 
 class PipelineUpdate(TeamVisibilityMixin):
     name: str | None = Field(None, min_length=1, max_length=255)
@@ -941,6 +998,10 @@ class PipelineUpdate(TeamVisibilityMixin):
         ),
     )
     run_context_defaults: dict[str, Any] | None = None
+    config_json: dict[str, Any] = Field(
+        default_factory=dict,
+        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed."),
+    )
     default_autonomy_level: str | None = None
     # FAR-1163: PATCH merges with the EXISTING row for the ceiling >= default
     # check (either side may be set alone), validated in the update route.
@@ -963,6 +1024,11 @@ class PipelineUpdate(TeamVisibilityMixin):
             raise ValueError("stale_run_timeout_minutes cannot be set to null. Use a value >= 1.")
         return v
 
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _validate_config_json(cls, v: Any) -> dict[str, Any]:
+        return _validate_pipeline_config_json(v)
+
     rate_limit_config: dict[str, Any] | None = Field(
         None,
         description="Rate limit config. Set to {} to clear.",
@@ -970,7 +1036,7 @@ class PipelineUpdate(TeamVisibilityMixin):
     retry_policy: dict[str, Any] | None = Field(
         None,
         description=(
-            f"Retry policy: {{on: [stall|timeout|failure|eval_failed], "
+            f"Retry policy: {{on: [stall|timeout|failure|check_failed], "
             f"max_retries: 0-{RETRY_POLICY_MAX_RETRIES}, "
             "backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. "
             "'on' absent (or null) = ALL retryable events; an explicit list = granular; "
@@ -1149,6 +1215,7 @@ class PipelineResponse(BaseModel):
     # FAR-1883: nullable per-pipeline capacity-queue timeout; NULL = never.
     queue_timeout_seconds: int | None = None
     run_context_defaults: dict[str, Any]
+    config_json: dict[str, Any] = Field(default_factory=dict)
     default_autonomy_level: str | None = None
     # FAR-1163: nullable ceiling (NULL = effective ceiling is the default).
     max_autonomy_level: str | None = None
@@ -1212,6 +1279,11 @@ class PipelineResponse(BaseModel):
     def _coerce_retry_policy(cls, value: Any) -> dict[str, Any]:
         # The column is non-nullable with a {} default, but legacy rows and
         # partial ORM objects may expose None — the no-policy default is {}.
+        return value if isinstance(value, dict) else {}
+
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _coerce_config_json(cls, value: Any) -> dict[str, Any]:
         return value if isinstance(value, dict) else {}
 
     @field_validator("earned_autonomy_level", mode="before")
@@ -1455,8 +1527,8 @@ class PipelineGraphPolicyGate(BaseModel):
     Declared on a :class:`PipelineGraphNode` so a declarative ``farna-control apply``
     config can carry the gate as part of the graph write. ``action`` is the
     gate's configured action (the ``policy_gates.action`` CHECK vocabulary);
-    ``eval_id`` references the eval bound to this node (the CLI never
-    auto-creates evals, so an unresolved ``eval_id`` blocks the entity at plan
+    ``check_id`` references the check bound to this node (the CLI never
+    auto-creates checks, so an unresolved ``check_id`` blocks the entity at plan
     time).
 
     The node model previously had no field for this block, so Pydantic's
@@ -1472,14 +1544,14 @@ class PipelineGraphPolicyGate(BaseModel):
     # of the generated OpenAPI schema, so the enforcement note lives here as a
     # plain comment (and in the module docstring above) rather than in the
     # docstring — keeping frontend/src/lib/api/schema.ts fresh. The runtime
-    # engine resolves gating only from ``policy_gates`` rows joined to evals, so
+    # engine resolves gating only from ``policy_gates`` rows joined to checks, so
     # the shared graph-write transaction ALSO translates each declared block into
     # the gate-row lifecycle (create / update / soft-delete) via
     # ``db.crud.pipeline.reconcile_graph_policy_gates`` — a stored block with no
     # row governs nothing.
 
     action: Literal["warn", "block"]
-    eval_id: uuid.UUID
+    check_id: uuid.UUID
 
 
 class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
@@ -1532,6 +1604,14 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     composite_parameter_values: dict[str, Any] | None = None
     composite_input_mapping: dict[str, Any] | None = None
     composite_output_mapping: dict[str, Any] | None = None
+    environment_profile_id: uuid.UUID | None = Field(
+        default=None,
+        description="Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.",
+    )
+    agent_version_id: uuid.UUID | None = Field(
+        default=None,
+        description="Optional exact published agent version pin for a sandbox_agent (harness version) or agent (inline_llm version) node. There is no runtime 'latest' resolution.",
+    )
     parameter_set_id: uuid.UUID | None = None
     parameter_overrides: dict[str, Any] | None = None
     template_id: str | None = None
@@ -1679,7 +1759,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         default=None,
         description="HITL node config (mode, form_schema_ref, reject_target, on_reject, claim_team_id, "
         "claim_expiry_min, "
-        "human_only, eval_before_interrupt, required_team_id, overdue_threshold_minutes, eval_condition, "
+        "human_only, check_before_interrupt, required_team_id, overdue_threshold_minutes, check_condition, "
         "condition). Compiles to the existing synthetic-gate path. Required for node_type='hitl'.",
     )
     # FAR-2935: licence_gate node config — the run-input keys the deterministic
@@ -1701,7 +1781,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # never carry the gate. Absent = no gate declared on this node.
     policy_gate: PipelineGraphPolicyGate | None = Field(
         default=None,
-        description="Node-attached policy gate: {action: 'warn'|'block', eval_id: <uuid>}. Absent means no gate is declared on this node.",
+        description="Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
     )
     # FAR-402 P3 / FAR-417: scatter (fan-out). A property on an agent /
     # sandbox_agent / composite node (NOT a new node_type). When set, the node
@@ -1811,14 +1891,25 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             raise ValueError("model_class must be a non-empty registry class name (e.g. 'builder')")
         return stripped
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_resolved_environment_profile_stamp(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "_resolved_environment_profile_id" in data:
+            raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
+        if isinstance(data, dict) and "_resolved_agent_version_id" in data:
+            raise ValueError("_resolved_agent_version_id is server-reserved and cannot be supplied by clients")
+        return data
+
     # ``arg-type`` is required: pydantic's mypy plugin marks a
     # ``model_validator(mode="wrap")`` function as an implicit classmethod on top
     # of the explicit ``@classmethod`` here, so its wrap-validator protocol can no
     # longer bind the model TypeVar and reports it as ``Never``. Runtime is
-    # unaffected (pydantic keeps the explicit classmethod); see FAR-2869. Do NOT
-    # drop this ignore — it is only "unused" against a stale .mypy_cache; a cold
-    # run of the exact CI command (`mypy src/farna/`) needs it.
-    @model_validator(mode="wrap")  # type: ignore[arg-type]
+    # unaffected (pydantic keeps the explicit classmethod); see FAR-2869.
+    # ``unused-ignore`` is listed alongside it because that diagnostic is
+    # cache-state dependent (it appears against a warm cache where arg-type is
+    # no longer reported). Listing both keeps the load-bearing ignore without
+    # the exact CI mypy command flagging it as unused.
+    @model_validator(mode="wrap")  # type: ignore[arg-type, unused-ignore]
     @classmethod
     def validate_node_type(
         cls,
@@ -1866,12 +1957,22 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         # and must be persisted non-idempotent too.
         self._validate_dispatch_binding_non_idempotent()
         self._validate_fan_out_cross_checks()
+        self._validate_environment_profile_binding()
+        self._validate_agent_version_binding()
         self._validate_sandbox_only_fields()
         self._validate_stdout_retention()
         self._validate_agent_only_fields()
         self._validate_dispatch_only_fields()
         self._validate_output_schema_pin_consistency()
         return self
+
+    def _validate_environment_profile_binding(self) -> None:
+        if self.environment_profile_id is not None and self.node_type not in ("sandbox_agent", "composite"):
+            raise ValueError("environment_profile_id is only allowed on sandbox_agent and composite nodes")
+
+    def _validate_agent_version_binding(self) -> None:
+        if self.agent_version_id is not None and self.node_type not in ("sandbox_agent", "agent"):
+            raise ValueError("agent_version_id is only allowed on sandbox_agent and agent nodes")
 
     def _validate_fan_out_cross_checks(self) -> None:
         """FAR-402 P3 / FAR-417: fan_out / collect / aggregate cross-checks."""
@@ -2378,13 +2479,24 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         for source_path in self.context_files:
             if not source_path.startswith("/"):
                 raise ValueError(f"Sandbox agent context_files source '{source_path}' must be an absolute path (starting with /)")
+            if "\\" in source_path or "\x00" in source_path or source_path.startswith("//"):
+                raise ValueError(f"Sandbox agent context_files source '{source_path}' is not a normalised absolute POSIX path")
+            segments = source_path.split("/")[1:]
+            if any(segment in ("", ".", "..") for segment in segments):
+                raise ValueError(f"Sandbox agent context_files source '{source_path}' must not contain empty, '.' or '..' path segments")
 
 
-class EvalCondition(BaseModel):
-    eval_name: str = Field(
+class CheckCondition(BaseModel):
+    # check-rename (Eval->Check): accept the legacy ``eval_name`` key from
+    # pre-rename stored edge JSON during the 14-day read-both window; the field
+    # name stays ``check_name`` for serialization.
+    model_config = ConfigDict(populate_by_name=True)
+
+    check_name: str = Field(
         min_length=1,
         max_length=255,
-        description="Name of the eval definition to reference.",
+        validation_alias=AliasChoices("check_name", "eval_name"),
+        description="Name of the check definition to reference.",
     )
     threshold: float = Field(
         ge=0.0,
@@ -2429,6 +2541,10 @@ class HitlResponseContract(BaseModel):
 
 
 class HitlReviewConfig(BaseModel):
+    # check-rename (Eval->Check): validation aliases below accept legacy keys;
+    # populate_by_name keeps field-name construction serialization-compatible.
+    model_config = ConfigDict(populate_by_name=True)
+
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(max_length=2000)
     reject_target: uuid.UUID | None = None
@@ -2461,10 +2577,12 @@ class HitlReviewConfig(BaseModel):
         max_length=500,
         description="JMESPath expression evaluated against the upstream node output. If it returns true, gate activates. If false/empty/null, gate is skipped.",
     )
-    eval_condition: EvalCondition | None = Field(
+    check_condition: CheckCondition | None = Field(
         default=None,
-        description="Eval-reference condition: references an eval definition by name "
-        "with threshold and operator. Evaluated after eval-before-interrupt runs. "
+        # check-rename: accept legacy ``eval_condition`` from pre-rename edge JSON.
+        validation_alias=AliasChoices("check_condition", "eval_condition"),
+        description="Check-reference condition: references an check definition by name "
+        "with threshold and operator. Evaluated after check-before-interrupt runs. "
         "If the condition evaluates to true (e.g., score < threshold with operator lt), "
         "the gate fires. If false, execution continues without interrupting.",
     )
@@ -3274,6 +3392,37 @@ def _validate_capability_scopes(
         )
 
 
+async def _validate_node_environment_profile_bindings(
+    session: AsyncSession,
+    nodes: list[Any],
+    org_id: uuid.UUID,
+    pipeline_owner_team_id: uuid.UUID | None,
+) -> None:
+    """REST adapter for the shared per-node environment-profile binding check."""
+    try:
+        await validate_node_environment_profile_bindings(session, nodes, org_id, pipeline_owner_team_id)
+    except EnvironmentProfileBindingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
+
+async def _validate_node_agent_version_bindings(
+    session: AsyncSession,
+    nodes: list[Any],
+    org_id: uuid.UUID,
+) -> None:
+    """REST adapter for the shared per-node agent-version pin binding check."""
+    try:
+        await validate_node_agent_version_bindings(session, nodes, org_id)
+    except EnvironmentProfileBindingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
+
 async def _resolve_graph_references(
     session: AsyncSession,
     nodes: list[PipelineGraphNode],
@@ -3311,6 +3460,17 @@ async def _resolve_graph_references(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=detail,
         ) from exc
+    await _validate_node_environment_profile_bindings(
+        session,
+        list(nodes),
+        org_id,
+        pipeline_owner_team_id,
+    )
+    await _validate_node_agent_version_bindings(
+        session,
+        list(nodes),
+        org_id,
+    )
     await _load_existing_schema_ids(session, org_id, _collect_schema_ids(nodes))
     schema_pins, model_backend_pins = _build_schema_and_backend_pins(nodes, agents_by_id)
     if model_backend_pins:
@@ -3405,10 +3565,12 @@ async def list_pipelines_endpoint(
 @handle_db_errors("pipelines.create")
 async def create_pipeline_endpoint(
     req: PipelineCreate,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential("pipeline.create"),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
         # FAR-1163: ceiling >= default must hold for the CREATE-time values.
@@ -3421,6 +3583,12 @@ async def create_pipeline_endpoint(
     # can never resolve. Refuse it with the same gate the update path uses; the
     # caller saves the graph (and the defaults) on the follow-up PATCH.
     _reject_invalid_terminal_verdict(req.run_context_defaults, nodes=[])
+    # FAR-3291: a whitespace-only header passes min_length=1 but is not a key.
+    if idempotency_key is not None and not idempotency_key.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Idempotency-Key must not be blank.",
+        )
     try:
         # FAR-1184: every surface that can set the threshold runs the ONE
         # shared check. Create always starts from previous=None ("set where
@@ -3437,11 +3605,12 @@ async def create_pipeline_endpoint(
         async with session.begin():
             await _set_rls_context(session, principal)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
-            pipeline = await create_pipeline(
+            pipeline, replayed = await create_pipeline_idempotent(
                 session,
                 org_id=principal.organisation_id,
                 name=req.name,
                 account_id=principal.account_id,
+                idempotency_key=idempotency_key,
                 description=req.description,
                 visibility=req.visibility,
                 owner_team_id=req.owner_team_id,
@@ -3451,6 +3620,7 @@ async def create_pipeline_endpoint(
                 hitl_review_window_seconds=req.hitl_review_window_seconds,
                 queue_timeout_seconds=req.queue_timeout_seconds,
                 run_context_defaults=req.run_context_defaults,
+                config_json=req.config_json,
                 default_autonomy_level=req.default_autonomy_level,
                 max_autonomy_level=req.max_autonomy_level,
                 max_duration_seconds=req.max_duration_seconds,
@@ -3461,7 +3631,14 @@ async def create_pipeline_endpoint(
                 reliability_owner_id=req.reliability_owner_id,
                 request_id=getattr(principal, "request_id", None),
             )
-            if req.retry_policy is not None:
+            if replayed:
+                # FAR-3291: a replay (direct or after losing a same-key race)
+                # bypasses the path-param team dependency, so apply the same
+                # row-level checks GET applies, then suppress the duplicate
+                # pipeline_created success audit event.
+                await _assert_pipeline_replay_visible(session, principal, pipeline)
+                request.state.audit_no_change = True
+            elif req.retry_policy is not None:
                 # The model default ({}) applies when omitted; an explicit value
                 # is persisted on the returned ORM row within this transaction.
                 pipeline.retry_policy = req.retry_policy
@@ -3590,10 +3767,12 @@ async def _validate_graph_save(
     connector_bindings: list[dict[str, Any]],
     model_backend_pins: list[dict[str, Any]],
     environment_profile_id: uuid.UUID | None,
+    pipeline_owner_team_id: uuid.UUID | None = None,
+    pipeline_config: Any,
 ) -> list[GraphValidationIssue]:
     """Run save-time graph validation, returning the advisory issue list.
 
-    Loads the pipeline's guardrail eval rows so the graph-save validation can
+    Loads the pipeline's guardrail check rows so the graph-save validation can
     reject a per-node guardrail-cap violation (FAR-223 item 7) — the
     authoring-time rejection that the create_run fail-closed backstop also
     enforces at run start.
@@ -3610,6 +3789,10 @@ async def _validate_graph_save(
         model_backend_pins=model_backend_pins,
         guardrail_definitions=list(guardrail_rows),
         environment_profile_id=environment_profile_id,
+        pipeline_id=pipeline_id,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+        org_id=org_id,
+        pipeline_config=pipeline_config,
     )
     _reject_graph_validation_issues(validation.issues)
     return [
@@ -3730,6 +3913,8 @@ class PipelineGraphNodePatch(BaseModel):
 
     label: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
+    environment_profile_id: uuid.UUID | None = None
+    agent_version_id: uuid.UUID | None = None
     timeout_seconds: int | None = Field(
         default=None,
         ge=60,
@@ -3946,6 +4131,7 @@ async def _replace_graph_under_lock(
     req: PipelineGraphUpdate,
     node_data: list[dict[str, Any]],
     edge_data: list[GraphEdgeData],
+    cli_apply: bool = False,
 ) -> tuple[Any, list[GraphValidationIssue]]:
     """Run the locked full-graph replacement inside the caller's transaction.
 
@@ -3963,6 +4149,21 @@ async def _replace_graph_under_lock(
     # not persist the mask literals over the stored secrets. Echoes are
     # resolved against the stored graph before the write commits.
     node_data = merge_masked_graph_nodes(node_data, list(pipeline.graph_nodes_json or []))
+    await enforce_graph_secret_use(
+        session,
+        actor=actor_from_principal(principal),
+        org_id=principal.organisation_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=pipeline_id,
+        incoming_nodes=node_data,
+        stored_nodes=list(pipeline.graph_nodes_json or []),
+        pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+        stored_pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+        operation="pipeline.graph.replace",
+        resource_type="pipeline",
+        policy=SecretUsePolicy(never_grandfather=cli_apply),
+        audit_context={"pipeline_id": str(pipeline_id)},
+    )
     validator_graph = {
         "nodes": node_data,
         "edges": [_edge_data_to_validator(edge) for edge in edge_data],
@@ -4003,6 +4204,7 @@ async def _replace_graph_under_lock(
         org_id=principal.organisation_id,
         nodes=node_data,
         pipeline_id=pipeline_id,
+        secret_use_actor=actor_from_principal(principal),
     )
     graph = await replace_pipeline_graph(
         session,
@@ -4030,6 +4232,8 @@ async def _replace_graph_under_lock(
         connector_bindings=connector_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=pipeline.environment_profile_id,
+        pipeline_owner_team_id=pipeline.owner_team_id,
+        pipeline_config=read_pipeline_config(pipeline),
     )
     return graph, issues
 
@@ -4042,6 +4246,7 @@ async def _replace_graph_under_lock(
 async def replace_pipeline_graph_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineGraphUpdate,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: TenantPrincipal = require_permission(_CODE_PIPELINE_GRAPH_UPDATE),
     _: TenantPrincipal = require_team_membership_or_admin(resolve_pipeline_team_scope),
@@ -4065,6 +4270,7 @@ async def replace_pipeline_graph_endpoint(
                 req=req,
                 node_data=node_data,
                 edge_data=edge_data,
+                cli_apply=_is_cli_apply_request(request),
             )
     except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied) as exc:
         await _handle_graph_write_denials(
@@ -4078,6 +4284,9 @@ async def replace_pipeline_graph_endpoint(
         # content ref and failed closed INSIDE the transaction — the graph
         # write is rolled back with it. Surface 422 instead of the decorator's
         # 500.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.replace_graph environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: the edit snapshot's bounded lock lost its race against a
@@ -4177,6 +4386,9 @@ async def patch_pipeline_graph_node_endpoint(
         # Parity with the full-replace route: the Agent-row command sync
         # failed closed INSIDE the transaction, so the graph write rolled back
         # with it. Surface 422 instead of the decorator's 500.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.patch_graph_node environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
@@ -4486,6 +4698,7 @@ async def _apply_graph_update(
     graph_json: PipelineGraphUpdate,
     updates: dict[str, Any],
     recording: GraphWriteRecording | None = None,
+    cli_apply: bool = False,
 ) -> tuple[list[dict[str, Any]], list[PipelineEdge], list[GraphValidationIssue]]:
     """Apply a graph replacement shipped inside a PATCH update payload.
 
@@ -4514,6 +4727,21 @@ async def _apply_graph_update(
     # PUT /graph endpoint) — a full-replace write round-tripping the masked
     # read must not persist the mask literals over the stored secrets.
     node_data = merge_masked_graph_nodes(node_data, list(existing.graph_nodes_json or []))
+    await enforce_graph_secret_use(
+        session,
+        actor=actor_from_principal(principal),
+        org_id=org_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=pipeline_id,
+        incoming_nodes=node_data,
+        stored_nodes=list(existing.graph_nodes_json or []),
+        pipeline_default_profile_id=updates.get("environment_profile_id", getattr(existing, "environment_profile_id", None)),
+        stored_pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
+        operation="pipeline.graph.update",
+        resource_type="pipeline",
+        policy=SecretUsePolicy(never_grandfather=cli_apply),
+        audit_context={"pipeline_id": str(pipeline_id)},
+    )
     validator_graph = {
         "nodes": node_data,
         "edges": [_edge_data_to_validator(edge) for edge in edge_data],
@@ -4544,7 +4772,13 @@ async def _apply_graph_update(
     # and it must run BEFORE the write mints the edit snapshot — the snapshot
     # materializes bound nodes from the Agent row, so syncing first pins the
     # command the operator just saved.
-    await _sync_agent_row_commands(session, org_id=org_id, nodes=node_data, pipeline_id=pipeline_id)
+    await _sync_agent_row_commands(
+        session,
+        org_id=org_id,
+        nodes=node_data,
+        pipeline_id=pipeline_id,
+        secret_use_actor=actor_from_principal(principal),
+    )
     graph = await replace_pipeline_graph(
         session,
         pipeline_id=pipeline_id,
@@ -4577,6 +4811,8 @@ async def _apply_graph_update(
         connector_bindings=graph_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=updates.get("environment_profile_id", getattr(existing, "environment_profile_id", None)),
+        pipeline_owner_team_id=effective_owner_team_id,
+        pipeline_config=updates.get("config_json", read_pipeline_config(existing)),
     )
     saved_nodes, saved_edges = graph
     return saved_nodes, saved_edges, issues
@@ -4619,6 +4855,8 @@ async def _assert_environment_profile_binding_valid(
     principal: TenantPrincipal,
     locked: Pipeline,
     updates: dict[str, Any],
+    *,
+    graph_replaced: bool = False,
 ) -> None:
     """FAR-1558: validate the candidate environment-profile binding fail-closed.
 
@@ -4643,6 +4881,7 @@ async def _assert_environment_profile_binding_valid(
         candidate_binding = stored_binding
     else:
         candidate_binding = None
+    effective_owner_team_id = updates.get("owner_team_id", locked.owner_team_id)
     if candidate_binding is not None:
         await _assert_environment_profile_bindable(
             session,
@@ -4650,8 +4889,28 @@ async def _assert_environment_profile_binding_valid(
             profile_id=candidate_binding,
             # .get is correct: an explicit owner_team_id=None (clear) is in
             # the dict, so .get returns it rather than the row's stale team.
-            pipeline_owner_team_id=updates.get("owner_team_id", locked.owner_team_id),
+            pipeline_owner_team_id=effective_owner_team_id,
         )
+    if scope_changed and not graph_replaced:
+        # Stored per-node/composite bindings (and their referenced template
+        # sub-nodes) must also remain eligible under the effective new owner
+        # team. A graph_replaced PATCH is validated against the NEW graph by
+        # _apply_graph_update/_resolve_graph_references instead.
+        stored_nodes = getattr(locked, "graph_nodes_json", None)
+        if not isinstance(stored_nodes, list):
+            stored_nodes = []
+        try:
+            await validate_node_environment_profile_bindings(
+                session,
+                stored_nodes,
+                principal.organisation_id,
+                effective_owner_team_id,
+            )
+        except EnvironmentProfileBindingError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from None
 
 
 def _assert_autonomy_ceiling_valid(locked: Pipeline, updates: dict[str, Any]) -> None:
@@ -4724,6 +4983,7 @@ async def _apply_pipeline_update_payload(
     has_graph: bool,
     threshold_change: bool,
     new_threshold: Decimal | None,
+    cli_apply: bool = False,
 ) -> tuple[Pipeline | None, bool]:
     """Apply a PATCH update payload inside one mutation transaction.
 
@@ -4760,10 +5020,10 @@ async def _apply_pipeline_update_payload(
         # row, so both names below read post-lock values.
         locked = await _reapply_team_gate_inside_mutation_txn(session, principal, pipeline_id)
         await _assert_team_transition_allowed(session, principal, current, updates)
-        await _assert_environment_profile_binding_valid(session, principal, locked, updates)
-        _assert_autonomy_ceiling_valid(locked, updates)
         ownership_changed = "owner_team_id" in updates and updates["owner_team_id"] != current.owner_team_id
         graph_replaced = has_graph and req.graph_json is not None
+        await _assert_environment_profile_binding_valid(session, principal, locked, updates, graph_replaced=graph_replaced)
+        _assert_autonomy_ceiling_valid(locked, updates)
         if not graph_replaced and "run_context_defaults" in updates:
             # FAR-2888: the defaults are written without a graph, so validate
             # them against the STORED graph this PATCH leaves in place. (When the
@@ -4787,7 +5047,27 @@ async def _apply_pipeline_update_payload(
             pipeline_id=pipeline_id,
             updates=updates,
         )
+        if not graph_replaced and "environment_profile_id" in updates:
+            stored_nodes = list(getattr(locked, "graph_nodes_json", None) or [])
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline_id,
+                incoming_nodes=stored_nodes,
+                stored_nodes=stored_nodes,
+                pipeline_default_profile_id=updates.get("environment_profile_id"),
+                stored_pipeline_default_profile_id=getattr(locked, "environment_profile_id", None),
+                operation="pipeline.environment_profile.update",
+                resource_type="pipeline",
+                policy=SecretUsePolicy(never_grandfather=cli_apply),
+                audit_context={"pipeline_id": str(pipeline_id)},
+            )
         if has_graph and req.graph_json is not None:
+            if "config_json" in updates:
+                locked.config_json = updates["config_json"]
+                await session.flush()
             # A ``graph_json``-inside-``PATCH`` save is an explicit save: it
             # records the FAR-1810 edit snapshot (it always has — the flag used
             # to be hard-coded inside ``_apply_graph_update``). It declares no
@@ -4800,6 +5080,7 @@ async def _apply_pipeline_update_payload(
                 graph_json=req.graph_json,
                 updates=updates,
                 recording=GraphWriteRecording(record_snapshot=True),
+                cli_apply=cli_apply,
             )
         pipeline = await update_pipeline(
             session,
@@ -4826,6 +5107,7 @@ async def _apply_pipeline_update_payload(
 async def update_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineUpdate,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential pair: declarative apply (FAR-681) updates pipelines (incl.
     # the graph_json replace) with mk_ org API keys — the permission gate and
@@ -4854,6 +5136,7 @@ async def update_pipeline_endpoint(
             has_graph=has_graph,
             threshold_change=threshold_change,
             new_threshold=new_threshold,
+            cli_apply=_is_cli_apply_request(request) or bool(getattr(principal, "via_api_key", False)),
         )
     except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied) as exc:
         await _handle_graph_write_denials(
@@ -4873,6 +5156,9 @@ async def update_pipeline_endpoint(
         # unpinned git content ref and failed closed INSIDE the transaction —
         # the write rolls back with it. Surface 422 instead of the decorator's
         # 500.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.update environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: a graph_json PATCH's edit snapshot lost its bounded lock
@@ -5187,9 +5473,12 @@ async def _resolve_pipeline_team_scope_including_deleted(
         ) from None
     # ``Select[Any]`` cast: ``include_soft_deleted``'s ``T: Select[Any]`` bound
     # rejects the concrete ``Select[UUID | None, str]`` a two-column select
-    # infers (SQLAlchemy's type parameters are invariant).
+    # infers (SQLAlchemy's type parameters are invariant). Cast the helper's
+    # result back to the concrete two-column shape so row indexing keeps its
+    # element types.
     scope_stmt = select(Pipeline.owner_team_id, Pipeline.visibility).where(Pipeline.id == obj_id)
-    result = await session.execute(include_soft_deleted(cast(Select[Any], scope_stmt)))
+    scoped_stmt = cast("Select[uuid.UUID | None, str]", include_soft_deleted(cast(Select[Any], scope_stmt)))
+    result = await session.execute(scoped_stmt)
     row = result.first()
     if row is None:
         return None
@@ -5218,6 +5507,21 @@ async def restore_pipeline_endpoint(
             existing = await get_pipeline(session, pipeline_id, include_deleted=True, organisation_id=principal.organisation_id)
             if existing is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_PIPELINE_NOT_FOUND)
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline_id,
+                incoming_nodes=list(getattr(existing, "graph_nodes_json", None) or []),
+                stored_nodes=list(getattr(existing, "graph_nodes_json", None) or []),
+                pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
+                stored_pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
+                operation="pipeline.restore",
+                resource_type="pipeline",
+                policy=SecretUsePolicy(always_required_reason="restore_requires_secret_use"),
+                audit_context={"pipeline_id": str(pipeline_id)},
+            )
             # No in-txn session.refresh here (unlike archive/unarchive):
             # restore_pipeline loads the row via ``UPDATE ... RETURNING(Pipeline)``,
             # so the DB-computed ``updated_at`` is eager-loaded from the returned
@@ -5439,6 +5743,35 @@ def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
     return "uq_pipelines_org_name" in text_ or "pipelines.name" in text_
 
 
+async def _assert_pipeline_replay_visible(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    pipeline: Pipeline,
+) -> None:
+    """Apply the GET route's row-level team checks to an idempotent replay.
+
+    FAR-3291: a replay (or the winner of a same-key race) bypasses the
+    ``require_team_membership_or_admin_any_credential(resolve_pipeline_team_scope)``
+    path-param dependency the GET route carries, so the same matrix must run
+    against the resolved row: the credential's own team boundary applies to ANY
+    owned row before the admin bypass (see the FAR-2880 mutation-gate rule),
+    then ``evaluate_team_gate``
+    answers the membership-or-admin rule for team-private rows.
+    """
+    enforce_principal_team_scope(principal, pipeline.owner_team_id)
+    denial = await evaluate_team_gate(
+        session,
+        row_present=True,
+        owner_team_id=pipeline.owner_team_id,
+        visibility=pipeline.visibility,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        team_key_id=getattr(principal, "team_id", None),
+    )
+    if denial is not None:
+        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
+
+
 async def _clone_source_or_404(
     session: AsyncSession,
     *,
@@ -5536,6 +5869,20 @@ async def _clone_pipeline_into_org(
     the window the in-txn re-check exists to close.
     """
     source = await _clone_source_or_404(session, pipeline_id=pipeline_id, org_id=org_id)
+    await enforce_graph_secret_use(
+        session,
+        actor=actor_from_principal(principal),
+        org_id=org_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=None,
+        incoming_nodes=list(getattr(source, "graph_nodes_json", None) or []),
+        stored_nodes=None,
+        pipeline_default_profile_id=getattr(source, "environment_profile_id", None),
+        operation="pipeline.clone",
+        resource_type="pipeline",
+        policy=SecretUsePolicy(copy_or_import=True),
+        audit_context={"source_pipeline_id": str(pipeline_id)},
+    )
 
     target_name = requested_name or f"Copy of {source.name}"
     await _assert_clone_name_available(session, org_id=org_id, target_name=target_name)
@@ -5588,6 +5935,14 @@ async def _clone_pipeline_into_org(
         account_id=account_id,
         org_role=org_role,
         cloned=cloned,
+    )
+    await record_graph_secret_ref_stamps(
+        session,
+        org_id=org_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=getattr(cloned, "id", None),
+        nodes=list(getattr(cloned, "graph_nodes_json", None) or []),
+        pipeline_default_profile_id=getattr(cloned, "environment_profile_id", None),
     )
 
     await append_audit_event(
@@ -5816,6 +6171,38 @@ async def save_as_composite_endpoint(
             # refused 422 (resolve-then-reject: a clean graph passes through
             # unchanged, a fresh sentinel never lands in storage).
             sub_graph_nodes = resolve_and_reject_mask_sentinels([dict(n) for n in sub_nodes], [])
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=None,
+                incoming_nodes=sub_graph_nodes,
+                stored_nodes=None,
+                pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+                operation="composite_template.save_as_composite",
+                resource_type="composite_template",
+                policy=SecretUsePolicy(is_new_resource=True),
+                audit_context={"pipeline_id": str(pipeline_id)},
+            )
+            # FAR-3512: saving a sub-graph as a composite template is a
+            # template graph writer; run the shared node-binding validation
+            # (feature flag, node type, same-org existence) before persisting.
+            from farna.api.routes.composite_templates import (
+                _validate_sub_graph_agent_versions,
+                _validate_sub_graph_environment_profiles,
+            )
+
+            await _validate_sub_graph_environment_profiles(
+                session,
+                org_id=principal.organisation_id,
+                graph={"nodes": sub_graph_nodes, "edges": sub_edges},
+            )
+            await _validate_sub_graph_agent_versions(
+                session,
+                org_id=principal.organisation_id,
+                graph={"nodes": sub_graph_nodes, "edges": sub_edges},
+            )
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
@@ -5828,6 +6215,14 @@ async def save_as_composite_endpoint(
                 },
                 parameter_ports_json=detected_ports,
                 version="0.1.0",
+            )
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template.id,
+                nodes=sub_graph_nodes,
+                pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
             )
 
     except ProgrammingError as exc:
@@ -5851,7 +6246,7 @@ class QualityReportResponse(BaseModel):
     summary: dict[str, Any]
     week_over_week: dict[str, Any]
     trend: list[dict[str, Any]]
-    eval_breakdown: dict[str, Any]
+    check_breakdown: dict[str, Any]
     deliveries: list[dict[str, Any]]
 
 
@@ -5921,7 +6316,7 @@ async def trigger_quality_report(
         summary=report["summary"],
         week_over_week=report["week_over_week"],
         trend=report["trend"],
-        eval_breakdown=report["eval_breakdown"],
+        check_breakdown=report["check_breakdown"],
         deliveries=deliveries,
     )
 
@@ -5989,6 +6384,8 @@ class SnapshotDetailResponse(SnapshotResponse):
     schema_pins_json: list[dict[str, Any]] | None = None
     prompt_pins_json: list[dict[str, Any]] | None = None
     model_backend_pins_json: list[dict[str, Any]] | None = None
+    environment_profile_pins_json: dict[str, Any] | None = None
+    agent_pins_json: dict[str, Any] | None = None
     default_autonomy_level: str | None = None
     max_autonomy_level: str | None = None
     run_context_defaults: dict[str, Any] | None = None
@@ -5999,6 +6396,16 @@ class SnapshotDetailResponse(SnapshotResponse):
         # Legacy snapshots are NULL; partial test stand-ins may expose a
         # non-string — coerce to None (same pattern as PipelineResponse).
         return value if isinstance(value, str) or value is None else None
+
+    @field_validator("environment_profile_pins_json", mode="before")
+    @classmethod
+    def _coerce_environment_profile_pins(cls, value: Any) -> dict[str, Any] | None:
+        return value if isinstance(value, dict) else None
+
+    @field_validator("agent_pins_json", mode="before")
+    @classmethod
+    def _coerce_agent_pins(cls, value: Any) -> dict[str, Any] | None:
+        return value if isinstance(value, dict) else None
 
 
 class SnapshotTagUpdate(BaseModel):
@@ -6121,6 +6528,8 @@ def _snapshot_to_detail_response(s: Any) -> SnapshotDetailResponse:
         schema_pins_json=s.schema_pins_json,
         prompt_pins_json=s.prompt_pins_json,
         model_backend_pins_json=s.model_backend_pins_json,
+        environment_profile_pins_json=getattr(s, "environment_profile_pins_json", None),
+        agent_pins_json=getattr(s, "agent_pins_json", None),
         default_autonomy_level=s.default_autonomy_level,
         max_autonomy_level=getattr(s, "max_autonomy_level", None),
         run_context_defaults=s.run_context_defaults,
@@ -6235,6 +6644,9 @@ async def save_edit_snapshot_endpoint(
         # graph-save paths do, so it carries the same contended-lock failure —
         # translated here too rather than left as the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.save_edit_snapshot", action="save")
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.save_edit_snapshot environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
 
@@ -6400,6 +6812,20 @@ def _make_rollback_post_lock_gate(
 
     async def _gate(target: PipelineSnapshot, pipeline: Pipeline) -> None:
         snapshot_nodes = target.graph_json.get("nodes", []) if isinstance(target.graph_json, dict) else []
+        await enforce_graph_secret_use(
+            session,
+            actor=actor_from_principal(principal),
+            org_id=pipeline.organisation_id,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=pipeline_id,
+            incoming_nodes=snapshot_nodes,
+            stored_nodes=list(getattr(pipeline, "graph_nodes_json", None) or []),
+            pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            stored_pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            operation="pipeline.snapshot.rollback",
+            resource_type="pipeline",
+            audit_context={"pipeline_id": str(pipeline_id), "snapshot_id": str(getattr(target, "id", ""))},
+        )
         # Sync the bound Agent rows FIRST — never behind an early
         # return. The connector-team gate below short-circuits a graph
         # with no connector bindings, but the Agent-row sync must run
@@ -6409,6 +6835,7 @@ def _make_rollback_post_lock_gate(
             org_id=pipeline.organisation_id,
             nodes=snapshot_nodes,
             pipeline_id=pipeline_id,
+            secret_use_actor=actor_from_principal(principal),
         )
         # FAR-2008: a rollback can rewrite a SHARED Agent row's commands
         # (one Agent may be bound by several pipelines). The structured
@@ -6509,6 +6936,11 @@ async def rollback_snapshot_endpoint(
         # INSIDE the transaction — the rollback is rolled back with it. Surface
         # 422 instead of the decorator's 500, the same mapping every graph-write
         # endpoint uses; a poisoned ref must never be restored silently.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: rollback re-mints an edit snapshot; a node environment-profile
+        # binding refusal is a typed 422 and unwinds the whole rollback.
+        logger.warning("pipelines.rollback_snapshot environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
@@ -6773,6 +7205,7 @@ async def _save_locked_graph(
     principal: TenantPrincipal,
     pipeline_owner_team_id: uuid.UUID | None,
     environment_profile_id: uuid.UUID | None = None,
+    pipeline_config: Any,
     nodes: list[dict[str, Any]],
     edges: list[Any],
     run_context_defaults: dict[str, Any] | None = None,
@@ -6834,6 +7267,22 @@ async def _save_locked_graph(
         org_id,
         pipeline_owner_team_id=pipeline_owner_team_id,
     )
+    existing_pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
+    if existing_pipeline is not None:
+        await enforce_graph_secret_use(
+            session,
+            actor=actor_from_principal(principal),
+            org_id=org_id,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=pipeline_id,
+            incoming_nodes=nodes,
+            stored_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
+            pipeline_default_profile_id=environment_profile_id,
+            stored_pipeline_default_profile_id=getattr(existing_pipeline, "environment_profile_id", None),
+            operation="pipeline.node_conversion",
+            resource_type="pipeline",
+            audit_context={"pipeline_id": str(pipeline_id)},
+        )
     graph = await _save_graph(
         session,
         pipeline_id,
@@ -6847,6 +7296,7 @@ async def _save_locked_graph(
         grants_deny_privilege=_grants_deny_privilege(principal),
         grants_deny_guardrail_admin=_grants_deny_guardrail_admin(principal),
         recording=GraphWriteRecording(record_snapshot=True),
+        secret_use_actor=actor_from_principal(principal),
     )
     if graph is None:
         return None
@@ -6859,6 +7309,8 @@ async def _save_locked_graph(
         connector_bindings=connector_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=environment_profile_id,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+        pipeline_config=pipeline_config,
     )
     for issue in issues:
         logger.info(
@@ -6911,6 +7363,13 @@ async def _finalize_locked_graph_save(
         # an unpinned git content ref and failed closed INSIDE the transaction
         # — the write rolls back with it. Surface 422 instead of the
         # decorator's 500.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, EnvironmentProfileBindingError):
+        # FAR-3512: the edit snapshot re-mint refused a node environment-profile
+        # binding; a typed 422, with the transaction already rolled back.
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
@@ -7073,6 +7532,7 @@ async def convert_node_to_agent_endpoint(
                 principal=principal,
                 pipeline_owner_team_id=locked.owner_team_id,
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
+                pipeline_config=read_pipeline_config(locked),
                 nodes=nodes,
                 edges=edges,
                 run_context_defaults=locked.run_context_defaults,
@@ -7081,7 +7541,7 @@ async def convert_node_to_agent_endpoint(
         # FAR-1810: the conversion's edit snapshot lost its bounded lock race —
         # retryable contention, never the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.convert_node_to_agent", action="save")
-    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, ProgrammingError) as exc:
+    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, EnvironmentProfileBindingError, ProgrammingError) as exc:
         await _finalize_locked_graph_save(exc, session, principal=principal, pipeline_id=pipeline_id)
 
     return _saved_graph_response(saved)
@@ -7187,6 +7647,7 @@ async def revert_node_to_manual_endpoint(
                 principal=principal,
                 pipeline_owner_team_id=locked.owner_team_id,
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
+                pipeline_config=read_pipeline_config(locked),
                 nodes=nodes,
                 edges=edges,
                 run_context_defaults=locked.run_context_defaults,
@@ -7195,7 +7656,7 @@ async def revert_node_to_manual_endpoint(
         # FAR-1810: the revert's edit snapshot lost its bounded lock race —
         # retryable contention, never the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.revert_node_to_manual", action="save")
-    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, ProgrammingError) as exc:
+    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, EnvironmentProfileBindingError, ProgrammingError) as exc:
         await _finalize_locked_graph_save(exc, session, principal=principal, pipeline_id=pipeline_id)
 
     return _saved_graph_response(saved)
@@ -7242,6 +7703,7 @@ async def _save_graph(
     grants_deny_privilege: bool = False,
     grants_deny_guardrail_admin: bool = False,
     recording: GraphWriteRecording | None = None,
+    secret_use_actor: Any = None,
 ) -> tuple[list[dict[str, Any]], list[Any]] | None:
     """Persist updated nodes + edges via replace_pipeline_graph.
 
@@ -7258,7 +7720,13 @@ async def _save_graph(
     # bound Agent rows BEFORE the write mints the edit snapshot, so the snapshot
     # materializes the command the operator just saved rather than the pre-sync
     # Agent-row value (a no-op when the node commands already mirror the row).
-    await _sync_agent_row_commands(session, org_id=org_id, nodes=nodes, pipeline_id=pipeline_id)
+    await _sync_agent_row_commands(
+        session,
+        org_id=org_id,
+        nodes=nodes,
+        pipeline_id=pipeline_id,
+        secret_use_actor=secret_use_actor,
+    )
     return await replace_pipeline_graph(
         session,
         pipeline_id=pipeline_id,

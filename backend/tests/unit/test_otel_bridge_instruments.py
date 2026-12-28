@@ -552,6 +552,7 @@ async def test_the_pending_gauge_excludes_terminal_runs_so_a_cancellation_releas
 
     from farna.core.hitl_manager import HITLManager
     from farna.lifecycle import TERMINAL_STATUSES
+    from farna.vocab_compat import to_storage_status
 
     pipeline_id = uuid.uuid4()
     session = _HitlTransitionSession(expired_rows=[], gate=_decided_gate(pipeline_id), counts=[1, 0])
@@ -569,7 +570,8 @@ async def test_the_pending_gauge_excludes_terminal_runs_so_a_cancellation_releas
         count_sql = str(count_stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
         assert "runs.status NOT IN" in count_sql, "the pending-gate count must exclude terminal runs"
         for terminal in sorted(TERMINAL_STATUSES):
-            assert terminal in count_sql, f"the pending-gate count must exclude the terminal status {terminal!r}"
+            stored = to_storage_status(terminal)
+            assert stored in count_sql, f"the pending-gate count must exclude the terminal status {stored!r}"
 
 
 def test_llm_end_records_prompt_and_completion_tokens(fake_meter: FakeMeter) -> None:
@@ -813,7 +815,7 @@ def test_reenabling_telemetry_binds_metrics_to_a_live_meter_provider(monkeypatch
 
 def test_run_outcome_normalisation_is_explicit() -> None:
     assert normalize_run_outcome("complete") == "ok"
-    for status in ("failed", "cancelled", "rejected", "eval_failed", "cost_ceiling_exceeded", None):
+    for status in ("failed", "cancelled", "rejected", "check_failed", "cost_ceiling_exceeded", None):
         assert normalize_run_outcome(status) == "error"
 
 

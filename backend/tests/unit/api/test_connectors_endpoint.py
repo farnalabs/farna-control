@@ -30,9 +30,22 @@ from farna.api.main import app
 from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from farna.connectors.base import ConnectorACL, HealthResult
+from farna.connectors.base import ConnectorACL, ConnectorPermissionError, HealthResult
 from farna.connectors.ci_runner import GitHubActionsCIRunner
+from farna.connectors.code_source import (
+    CodeSourceAccessDeniedError,
+    CodeSourceCapability,
+    CodeSourceError,
+    CodeSourceList,
+    CodeSourceMissingScopeError,
+    CodeSourceNotFoundError,
+    CodeSourceProvider,
+    CodeSourceProviderError,
+    CodeSourceRateLimitError,
+    UnsupportedCodeSourceCapabilityError,
+)
 from farna.connectors.github import GitHubNetworkError
+from farna.core.connector_hub import ConnectorDecryptError
 from farna.db.crud.connector_instance import get_connector_instance as _real_get_connector_instance
 from farna.db.models.account import Account
 from farna.db.models.base import Base
@@ -2686,3 +2699,241 @@ def test_patch_connector_row_gone_at_write_time_returns_404(client: TestClient) 
 
     assert resp.status_code == 404, resp.text
     assert resp.json()["detail"] == "Connector not found"
+
+
+def _fake_code_source_hub(error: Exception | None = None, skipped: dict[uuid.UUID, str] | None = None) -> Any:
+    class _FakeHub:
+        def __init__(self, secrets_backend: object, **kwargs: object) -> None:
+            self.skipped = skipped or {}
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *exc: object) -> bool:
+            return False
+
+        async def initialise(self, instances: object, **kwargs: object) -> None:
+            return None
+
+        def code_source_descriptor(self, connector_id: uuid.UUID) -> dict[str, Any]:
+            assert connector_id == _CONNECTOR_ID
+            return {
+                "provider": "gitlab",
+                "capabilities": ["list_branches", "read_file"],
+                "terminology": {"repository": "project", "pull_request": "merge request", "review": "approval"},
+            }
+
+        async def _result(self, method: str, kwargs: dict[str, Any]) -> CodeSourceList:
+            self.calls.append((method, kwargs))
+            if error is not None:
+                raise error
+            return CodeSourceList(
+                provider=CodeSourceProvider.GITHUB,
+                items=[{"name": "repo-a", "protected": False, "number": 3, "title": "PR"}],
+                next_cursor="cursor-2",
+                limit=int(kwargs.get("limit", 50)),
+            )
+
+        async def code_source_repositories(self, connector_id: uuid.UUID, **kwargs: Any) -> CodeSourceList:
+            return await self._result("repositories", kwargs)
+
+        async def code_source_branches(self, connector_id: uuid.UUID, **kwargs: Any) -> CodeSourceList:
+            return await self._result("branches", kwargs)
+
+        async def code_source_pull_requests(self, connector_id: uuid.UUID, **kwargs: Any) -> CodeSourceList:
+            return await self._result("pull_requests", kwargs)
+
+        async def code_source_operation(self, connector_id: uuid.UUID, operation: str, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append((operation, kwargs))
+            if error is not None:
+                raise error
+            return {"name": "repo", "operation": operation}
+
+    return _FakeHub
+
+
+def _patch_code_source_hub(error: Exception | None = None, skipped: dict[uuid.UUID, str] | None = None) -> Any:
+    return (
+        patch("farna.api.routes.connectors.create_secrets_backend", return_value=MagicMock()),
+        patch("farna.api.routes.connectors.ConnectorHub", _fake_code_source_hub(error, skipped)),
+        patch("farna.api.routes.connectors.set_rls_org"),
+        patch("farna.api.routes.connectors.set_rls_user_context"),
+    )
+
+
+def _get_code_source(client: TestClient, path: str) -> Any:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
+    with secret_patch, hub_patch, rls_patch, user_patch:
+        return client.get(path)
+
+
+def test_code_source_descriptor_returns_capabilities_and_native_terms(client: TestClient) -> None:
+    resp = _get_code_source(client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["provider"] == "gitlab"
+    assert body["capabilities"] == ["list_branches", "read_file"]
+    assert body["terminology"]["repository"] == "project"
+    assert body["terminology"]["pull_request"] == "merge request"
+
+
+def test_code_source_repositories_is_bounded_and_paginated(client: TestClient) -> None:
+    resp = _get_code_source(client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/repositories?limit=10&cursor=abc&owner=team")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["provider"] == "github"
+    assert body["limit"] == 10
+    assert body["next_cursor"] == "cursor-2"
+    assert body["items"][0]["name"] == "repo-a"
+
+
+def test_code_source_branches_and_pull_requests_require_repository(client: TestClient) -> None:
+    resp = _get_code_source(client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/branches")
+    assert resp.status_code == 422
+    resp = _get_code_source(client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/pull-requests")
+    assert resp.status_code == 422
+
+
+def test_code_source_branches_returns_normalised_items(client: TestClient) -> None:
+    resp = _get_code_source(client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/branches?repository=repo&owner=team&limit=5")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["items"][0]["name"] == "repo-a"
+    assert body["items"][0]["protected"] is False
+    assert body["provider"] == "github"
+
+
+def test_code_source_pull_requests_returns_normalised_items(client: TestClient) -> None:
+    resp = _get_code_source(client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/pull-requests?repository=repo")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["items"][0]["number"] == 3
+    assert body["items"][0]["title"] == "PR"
+
+
+def test_code_source_limit_validation_bounds_request(client: TestClient) -> None:
+    resp = _get_code_source(client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/repositories?limit=101")
+    assert resp.status_code == 422
+
+
+def test_code_source_route_maps_typical_errors(client: TestClient) -> None:
+    cases = [
+        (UnsupportedCodeSourceCapabilityError(CodeSourceProvider.AZURE_REPOS, CodeSourceCapability.POST_PULL_REQUEST_REVIEW), 422),
+        (CodeSourceNotFoundError("missing"), 404),
+        (CodeSourceAccessDeniedError("denied"), 403),
+        (CodeSourceMissingScopeError("missing scope"), 403),
+        (CodeSourceRateLimitError("slow down"), 429),
+        (CodeSourceProviderError("upstream failed"), 502),
+        (CodeSourceError("invalid code-source input"), 422),
+        (ConnectorDecryptError(_CONNECTOR_ID), 502),
+        (ConnectorPermissionError("denied"), 403),
+        (ValueError("bad input"), 422),
+        (RuntimeError("unexpected"), 502),
+        (HTTPException(status_code=409, detail="conflict"), 409),
+    ]
+    for error, expected in cases:
+        secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub(error)
+        with secret_patch, hub_patch, rls_patch, user_patch:
+            resp = client.get(f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/repositories")
+        assert resp.status_code == expected, (error, resp.text)
+
+
+def test_code_source_route_reports_skipped_connector_as_502(client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub(skipped={_CONNECTOR_ID: "ValueError: unknown connector type"})
+    with secret_patch, hub_patch, rls_patch, user_patch:
+        resp = client.get(f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/repositories")
+    assert resp.status_code == 502
+    assert "unknown connector type" in resp.json()["detail"]
+
+
+def test_code_source_route_missing_connector_returns_404(client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
+    with (
+        secret_patch,
+        hub_patch,
+        rls_patch,
+        user_patch,
+        patch("farna.api.routes.connectors.get_connector_instance", return_value=None),
+    ):
+        resp = client.get(f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/repositories")
+    assert resp.status_code == 404
+
+
+def test_code_source_route_maps_db_error_to_503(client: TestClient) -> None:
+    cases = [
+        (SQLAlchemyError("db down"), 503),
+        (IntegrityError("stmt", {}, Exception("dup")), 409),
+        (ProgrammingError("stmt", {}, Exception("bad")), 501),
+    ]
+    for error, expected in cases:
+        secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub(error)
+        with secret_patch, hub_patch, rls_patch, user_patch:
+            resp = client.get(f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/repositories")
+        assert resp.status_code == expected, (type(error), resp.text)
+
+
+def test_code_source_operation_endpoint_dispatches_payload(client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
+    with (
+        secret_patch,
+        hub_patch,
+        rls_patch,
+        user_patch,
+        patch("farna.core.audit_coverage.append_audit_event_isolated", new_callable=AsyncMock) as audit,
+    ):
+        resp = client.post(
+            f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/operations",
+            json={"operation": "get_repository", "owner": "owner", "repository": "repo"},
+        )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["operation"] == "get_repository"
+    assert body["result"]["name"] == "repo"
+    audit.assert_awaited_once()
+    assert audit.await_args.kwargs["event_type"] == "connector_code_source_operated"
+    assert audit.await_args.kwargs["payload"]["outcome"] == "success"
+
+
+def test_code_source_operation_endpoint_audits_mapped_error(client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub(CodeSourceNotFoundError("missing"))
+    with (
+        secret_patch,
+        hub_patch,
+        rls_patch,
+        user_patch,
+        patch("farna.core.audit_coverage.append_audit_event_isolated", new_callable=AsyncMock) as audit,
+    ):
+        resp = client.post(
+            f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/operations",
+            json={"operation": "get_repository", "owner": "owner", "repository": "repo"},
+        )
+    assert resp.status_code == 404, resp.text
+    audit.assert_awaited_once()
+    assert audit.await_args.kwargs["event_type"] == "connector_code_source_operated"
+    assert audit.await_args.kwargs["payload"]["outcome"] == "error"
+
+
+def test_code_source_operation_endpoint_rejects_unknown_operation(client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
+    with secret_patch, hub_patch, rls_patch, user_patch:
+        resp = client.post(
+            f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/operations",
+            json={"operation": "delete_everything"},
+        )
+    assert resp.status_code == 422
+
+
+def test_code_source_read_routes_allow_viewer(viewer_client: TestClient) -> None:
+    resp = _get_code_source(viewer_client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source")
+    assert resp.status_code == 200, resp.text
+
+
+def test_code_source_operation_endpoint_forbids_viewer(viewer_client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
+    with secret_patch, hub_patch, rls_patch, user_patch:
+        resp = viewer_client.post(
+            f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/operations",
+            json={"operation": "get_repository", "owner": "owner", "repository": "repo"},
+        )
+    assert resp.status_code == 403, resp.text

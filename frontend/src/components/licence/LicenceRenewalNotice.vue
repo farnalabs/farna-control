@@ -119,6 +119,7 @@
     v-if="state === 'grace'"
     v-model:visible="graceDialogOpen"
     modal
+    :draggable="false"
     :style="{ width: '32rem' }"
     :aria-label="$t('components.LicenceRenewalNotice.grace_title')"
   >

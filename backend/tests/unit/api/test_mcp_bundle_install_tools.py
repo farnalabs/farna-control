@@ -200,6 +200,25 @@ def _patch_install(
 
 
 class TestInstallBundle:
+    async def test_secret_use_denied_maps_to_secret_use_required(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
+        from farna.core.secret_use import SecretBinding, SecretUseDenied
+
+        install = _install_row()
+        _patch_install(monkeypatch, install, already_installed=False)
+        denied = SecretUseDenied(
+            "secret_use_required: bundle import requires secret.use",
+            surface="pipeline_node_env_var",
+            operation="install_bundle",
+            resource_type="pipeline",
+            resource_id=None,
+            reason="copy_or_import_requires_secret_use",
+            bindings=[SecretBinding(surface="pipeline_node_env_var", target="n:K", secret_key="K", node_id="n", delivery_digest="d")],
+        )
+        monkeypatch.setattr(library_mod, "install_library_item", AsyncMock(side_effect=denied))
+        result = await library_mod.install_bundle(bundle=str(install.collection_id))
+        assert result["error"] == "secret_use_required"
+        assert "secret_use_required" in result["detail"]
+
     async def test_fresh_install_returns_installed_and_audits_bundle_installed(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
         install = _install_row(checklist=[{"connector_type_id": "github", "status": "pending"}])
         _patch_install(monkeypatch, install, already_installed=False)
@@ -243,6 +262,82 @@ class TestInstallBundle:
         result = await library_mod.install_bundle(bundle="my-bundle")
 
         assert result["error"] == "bundle_not_published"
+
+    async def test_environment_profile_binding_error_returns_validation_failed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+    ) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        error = EnvironmentProfileBindingError(
+            "node environment profile binding is invalid",
+            error_code="node_environment_profile_invalid",
+        )
+        monkeypatch.setattr(library_mod, "install_library_item", AsyncMock(side_effect=error))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result == {
+            "error": "validation_failed",
+            "error_code": "node_environment_profile_invalid",
+            "detail": str(error),
+        }
+
+    async def test_refusal_unwinds_transaction_and_retry_succeeds(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+    ) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        install = _install_row()
+        _patch_install(monkeypatch, install, already_installed=False)
+        pending: list[uuid.UUID] = []
+        committed: list[uuid.UUID] = []
+        attempts = {"count": 0}
+
+        class _TrackingSession:
+            async def __aenter__(self) -> SimpleNamespace:
+                return SimpleNamespace()
+
+            async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+                if exc_type is None:
+                    committed.extend(pending)
+                else:
+                    pending.clear()
+                return False
+
+        monkeypatch.setattr(library_mod, "_session", lambda _org_id: _TrackingSession())
+
+        async def _install(*_args: Any, **_kwargs: Any) -> LibraryItemInstallResult:
+            attempts["count"] += 1
+            pending.append(install.install_id)
+            if attempts["count"] == 1:
+                raise EnvironmentProfileBindingError(
+                    "node profile binding invalid",
+                    error_code="node_environment_profile_invalid",
+                )
+            return LibraryItemInstallResult(install=install, already_installed=False, primitive_type="library_collection")
+
+        monkeypatch.setattr(library_mod, "install_library_item", AsyncMock(side_effect=_install))
+
+        refused = await library_mod.install_bundle(bundle="my-bundle")
+        assert refused == {
+            "error": "validation_failed",
+            "error_code": "node_environment_profile_invalid",
+            "detail": str(EnvironmentProfileBindingError("node profile binding invalid", error_code="node_environment_profile_invalid")),
+        }
+        assert not committed
+        assert not pending
+        assert not tool_env.audit.await_count
+
+        retried = await library_mod.install_bundle(bundle="my-bundle")
+        assert retried["status"] == "installed"
+        assert retried["install_id"] == str(install.install_id)
+        assert committed == [install.install_id]
+        assert tool_env.audit.await_count == 1
 
     async def test_version_mismatch_returns_version_mismatch(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
         monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
@@ -745,3 +840,78 @@ class TestGrantBundleAgentsErrorPaths:
         result = await library_mod.grant_bundle_agents(install_id=str(uuid.uuid4()))
 
         assert result["error"] == "server_error"
+
+
+class TestInstallBundleSecretUsePermission:
+    @pytest.mark.parametrize(
+        ("grants", "expected"),
+        [(frozenset(), False), (frozenset({"secret.use"}), True)],
+        ids=["no-grant", "secret-use-grant"],
+    )
+    async def test_install_forwards_effective_secret_use_permission(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+        grants: frozenset[str],
+        expected: bool,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_key_grants
+
+        install = _install_row()
+        _patch_install(monkeypatch, install, already_installed=False)
+        _ctx_key_grants.set(grants)
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["status"] == "installed"
+        assert library_mod.install_library_item.await_args.kwargs["secret_use_allowed"] is expected
+
+    async def test_permission_denied_returns_insufficient_scope(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+    ) -> None:
+        from farna.auth.permissions import PermissionDenied
+
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        monkeypatch.setattr(
+            library_mod,
+            "install_library_item",
+            AsyncMock(
+                side_effect=PermissionDenied(
+                    permission="secret.use",
+                    required_role="operator",
+                    actual_role=None,
+                    reason="not_granted",
+                )
+            ),
+        )
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == "insufficient_scope"
+        assert "secret.use" in result["detail"]
+
+    @pytest.mark.parametrize(
+        ("grants", "expected"),
+        [(frozenset(), False), (frozenset({"secret.use"}), True)],
+        ids=["no-grant", "secret-use-grant"],
+    )
+    async def test_preflight_forwards_effective_secret_use_permission(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+        grants: frozenset[str],
+        expected: bool,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_key_grants
+
+        report = _report(installable=True)
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        preflight_mock = AsyncMock(return_value=report)
+        monkeypatch.setattr(library_mod, "_preflight_bundle_primitive", preflight_mock)
+        _ctx_key_grants.set(grants)
+
+        await library_mod.preflight_bundle(bundle="my-bundle")
+
+        assert preflight_mock.await_args.kwargs["secret_use_allowed"] is expected

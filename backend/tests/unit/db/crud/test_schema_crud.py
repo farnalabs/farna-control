@@ -202,20 +202,34 @@ class TestDeleteSchema:
 
     async def test_agent_reference_blocks_deletion(self, mock_session: AsyncMock) -> None:
         schema = _make_schema()
-        mock_session.execute = AsyncMock(side_effect=[_count_result(2), _count_result(0), _count_result(0)])
+        mock_session.execute = AsyncMock(side_effect=[_count_result(2), _count_result(0), _count_result(0), _count_result(0)])
         with patch("farna.db.crud.schema.get_schema", AsyncMock(return_value=schema)):
             from farna.db.crud.schema import delete_schema
 
             with pytest.raises(SchemaDeletionProtectedError) as exc_info:
                 await delete_schema(mock_session, _SCHEMA_ID)
-        assert "Agents" in str(exc_info.value)
+        detail = str(exc_info.value)
+        assert "Agent definitions" in detail
+        assert "Agents" not in detail
+        assert exc_info.value.schema_id == _SCHEMA_ID
+        mock_session.delete.assert_not_awaited()
+
+    async def test_agent_version_reference_blocks_deletion(self, mock_session: AsyncMock) -> None:
+        schema = _make_schema()
+        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _count_result(1), _count_result(0), _count_result(0)])
+        with patch("farna.db.crud.schema.get_schema", AsyncMock(return_value=schema)):
+            from farna.db.crud.schema import delete_schema
+
+            with pytest.raises(SchemaDeletionProtectedError) as exc_info:
+                await delete_schema(mock_session, _SCHEMA_ID)
+        assert "AgentVersions" in str(exc_info.value)
         assert exc_info.value.schema_id == _SCHEMA_ID
         mock_session.delete.assert_not_awaited()
 
     async def test_snapshot_pin_reference_blocks_deletion(self, mock_session: AsyncMock) -> None:
         schema = _make_schema()
         mock_session.execute = AsyncMock(
-            side_effect=[_count_result(0), _count_result(2), _count_result(0)],
+            side_effect=[_count_result(0), _count_result(0), _count_result(2), _count_result(0)],
         )
         with patch("farna.db.crud.schema.get_schema", AsyncMock(return_value=schema)):
             from farna.db.crud.schema import delete_schema
@@ -226,7 +240,7 @@ class TestDeleteSchema:
 
     async def test_library_reference_blocks_deletion(self, mock_session: AsyncMock) -> None:
         schema = _make_schema()
-        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _count_result(0), _count_result(1)])
+        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _count_result(0), _count_result(0), _count_result(1)])
         with patch("farna.db.crud.schema.get_schema", AsyncMock(return_value=schema)):
             from farna.db.crud.schema import delete_schema
 
@@ -251,20 +265,21 @@ class TestDeleteSchema:
 
     async def test_combined_references_listed_in_detail(self, mock_session: AsyncMock) -> None:
         schema = _make_schema()
-        mock_session.execute = AsyncMock(side_effect=[_count_result(1), _count_result(1), _count_result(1)])
+        mock_session.execute = AsyncMock(side_effect=[_count_result(1), _count_result(0), _count_result(1), _count_result(1)])
         with patch("farna.db.crud.schema.get_schema", AsyncMock(return_value=schema)):
             from farna.db.crud.schema import delete_schema
 
             with pytest.raises(SchemaDeletionProtectedError) as exc_info:
                 await delete_schema(mock_session, _SCHEMA_ID)
         detail = str(exc_info.value)
-        assert "Agents" in detail
+        assert "Agent definitions" in detail
+        assert "Agents" not in detail
         assert "snapshot_schema_pins" in detail
         assert "LibraryPrimitives" in detail
 
     async def test_successful_delete_without_references(self, mock_session: AsyncMock) -> None:
         schema = _make_schema()
-        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _count_result(0), _count_result(0)])
+        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _count_result(0), _count_result(0), _count_result(0)])
         with patch("farna.db.crud.schema.get_schema", AsyncMock(return_value=schema)):
             from farna.db.crud.schema import delete_schema
 

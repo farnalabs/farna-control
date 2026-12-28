@@ -1,3 +1,6 @@
+{{- if and .Values.saqRunnerOnly .Values.workspaceNetworkPolicy.enabled }}
+{{- fail "saqRunnerOnly=true cannot be combined with workspaceNetworkPolicy.enabled=true: a runner-only release renders no workspace NetworkPolicy manifest for its namespace, so the enforcement signal would declare an unenforced deny_all posture" -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -19,7 +22,7 @@ data:
   # backend-deployment.yaml excludes it from the plain backend.env range so a
   # value there cannot override this "false".
   FARNA_CONTROL_FIRST_RUN_SETUP: "false"
-  {{- if .Values.workspaceNetworkPolicy.enabled }}
+  {{- if and .Values.workspaceNetworkPolicy.enabled (not .Values.saqRunnerOnly) }}
   # FAR-2068 enforcement contract: present ONLY when the chart renders the
   # workspace egress NetworkPolicy below. The backend gates the Kubernetes
   # deny_all DECLARED posture (and the provider's acceptance of an egress

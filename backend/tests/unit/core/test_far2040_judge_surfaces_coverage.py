@@ -18,16 +18,16 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import farna.core.pipeline_engine.llm_judge as llm_judge
 import farna.core.pipeline_engine.model_backend_errors as model_backend_errors
 from farna.api.mcp_server import _tool_exception_error
-from farna.core.eval_engine import (
-    EvalDefinition,
-    EvalEngine,
-    EvalResult,
-    EvalType,
+from farna.core.check_engine import (
+    CheckDefinition,
+    CheckEngine,
+    CheckResult,
+    CheckType,
     _result_from_judge_dict,
 )
-from farna.core.eval_engine.execute_suite_run import _case_results
-from farna.core.eval_engine.suite_run_judge import build_suite_run_model_judge_callable
-from farna.core.eval_engine.typed_judge import (
+from farna.core.check_engine.execute_suite_run import _case_results
+from farna.core.check_engine.suite_run_judge import build_suite_run_model_judge_callable
+from farna.core.check_engine.typed_judge import (
     JudgeErrorCode,
     JudgeExecutionError,
     JudgeIdentity,
@@ -58,21 +58,21 @@ class _FakeHub:
         return self._backend
 
 
-def _eval_def(config: dict[str, Any] | None = None) -> EvalDefinition:
-    return EvalDefinition(
+def _check_def(config: dict[str, Any] | None = None) -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         node_id="n1",
         name="judge",
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config={"field": "output", **(config or {})},
         failure_behaviour="warn",
     )
 
 
-class TestEvalEngineEdges:
+class TestCheckEngineEdges:
     def test_a_non_dict_model_input_passes_through_the_before_validator(self) -> None:
-        assert EvalResult._project_passed_from_outcome("not-a-dict") == "not-a-dict"
+        assert CheckResult._project_passed_from_outcome("not-a-dict") == "not-a-dict"
 
     def test_an_explicit_judge_verdict_overrides_the_payload_identity(self) -> None:
         verdict = JudgeVerdict(
@@ -96,18 +96,18 @@ class TestEvalEngineEdges:
             raise KeyboardInterrupt
 
         with pytest.raises(KeyboardInterrupt):
-            EvalEngine._run_model_judge_and_parse(
+            CheckEngine._run_model_judge_and_parse(
                 _cancel,
                 (),
-                eval_def=_eval_def(),
+                check_def=_check_def(),
                 run_id=uuid.uuid4(),
             )
 
     def test_a_malformed_response_becomes_an_error_result(self) -> None:
-        result = EvalEngine._run_model_judge_and_parse(
+        result = CheckEngine._run_model_judge_and_parse(
             lambda: "not-a-dict",
             (),
-            eval_def=_eval_def(),
+            check_def=_check_def(),
             run_id=uuid.uuid4(),
         )
 
@@ -115,27 +115,27 @@ class TestEvalEngineEdges:
         assert result.score is None
         assert result.judge_verdict is not None
 
-    def test_custom_eval_without_a_field_and_without_whole_output_raises(self) -> None:
-        eval_def = EvalDefinition(
+    def test_custom_check_without_a_field_and_without_whole_output_raises(self) -> None:
+        check_def = CheckDefinition(
             id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             node_id="n1",
             name="custom",
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config={},
             failure_behaviour="warn",
         )
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            EvalEngine._build_safe_judge_input({}, eval_def)
+            CheckEngine._build_safe_judge_input({}, check_def)
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
 
     def test_error_result_is_a_public_no_verdict_constructor(self) -> None:
-        eval_def = _eval_def()
+        check_def = _check_def()
 
-        result = EvalEngine.error_result(
-            eval_def,
+        result = CheckEngine.error_result(
+            check_def,
             uuid.uuid4(),
             JudgeErrorCode.JUDGE_UNAVAILABLE,
             "no verdict",
@@ -143,15 +143,15 @@ class TestEvalEngineEdges:
 
         assert result.outcome is JudgeOutcome.ERROR
         assert result.score is None
-        assert result.eval_id == eval_def.id
+        assert result.check_id == check_def.id
 
 
 class TestCaseResultsEdges:
     def test_an_unexpected_engine_failure_still_produces_an_error_row(self) -> None:
-        definition = _eval_def()
+        definition = _check_def()
 
         class _BoomEngine:
-            def evaluate_result(self, *args: Any, **kwargs: Any) -> EvalResult:
+            def evaluate_result(self, *args: Any, **kwargs: Any) -> CheckResult:
                 raise RuntimeError("engine exploded")
 
         results, errored = _case_results(
@@ -161,7 +161,7 @@ class TestCaseResultsEdges:
             _BoomEngine(),  # type: ignore[arg-type]
             None,
             None,
-            eval_definition_version=1,
+            check_definition_version=1,
         )
 
         assert len(results) == 1
@@ -169,18 +169,18 @@ class TestCaseResultsEdges:
         assert errored == 1
 
 
-class TestSuiteRunJudgeEdges:
+class TestCheckSuiteRunJudgeEdges:
     def test_an_unknown_backend_is_a_configuration_error(self, monkeypatch) -> None:
         backend_id = uuid.uuid4()
 
-        def _boom(output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
+        def _boom(output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
             raise BackendNotFoundError(backend_id)
 
         monkeypatch.setattr(llm_judge, "build_model_judge_callable", lambda hub, key: _boom)
         judge = build_suite_run_model_judge_callable(object())  # type: ignore[arg-type]
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            judge({"output": "x"}, _eval_def({"model_backend_id": str(backend_id)}))
+            judge({"output": "x"}, _check_def({"model_backend_id": str(backend_id)}))
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
 
@@ -193,7 +193,7 @@ class TestLlmJudgeEdges:
         )
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            judge({"output": "x"}, _eval_def())
+            judge({"output": "x"}, _check_def())
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
 
@@ -201,7 +201,7 @@ class TestLlmJudgeEdges:
         judge = llm_judge.build_model_judge_callable(_FakeHub("[1, 2]"), str(uuid.uuid4()))
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            judge({"output": "x"}, _eval_def())
+            judge({"output": "x"}, _check_def())
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
 
@@ -241,7 +241,7 @@ class TestLlmJudgeEdges:
         judge = llm_judge.build_model_judge_callable(_FakeHub("ignored"), str(uuid.uuid4()))
 
         with pytest.raises(KeyboardInterrupt):
-            judge({"output": "x"}, _eval_def())
+            judge({"output": "x"}, _check_def())
 
     def test_a_generic_provider_failure_is_coded(self, monkeypatch) -> None:
         def _boom(coro: Any) -> Any:
@@ -253,7 +253,7 @@ class TestLlmJudgeEdges:
         judge = llm_judge.build_model_judge_callable(_FakeHub("ignored"), str(uuid.uuid4()))
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            judge({"output": "x"}, _eval_def())
+            judge({"output": "x"}, _check_def())
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_UNAVAILABLE
 
@@ -263,7 +263,7 @@ class TestLlmJudgeEdges:
         assert llm_judge._judge_backend_id(config) is None
 
 
-class TestCorrectionRevalidationDispatch:
+class TestCorrectionRcheckidationDispatch:
     @pytest.mark.asyncio
     async def test_the_model_judge_family_is_dispatched(self) -> None:
         correction = CorrectionDefinition(
@@ -274,11 +274,11 @@ class TestCorrectionRevalidationDispatch:
             revalidation_model_backend_id=str(uuid.uuid4()),
         )
 
-        def _judge(output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
+        def _judge(output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
             return {"passed": True, "score": 1.0, "detail": "clean"}
 
         result = await _run_different_family_revalidation(
-            EvalEngine(),
+            CheckEngine(),
             {"body": "safe content"},
             family=CorrectionDetectorFamily.MODEL_JUDGE,
             correction=correction,

@@ -124,7 +124,7 @@ async def get_evidence_index_endpoint(
     authenticated principal, never from a parameter.
 
     The response lists one entry per artefact TYPE THE INSTANCE PRODUCES - the
-    audit chain, run snapshots, HITL decisions, eval results, autonomy changes,
+    audit chain, run snapshots, HITL decisions, check results, autonomy changes,
     the release SBOM and the build identity. It does not list every artefact the
     pack maps: a row resting on ``customer_records`` (policies, risk assessments,
     internal-audit reports, incident and restore-test records) is the customer's

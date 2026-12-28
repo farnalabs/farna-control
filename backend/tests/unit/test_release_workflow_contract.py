@@ -1843,7 +1843,8 @@ _SCHEMA_GREEN_JOBS = {"11": [{"name": "Schema freshness", "status": "completed",
 
 
 def _schema_proof_script(job_id: str) -> str:
-    return _step(_release_workflow(), job_id, _SCHEMA_PROOF_STEPS[job_id])["run"]
+    job = "release-prepare" if job_id == "release" else job_id
+    return _step(_release_workflow(), job, _SCHEMA_PROOF_STEPS[job_id])["run"]
 
 
 def _schema_proof_python(job_id: str) -> str:
@@ -1979,9 +1980,9 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     release_script = _schema_proof_script("release")
 
     # The exact-commit proof is a real, executable step in both the dedicated
-    # schema-gate job and the release job, and both carry the SAME logic - a fix
-    # applied to one cannot silently skip the other (the preflight gate and the
-    # tagging gate).
+    # schema-gate job and the release-prepare job, and both carry the SAME logic
+    # - a fix applied to one cannot silently skip the other (the preflight gate
+    # and the tagging gate).
     assert "python3 - \"$TARGET_SHA\" <<'PY'" in discovery_script
     assert "python3 - \"$TARGET_SHA\" <<'PY'" in release_script
     assert _schema_proof_python("schema-gate") == _schema_proof_python("release")
@@ -2004,19 +2005,19 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     preflight_checkout = workflow["jobs"]["preflight"]["steps"][0]
     assert preflight_checkout["with"]["persist-credentials"] is False
 
-    # The release job tags releases, so it already holds both.
-    release_permissions = workflow["jobs"]["release"]["permissions"]
+    # The release-prepare job tags releases, so it already holds both.
+    release_permissions = workflow["jobs"]["release-prepare"]["permissions"]
     assert release_permissions["actions"] == "write"
     assert release_permissions["contents"] == "write"
 
     step = _step(workflow, "schema-gate", _SCHEMA_PROOF_STEPS["schema-gate"])
     assert step["if"] == "inputs.mode != 'dry-run'"
     # FAR-2752: the proof consumes the ONE resolved release target rather than
-    # github.sha, and the release job's proof consumes the same output.
+    # github.sha, and the release-prepare job's proof consumes the same output.
     assert workflow["jobs"]["schema-gate"]["needs"] == ["resolve-target"]
     assert step["env"]["TARGET_SHA"] == "${{ needs.resolve-target.outputs.target_sha }}"
 
-    release_step = _step(workflow, "release", _SCHEMA_PROOF_STEPS["release"])
+    release_step = _step(workflow, "release-prepare", _SCHEMA_PROOF_STEPS["release"])
     assert release_step["id"] == "schema-freshness"
     assert release_step["env"]["MODE"] == "${{ inputs.mode }}"
     assert release_step["env"]["CUT_SHA"] == "${{ steps.cut-commit.outputs.cut_sha }}"
@@ -3096,9 +3097,9 @@ def test_resume_guard_refuses_every_non_genuine_cut_or_recut_resume() -> None:
     # version" silently breaks every resume after a recut.
     assert "a resume requires exactly one" not in script
 
-    # The release job re-proves the same predicate against its own checkout, so
-    # the two guards cannot drift.
-    proof = _step(workflow, "release", _RESUME_PROOF_STEP)["run"]
+    # The release-prepare job re-proves the same predicate against its own
+    # checkout, so the two guards cannot drift.
+    proof = _step(workflow, "release-prepare", _RESUME_PROOF_STEP)["run"]
     assert "RC_AT_TARGET_COUNT" in proof
     assert "awk -v sha=\"$TARGET_SHA\" 'NF == 2 && $2 == sha { print $1 }'" in proof
     assert "a resume requires exactly one" not in proof
@@ -3220,13 +3221,13 @@ def test_resume_refuses_rc_tags_that_only_point_at_other_commits(tmp_path: Path)
     ],
 )
 def test_release_job_skips_bump_and_tag_steps_on_resume(step_name: str) -> None:
-    condition = str(_step(_release_workflow(), "release", step_name).get("if", ""))
+    condition = str(_step(_release_workflow(), "release-prepare", step_name).get("if", ""))
     assert "inputs.resume != true" in condition
     assert "inputs.mode == 'cut'" in condition or "inputs.mode == 'recut'" in condition
 
 
 def test_release_job_proves_the_existing_rc_tag_on_resume() -> None:
-    step = _step(_release_workflow(), "release", _RESUME_PROOF_STEP)
+    step = _step(_release_workflow(), "release-prepare", _RESUME_PROOF_STEP)
     condition = str(step.get("if", ""))
     assert "inputs.resume == true" in condition
     assert "inputs.mode == 'cut'" in condition
@@ -3253,13 +3254,14 @@ def test_release_job_proves_the_existing_rc_tag_on_resume() -> None:
 
 def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     workflow = _release_workflow()
-    publish = _step(workflow, "release", "Publish container images to GHCR")
+    publish = _step(workflow, "release", "Verify assembled container image manifests and export digests")
     assert "inputs.resume != true" in str(publish.get("if", ""))
-    # FAR-2853 publishes the runner image in its own earlier step. A resume must
-    # skip that too: the cut/recut steps that mint RC_TAG are themselves skipped
-    # on a resume, so an unguarded rebuild would push new bytes under an empty
-    # tag and replace the very image the reuse step below has to prove.
-    publish_runner = _step(workflow, "release", "Publish runner image and bake its digest")
+    # The runner-opencode manifest is assembled first and verified in its own
+    # release step. A resume must skip both verification/export steps too: the
+    # release-prepare job supplies the proven existing RC tag, so these steps
+    # skip on resume rather than re-verifying or re-publishing over the images
+    # the reuse step has to prove.
+    publish_runner = _step(workflow, "release", "Verify assembled runner-opencode manifest and export digest")
     assert "inputs.resume != true" in str(publish_runner.get("if", ""))
 
     reuse = _step(workflow, "release", _RESUME_IMAGES_STEP)
@@ -3292,7 +3294,7 @@ def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     assert 'reference="ghcr.io/$image_name:$TAG"' in script
     assert 'case "$TAG" in' in script
     assert 'v"${VERSION}"-rc[0-9]*' in script
-    assert reuse["env"]["RC_TAG"] == "${{ steps.resume-proof.outputs.rc_tag }}"
+    assert reuse["env"]["RC_TAG"] == "${{ needs.release-prepare.outputs.rc_tag }}"
     # Nothing in this step may bind to the cut commit any more.
     assert "CUT_SHA" not in reuse.get("env", {})
     assert "CUT_SHA" not in script
@@ -3306,11 +3308,11 @@ def test_release_job_image_digest_outputs_survive_resume() -> None:
     assert outputs["rc_tag"] == "${{ steps.rc-output.outputs.rc_tag }}"
     assert outputs["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
     assert outputs["target_pinned"] == "${{ steps.rc-output.outputs.target_pinned }}"
-    # FAR-2853 publishes the runner image in its own step so its digest can be
-    # baked into the Bundled Runner template before the remaining images are
-    # built, so that one digest comes from publish_runner_image; every other
-    # digest still comes from publish_images. A resume supplies all four from
-    # the proven existing RC tag.
+    # The runner-opencode manifest is assembled first (build-runner-image then
+    # assemble-runner-image) so its digest can be baked into the Bundled Runner
+    # template before the application images are built, so its verified digest
+    # comes from publish_runner_image; every other image digest comes from
+    # publish_images. A resume supplies all four from the proven existing RC tag.
     producing_step = {
         "all_in_one_digest": "steps.publish_images.outputs",
         "backend_digest": "steps.publish_images.outputs",
@@ -3733,7 +3735,7 @@ _REFUSE_RESUME_STEP = "Refuse a resume of a release that is not resumable"
 
 def test_refuse_resume_step_is_wired_and_fails_closed() -> None:
     """FAR-2745 (M6): the resume-resumable gate checks both hazards, fail-closed."""
-    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    step = _step(_release_workflow(), "release-prepare", _REFUSE_RESUME_STEP)
     condition = str(step.get("if", ""))
     assert "inputs.resume == true" in condition
     assert "inputs.mode == 'cut'" in condition
@@ -3802,7 +3804,7 @@ def _resume_resumable_stub_bin(tmp_path: Path, *, release_exists: bool, runs_pat
 
 
 def _run_refuse_resume_step(tmp_path: Path, *, release_exists: bool, runs_json: str) -> subprocess.CompletedProcess[str]:
-    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    step = _step(_release_workflow(), "release-prepare", _REFUSE_RESUME_STEP)
     script_path = tmp_path / "refuse.sh"
     script_path.write_text(step["run"], encoding="utf-8", newline="\n")
     runs_path = tmp_path / "runs.json"
@@ -4449,6 +4451,7 @@ def test_the_install_block_is_inlined_in_every_job_that_needs_minisign() -> None
         (".github/workflows/release-unified.yml", "promote-compose"),
         (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
         (".github/workflows/bundle-release.yml", "publish-release"),
+        (".github/workflows/verifier-release.yml", "release"),
         (".github/workflows/deploy.yml", "backend-unit"),
         (".github/actions/sign-release-checksums/action.yml", "action"),
     }
@@ -4461,6 +4464,7 @@ _SIGN_SITES = {
     (".github/workflows/release-unified.yml", "promote-compose"),
     (".github/workflows/bundle-release.yml", "publish-release"),
     (".github/workflows/macos-staple-retry.yml", "publish-stapled"),
+    (".github/workflows/verifier-release.yml", "release"),
 }
 _VERIFY_SITES = {
     (".github/workflows/release-unified.yml", "publish-release"),
@@ -4507,15 +4511,25 @@ def test_a_historical_ref_job_never_requires_the_signature_or_key_unconditionall
 
     Without this, resuming or promoting an RC cut before this branch merged failed
     AFTER the sign block skipped, instead of publishing unsigned as intended.
+
+    ``verifier-release.yml`` is NOT a historical-ref publishing job: it fails
+    before the build when the tag has no committed ``release/minisign.pub`` (see
+    ``test_build_verifier_binary.py``), so its release job legitimately requires
+    the signature and key unconditionally and is excluded here.
     """
-    for file, job in sorted(_SIGN_SITES):
+    verifier_release_job = (".github/workflows/verifier-release.yml", "release")
+    historical_sites = sorted(_SIGN_SITES - {verifier_release_job})
+    assert historical_sites, "the historical-ref sign-site inventory must not be empty"
+    for file, job in historical_sites:
         document = yaml.safe_load((REPO_ROOT / file).read_text(encoding="utf-8"))
         for index, step in enumerate(_job_steps(document["jobs"][job])):
             run = step.get("run")
             if not isinstance(run, str):
                 continue
             location = f"{file} ({job} step{index})"
-            for array_name in ("ASSETS", "MANIFEST_ASSETS"):
+            # Case-insensitive array names: a lowercase `assets=(...)` literal
+            # is just as unconditional as the uppercase ASSETS form.
+            for array_name in ("ASSETS", "MANIFEST_ASSETS", "assets", "manifest_assets"):
                 for match in re.finditer(rf"(?<![A-Za-z0-9_]){array_name}=\(", run):
                     start = match.end() - 1
                     end = run.index(")", start)
@@ -4709,3 +4723,287 @@ def test_only_current_commit_jobs_use_the_local_signing_action() -> None:
         text = path.read_text(encoding="utf-8")
         assert ".actions-src" not in text, f"{path.name} still references the .actions-src checkout, which no longer exists"
         assert "${{ job.workflow_sha }}" not in text, f"{path.name} still checks out its own workflow commit; the inlined blocks replaced that"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3262: the verifier binaries are published as their OWN verifier release,
+# keyed by the verifier's TOOL_VERSION, with byte-identical inlined signing
+# blocks. The product release workflows are deliberately untouched.
+# ---------------------------------------------------------------------------
+
+VERIFIER_RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-release.yml"
+VERIFIER_BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_verifier_binary.py"
+
+
+def test_the_verifier_release_inlines_its_own_copies_of_the_signing_blocks() -> None:
+    """FAR-3262: verifier-release.yml carries the marked blocks, byte-identical."""
+    install = _block_sites(_BLOCK_MARKERS[0])
+    sign = _block_sites(_BLOCK_MARKERS[1])
+    assert (".github/workflows/verifier-release.yml", "release") in install
+    assert (".github/workflows/verifier-release.yml", "release") in sign
+    for marker in (_BLOCK_MARKERS[0], _BLOCK_MARKERS[1]):
+        copies = _marked_blocks(marker)
+        own = [text for file, _where, text in copies if file == ".github/workflows/verifier-release.yml"]
+        assert len(own) == 1, f"expected one {marker!r} copy in verifier-release.yml, found {len(own)}"
+        for file, where, text in copies:
+            assert text == own[0], f"the {marker!r} copy in {file} ({where}) drifted from the verifier-release copy"
+
+
+def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mismatch() -> None:
+    """FAR-3262: the tag verifier-v<TOOL_VERSION> cannot disagree with the verifier it ships."""
+    workflow = yaml.safe_load(VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+    # Dispatch-only from the default branch with a required version input: no
+    # push (tag) trigger, so the workflow definition that runs is main's
+    # reviewed copy rather than whatever file sits at a tag commit.
+    assert "push" not in triggers
+    assert "workflow_dispatch" in triggers
+    assert triggers["workflow_dispatch"]["inputs"]["version"]["required"] is True
+
+    version_job = workflow["jobs"]["verify-version"]
+    request = next(step for step in version_job["steps"] if step.get("id") == "request")
+    assert request["env"]["REQUESTED_VERSION"] == "${{ inputs.version }}"
+    assert "refs/heads/main" in request["run"]
+    check = next(step for step in version_job["steps"] if step.get("id") == "check")
+    assert "python3 scripts/build_verifier_binary.py --check-release-version" in check["run"]
+    assert "scripts/build_verifier_binary.py --print-release-assets" in check["run"]
+
+    build = workflow["jobs"]["build"]
+    assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
+    assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    # The approval gate and the signing jobs use separate environments
+    # (FAR-3432): approve pauses once on verifier-release-approval, while the
+    # signing jobs read verifier-release (main-only, no required reviewers) to
+    # avoid extra approval prompts. A reusable-workflow caller job cannot declare
+    # `environment` (GitHub rejects it on a `uses` job), so this call passes the
+    # secret names and verifier-binaries.yml's build job declares verifier-release.
+    assert "environment" not in build
+    assert "environment" not in build["with"]
+    assert build["with"]["require_signing"] is True
+    assert workflow["jobs"]["approve"]["environment"] == "verifier-release-approval"
+    assert workflow["jobs"]["release"]["environment"] == "verifier-release"
+    assert workflow["jobs"]["release"]["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
+
+    # The build helper enforces the equality and FAILS on a mismatch.
+    printed = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--print-version"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert printed.returncode == 0, printed.stderr
+    version = printed.stdout.strip()
+    matched = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--check-release-version", f"verifier-v{version}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert matched.returncode == 0, matched.stderr
+    wrong = "0.0.0" if version != "0.0.0" else "9.9.9"
+    mismatch = subprocess.run(  # noqa: S603 - fixed repository script under test
+        [sys.executable, str(VERIFIER_BUILD_SCRIPT), "--check-release-version", f"verifier-v{wrong}"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert mismatch.returncode != 0
+    assert "does not match TOOL_VERSION" in mismatch.stderr
+
+
+def test_the_verifier_pypi_job_runs_the_state_helper_from_the_workflow_commit() -> None:
+    """FAR-3548: the publication-state helper is release tooling, so it comes from the workflow commit.
+
+    The wheel is still built and its metadata asserted on the verified release
+    SHA; only the publication-state check reads the helper from a second
+    checkout of github.workflow_sha, because a tag's checked-out scripts cannot
+    contain a post-tag fix.
+    """
+    workflow = yaml.safe_load(VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["publish-pypi"]
+    steps = job["steps"]
+
+    checkouts = [step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkouts) == 2, f"expected the release checkout and the workflow-tools checkout, found {len(checkouts)}"
+    release_checkout, tools_checkout = checkouts
+    assert release_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    assert release_checkout["with"]["persist-credentials"] is False
+    assert "path" not in release_checkout["with"]
+    assert tools_checkout["with"]["ref"] == "${{ github.workflow_sha }}"
+    assert tools_checkout["with"]["path"] == ".workflow-tools"
+    assert tools_checkout["with"]["persist-credentials"] is False
+
+    names = [step.get("name") for step in steps]
+    build_index = names.index("Build the farna-verifier distributions")
+    metadata_index = names.index("Assert the built wheel name and version match this release")
+    state_index = names.index("Check whether this version is already published on PyPI")
+    tools_index = steps.index(tools_checkout)
+    # The workflow-commit checkout feeds only the state step: the wheel build
+    # and its metadata assertions ran earlier, on the verified release SHA.
+    assert build_index < tools_index < state_index
+    assert metadata_index < tools_index
+
+    build = steps[build_index]
+    assert build["working-directory"] == "packaging/farna-verifier"
+    metadata = steps[metadata_index]
+    assert metadata["working-directory"] == "packaging/farna-verifier"
+
+    state_script = steps[state_index]["run"]
+    assert "../../.workflow-tools/scripts/pypi_publication_state.py" in state_script
+    assert "../../scripts/pypi_publication_state.py" not in state_script
+    # Post-publish verification still reads the helper shipped at the verified
+    # release commit.
+    verify = next(step for step in steps if step.get("name") == "Verify the PyPI publication against this build")
+    assert "../../scripts/pypi_publication_state.py" in verify["run"]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3432: release signing secrets are scoped to protected GitHub Environments.
+# ---------------------------------------------------------------------------
+_RELEASE_SIGNING_SECRETS = frozenset(
+    {
+        "MINISIGN_SECRET_KEY",
+        "PYPI_TOKEN",
+        "AZURE_CLIENT_ID",
+        "AZURE_TENANT_ID",
+        "AZURE_SUBSCRIPTION_ID",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_P12",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD",
+        "MACOS_NOTARY_API_KEY_P8",
+        "MACOS_NOTARY_KEY_ID",
+        "MACOS_NOTARY_ISSUER_ID",
+    }
+)
+_RELEASE_ENV_WORKFLOWS = (
+    "release-unified.yml",
+    "macos-staple-retry.yml",
+    "bundle-release.yml",
+    "windows-installer.yml",
+    "macos-installer.yml",
+    "signing-canary.yml",
+    "verifier-release.yml",
+    "verifier-binaries.yml",
+)
+_VERIFIER_BUILD_ENVIRONMENT = "${{ inputs.require_signing && 'verifier-release' || 'verifier-ci' }}"
+_EXPECTED_RELEASE_ENVIRONMENTS = {
+    ("release-unified.yml", "preflight"): "release-automation",
+    ("release-unified.yml", "final-release-manifest"): "release",
+    ("release-unified.yml", "promote-compose"): "release",
+    ("release-unified.yml", "publish-pypi"): "pypi",
+    ("macos-staple-retry.yml", "staple"): "release-automation",
+    ("macos-staple-retry.yml", "publish-stapled"): "release-automation",
+    ("bundle-release.yml", "publish-release"): "release",
+    ("windows-installer.yml", "build"): "release",
+    ("windows-installer.yml", "sign"): "release",
+    ("macos-installer.yml", "build"): "release",
+    ("signing-canary.yml", "sign-and-verify"): "release-automation",
+    ("verifier-release.yml", "release"): "verifier-release",
+    ("verifier-release.yml", "publish-pypi"): "pypi",
+    ("verifier-binaries.yml", "build-and-smoke"): _VERIFIER_BUILD_ENVIRONMENT,
+}
+_VERIFIER_CALLER_JOB = ("verifier-release.yml", "build")
+_VERIFIER_CALL_SECRETS = frozenset(
+    {
+        "AZURE_CLIENT_ID",
+        "AZURE_TENANT_ID",
+        "AZURE_SUBSCRIPTION_ID",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_P12",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD",
+        "MACOS_NOTARY_API_KEY_P8",
+        "MACOS_NOTARY_KEY_ID",
+        "MACOS_NOTARY_ISSUER_ID",
+    }
+)
+
+
+def _release_environment_workflow_documents() -> dict[str, dict[str, Any]]:
+    return {name: yaml.safe_load((WORKFLOWS_DIR / name).read_text(encoding="utf-8")) for name in _RELEASE_ENV_WORKFLOWS}
+
+
+def _jobs_referencing_signing_secrets(documents: dict[str, dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    referencing: dict[tuple[str, str], dict[str, Any]] = {}
+    for name, workflow in documents.items():
+        for job_id, job in workflow["jobs"].items():
+            serialised = json.dumps(job)
+            if any(f"secrets.{secret}" in serialised for secret in _RELEASE_SIGNING_SECRETS):
+                referencing[(name, job_id)] = job
+    return referencing
+
+
+def _declared_environment(job: dict[str, Any]) -> Any:
+    environment = job.get("environment")
+    if isinstance(environment, dict):
+        return environment.get("name")
+    return environment
+
+
+def test_every_job_reading_a_release_signing_secret_declares_its_environment() -> None:
+    """FAR-3432: no job reads a release signing secret without its environment."""
+    referencing = _jobs_referencing_signing_secrets(_release_environment_workflow_documents())
+    readable = {key: job for key, job in referencing.items() if key != _VERIFIER_CALLER_JOB}
+    declared = {key: _declared_environment(job) for key, job in readable.items()}
+    wrong = {key: value for key, value in declared.items() if _EXPECTED_RELEASE_ENVIRONMENTS.get(key) != value}
+    missing = sorted(set(_EXPECTED_RELEASE_ENVIRONMENTS) - set(declared))
+    unexpected = sorted(set(declared) - set(_EXPECTED_RELEASE_ENVIRONMENTS))
+    assert declared == _EXPECTED_RELEASE_ENVIRONMENTS, f"every job reading a release signing secret must declare its environment: missing={missing}, unexpected={unexpected}, wrong={wrong}"
+
+
+def test_signing_reusable_workflow_callers_pass_secret_names_and_the_callee_declares_the_environment() -> None:
+    """A reusable-workflow caller job cannot declare `environment` (GitHub rejects it)."""
+    documents = _release_environment_workflow_documents()
+    release_jobs = documents["release-unified.yml"]["jobs"]
+    for job_id, callee in (("windows-installer", "windows-installer.yml"), ("macos-installer", "macos-installer.yml")):
+        caller = release_jobs[job_id]
+        assert caller["uses"] == f"./.github/workflows/{callee}"
+        assert caller["secrets"] == "inherit"
+        assert "environment" not in caller
+    referencing = _jobs_referencing_signing_secrets(documents)
+    assert _VERIFIER_CALLER_JOB in referencing
+    verifier_caller = referencing[_VERIFIER_CALLER_JOB]
+    assert verifier_caller["uses"] == "./.github/workflows/verifier-binaries.yml"
+    assert "environment" not in verifier_caller
+    assert set(verifier_caller["secrets"]) == _VERIFIER_CALL_SECRETS
+    callee = documents["verifier-binaries.yml"]["jobs"]["build-and-smoke"]
+    assert _declared_environment(callee) == _VERIFIER_BUILD_ENVIRONMENT
+
+
+def test_publish_jobs_keep_the_pypi_environment() -> None:
+    documents = _release_environment_workflow_documents()
+    for name in ("release-unified.yml", "verifier-release.yml"):
+        assert documents[name]["jobs"]["publish-pypi"]["environment"] == "pypi"
+
+
+def test_unattended_jobs_use_the_reviewer_free_automation_environment_and_verifier_approves_once() -> None:
+    """Scheduled/read-only jobs must not wait on required reviewers; verifier's gate is separate from its signing env."""
+    documents = _release_environment_workflow_documents()
+    assert documents["signing-canary.yml"]["jobs"]["sign-and-verify"]["environment"] == "release-automation"
+    assert documents["macos-staple-retry.yml"]["jobs"]["staple"]["environment"] == "release-automation"
+    assert documents["macos-staple-retry.yml"]["jobs"]["publish-stapled"]["environment"] == "release-automation"
+    assert documents["release-unified.yml"]["jobs"]["preflight"]["environment"] == "release-automation"
+    verifier_jobs = documents["verifier-release.yml"]["jobs"]
+    assert verifier_jobs["approve"]["environment"] == "verifier-release-approval"
+    assert verifier_jobs["release"]["environment"] == "verifier-release"
+    assert "secrets." not in json.dumps(verifier_jobs["approve"])
+
+
+def test_release_process_doc_documents_the_environment_scope_and_azure_subjects() -> None:
+    doc = (REPO_ROOT / "docs" / "release-process.md").read_text(encoding="utf-8")
+    assert "https://token.actions.githubusercontent.com" in doc
+    assert "api://AzureADTokenExchange" in doc
+    assert "repo:farnalabs@295734645/farna-control@1355129421:environment:release" in doc
+    assert "repo:farnalabs@295734645/farna-control@1355129421:environment:release-automation" in doc
+    assert "repo:farnalabs@295734645/farna-control@1355129421:environment:verifier-release" in doc
+    assert "`pypi`" in doc
+    assert "`release`" in doc
+    assert "`release-automation`" in doc
+    assert "`verifier-release`" in doc
+    assert "`verifier-release-approval`" in doc
+    assert "`verifier-ci`" in doc
+    assert "BEFORE any secret is moved into it" in doc
+    assert "NO required reviewers on `release-automation` and `verifier-release`" in doc

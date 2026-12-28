@@ -11,7 +11,7 @@
 
       <TableSkeleton
         v-if="loading"
-        :columns="7"
+        :columns="8"
         :rows="5"
         :aria-label="$t('common.loading')"
         data-testid="admin-model-backends-loading"
@@ -157,123 +157,94 @@
                 <th class="table-header">{{ $t('views.AdminModelBackendsView.display_name') }}</th>
                 <th class="table-header">{{ $t('views.AdminModelBackendsView.credentials') }}</th>
                 <th class="table-header">{{ $t('views.AdminModelBackendsView.visibility') }}</th>
+                <th class="table-header table-cell-numeric">{{ $t('views.AdminModelBackendsView.pipelines') }}</th>
                 <th class="table-header table-cell-numeric">{{ $t('views.AdminModelBackendsView.actions') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border">
-              <template v-for="backend in nativeBackends" :key="backend.id">
-                <tr
-                  class="hover:bg-muted/30 transition-colors"
-                  :data-testid="`model-backend-row-${backend.id}`"
-                >
-                  <td class="table-cell font-medium">{{ backend.name }}</td>
-                  <td class="table-cell">
-                    <span class="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary-text">
-                      {{ backend.provider }}
-                    </span>
-                  </td>
-                  <td class="table-cell font-mono text-xs">{{ backend.model_id }}</td>
-                  <td class="table-cell text-muted-foreground">{{ backend.display_name || '\u2014' }}</td>
-                  <td class="table-cell">
+              <tr
+                v-for="backend in nativeBackends"
+                :key="backend.id"
+                class="hover:bg-muted/30 transition-colors"
+                :data-testid="`model-backend-row-${backend.id}`"
+              >
+                <td class="table-cell font-medium">{{ backend.name }}</td>
+                <td class="table-cell">
+                  <span class="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary-text">
+                    {{ backend.provider }}
+                  </span>
+                </td>
+                <td class="table-cell font-mono text-xs">{{ backend.model_id }}</td>
+                <td class="table-cell text-muted-foreground">{{ backend.display_name || '\u2014' }}</td>
+                <td class="table-cell">
+                  <span
+                    class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
+                    :class="backend.has_credentials ? 'bg-success/10 text-success-text' : 'bg-muted text-muted-foreground'"
+                  >
                     <span
-                      class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
-                      :class="backend.has_credentials ? 'bg-success/10 text-success-text' : 'bg-muted text-muted-foreground'"
-                    >
-                      <span
-                        aria-hidden="true"
-                        class="h-1.5 w-1.5 rounded-full"
-                        :class="backend.has_credentials ? 'bg-success' : 'bg-muted-foreground'"
-                      />
-                      {{ backend.has_credentials ? $t('views.AdminModelBackendsView.configured') : $t('views.AdminModelBackendsView.missing') }}
-                    </span>
-                  </td>
-                  <td class="table-cell text-xs text-muted-foreground">
-                    {{ visibilityLabel(backend.visibility) }}
-                  </td>
-                  <td class="table-cell-numeric">
-                    <TableActions :actions="backendActions(backend)" />
-                  </td>
-                </tr>
-                <tr>
-                  <td colspan="7" class="table-cell p-0">
-                    <details
-                      :data-testid="`admin-model-backends-refs-expand-${backend.id}`"
-                      @toggle="toggleRefsExpand(backend.id, $event)"
-                    >
-                      <summary class="cursor-pointer px-4 py-2 text-xs text-muted-foreground hover:text-foreground" :data-testid="`admin-model-backends-refs-summary-${backend.id}`">
-                        {{ $t('views.AdminModelBackendsView.pipeline_references') }}
-                      </summary>
-                      <div class="border-t px-4 py-3" :data-testid="`admin-model-backends-refs-${backend.id}`">
-                        <LoadingSpinner v-if="refsState[backend.id]?.loading" />
-                        <div v-else-if="refsState[backend.id]?.error" class="flex items-center gap-2 text-sm text-destructive">
-                          <span>{{ refsState[backend.id]?.error }}</span>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            :data-testid="`admin-model-backends-refs-retry-${backend.id}`"
-                            @click="retryRefs(backend.id)"
-                          >
-                            {{ $t('views.AdminModelBackendsView.retry') }}
-                          </Button>
-                        </div>
-                        <div v-else-if="refsState[backend.id]?.data">
-                          <div v-if="(refsState[backend.id]?.data?.items.length ?? 0) === 0" class="text-sm text-muted-foreground">
-                            {{ $t('views.AdminModelBackendsView.no_pipeline_refs') }}
-                          </div>
-                          <template v-else>
-                            <div class="table-wrapper">
-                              <table class="w-full text-left text-xs" :data-testid="`admin-model-backends-refs-table-${backend.id}`">
-                                <thead>
-                                  <tr>
-                                    <th class="table-header">{{ $t('views.AdminModelBackendsView.pipeline_name') }}</th>
-                                    <th class="table-header">{{ $t('views.AdminModelBackendsView.agent_name') }}</th>
-                                    <th class="table-header">{{ $t('views.AdminModelBackendsView.reference_type') }}</th>
-                                  </tr>
-                                </thead>
-                                <tbody class="divide-y divide-border">
-                                  <tr v-for="ref in refsState[backend.id]?.data?.items ?? []" :key="`${ref.pipeline_id}-${ref.agent_id ?? 'direct'}`" class="hover:bg-muted/30">
-                                    <td class="table-cell font-medium">{{ ref.pipeline_name }}</td>
-                                    <td class="table-cell text-muted-foreground">{{ ref.agent_name || '\u2014' }}</td>
-                                    <td class="table-cell">
-                                      <span
-                                        class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
-                                        :class="ref.reference_type === 'direct_node' ? 'bg-primary/10 text-primary-text' : 'bg-warning/10 text-warning-text'"
-                                      >
-                                        {{ ref.reference_type === 'direct_node' ? $t('views.AdminModelBackendsView.ref_type_direct') : $t('views.AdminModelBackendsView.ref_type_agent') }}
-                                      </span>
-                                    </td>
-                                  </tr>
-                                </tbody>
-                              </table>
-                            </div>
-                            <div v-if="refsHasPagination(backend.id)" class="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                              <span>{{ $t('views.AdminModelBackendsView.refs_page_info', { page: refsPage(backend.id), total: refsTotalPages(backend.id) }) }}</span>
-                              <Button
-                                v-if="refsPage(backend.id) > 1"
-                                variant="secondary"
-                                size="sm"
-                                :data-testid="`admin-model-backends-refs-prev-${backend.id}`"
-                                @click="pageRefs(backend.id, refsPage(backend.id) - 1)"
-                              >
-                                {{ $t('views.AdminModelBackendsView.previous') }}
-                              </Button>
-                              <Button
-                                v-if="refsPage(backend.id) < refsTotalPages(backend.id)"
-                                variant="secondary"
-                                size="sm"
-                                :data-testid="`admin-model-backends-refs-next-${backend.id}`"
-                                @click="pageRefs(backend.id, refsPage(backend.id) + 1)"
-                              >
-                                {{ $t('views.AdminModelBackendsView.next') }}
-                              </Button>
-                            </div>
-                          </template>
-                        </div>
-                      </div>
-                    </details>
-                  </td>
-                </tr>
-              </template>
+                      aria-hidden="true"
+                      class="h-1.5 w-1.5 rounded-full"
+                      :class="backend.has_credentials ? 'bg-success' : 'bg-muted-foreground'"
+                    />
+                    {{ backend.has_credentials ? $t('views.AdminModelBackendsView.configured') : $t('views.AdminModelBackendsView.missing') }}
+                  </span>
+                </td>
+                <td class="table-cell text-xs text-muted-foreground">
+                  {{ visibilityLabel(backend.visibility) }}
+                </td>
+                <td class="table-cell-numeric">
+                  <Button
+                    v-if="pipelineCount(backend) > 0"
+                    variant="secondary-text"
+                    size="sm"
+                    class="min-w-6 px-2 py-1 text-xs underline underline-offset-2"
+                    :aria-label="$t('views.AdminModelBackendsView.view_pipelines_for', { name: backend.name })"
+                    :data-testid="`admin-model-backends-pipelines-count-${backend.id}`"
+                    @click="openRefsDialog(backend)"
+                  >
+                    {{ pipelineCount(backend) }}
+                  </Button>
+                  <span
+                    v-else
+                    class="text-muted-foreground"
+                    :data-testid="`admin-model-backends-pipelines-count-${backend.id}`"
+                  >0</span>
+                </td>
+                <td class="table-cell-numeric">
+                  <MenuButton
+                    :open="actionMenuForId === backend.id"
+                    aria-haspopup="menu"
+                    stop-propagation
+                    panel-placement="anchored"
+                    class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    panel-class="z-50 w-44 rounded-lg border border-border bg-card py-1 shadow-lg"
+                    :panel-label="$t('views.AdminModelBackendsView.actions_for', { name: backend.name })"
+                    :aria-label="$t('views.AdminModelBackendsView.actions_for', { name: backend.name })"
+                    data-testid="admin-model-backends-action-menu"
+                    @update:open="onActionMenuOpen(backend, $event)"
+                  >
+                    <template #trigger>
+                      <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
+                    </template>
+                    <template #panel="{ close }">
+                      <MenuItem
+                        class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent"
+                        data-testid="admin-model-backends-menu-edit"
+                        @click="runRowAction(close, () => openEditForm(backend))"
+                      >
+                        {{ $t('views.AdminModelBackendsView.edit_action') }}
+                      </MenuItem>
+                      <MenuItem
+                        class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent"
+                        data-testid="admin-model-backends-menu-delete"
+                        @click="runRowAction(close, () => confirmDelete(backend))"
+                      >
+                        {{ $t('views.AdminModelBackendsView.delete_action') }}
+                      </MenuItem>
+                    </template>
+                  </MenuButton>
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -290,6 +261,7 @@
                 <th class="table-header">{{ $t('views.AdminModelBackendsView.provider') }}</th>
                 <th class="table-header">{{ $t('views.AdminModelBackendsView.model_id') }}</th>
                 <th class="table-header">{{ $t('views.AdminModelBackendsView.tier') }}</th>
+                <th class="table-header table-cell-numeric">{{ $t('views.AdminModelBackendsView.pipelines') }}</th>
                 <th class="table-header table-cell-numeric">{{ $t('views.AdminModelBackendsView.actions') }}</th>
               </tr>
             </thead>
@@ -311,10 +283,59 @@
                   <span class="badge badge-context-amber text-xs">{{ $t('views.AdminModelBackendsView.preview_badge') }}</span>
                 </td>
                 <td class="table-cell-numeric">
-                    <TableActions :actions="backendActions(backend)" />
-                  </td>
-                </tr>
-              </tbody>
+                  <Button
+                    v-if="pipelineCount(backend) > 0"
+                    variant="secondary-text"
+                    size="sm"
+                    class="min-w-6 px-2 py-1 text-xs underline underline-offset-2"
+                    :aria-label="$t('views.AdminModelBackendsView.view_pipelines_for', { name: backend.name })"
+                    :data-testid="`admin-model-backends-pipelines-count-${backend.id}`"
+                    @click="openRefsDialog(backend)"
+                  >
+                    {{ pipelineCount(backend) }}
+                  </Button>
+                  <span
+                    v-else
+                    class="text-muted-foreground"
+                    :data-testid="`admin-model-backends-pipelines-count-${backend.id}`"
+                  >0</span>
+                </td>
+                <td class="table-cell-numeric">
+                  <MenuButton
+                    :open="actionMenuForId === backend.id"
+                    aria-haspopup="menu"
+                    stop-propagation
+                    panel-placement="anchored"
+                    class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    panel-class="z-50 w-44 rounded-lg border border-border bg-card py-1 shadow-lg"
+                    :panel-label="$t('views.AdminModelBackendsView.actions_for', { name: backend.name })"
+                    :aria-label="$t('views.AdminModelBackendsView.actions_for', { name: backend.name })"
+                    data-testid="admin-model-backends-action-menu"
+                    @update:open="onActionMenuOpen(backend, $event)"
+                  >
+                    <template #trigger>
+                      <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
+                    </template>
+                    <template #panel="{ close }">
+                      <MenuItem
+                        class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent"
+                        data-testid="admin-model-backends-menu-edit"
+                        @click="runRowAction(close, () => openEditForm(backend))"
+                      >
+                        {{ $t('views.AdminModelBackendsView.edit_action') }}
+                      </MenuItem>
+                      <MenuItem
+                        class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent"
+                        data-testid="admin-model-backends-menu-delete"
+                        @click="runRowAction(close, () => confirmDelete(backend))"
+                      >
+                        {{ $t('views.AdminModelBackendsView.delete_action') }}
+                      </MenuItem>
+                    </template>
+                  </MenuButton>
+                </td>
+              </tr>
+            </tbody>
             </table>
           </div>
         </details>
@@ -375,6 +396,104 @@
           </div>
           <div v-if="deleteError" class="mt-2 text-sm text-destructive-text">{{ deleteError }}</div>
         </div>
+
+        <ModalDialog
+          v-model:visible="refsDialogOpen"
+          :id="refsDialogId"
+          :modal="true"
+          :closable="false"
+          :dismissable-mask="true"
+          :style="{ width: '44rem', maxWidth: '95vw' }"
+          data-testid="admin-model-backends-refs-dialog"
+        >
+          <template #header>
+            <div :id="`${refsDialogId}_header`" class="text-lg font-semibold">
+              {{ $t('views.AdminModelBackendsView.pipeline_references_for', { name: refsDialogName }) }}
+            </div>
+          </template>
+          <div class="min-h-24">
+            <LoadingSpinner v-if="refsState.loading" />
+            <div v-else-if="refsState.error" class="flex items-center gap-2 text-sm text-destructive">
+              <span>{{ refsState.error }}</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="admin-model-backends-refs-retry"
+                @click="retryRefs"
+              >
+                {{ $t('views.AdminModelBackendsView.retry') }}
+              </Button>
+            </div>
+            <div v-else-if="refsState.data">
+              <div
+                v-if="refsState.data.items.length === 0"
+                class="text-sm text-muted-foreground"
+                data-testid="admin-model-backends-refs-empty"
+              >
+                {{ $t('views.AdminModelBackendsView.no_pipeline_refs') }}
+              </div>
+              <template v-else>
+                <div class="table-wrapper">
+                  <table class="w-full text-left text-xs" data-testid="admin-model-backends-refs-table">
+                    <thead>
+                      <tr>
+                        <th class="table-header">{{ $t('views.AdminModelBackendsView.pipeline_name') }}</th>
+                        <th class="table-header">{{ $t('views.AdminModelBackendsView.agent_name') }}</th>
+                        <th class="table-header">{{ $t('views.AdminModelBackendsView.reference_type') }}</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-border">
+                      <tr v-for="ref in refsState.data.items" :key="`${ref.pipeline_id}-${ref.agent_id ?? 'direct'}`" class="hover:bg-muted/30">
+                        <td class="table-cell font-medium">{{ ref.pipeline_name }}</td>
+                        <td class="table-cell text-muted-foreground">{{ ref.agent_name || '\u2014' }}</td>
+                        <td class="table-cell">
+                          <span
+                            class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                            :class="ref.reference_type === 'direct_node' ? 'bg-primary/10 text-primary-text' : 'bg-warning/10 text-warning-text'"
+                          >
+                            {{ ref.reference_type === 'direct_node' ? $t('views.AdminModelBackendsView.ref_type_direct') : $t('views.AdminModelBackendsView.ref_type_agent') }}
+                          </span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div v-if="refsHasPagination()" class="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+                  <span>{{ $t('views.AdminModelBackendsView.refs_page_info', { page: refsPage(), total: refsTotalPages() }) }}</span>
+                  <Button
+                    v-if="refsPage() > 1"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="admin-model-backends-refs-prev"
+                    @click="pageRefs(refsPage() - 1)"
+                  >
+                    {{ $t('views.AdminModelBackendsView.previous') }}
+                  </Button>
+                  <Button
+                    v-if="refsPage() < refsTotalPages()"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="admin-model-backends-refs-next"
+                    @click="pageRefs(refsPage() + 1)"
+                  >
+                    {{ $t('views.AdminModelBackendsView.next') }}
+                  </Button>
+                </div>
+              </template>
+            </div>
+          </div>
+          <template #footer>
+            <div class="flex justify-end">
+              <Button
+                variant="secondary"
+                data-testid="admin-model-backends-refs-close"
+                @click="refsDialogOpen = false"
+              >
+                {{ $t('common.close') }}
+              </Button>
+            </div>
+          </template>
+        </ModalDialog>
       </template>
     </div>
   </FeatureGate>
@@ -382,7 +501,7 @@
 
 <script setup lang="ts">
 import PageHeader from '../components/shared/PageHeader.vue'
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, useId, watch } from 'vue'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
 import type { components } from '../lib/api/client'
@@ -398,8 +517,11 @@ import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useModelBackendForm } from '../composables/useModelBackendForm'
 import type { ModelBackendItem, ProviderOption } from '../composables/useModelBackendForm'
 import Button from '../components/ui/Button.vue'
-import TableActions from '../components/shared/TableActions.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
+import MenuButton from '../components/ui/MenuButton.vue'
+import MenuItem from '../components/ui/MenuItem.vue'
+import ModalDialog from '../components/shared/ModalDialog.vue'
+import { MoreVertical } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 type PipelineRefItem = components['schemas']['PipelineReference']
 
@@ -495,60 +617,80 @@ interface RefsPanelState {
   data: PipelineRefsResponse | null
 }
 
-const refsState = reactive<Record<string, RefsPanelState>>({})
+const refsState = reactive<RefsPanelState>({ loading: false, error: null, data: null })
+const refsDialogOpen = ref(false)
+const refsDialogBackend = ref<ModelBackendItem | null>(null)
+const refsDialogName = ref('')
+const refsDialogId = useId()
+const actionMenuForId = ref<string | null>(null)
+let refsRequestGeneration = 0
 
-function toggleRefsExpand(backendId: string, event: Event) {
-  const details = event.target as HTMLDetailsElement | null
-  if (!details?.open) {
-    delete refsState[backendId]
-    return
-  }
-  if (refsState[backendId]) return
-  const state = reactive<RefsPanelState>({ loading: true, error: null, data: null })
-  refsState[backendId] = state
-  void fetchPipelineRefs(backendId, 1, state)
+function pipelineCount(backend: ModelBackendItem): number {
+  return backend.pipeline_count ?? 0
 }
 
-async function fetchPipelineRefs(backendId: string, page: number, state: RefsPanelState) {
-  state.loading = true
-  state.error = null
+function openRefsDialog(backend: ModelBackendItem): void {
+  refsDialogBackend.value = backend
+  refsDialogName.value = backend.name
+  refsDialogOpen.value = true
+  void fetchPipelineRefs(backend.id, 1)
+}
+
+function onActionMenuOpen(backend: ModelBackendItem, open: boolean): void {
+  actionMenuForId.value = open ? backend.id : null
+}
+
+function runRowAction(close: (restoreFocus?: boolean) => void, action: () => void): void {
+  close(true)
+  actionMenuForId.value = null
+  action()
+}
+
+async function fetchPipelineRefs(backendId: string, page: number) {
+  const generation = ++refsRequestGeneration
+  refsState.loading = true
+  refsState.error = null
+  let data: PipelineRefsResponse | undefined
+  let err: unknown
   try {
-    const { data, error: err } = await api.GET('/api/v1/model-backends/{backend_id}/pipeline-references', {
+    const result = await api.GET('/api/v1/model-backends/{backend_id}/pipeline-references', {
       params: { path: { backend_id: backendId }, query: { page, page_size: 20 } },
     })
-    if (err) {
-      state.error = formatApiError(err)
-    } else if (data) {
-      state.data = data as PipelineRefsResponse
-    }
+    data = result.data as PipelineRefsResponse | undefined
+    err = result.error
   } catch (e: unknown) {
-    state.error = formatApiError(e)
-  } finally {
-    state.loading = false
+    err = e
   }
+  if (generation !== refsRequestGeneration) return
+  if (err) {
+    refsState.error = formatApiError(err)
+  } else if (data) {
+    refsState.data = data
+  }
+  refsState.loading = false
 }
 
-function retryRefs(backendId: string) {
-  const state = refsState[backendId]
-  if (state) void fetchPipelineRefs(backendId, 1, state)
+function retryRefs() {
+  const backend = refsDialogBackend.value
+  if (backend) void fetchPipelineRefs(backend.id, 1)
 }
 
-function pageRefs(backendId: string, page: number) {
-  const state = refsState[backendId]
-  if (state) void fetchPipelineRefs(backendId, page, state)
+function pageRefs(page: number) {
+  const backend = refsDialogBackend.value
+  if (backend) void fetchPipelineRefs(backend.id, page)
 }
 
-function refsPage(backendId: string): number {
-  return refsState[backendId]?.data?.page ?? 1
+function refsPage(): number {
+  return refsState.data?.page ?? 1
 }
 
-function refsTotalPages(backendId: string): number {
-  const data = refsState[backendId]?.data
+function refsTotalPages(): number {
+  const data = refsState.data
   return data && data.page_size > 0 ? Math.ceil(data.total / data.page_size) : 1
 }
 
-function refsHasPagination(backendId: string): boolean {
-  const data = refsState[backendId]?.data
+function refsHasPagination(): boolean {
+  const data = refsState.data
   return !!data && data.total > data.page_size
 }
 
@@ -608,21 +750,16 @@ async function deleteBackend() {
   }
 }
 
-function backendActions(backend: ModelBackendItem) {
-  return [
-    {
-      key: 'edit',
-      label: t('views.AdminModelBackendsView.edit_action'),
-      onClick: () => openEditForm(backend),
-    },
-    {
-      key: 'delete',
-      label: t('views.AdminModelBackendsView.delete_action'),
-      onClick: () => confirmDelete(backend),
-      danger: true,
-    },
-  ]
-}
+watch(refsDialogOpen, (open) => {
+  if (!open) {
+    refsRequestGeneration += 1
+    refsDialogBackend.value = null
+    refsDialogName.value = ''
+    refsState.loading = false
+    refsState.error = null
+    refsState.data = null
+  }
+})
 
 /* onMounted handled by useDataFetch */
 </script>

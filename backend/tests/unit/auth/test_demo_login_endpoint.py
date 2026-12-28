@@ -116,12 +116,7 @@ def _set_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def mock_session() -> AsyncMock:
-    session = AsyncMock(spec=AsyncSession)
-    begin_cm = AsyncMock()
-    begin_cm.__aenter__ = AsyncMock(return_value=None)
-    begin_cm.__aexit__ = AsyncMock(return_value=False)
-    session.begin = MagicMock(return_value=begin_cm)
-    return session
+    return configure_mock_session(AsyncMock(), allow_empty_execute=True)
 
 
 @pytest.fixture

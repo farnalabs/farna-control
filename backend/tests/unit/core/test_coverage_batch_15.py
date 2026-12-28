@@ -1,4 +1,4 @@
-"""Additional boundary coverage for eval and pipeline impact helpers."""
+"""Additional boundary coverage for check and pipeline impact helpers."""
 
 from __future__ import annotations
 
@@ -12,21 +12,21 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError, SQLAlchemyError
 
-from farna.core.eval_engine.coverage_gap import (
+from farna.core.check_engine.coverage_gap import (
     CoverageGapSummary,
     _canonical_json,
+    _check_values_by_variant,
     _coverage_data_point_run_ids,
-    _eval_values_by_variant,
-    _load_eval_names,
+    _load_check_names,
     _load_runs,
     _variant_key,
-    compute_eval_differentiation,
+    compute_check_differentiation,
     compute_variant_divergence,
     evaluate_coverage_gap,
 )
-from farna.core.eval_engine.execute_suite_run import (
+from farna.core.check_engine.execute_suite_run import (
+    CheckSuiteRunExecutionError,
     SuiteJudgingBudgetExhaustedError,
-    SuiteRunExecutionError,
     _budget_exhausted,
     _budget_exhausted_result,
     _case_result_row,
@@ -39,10 +39,10 @@ from farna.core.eval_engine.execute_suite_run import (
     _sql_error_status,
     _synthesise_output,
     build_suite_run_tuple,
-    exclude_eval_families,
-    is_eval_trigger,
+    exclude_check_families,
+    is_check_trigger,
 )
-from farna.core.eval_engine.typed_judge import JudgeErrorCode
+from farna.core.check_engine.typed_judge import JudgeErrorCode
 from farna.core.pipeline_engine.errors import (
     NodeMissingModelBackendError,
     RouterNoMatchError,
@@ -57,7 +57,7 @@ from farna.core.pipeline_impact import (
     node_port_signature,
     normalise_edge_port_delta,
 )
-from farna.db.models.eval_suite_run import SuiteRunState
+from farna.db.models.check_suite_run import CheckSuiteRunState
 
 
 class TestCoverageGapBoundaries:
@@ -72,7 +72,7 @@ class TestCoverageGapBoundaries:
         assert _variant_key(SimpleNamespace(variant_config_snapshot=[])) is None
 
     def test_differentiation_filters_none_and_handles_non_finite_input(self) -> None:
-        assert compute_eval_differentiation([None, 0.5, 0.5]) == 0.0  # type: ignore[list-item]
+        assert compute_check_differentiation([None, 0.5, 0.5]) == 0.0  # type: ignore[list-item]
         assert compute_variant_divergence([None, {"answer": "x"}]) > 0.0
 
     def test_data_helpers_drop_nonterminal_and_nonrepresentative_rows(self) -> None:
@@ -82,20 +82,20 @@ class TestCoverageGapBoundaries:
             SimpleNamespace(id=first, status="complete", variant_config_snapshot={"variant_id": "a"}),
             SimpleNamespace(id=second, status="running", variant_config_snapshot={"variant_id": "b"}),
         ]
-        eval_id = uuid.uuid4()
+        check_id = uuid.uuid4()
         results = [
-            SimpleNamespace(run_id=first, eval_id=eval_id, score=0.5, passed=True),
-            SimpleNamespace(run_id=second, eval_id=eval_id, score=0.5, passed=True),
-            SimpleNamespace(run_id=uuid.uuid4(), eval_id=eval_id, score=0.5, passed=True),
+            SimpleNamespace(run_id=first, check_id=check_id, score=0.5, passed=True),
+            SimpleNamespace(run_id=second, check_id=check_id, score=0.5, passed=True),
+            SimpleNamespace(run_id=uuid.uuid4(), check_id=check_id, score=0.5, passed=True),
         ]
         points = _coverage_data_point_run_ids(runs, results)
         assert points == {first}
-        by_eval = _eval_values_by_variant(results, points, {first: "a"}, {"a": SimpleNamespace(id=first)})
-        assert by_eval[eval_id] == {"a": 0.5}
+        by_check = _check_values_by_variant(results, points, {first: "a"}, {"a": SimpleNamespace(id=first)})
+        assert by_check[check_id] == {"a": 0.5}
 
-    async def test_eval_name_loader_empty_set_short_circuits(self) -> None:
+    async def test_check_name_loader_empty_set_short_circuits(self) -> None:
         session = AsyncMock()
-        assert not await _load_eval_names(session, org_id=uuid.uuid4(), eval_ids=set())
+        assert not await _load_check_names(session, org_id=uuid.uuid4(), check_ids=set())
         session.execute.assert_not_awaited()
 
     def test_invalid_thresholds_and_summary_round_trip(self) -> None:
@@ -117,7 +117,7 @@ class TestCoverageGapBoundaries:
         data = summary.to_dict()
         assert data["batch_id"] == str(summary.batch_id)
         assert data["variant_group_id"] is None
-        assert not data["evals"]
+        assert not data["checks"]
 
     async def test_group_loader_uses_variant_group_query(self) -> None:
         session = AsyncMock()
@@ -133,7 +133,7 @@ class TestCoverageGapBoundaries:
         session.execute.assert_awaited_once()
 
 
-class TestExecuteSuiteRunBoundaries:
+class TestExecuteCheckSuiteRunBoundaries:
     def test_case_helpers_cover_error_and_budget_rows(self) -> None:
         run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
         definition = SimpleNamespace(
@@ -141,8 +141,8 @@ class TestExecuteSuiteRunBoundaries:
             org_id=run.organisation_id,
             node_id=None,
             pipeline_id=None,
-            name="eval",
-            eval_type="regex",
+            name="check",
+            check_type="regex",
             config={},
             pass_threshold=None,
             suite_id=None,
@@ -152,10 +152,10 @@ class TestExecuteSuiteRunBoundaries:
             "scenario": {"locale": "en"},
         }
         exhausted = _budget_exhausted_result(definition, run)
-        row = _case_result_row(run, definition, exhausted, eval_definition_version=4)
+        row = _case_result_row(run, definition, exhausted, check_definition_version=4)
         assert row.outcome == "error"
         assert row.error_code == "judge.timeout"
-        rows, count = _exhausted_case_results(run, [definition], eval_definition_version=4)
+        rows, count = _exhausted_case_results(run, [definition], check_definition_version=4)
         assert len(rows) == 1
         assert count == 1
         assert _resolve_suite_ceiling(SimpleNamespace(extra={"suite_ceiling": 1.25}), None) == 1.25
@@ -169,8 +169,8 @@ class TestExecuteSuiteRunBoundaries:
             org_id=run.organisation_id,
             node_id=None,
             pipeline_id=None,
-            name="eval",
-            eval_type="regex",
+            name="check",
+            check_type="regex",
             config={"pattern": "billing", "field": "output.category"},
             pass_threshold=None,
             suite_id=None,
@@ -187,7 +187,7 @@ class TestExecuteSuiteRunBoundaries:
             _Engine(),
             None,
             None,
-            eval_definition_version=1,
+            check_definition_version=1,
         )
         assert len(rows) == 1
         assert errored == 1
@@ -207,9 +207,9 @@ class TestExecuteSuiteRunBoundaries:
         assert result is expected
 
     def test_trigger_and_family_guards_are_total(self) -> None:
-        assert is_eval_trigger(SimpleNamespace(run_kind="run", eval_suite_id=uuid.uuid4())) is True
-        assert is_eval_trigger(SimpleNamespace()) is False
-        assert exclude_eval_families(["", "run_failed", "feedback"]) == {"run_failed"}
+        assert is_check_trigger(SimpleNamespace(run_kind="run", check_suite_id=uuid.uuid4())) is True
+        assert is_check_trigger(SimpleNamespace()) is False
+        assert exclude_check_families(["", "run_failed", "feedback"]) == {"run_failed"}
 
     def test_budget_resolution_clamps_invalid_and_nonfinite_values(self) -> None:
         run = SimpleNamespace(extra={"judging_budget_seconds": "not-a-number"})
@@ -241,7 +241,7 @@ class TestExecuteSuiteRunBoundaries:
             suite_id=suite_id,
             dataset_id=dataset_id,
             dataset_version=2,
-            definition_snapshots=[{"id": str(definition_id), "eval_type": "regex", "config_json": {}}],
+            definition_snapshots=[{"id": str(definition_id), "check_type": "regex", "config_json": {}}],
             model_backend_id=backend_id,
             scenario_inputs={"locale": "en-GB"},
         )
@@ -351,16 +351,16 @@ class TestCoverageGapRemainingBranches:
         def _raise_type_error(*args: object, **kwargs: object) -> str:
             raise TypeError("bad")
 
-        monkeypatch.setattr("farna.core.eval_engine.coverage_gap.json.dumps", _raise_type_error)
+        monkeypatch.setattr("farna.core.check_engine.coverage_gap.json.dumps", _raise_type_error)
         assert _canonical_json({"value": 1}) == "{'value': 1}"
 
     def test_duplicate_variant_and_incomplete_results_are_ignored(self) -> None:
-        from farna.core.eval_engine.coverage_gap import _eval_values_by_variant, _variant_representatives
+        from farna.core.check_engine.coverage_gap import _check_values_by_variant, _variant_representatives
 
         first = uuid.uuid4()
         duplicate = uuid.uuid4()
         missing_variant = uuid.uuid4()
-        eval_id = uuid.uuid4()
+        check_id = uuid.uuid4()
         runs = [
             SimpleNamespace(id=first, variant_config_snapshot={"variant_id": "v"}),
             SimpleNamespace(id=duplicate, variant_config_snapshot={"variant_id": "v"}),
@@ -369,14 +369,14 @@ class TestCoverageGapRemainingBranches:
         representatives, keys = _variant_representatives(runs, {first, duplicate})
         assert list(representatives) == ["v"]
         results = [
-            SimpleNamespace(run_id=duplicate, eval_id=eval_id, score=0.1, passed=False),
-            SimpleNamespace(run_id=first, eval_id=None, score=0.9, passed=True),
-            SimpleNamespace(run_id=uuid.uuid4(), eval_id=eval_id, score=0.5, passed=True),
+            SimpleNamespace(run_id=duplicate, check_id=check_id, score=0.1, passed=False),
+            SimpleNamespace(run_id=first, check_id=None, score=0.9, passed=True),
+            SimpleNamespace(run_id=uuid.uuid4(), check_id=check_id, score=0.5, passed=True),
         ]
-        assert not _eval_values_by_variant(results, {first, duplicate}, keys, representatives)
+        assert not _check_values_by_variant(results, {first, duplicate}, keys, representatives)
 
     async def test_compute_coverage_gap_requires_scope_and_handles_empty_batch(self) -> None:
-        from farna.core.eval_engine.coverage_gap import compute_coverage_gap
+        from farna.core.check_engine.coverage_gap import compute_coverage_gap
 
         session = AsyncMock()
         with pytest.raises(ValueError, match="provide batch_id or variant_group_id"):
@@ -384,7 +384,7 @@ class TestCoverageGapRemainingBranches:
 
         with pytest.MonkeyPatch.context() as patcher:
             patcher.setattr(
-                "farna.core.eval_engine.coverage_gap._load_runs",
+                "farna.core.check_engine.coverage_gap._load_runs",
                 AsyncMock(return_value=[]),
             )
             summary = await compute_coverage_gap(session, org_id=uuid.uuid4(), batch_id=uuid.uuid4())
@@ -392,7 +392,7 @@ class TestCoverageGapRemainingBranches:
         assert summary.run_count == 0
 
     async def test_batch_loader_and_output_reader_are_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from farna.core.eval_engine import coverage_gap
+        from farna.core.check_engine import coverage_gap
 
         run = SimpleNamespace(id=uuid.uuid4(), status="complete", variant_config_snapshot={"variant_id": "v"})
         batch_loader = AsyncMock(return_value=[run])
@@ -408,26 +408,26 @@ class TestCoverageGapRemainingBranches:
         batch_loader.assert_awaited_once()
 
 
-class TestExecuteSuiteRunRemainingBranches:
+class TestExecuteCheckSuiteRunRemainingBranches:
     async def test_transition_rejects_unpersisted_and_illegal_runs(self) -> None:
-        from farna.core.eval_engine.execute_suite_run import _suite_run_transition
-        from farna.db.models.eval_suite_run import IllegalStateTransitionError
+        from farna.core.check_engine.execute_suite_run import _suite_run_transition
+        from farna.db.models.check_suite_run import IllegalStateTransitionError
 
         session = AsyncMock()
         with pytest.raises(ValueError, match="persisted"):
-            await _suite_run_transition(session, SimpleNamespace(id=None), SuiteRunState.RUNNING)
+            await _suite_run_transition(session, SimpleNamespace(id=None), CheckSuiteRunState.RUNNING)
         run = SimpleNamespace(
             id=uuid.uuid4(),
             organisation_id=uuid.uuid4(),
-            state=SuiteRunState.COMPLETED.value,
+            state=CheckSuiteRunState.COMPLETED.value,
             version=0,
         )
         with pytest.raises(IllegalStateTransitionError):
-            await _suite_run_transition(session, run, SuiteRunState.RUNNING)
+            await _suite_run_transition(session, run, CheckSuiteRunState.RUNNING)
 
     async def test_transition_detects_optimistic_lock_loss(self) -> None:
-        from farna.core.eval_engine.execute_suite_run import _suite_run_transition
-        from farna.db.models.eval_suite_run import OptimisticLockError
+        from farna.core.check_engine.execute_suite_run import _suite_run_transition
+        from farna.db.models.check_suite_run import OptimisticLockError
 
         result = MagicMock()
         result.scalar_one_or_none.return_value = None
@@ -436,25 +436,25 @@ class TestExecuteSuiteRunRemainingBranches:
         run = SimpleNamespace(
             id=uuid.uuid4(),
             organisation_id=uuid.uuid4(),
-            state=SuiteRunState.PENDING.value,
+            state=CheckSuiteRunState.PENDING.value,
             version=0,
         )
         with pytest.raises(OptimisticLockError):
-            await _suite_run_transition(session, run, SuiteRunState.RUNNING)
+            await _suite_run_transition(session, run, CheckSuiteRunState.RUNNING)
 
     async def test_loader_not_found_errors_are_typed(self) -> None:
-        from farna.core.eval_engine.execute_suite_run import load_dataset, load_model_backend, load_suite
+        from farna.core.check_engine.execute_suite_run import load_dataset, load_model_backend, load_suite
 
         result = MagicMock()
         result.scalar_one_or_none.return_value = None
         session = AsyncMock()
         session.execute.return_value = result
         org_id = uuid.uuid4()
-        with pytest.raises(SuiteRunExecutionError, match="EvalSuite"):
+        with pytest.raises(CheckSuiteRunExecutionError, match="CheckSuite"):
             await load_suite(session, org_id, uuid.uuid4())
-        with pytest.raises(SuiteRunExecutionError, match="EvalDataset"):
+        with pytest.raises(CheckSuiteRunExecutionError, match="CheckDataset"):
             await load_dataset(session, org_id, uuid.uuid4())
-        with pytest.raises(SuiteRunExecutionError, match="ModelBackend"):
+        with pytest.raises(CheckSuiteRunExecutionError, match="ModelBackend"):
             await load_model_backend(session, org_id, uuid.uuid4())
 
     async def test_deadline_timeout_and_budget_result(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -468,7 +468,7 @@ class TestExecuteSuiteRunRemainingBranches:
 
                 return _result()
 
-        monkeypatch.setattr("farna.core.eval_engine.execute_suite_run.time.monotonic", lambda: 10.0)
+        monkeypatch.setattr("farna.core.check_engine.execute_suite_run.time.monotonic", lambda: 10.0)
         with pytest.raises(SuiteJudgingBudgetExhaustedError):
             await _evaluate_within_budget(_Engine(), {}, definition, run, None, 9.0)
 
@@ -477,15 +477,15 @@ class TestExecuteSuiteRunRemainingBranches:
                 awaitable.close()
             raise TimeoutError
 
-        monkeypatch.setattr("farna.core.eval_engine.execute_suite_run.time.monotonic", lambda: 0.0)
-        monkeypatch.setattr("farna.core.eval_engine.execute_suite_run.asyncio.wait_for", _raise_timeout)
+        monkeypatch.setattr("farna.core.check_engine.execute_suite_run.time.monotonic", lambda: 0.0)
+        monkeypatch.setattr("farna.core.check_engine.execute_suite_run.asyncio.wait_for", _raise_timeout)
         with pytest.raises(SuiteJudgingBudgetExhaustedError):
             await _evaluate_within_budget(_Engine(), {}, definition, run, None, 1.0)
         exhausted = _budget_exhausted_result(definition, run)
         assert exhausted.judge_verdict.error_code is JudgeErrorCode.JUDGE_TIMEOUT
 
     async def test_claimed_cost_and_sync_judge_paths(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from farna.core.eval_engine.execute_suite_run import _score_case
+        from farna.core.check_engine.execute_suite_run import _score_case
 
         run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), claimed_cost=None)
         case = SimpleNamespace(input_payload={"x": 1})
@@ -495,14 +495,14 @@ class TestExecuteSuiteRunRemainingBranches:
             node_id=None,
             pipeline_id=None,
             name="regex",
-            eval_type="regex",
+            check_type="regex",
             config={"pattern": "1", "field": "output.x"},
             pass_threshold=None,
             suite_id=None,
         )
         session = AsyncMock()
         claimed = AsyncMock()
-        monkeypatch.setattr("farna.core.eval_engine.execute_suite_run._claim_case_cost", claimed)
+        monkeypatch.setattr("farna.core.check_engine.execute_suite_run._claim_case_cost", claimed)
         results, errored = await _score_case(
             session,
             run,
@@ -523,7 +523,7 @@ class TestExecuteSuiteRunRemainingBranches:
             )(),
             model_judge_callable=object(),
             scenario_inputs=None,
-            eval_definition_version=1,
+            check_definition_version=1,
             claims_llm=True,
             suite_ceiling=Decimal(1),
             cost_per_llm_case=Decimal("0.1"),
@@ -534,11 +534,11 @@ class TestExecuteSuiteRunRemainingBranches:
         claimed.assert_awaited_once()
 
     def test_resolvers_and_tally_cover_remaining_boundaries(self) -> None:
-        from farna.core.eval_engine.execute_suite_run import _failure_detail, _resolve_suite_ceiling
+        from farna.core.check_engine.execute_suite_run import _failure_detail, _resolve_suite_ceiling
 
         assert _resolve_suite_ceiling(SimpleNamespace(extra={"suite_ceiling": 2}), None) == Decimal(2)
         assert _resolve_suite_ceiling(SimpleNamespace(extra={"suite_ceiling": None}), Decimal(3)) == Decimal(3)
-        assert _failure_detail(SuiteRunExecutionError("typed")) == "typed"
+        assert _failure_detail(CheckSuiteRunExecutionError("typed")) == "typed"
         assert _failure_detail(RuntimeError("raw")) == "500: raw"
 
 

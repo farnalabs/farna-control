@@ -17,7 +17,7 @@ must be a member of the authoritative DB CHECK vocabulary
 
 import pytest
 
-from farna.core.eval_engine.evidence_layer import (
+from farna.core.check_engine.evidence_layer import (
     KEY_NAMESPACE_OWNERSHIP,
     EvidenceWriteAuthorisationError,
     assert_write_authorisation,
@@ -32,13 +32,24 @@ from farna.db.models.evidence import PRODUCER_TYPES
 @pytest.mark.parametrize(
     ("producer_type", "key"),
     [
-        ("eval", "eval_passed"),
-        ("eval", "eval_score"),
+        ("check", "check_passed"),
+        ("check", "check_score"),
         ("system_state", "connector_health"),
         ("system_state", "sandbox_region"),
         ("system_state", "capability_reasoning"),
         ("run", "node_has_work"),
+        ("run", "ticket_to_pr_pull_request_evidence"),
         ("derived", "changed_set_evaluated"),
+    ],
+    ids=[
+        "check-passed",
+        "check-score",
+        "system-state-connector",
+        "system-state-sandbox",
+        "system-state-capability",
+        "run-node",
+        "run-ticket-to-pr",
+        "derived-changed-set",
     ],
 )
 def test_w1_authorised_write_accepted(producer_type: str, key: str) -> None:
@@ -55,7 +66,7 @@ def test_w1_every_registered_prefix_is_accepted_for_its_owner() -> None:
             assert_write_authorisation(producer_type, prefix)
             accepted_pairs.append((producer_type, prefix))
     assert accepted_pairs
-    assert ("eval", "eval_") in accepted_pairs
+    assert ("check", "check_") in accepted_pairs
     assert ("run", "node_") in accepted_pairs
 
 
@@ -67,12 +78,12 @@ def test_w1_every_registered_prefix_is_accepted_for_its_owner() -> None:
 @pytest.mark.parametrize(
     ("producer_type", "key"),
     [
-        ("run", "eval_passed"),
+        ("run", "check_passed"),
         ("run", "connector_health"),
-        ("eval", "node_has_work"),
-        ("system_state", "eval_passed"),
+        ("check", "node_has_work"),
+        ("system_state", "check_passed"),
         ("system_state", "node_has_work"),
-        ("policy_gate", "eval_passed"),
+        ("policy_gate", "check_passed"),
         ("derived", "node_has_work"),
     ],
 )
@@ -89,10 +100,10 @@ def test_w2_unauthorised_write_rejected(producer_type: str, key: str) -> None:
 
 def test_w2_boundary_exact_key_without_suffix_is_rejected() -> None:
     """Prefix ownership matches the prefix, not any string starting with the
-    producer name: ``eval`` alone does not start with ``eval_`` and must be
-    rejected for the ``eval`` producer."""
+    producer name: ``check`` alone does not start with ``check_`` and must be
+    rejected for the ``check`` producer."""
     with pytest.raises(EvidenceWriteAuthorisationError):
-        assert_write_authorisation("eval", "eval")
+        assert_write_authorisation("check", "check")
 
 
 def test_w2_derived_namespace_owns_changed_set_prefix_only() -> None:
@@ -104,7 +115,7 @@ def test_w2_derived_namespace_owns_changed_set_prefix_only() -> None:
     """
     assert KEY_NAMESPACE_OWNERSHIP["derived"] == {"changed_set_"}
     with pytest.raises(EvidenceWriteAuthorisationError):
-        assert_write_authorisation("derived", "eval_passed")
+        assert_write_authorisation("derived", "check_passed")
 
 
 def test_w2_policy_gate_namespace_opened_to_the_gate_prefix_only() -> None:
@@ -114,7 +125,7 @@ def test_w2_policy_gate_namespace_opened_to_the_gate_prefix_only() -> None:
     key for this producer is still unauthorised."""
     assert KEY_NAMESPACE_OWNERSHIP["policy_gate"] == {"gate_"}
     with pytest.raises(EvidenceWriteAuthorisationError):
-        assert_write_authorisation("policy_gate", "eval_passed")
+        assert_write_authorisation("policy_gate", "check_passed")
 
 
 # ---------------------------------------------------------------------------
@@ -125,15 +136,15 @@ def test_w2_policy_gate_namespace_opened_to_the_gate_prefix_only() -> None:
 def test_w3_unknown_producer_type_rejected() -> None:
     """A producer type outside the map raises even for an empty key."""
     with pytest.raises(EvidenceWriteAuthorisationError) as excinfo:
-        assert_write_authorisation("intruder", "eval_passed")
+        assert_write_authorisation("intruder", "check_passed")
     assert "Unknown producer type: intruder" in str(excinfo.value)
 
 
-@pytest.mark.parametrize("producer_type", ["", "EVAL", "eval2", "run_", None])
+@pytest.mark.parametrize("producer_type", ["", "CHECK", "check2", "run_", None])
 def test_w3_unknown_producer_type_rejected_parametrised(producer_type: object) -> None:
     """Case variations, suffixes, empty and None are all unknown producer types."""
     with pytest.raises(EvidenceWriteAuthorisationError, match="Unknown producer type"):
-        assert_write_authorisation(producer_type, "eval_passed")  # type: ignore[arg-type]
+        assert_write_authorisation(producer_type, "check_passed")  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -151,9 +162,9 @@ def test_map_producer_types_are_subset_of_check_vocabulary() -> None:
 
 def test_map_prefixes_follow_producer_type_namespace() -> None:
     """Each registered key prefix begins with its producer's own namespace stem
-    (eval -> eval_, run -> node_ etc.), keeping cross-producer confusion out."""
-    assert KEY_NAMESPACE_OWNERSHIP["eval"] == {"eval_"}
-    assert KEY_NAMESPACE_OWNERSHIP["run"] == {"node_"}
+    (check -> check_, run -> node_ etc.), keeping cross-producer confusion out."""
+    assert KEY_NAMESPACE_OWNERSHIP["check"] == {"check_"}
+    assert KEY_NAMESPACE_OWNERSHIP["run"] == {"node_", "ticket_to_pr_"}
     assert KEY_NAMESPACE_OWNERSHIP["system_state"] == {
         "connector_",
         "sandbox_",

@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.system_audit_logger import append_system_audit_event
 
 if TYPE_CHECKING:
-    from farna.core.eval_engine import EvalDefinition
+    from farna.core.check_engine import CheckDefinition
 
 __all__ = [
     "DrillOutcome",
@@ -90,9 +90,9 @@ class _FailingReadSession:
         raise SQLAlchemyError("kill_switch_drill: simulated kill-switch read failure")
 
 
-def _synthetic_guardrail_defs() -> list[EvalDefinition]:
+def _synthetic_guardrail_defs() -> list[CheckDefinition]:
     """Build one guardrail definition per action (block/redact/warn/observe)."""
-    from farna.core.eval_engine import EvalDefinition, EvalType
+    from farna.core.check_engine import CheckDefinition, CheckType
     from farna.core.guardrails import GuardrailAction
 
     actions = (
@@ -102,11 +102,11 @@ def _synthetic_guardrail_defs() -> list[EvalDefinition]:
         GuardrailAction.OBSERVE,
     )
     return [
-        EvalDefinition(
+        CheckDefinition(
             id=uuid.uuid4(),
             org_id=_DRILL_ORG_ID,
             name=f"kill-switch-drill-{action.value}",
-            eval_type=EvalType.GUARDRAIL,
+            check_type=CheckType.GUARDRAIL,
             config={"action": action.value},
         )
         for action in actions

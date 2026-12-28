@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.compliance.artifacts import (
     ARTIFACT_AUDIT_CHAIN,
-    ARTIFACT_EVAL_RESULT,
+    ARTIFACT_CHECK_RESULT,
     ARTIFACT_HITL_DECISION,
     ARTIFACT_RUN_SNAPSHOT,
     INDEXED_ARTIFACT_TYPES,
@@ -29,11 +29,11 @@ from farna.compliance.evidence_index import (
     build_evidence_index,
 )
 from farna.compliance.pack import load_mapping_pack
-from farna.core.eval_engine import EvalType
+from farna.core.check_engine import CheckType
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -52,7 +52,7 @@ async def _seed_org(session: AsyncSession, slug: str) -> dict[str, uuid.UUID]:
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     run_id = uuid.uuid4()
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
 
     session.add(Organisation(id=org_id, name=f"Compliance {slug}", slug=slug))
     session.add(Account(id=account_id, email=f"admin-{slug}@compliance.example", display_name="Admin"))
@@ -110,22 +110,22 @@ async def _seed_org(session: AsyncSession, slug: str) -> dict[str, uuid.UUID]:
         )
 
     session.add(
-        Eval(
-            id=eval_id,
+        Check(
+            id=check_id,
             organisation_id=org_id,
             pipeline_id=pipeline_id,
             account_id=account_id,
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config_json={},
         )
     )
     await session.flush()
     for index, passed in enumerate((True, True, False)):
         session.add(
-            EvalResult(
+            CheckResult(
                 id=uuid.uuid4(),
                 organisation_id=org_id,
-                eval_id=eval_id,
+                check_id=check_id,
                 run_id=run_id,
                 passed=passed,
                 outcome="pass" if passed else "fail",
@@ -192,9 +192,9 @@ async def test_seeded_org_index_includes_every_mapped_artefact_type(
     assert entries[ARTIFACT_HITL_DECISION].record_count == 4
     assert entries[ARTIFACT_HITL_DECISION].detail["human_only_gate_decisions"] == 3
     assert entries[ARTIFACT_HITL_DECISION].detail["human_only_gate_approvals"] == 2
-    assert entries[ARTIFACT_EVAL_RESULT].record_count == 3
-    assert entries[ARTIFACT_EVAL_RESULT].detail["passed"] == 2
-    assert entries[ARTIFACT_EVAL_RESULT].detail["failed"] == 1
+    assert entries[ARTIFACT_CHECK_RESULT].record_count == 3
+    assert entries[ARTIFACT_CHECK_RESULT].detail["passed"] == 2
+    assert entries[ARTIFACT_CHECK_RESULT].detail["failed"] == 1
     assert entries["autonomy_change"].record_count == 2
     assert index.pack_version == load_mapping_pack().pack_version
 

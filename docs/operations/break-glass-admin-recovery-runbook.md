@@ -117,6 +117,10 @@ secrets + URL are present.
    POST /api/v1/auth/login   (email + password)
    ```
 
+   Break-glass accounts are exempt from the per-account failed-login lockout
+   (they remain subject to the per-IP auth backoff), so an attacker cannot lock
+   the emergency credential out by failing logins against its address.
+
    The login hook consumes the credential with a compare-and-swap: the first
    login succeeds (200); any subsequent login with the same password fails
    (401, byte-identical to a wrong password on a normal account).

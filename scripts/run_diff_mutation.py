@@ -10,7 +10,7 @@ Two modes, both deterministic - no LLM anywhere:
 
 ``diff`` (default)
     Map the pull request's changed lines, to the enclosing functions, to mutmut
-    mutant key prefixes; run mutmut scoped to the affected MODULES with a
+    mutant key prefixes; run mutmut scoped to those changed functions with a
     10-15 minute budget; fail if a surviving mutant falls inside a changed
     function and is not listed in the reviewed baseline, and fail if a changed
     function is INCONCLUSIVE (no killed mutant, or any ``no tests`` /
@@ -76,6 +76,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -526,6 +527,24 @@ def mutant_wildcards(module: str) -> list[str]:
     return [f"{prefix}*" for prefix in module_key_prefixes(module)]
 
 
+def scope_wildcard_factory(scopes: tuple[FunctionScope, ...]) -> Callable[[str], list[str]]:
+    """Module -> fnmatch factory scoped to the gated functions' mutant prefixes.
+
+    Diff mode must measure only the functions the pull request touched: mutmut
+    still generates every mutant in the configured surface, but filtering the
+    run to the changed functions keeps the per-mutant test loop inside the
+    10-15 minute budget even for a large module such as graph_validator.
+    """
+    by_module: dict[str, set[str]] = {}
+    for scope in scopes:
+        by_module.setdefault(scope.module, set()).add(f"{scope.mutant_prefix}*")
+
+    def factory(module: str) -> list[str]:
+        return sorted(by_module.get(module, ()))
+
+    return factory
+
+
 def module_subtree_prefixes(module: str) -> tuple[str, ...]:
     """Mutant-key prefixes for a module AND everything beneath it.
 
@@ -844,8 +863,8 @@ def _run_modules(
     empty module does not take the real ones down with it.
 
     ``wildcard_factory`` chooses the mutmut filters: diff mode asks for exactly
-    the changed functions' module units, kill-rate mode asks for a module's whole
-    subtree.
+    the changed functions' mutant prefixes, kill-rate mode asks for a module's
+    whole subtree.
     """
     combined, failure = _run_once(
         tuple(modules),
@@ -1056,7 +1075,13 @@ def run_diff(args: argparse.Namespace, *, emit: Any) -> int:
         return _finish_no_modules(args, plan, budget_seconds=budget_seconds, started=started, emit=emit)
 
     deadline = time.monotonic() + budget_seconds
-    runs, failure = _run_modules(plan.modules, backend_dir=backend_dir, deadline=deadline, emit=emit)
+    runs, failure = _run_modules(
+        plan.modules,
+        backend_dir=backend_dir,
+        deadline=deadline,
+        emit=emit,
+        wildcard_factory=scope_wildcard_factory(plan.scopes),
+    )
     if failure is not None:
         return _finish_run_failure(failure, args, emit=emit)
 

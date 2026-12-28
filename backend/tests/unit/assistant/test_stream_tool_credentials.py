@@ -57,6 +57,16 @@ class _Request:
         return False
 
 
+class _FullCapabilityPlan:
+    """Explicit full-tier plan for direct stream-call tests."""
+
+    def feature_enabled(self, _name: str) -> bool:
+        return True
+
+    def assistant_capability_tier(self) -> str:
+        return "full"
+
+
 class _Backend:
     supports_tools = True
 
@@ -95,26 +105,29 @@ async def _read_sse(response: object) -> list[tuple[str, dict[str, Any]]]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("calls", "expected_results", "expected_turns"),
+    ("calls", "expected_results", "expected_turns", "expected_error_fragment"),
     [
-        ([_tool_call("get_manifest", "ui-1", 0)], [("get_manifest", True)], 2),
-        ([_tool_call("list_pipelines", "mcp-1", 0)], [("list_pipelines", False)], 2),
+        ([_tool_call("get_manifest", "nav-1", 0)], [], 1, "get_manifest"),
+        ([_tool_call("click", "ui-1", 0)], [], 1, "click"),
+        ([_tool_call("list_pipelines", "mcp-1", 0)], [("list_pipelines", False)], 2, None),
         (
             [
-                _tool_call("get_manifest", "ui-1", 0),
-                _tool_call("list_pipelines", "mcp-1", 1),
+                _tool_call("list_pipelines", "mcp-1", 0),
+                _tool_call("list_runs", "mcp-2", 1),
             ],
-            [("get_manifest", True), ("list_pipelines", False)],
+            [("list_pipelines", False), ("list_runs", False)],
             2,
+            None,
         ),
-        ([], [], 1),
+        ([], [], 1, None),
     ],
-    ids=["ui-only", "mcp-only", "mixed", "no-tool-calls"],
+    ids=["removed-navigation", "removed-ui-driving", "mcp-only", "multiple-mcp", "no-tool-calls"],
 )
 async def test_stream_without_api_keys_preserves_tool_control_flow(
     calls: list[dict[str, Any]],
     expected_results: list[tuple[str, bool]],
     expected_turns: int,
+    expected_error_fragment: str | None,
 ) -> None:
     session_id = uuid.uuid4()
     account_id = uuid.uuid4()
@@ -157,10 +170,6 @@ async def test_stream_without_api_keys_preserves_tool_control_flow(
         patch("farna.api.routes.assistant.build_tool_registry", new_callable=AsyncMock),
         patch("farna.api.routes.assistant._get_all_tool_definitions", return_value=[]),
         patch("farna.api.routes.assistant._call_mcp_tool", call_mcp_tool),
-        patch(
-            "farna.core.manifest.get_manifest",
-            return_value={"routes": {}, "elements": {}, "sidebar_groups": {}},
-        ),
     ):
         response = await stream_chat(
             session_id=session_id,
@@ -169,15 +178,22 @@ async def test_stream_without_api_keys_preserves_tool_control_flow(
             session=request_session,  # type: ignore[arg-type]
             principal=principal,
             settings=settings,  # type: ignore[arg-type]
+            plan_ctx=_FullCapabilityPlan(),  # type: ignore[arg-type]
         )
         events = await _read_sse(response)
 
     result_events = [data for event, data in events if event == "tool_call"]
     assert [(result["tool_name"], result["success"]) for result in result_events] == expected_results
-    assert events[-1][0] == "done"
-    assert all(event != "error" for event, _data in events)
     assert backend.turns == expected_turns
     call_mcp_tool.assert_not_awaited()
+
+    if expected_error_fragment is not None:
+        assert events[-1][0] == "error"
+        assert expected_error_fragment in events[-1][1]["detail"]
+        assert "not available" in events[-1][1]["detail"]
+    else:
+        assert events[-1][0] == "done"
+        assert all(event != "error" for event, _data in events)
 
     missing_key_results = [result for result in result_events if result["tool_name"] == "list_pipelines"]
     if missing_key_results:

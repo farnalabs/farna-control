@@ -125,7 +125,7 @@
              v-if="discoveryOpen"
               :discovery="discovery"
               :backend-names="discoveryBackendNames"
-               :eval-identity="discoveryEvalIdentity"
+               :check-identity="discoveryCheckIdentity"
 
               @close="discoveryOpen = false"
              @save="saveDraftWithDiscovery"
@@ -214,7 +214,7 @@ const aiAuthoringAvailable = computed(() => store.accessLoaded && !store.error &
 const discoverySubmitting = ref(false)
 const discoverySubmitError = ref<string | null>(null)
 const discoveryBackendNames = ref<Record<string, string>>({})
-const discoveryEvalIdentity = ref<string | undefined>(undefined)
+const discoveryCheckIdentity = ref<string | undefined>(undefined)
 
 watch(graph, (value) => {
   editedNodes.value = (value?.nodes ?? []).map((node) => ({ ...node, config_json: { ...node.config_json } }))
@@ -232,7 +232,7 @@ function nodePayload(nodes: SystemMapNode[]) {
     pipeline_id: node.pipeline_id,
     connector_instance_id: node.connector_instance_id,
     owner_team_id: node.owner_team_id,
-    eval_id: node.eval_id,
+    check_id: node.check_id,
     position_x: node.position_x,
     position_y: node.position_y,
   }))
@@ -349,12 +349,12 @@ function closeDiscoveryConfig(): void {
   if (!discoverySubmitting.value) discoveryConfigOpen.value = false
 }
 
-async function startDiscovery(options?: { modelBackendId?: string; evalDefinitionId?: string; modelBackendName?: string; evalName?: string; evalVersion?: number }): Promise<void> {
+async function startDiscovery(options?: { modelBackendId?: string; checkDefinitionId?: string; modelBackendName?: string; checkName?: string; checkVersion?: number }): Promise<void> {
   if (!activeMap.value || discoverySubmitting.value) return
   if (options?.modelBackendId && options.modelBackendName) discoveryBackendNames.value = { [options.modelBackendId]: options.modelBackendName }
-  if (options?.evalDefinitionId && options.evalName) {
-    const versionSuffix = options.evalVersion == null ? '' : ` (v${options.evalVersion})`
-    discoveryEvalIdentity.value = `${options.evalName}${versionSuffix}`
+  if (options?.checkDefinitionId && options.checkName) {
+    const versionSuffix = options.checkVersion == null ? '' : ` (v${options.checkVersion})`
+    discoveryCheckIdentity.value = `${options.checkName}${versionSuffix}`
   }
   discoverySubmitting.value = true
   discoverySubmitError.value = null
@@ -397,7 +397,7 @@ async function saveDraft(): Promise<void> {
 }
 
 async function saveDraftWithDiscovery(selections: DiscoverySelection): Promise<void> {
-  if (discovery.value?.ai_assisted === true && discovery.value.eval_gate_passed !== true) return
+  if (discovery.value?.ai_assisted === true && discovery.value.check_gate_passed !== true) return
   const merged = mergeDiscoverySelections(editedNodes.value, editedRelationships.value, discovery.value, selections)
   editedNodes.value = merged.nodes
   editedRelationships.value = merged.relationships

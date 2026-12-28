@@ -41,17 +41,24 @@ async def target_pipeline_id(
     org_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> uuid.UUID:
+    from tests.helpers.run_binding import insert_local_profile
+
     pid = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, visibility, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, account_id, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, 'org', 5, 300, 300, :uid, '{}'::json, '[]'::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, visibility, max_concurrent_runs, "
+                "lock_wait_timeout_seconds, node_timeout_seconds, account_id, run_context_defaults, "
+                "graph_nodes_json, environment_profile_id) "
+                "VALUES (:id, :oid, :name, 'org', 5, 300, 300, :uid, '{}'::json, '[]'::json, :profile)",
             ),
             {
                 "id": str(pid),
                 "oid": str(org_id),
                 "name": "child-pipeline",
                 "uid": str(user_id),
+                "profile": str(profile_id),
             },
         )
     return pid
@@ -65,21 +72,23 @@ async def snapshot_id(
 ) -> uuid.UUID:
     sid = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = (await conn.execute(text("SELECT environment_profile_id FROM pipelines WHERE id = :pid"), {"pid": str(target_pipeline_id)})).scalar_one()
         await conn.execute(
             text(
                 "INSERT INTO pipeline_snapshots (id, organisation_id, "
                 "pipeline_id, snapshot_version, graph_json, "
                 "connector_bindings_json, schema_pins_json, "
                 "prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :oid, :pid, 1, :graph, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
             {
                 "id": str(sid),
                 "oid": str(org_id),
                 "pid": str(target_pipeline_id),
                 "graph": '{"nodes":[],"edges":[]}',
+                "profile": str(profile_id),
             },
         )
     return sid
@@ -361,42 +370,51 @@ class TestFireAgentSignalIntegration:
             }
         )
 
+        from tests.helpers.run_binding import insert_local_profile
+
         async with factory() as session:
             async with session.begin():
                 await set_rls_org(session, org_id)
 
                 # Pipelines for the two child runs.
                 for pid in (pid_b, pid_c):
+                    profile_id = await insert_local_profile(session, org_id=org_id, account_id=user_id)
                     await session.execute(
                         text(
-                            "INSERT INTO pipelines (id, organisation_id, name, visibility, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, account_id, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, 'org', 5, 300, 300, :uid, '{}'::json, '[]'::json)",
+                            "INSERT INTO pipelines (id, organisation_id, name, visibility, max_concurrent_runs, "
+                            "lock_wait_timeout_seconds, node_timeout_seconds, account_id, run_context_defaults, "
+                            "graph_nodes_json, environment_profile_id) "
+                            "VALUES (:id, :oid, :name, 'org', 5, 300, 300, :uid, '{}'::json, '[]'::json, :profile)",
                         ),
                         {
                             "id": str(pid),
                             "oid": str(org_id),
                             "name": f"multi-pipeline-{pid.hex[:6]}",
                             "uid": str(user_id),
+                            "profile": str(profile_id),
                         },
                     )
 
                 # Snapshots for both child pipelines.
                 for pid in (pid_b, pid_c):
+                    profile_id = (await session.execute(text("SELECT environment_profile_id FROM pipelines WHERE id = :pid"), {"pid": str(pid)})).scalar_one()
                     await session.execute(
                         text(
                             "INSERT INTO pipeline_snapshots (id, organisation_id, "
                             "pipeline_id, snapshot_version, graph_json, "
                             "connector_bindings_json, schema_pins_json, "
                             "prompt_pins_json, model_backend_pins_json, "
-                            "run_context_defaults, config_json) "
+                            "run_context_defaults, config_json, environment_profile_id) "
                             "VALUES (:id, :oid, :pid, 1, :graph, '[]'::json, "
                             "'[]'::json, '[]'::json, '[]'::json, "
-                            "'{}'::json, '{}'::json)",
+                            "'{}'::json, '{}'::json, :profile)",
                         ),
                         {
                             "id": uuid.uuid4(),
                             "oid": str(org_id),
                             "pid": str(pid),
                             "graph": '{"nodes":[],"edges":[]}',
+                            "profile": str(profile_id),
                         },
                     )
 

@@ -34,6 +34,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from farna.core.pipeline_engine.error_codes import (
+    EXCEPTION_CLASS_DELIMITERS,
     expand_code_variants,
     known_error_codes,
     map_legacy_code,
@@ -43,6 +44,7 @@ from farna.db.crud.team_scope import team_scope_clause
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run_daily_facts import RunDailyFact
 from farna.lifecycle import SUCCESS_STATUSES
+from farna.vocab_compat import to_storage_status
 
 __all__ = [
     "CAPACITY_ERROR_CODES",
@@ -62,6 +64,7 @@ __all__ = [
     "hour_groupby_span_exceeds",
     "resolve_group_by",
     "to_utc_aware",
+    "trigger_type_condition",
 ]
 
 _FAILED_STATUS = "failed"
@@ -73,13 +76,10 @@ _STALLED_STATUS = "stalled"
 
 # Error codes that mark a failed run as a STALL — the run made no progress
 # (no node dispatched, a node exceeded its wall-clock timeout, or a sandbox
-# agent went silent past the idle watchdog). Mirrors the timeout paths that set
-# ``Run.error_code``: ``executor_stalled`` (pipeline_execution.EXECUTOR_STALLED
-# zombie watchdog), ``node_timeout`` (executor._stream_graph catching
-# ``TimeoutError``), and ``TimeoutError`` itself (the generic ``except
-# Exception`` fallback in executor.py when the sandbox idle watchdog surfaces
-# the class name directly).
-STALL_ERROR_CODES: frozenset[str] = frozenset({"executor_stalled", "node_timeout", "TimeoutError"})
+# agent went silent past the idle watchdog). Derived from the canonical dotted
+# codes plus every legacy/raw spelling written by older rows (``executor_stalled``
+# -> ``agent.stall``; ``node_timeout`` / ``TimeoutError`` -> ``node.timeout``).
+STALL_ERROR_CODES: frozenset[str] = frozenset(expand_code_variants("agent.stall") | expand_code_variants("node.timeout"))
 
 # Raw error codes marking a failed run as CAPACITY-STARVATION rather than a real
 # agent failure (FAR-604). Derived from the CANONICAL constants in
@@ -139,6 +139,7 @@ class AnalyticsTriggerType(StrEnum):
     AGENT_SIGNAL = "agent_signal"
     ONGOING = "ongoing"
     CORRECTION = "correction"
+    OBSERVABILITY_ALERT = "observability_alert"
 
 
 class AnalyticsStatus(StrEnum):
@@ -160,7 +161,7 @@ class AnalyticsStatus(StrEnum):
     COMPLETE = "complete"
     FAILED = "failed"
     CANCELLED = "cancelled"
-    EVAL_FAILED = "eval_failed"
+    CHECK_FAILED = "check_failed"
     STALLED = "stalled"
     BUDGET_EXCEEDED = "budget_exceeded"
     ROUTER_NO_MATCH = "router_no_match"
@@ -229,10 +230,28 @@ def team_scope_condition(
     return sa.or_(effective_team.is_(None), effective_team.in_(bind))
 
 
+def trigger_type_condition(trigger_type: AnalyticsTriggerType, bind: dict[str, Any]) -> Any:
+    if trigger_type == AnalyticsTriggerType.OBSERVABILITY_ALERT:
+        return RunDailyFact.alert_provider.is_not(None)
+    trigger_type_key = RunDailyFact.trigger_type.key
+    bind[trigger_type_key] = trigger_type.value
+    condition = RunDailyFact.trigger_type == sa.bindparam(trigger_type_key, type_=sa.String)
+    if trigger_type == AnalyticsTriggerType.WEBHOOK:
+        return sa.and_(condition, RunDailyFact.alert_provider.is_(None))
+    return condition
+
+
+def _logical_trigger_type_column() -> Any:
+    return sa.case(
+        (RunDailyFact.alert_provider.is_not(None), AnalyticsTriggerType.OBSERVABILITY_ALERT.value),
+        else_=RunDailyFact.trigger_type,
+    )
+
+
 # Allowlisted dimension → group column. Keys are enum members only — the dict
 # lookup is the allowlist; a non-enum value can never reach here.
 _DIMENSION_COLUMNS: dict[AnalyticsDimension, Any] = {
-    AnalyticsDimension.TRIGGER_TYPE: RunDailyFact.trigger_type,
+    AnalyticsDimension.TRIGGER_TYPE: _logical_trigger_type_column(),
     AnalyticsDimension.TRIGGER_ID: RunDailyFact.trigger_id,
     AnalyticsDimension.STATUS: RunDailyFact.status,
     AnalyticsDimension.PIPELINE: RunDailyFact.pipeline_id,
@@ -250,12 +269,34 @@ _DIMENSION_LABELS: dict[AnalyticsDimension, Any] = {
 }
 
 
+def _raw_exception_class_code_predicate() -> Any:
+    """SQL predicate mirroring ``_looks_like_exception_class`` for raw rows.
+
+    Class-shaped means an ASCII mixed-case spelling with at least one
+    uppercase and one lowercase letter and none of the shared delimiters —
+    the historical raw exception class names (``ValueError``,
+    ``SomeMysteryError``) that :func:`map_legacy_code` maps to the
+    ``harness.executor_failed`` fallback.
+    """
+    col = RunDailyFact.error_code
+    delimiter_patterns = ["%" + ("\\" + ch if ch in ("%", "_", "\\") else ch) + "%" for ch in EXCEPTION_CLASS_DELIMITERS]
+    return sa.and_(
+        col.is_not(None),
+        sa.func.lower(col) != col,
+        sa.func.upper(col) != col,
+        *[col.notlike(pattern, escape="\\") for pattern in delimiter_patterns],
+    )
+
+
 def build_error_code_condition(bind: dict[str, Any], error_code: str) -> Any:
     """WHERE condition for the error-code filter; fills *bind* with the bound list.
 
     The facts table stores the RAW DB code while the API presents dotted codes,
     so the specific-code path matches every spelling of the same canonical code
-    via :func:`expand_code_variants` (an IN-clause).
+    via :func:`expand_code_variants` (an IN-clause). A canonical
+    ``harness.executor_failed`` also matches historical class-shaped raw codes
+    (the same MRO-independent fallback the read surface applies), excluding
+    known aliases that map elsewhere.
 
     The ``harness.unknown`` aggregate ("Unknown error" slice) is the exception:
     ``bucket_rows`` canonicalizes every unmapped raw code through
@@ -263,20 +304,28 @@ def build_error_code_condition(bind: dict[str, Any], error_code: str) -> Any:
     the literal dotted ``harness.unknown`` — so an IN-clause over the literal
     matches ZERO rows while the chart shows a populated slice. The aggregate
     filter must match exactly the raw rows the slice shows: every raw code NOT
-    in :func:`known_error_codes` (a NOT IN over the complement). NULL
+    in :func:`known_error_codes` and NOT class-shaped (class-shaped unknowns
+    resolve to ``harness.executor_failed``, not the unknown slice). NULL
     ``error_code`` rows are NOT in the slice — ``bucket_rows`` sends raw-None
     to a separate ``None`` key — and SQL ``NOT IN`` excludes NULLs naturally,
     so no NULL handling is needed. A raw literal ``harness.unknown`` row IS in
     the slice (registry passthrough), so it must NOT be excluded: subtract it
-    from the exclude set. A specific unmapped input (e.g. ``"SomeMysteryError"``)
-    keeps the IN-clause behaviour and matches only its own literal rows, never
-    the whole unknown slice.
+    from the exclude set.
     """
     if error_code == "harness.unknown":
         bind["error_codes"] = sorted(known_error_codes() - {"harness.unknown"})
-        return RunDailyFact.error_code.notin_(sa.bindparam("error_codes", type_=sa.String, expanding=True))
+        excluded = RunDailyFact.error_code.notin_(sa.bindparam("error_codes", type_=sa.String, expanding=True))
+        return sa.and_(excluded, sa.not_(_raw_exception_class_code_predicate()))
     bind["error_codes"] = sorted(expand_code_variants(error_code))
-    return RunDailyFact.error_code.in_(sa.bindparam("error_codes", type_=sa.String, expanding=True))
+    condition = RunDailyFact.error_code.in_(sa.bindparam("error_codes", type_=sa.String, expanding=True))
+    if map_legacy_code(error_code) == "harness.executor_failed":
+        bind["known_error_codes"] = sorted(known_error_codes())
+        class_fallback = sa.and_(
+            _raw_exception_class_code_predicate(),
+            RunDailyFact.error_code.notin_(sa.bindparam("known_error_codes", type_=sa.String, expanding=True)),
+        )
+        return sa.or_(condition, class_fallback)
+    return condition
 
 
 def build_facts_query(query: AnalyticsQuery) -> tuple[sa.Select[Any], dict[str, Any]]:
@@ -428,7 +477,7 @@ def build_facts_query(query: AnalyticsQuery) -> tuple[sa.Select[Any], dict[str, 
         # without the column in the select the lookup always misses (collapsing
         # every bucket under key=None). This also powers the UUID fallback for
         # PIPELINE/TEAM when the snapshot label is NULL.
-        select_cols.append(dim_col)
+        select_cols.append(dim_col.label("trigger_type") if query.dimension == AnalyticsDimension.TRIGGER_TYPE else dim_col)
         label_col = _DIMENSION_LABELS.get(query.dimension)
         if label_col is not None:
             select_cols.append(sa.func.min(label_col).label("key_label"))
@@ -468,10 +517,9 @@ def _apply_facts_filters(
         stmt = stmt.where(RunDailyFact.run_date <= sa.bindparam("date_to", type_=sa.Date))
 
     if query.trigger_type is not None:
-        params["trigger_type"] = query.trigger_type.value
-        stmt = stmt.where(RunDailyFact.trigger_type == sa.bindparam("trigger_type", type_=sa.String))
+        stmt = stmt.where(trigger_type_condition(query.trigger_type, params))
     if query.status is not None:
-        params["status"] = query.status.value
+        params["status"] = to_storage_status(query.status.value)
         stmt = stmt.where(RunDailyFact.status == sa.bindparam("status", type_=sa.String))
     if query.pipeline_ids:
         params["pipeline_ids"] = list(query.pipeline_ids)
@@ -557,10 +605,9 @@ def build_concurrency_query(query: AnalyticsQuery) -> tuple[sa.Select[Any], dict
         stmt = stmt.where(RunDailyFact.run_date <= sa.bindparam("date_to", type_=sa.Date))
 
     if query.trigger_type is not None:
-        params["trigger_type"] = query.trigger_type.value
-        stmt = stmt.where(RunDailyFact.trigger_type == sa.bindparam("trigger_type", type_=sa.String))
+        stmt = stmt.where(trigger_type_condition(query.trigger_type, params))
     if query.status is not None:
-        params["status"] = query.status.value
+        params["status"] = to_storage_status(query.status.value)
         stmt = stmt.where(RunDailyFact.status == sa.bindparam("status", type_=sa.String))
     if query.pipeline_ids:
         params["pipeline_ids"] = list(query.pipeline_ids)

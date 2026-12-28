@@ -29,7 +29,14 @@ Data collection walks ``git log <from>..<to>`` subjects for PR numbers
 ``gh pr list --state merged`` when the range yields none. Per-PR metadata
 (labels/title/url) comes from ``gh pr view``. When ``gh`` is unavailable or a
 lookup fails the PR is included as unlabelled and a warning is printed to
-stderr — a notes failure must never crash the release job.
+stderr - a notes failure must never crash the release job.
+
+Merge-train deliveries (FAR-3473) land as one batch PR commit while the
+reviewed source PRs are closed (not merged) with the ``landed-via-batch``
+label. The durable delivery manifest (``merge-train-state:batch_state.json``)
+maps each landed batch's batch PR and landing commit to its reviewed source
+PRs, so those source PR numbers replace the batch PR number when collecting
+changelog entries. Without the manifest the previous behaviour is preserved.
 
 Dependency-free (stdlib only; ``subprocess`` drives ``git`` / ``gh``).
 
@@ -40,10 +47,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -313,6 +321,122 @@ def _gh_available() -> bool:
     return rc == 0
 
 
+def _git_range_commits(from_ref: str, to_ref: str) -> list[str]:
+    """Return commit SHAs in the range, or empty when git cannot compute it."""
+    rc, out, _err = _run(["git", "rev-list", f"{from_ref}..{to_ref}"])
+    if rc != 0:
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _delivered_source_numbers(
+    delivery: Mapping[str, object],
+    commits_in_range: Collection[str],
+) -> tuple[int, list[int]] | None:
+    """Return ``(batch_pr_number, source_pr_numbers)`` for a landing in range."""
+    landing = delivery.get("landing_commit")
+    if not isinstance(landing, str) or landing not in commits_in_range:
+        return None
+    batch_pr = delivery.get("batch_pr_number")
+    sources = delivery.get("source_prs")
+    if not isinstance(batch_pr, int) or isinstance(batch_pr, bool) or not isinstance(sources, list):
+        return None
+    numbers = [item["number"] for item in sources if isinstance(item, Mapping) and isinstance(item.get("number"), int) and not isinstance(item.get("number"), bool)]
+    if not numbers:
+        return None
+    return batch_pr, numbers
+
+
+def manifest_delivered_prs(manifest: object, commits_in_range: Collection[str]) -> dict[int, list[int]]:
+    """Map batch PR number -> delivered source PR numbers for landings in range."""
+    if not isinstance(manifest, Mapping):
+        return {}
+    batches = manifest.get("batches")
+    if not isinstance(batches, Mapping):
+        return {}
+    delivery_map: dict[int, list[int]] = {}
+    for batch in batches.values():
+        if not isinstance(batch, Mapping):
+            continue
+        delivery = batch.get("delivery")
+        if not isinstance(delivery, Mapping):
+            continue
+        entry = _delivered_source_numbers(delivery, commits_in_range)
+        if entry is not None:
+            batch_pr, numbers = entry
+            delivery_map[batch_pr] = numbers
+    return delivery_map
+
+
+def resolve_delivery_pr_numbers(
+    numbers: Sequence[int],
+    manifest: object,
+    commits_in_range: Collection[str],
+) -> list[int]:
+    """Replace batch PR numbers with delivered source PRs for landings in range."""
+    delivery_map = manifest_delivered_prs(manifest, commits_in_range)
+    if not delivery_map:
+        return list(numbers)
+    resolved: list[int] = []
+    seen: set[int] = set()
+
+    def add(number: int) -> None:
+        if number not in seen:
+            seen.add(number)
+            resolved.append(number)
+
+    for number in numbers:
+        for candidate in delivery_map.get(number, [number]):
+            add(candidate)
+    for batch_pr, sources in sorted(delivery_map.items()):
+        if batch_pr in numbers:
+            continue
+        for source in sources:
+            add(source)
+    return resolved
+
+
+def _load_delivery_manifest() -> object | None:
+    """Best-effort load of the durable batch-state delivery manifest."""
+    configured = os.environ.get("BATCH_STATE_PATH", "")
+    if configured:
+        try:
+            parsed_configured: object = json.loads(Path(configured).read_text(encoding="utf-8"))
+            return parsed_configured
+        except (OSError, json.JSONDecodeError) as exc:
+            _warn(f"could not read BATCH_STATE_PATH {configured} ({exc}); trying the state branch")
+    rc, out, _err = _run(["git", "show", "refs/remotes/origin/merge-train-state:batch_state.json"])
+    if rc == 0:
+        try:
+            parsed_branch: object = json.loads(out)
+            return parsed_branch
+        except json.JSONDecodeError:
+            _warn("origin/merge-train-state batch_state.json is not valid JSON; ignoring delivery manifest")
+            return None
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if not repo:
+        rc, slug, _err = _run(["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])
+        repo = slug.strip() if rc == 0 else ""
+    if repo:
+        rc, out, _err = _run(
+            [
+                "gh",
+                "api",
+                f"repos/{repo}/contents/batch_state.json?ref=merge-train-state",
+                "-H",
+                "Accept: application/vnd.github.raw",
+            ]
+        )
+        if rc == 0:
+            try:
+                parsed_api: object = json.loads(out)
+                return parsed_api
+            except json.JSONDecodeError:
+                _warn("gh api batch_state.json is not valid JSON; ignoring delivery manifest")
+                return None
+    return None
+
+
 def _gh_merged_pr_numbers(limit: int) -> list[int]:
     rc, out, err = _run(["gh", "pr", "list", "--state", "merged", "--limit", str(limit), "--json", "number"])
     if rc != 0:
@@ -350,9 +474,7 @@ def _fetch_pr_info(number: int) -> PrInfo:
     raw_labels = data.get("labels")
     labels: list[str] = []
     if isinstance(raw_labels, list):
-        labels.extend(
-            entry["name"] for entry in raw_labels if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-        )
+        labels.extend(entry["name"] for entry in raw_labels if isinstance(entry, dict) and isinstance(entry.get("name"), str))
     raw_title = data.get("title")
     title = raw_title if isinstance(raw_title, str) else f"#{number}"
     raw_url = data.get("url")
@@ -364,10 +486,12 @@ def collect_prs(from_ref: str, to_ref: str, pr_limit: int) -> list[PrInfo]:
     """Collect PR metadata for the range, degrading gracefully throughout."""
     subjects = _git_log_subjects(from_ref, to_ref)
     numbers = extract_pr_numbers(subjects)
+    manifest = _load_delivery_manifest()
+    if manifest is not None:
+        commits_in_range = _git_range_commits(from_ref, to_ref)
+        numbers = resolve_delivery_pr_numbers(numbers, manifest, commits_in_range)
     if not numbers:
-        _warn(
-            f"no PR numbers found in git subjects for {from_ref}..{to_ref}; falling back to 'gh pr list --state merged'"
-        )
+        _warn(f"no PR numbers found in git subjects for {from_ref}..{to_ref}; falling back to 'gh pr list --state merged'")
         numbers = _gh_merged_pr_numbers(pr_limit)
     numbers = numbers[:pr_limit]
     if not numbers:
@@ -397,10 +521,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--guard-against",
         type=Path,
         metavar="<path>",
-        help=(
-            "existing CHANGELOG.md to check the generated section against for PR numbers already "
-            "published in an earlier section; refuses to render on any overlap"
-        ),
+        help=("existing CHANGELOG.md to check the generated section against for PR numbers already published in an earlier section; refuses to render on any overlap"),
     )
     parser.add_argument(
         "--pr-limit",
@@ -444,10 +565,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         duplicates = find_duplicate_pr_numbers(section, guard_doc, args.version)
         if duplicates:
             listed = ", ".join(f"#{number}" for number in duplicates)
-            _warn(
-                f"refusing to render {args.version}: the generated section re-lists PR(s) {listed} "
-                "already published in an earlier CHANGELOG section. The changelog base is probably wrong."
-            )
+            _warn(f"refusing to render {args.version}: the generated section re-lists PR(s) {listed} already published in an earlier CHANGELOG section. The changelog base is probably wrong.")
             raise SystemExit(1)
 
     sys.stdout.write(section)

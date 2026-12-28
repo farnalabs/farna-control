@@ -37,6 +37,7 @@ def _deletion_session(
     *,
     get_schema_row,
     agent_count: int = 0,
+    agent_version_count: int = 0,
     pin_count: int = 0,
     library_count: int = 0,
 ):
@@ -51,6 +52,7 @@ def _deletion_session(
     """
     counts = {
         "agents": agent_count,
+        "agent_versions": agent_version_count,
         "snapshot_schema_pins": pin_count,
         "library_primitives": library_count,
     }
@@ -384,6 +386,41 @@ async def test_schema_deletion_blocked_when_pinned():
         await delete_schema(session, schema_id)
     assert exc_info.value.schema_id == schema_id
     assert "snapshot_schema_pins" in str(exc_info.value)
+
+
+async def test_schema_deletion_blocked_by_agent_reference():
+    schema_id = uuid.uuid4()
+    schema_mock = MagicMock()
+    schema_mock.id = schema_id
+    schema_mock.system = False
+
+    session = _deletion_session(
+        get_schema_row=schema_mock,
+        agent_count=1,
+        agent_version_count=0,
+    )
+
+    with pytest.raises(SchemaDeletionProtectedError) as exc_info:
+        await delete_schema(session, schema_id)
+    assert exc_info.value.schema_id == schema_id
+    assert "Agent definitions" in str(exc_info.value)
+
+
+async def test_schema_deletion_blocked_by_agent_version_reference():
+    schema_id = uuid.uuid4()
+    schema_mock = MagicMock()
+    schema_mock.id = schema_id
+    schema_mock.system = False
+
+    session = _deletion_session(
+        get_schema_row=schema_mock,
+        agent_version_count=1,
+    )
+
+    with pytest.raises(SchemaDeletionProtectedError) as exc_info:
+        await delete_schema(session, schema_id)
+    assert exc_info.value.schema_id == schema_id
+    assert "AgentVersions" in str(exc_info.value)
 
 
 async def test_schema_deletion_allowed_when_not_pinned():

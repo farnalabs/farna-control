@@ -57,7 +57,7 @@ from farna.compliance.evidence_index import (
     _HITL_SCAN_LIMIT,
     _collect_audit_chain,
     _collect_autonomy_changes,
-    _collect_eval_results,
+    _collect_check_results,
     _collect_hitl_decisions,
     _collect_run_snapshots,
     build_evidence_index,
@@ -66,8 +66,8 @@ from farna.compliance.pack import load_mapping_pack
 from farna.db.models import Base
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -78,7 +78,7 @@ from farna.db.models.run import Run
 _NEW_INDEXES: tuple[tuple[str, str], ...] = (
     ("ix_hitl_claims_org_decision_at", "hitl_claims"),
     ("ix_runs_org_snapshot_id", "runs"),
-    ("ix_eval_results_org_eval_id", "eval_results"),
+    ("ix_check_results_org_check_id", "check_results"),
 )
 
 _DROP_INDEX_SQL: tuple[str, ...] = tuple(f"DROP INDEX IF EXISTS {name}" for name, _table in _NEW_INDEXES)
@@ -86,7 +86,7 @@ _DROP_INDEX_SQL: tuple[str, ...] = tuple(f"DROP INDEX IF EXISTS {name}" for name
 _CREATE_INDEX_SQL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS ix_hitl_claims_org_decision_at ON hitl_claims (organisation_id, decision_at) WHERE decision IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS ix_runs_org_snapshot_id ON runs (organisation_id, snapshot_id)",
-    "CREATE INDEX IF NOT EXISTS ix_eval_results_org_eval_id ON eval_results (organisation_id, eval_id)",
+    "CREATE INDEX IF NOT EXISTS ix_check_results_org_check_id ON check_results (organisation_id, check_id)",
 )
 
 _BASE_TIME = datetime(2025, 1, 1, tzinfo=UTC)
@@ -104,8 +104,8 @@ class Scale:
         self.audit_events = rows(200_000)
         self.snapshots = rows(5_000)
         self.runs = rows(50_000)
-        self.evals = rows(200)
-        self.eval_results = rows(100_000)
+        self.checks = rows(200)
+        self.check_results = rows(100_000)
         self.hitl_decisions = rows(15_000)
         # Undecided gates are the growing majority on a mature instance and the
         # reason the new HITL index is PARTIAL: they must never enter it.
@@ -190,39 +190,39 @@ async def _seed(session: AsyncSession, scale: Scale) -> uuid.UUID:
         ],
     )
 
-    print(f"  seeding {scale.evals:,} eval definitions ...", flush=True)
-    eval_ids = [_uuid(12, index) for index in range(scale.evals)]
+    print(f"  seeding {scale.checks:,} check definitions ...", flush=True)
+    check_ids = [_uuid(12, index) for index in range(scale.checks)]
     await _bulk_insert(
         session,
-        Eval,
+        Check,
         [
             {
-                "id": eval_id,
+                "id": check_id,
                 "organisation_id": org_id,
                 "pipeline_id": pipeline_id,
                 "account_id": account_id,
-                "eval_type": "llm_judge",
+                "check_type": "llm_judge",
                 "config_json": {},
             }
-            for eval_id in eval_ids
+            for check_id in check_ids
         ],
     )
 
-    print(f"  seeding {scale.eval_results:,} eval results ...", flush=True)
+    print(f"  seeding {scale.check_results:,} check results ...", flush=True)
     await _bulk_insert(
         session,
-        EvalResult,
+        CheckResult,
         [
             {
                 "id": _uuid(13, index),
                 "organisation_id": org_id,
-                "eval_id": eval_ids[index % len(eval_ids)],
+                "check_id": check_ids[index % len(check_ids)],
                 "run_id": run_ids[index % len(run_ids)],
                 "passed": index % 3 != 0,
                 "observed": True,
-                "evaluated_at": _spread(index, scale.eval_results),
+                "evaluated_at": _spread(index, scale.check_results),
             }
-            for index in range(scale.eval_results)
+            for index in range(scale.check_results)
         ],
     )
 
@@ -306,7 +306,7 @@ async def _set_indexes(engine: Any, statements: tuple[str, ...]) -> None:
 
 async def _analyze(engine: Any) -> None:
     async with engine.begin() as conn:
-        await conn.execute(text("ANALYZE organisations, accounts, pipelines, pipeline_snapshots, runs, evals, eval_results, hitl_claims, audit_events, audit_chain_heads"))
+        await conn.execute(text("ANALYZE organisations, accounts, pipelines, pipeline_snapshots, runs, checks, check_results, hitl_claims, audit_events, audit_chain_heads"))
 
 
 async def _present_indexes(engine: Any) -> set[str]:
@@ -322,8 +322,8 @@ _EXPLAIN_QUERIES: tuple[tuple[str, str], ...] = (
         "SELECT count(DISTINCT r.snapshot_id) FROM runs r JOIN pipeline_snapshots s ON s.id = r.snapshot_id AND s.organisation_id = :org WHERE r.organisation_id = :org",
     ),
     (
-        "eval_results count(DISTINCT eval_id)",
-        "SELECT count(DISTINCT eval_id) FROM eval_results WHERE organisation_id = :org",
+        "check_results count(DISTINCT check_id)",
+        "SELECT count(DISTINCT check_id) FROM check_results WHERE organisation_id = :org",
     ),
     (
         "hitl decided ordered scan",
@@ -373,7 +373,7 @@ async def _measure_aggregates(
         ("audit_chain", lambda: _collect_audit_chain(session, org_id, pack, **window)),
         ("run_snapshots", lambda: _collect_run_snapshots(session, org_id, pack, **window)),
         ("hitl_decisions", lambda: _collect_hitl_decisions(session, org_id, pack, **window)),
-        ("eval_results", lambda: _collect_eval_results(session, org_id, pack, **window)),
+        ("check_results", lambda: _collect_check_results(session, org_id, pack, **window)),
         ("autonomy_changes", lambda: _collect_autonomy_changes(session, org_id, pack, **window)),
     )
     results: list[tuple[str, int | None, float]] = []

@@ -1,0 +1,263 @@
+schema_version: 1
+reference_stack:
+  id: beta-reference-stack
+  name: Beta reference stack
+  version: "1.0.0"
+  stack_tuple: python-uv-pytest
+  bindings:
+    - port: agent_runtime
+      adapter: "contract-reference:agent_runtime"
+    - port: model_endpoint
+      adapter: "contract-reference:model_endpoint"
+    - port: execution_environment
+      adapter: "contract-reference:execution_environment"
+    - port: rules_projection
+      adapter: "contract-reference:rules_projection"
+    - port: policy_decision
+      adapter: "contract-reference:policy_decision"
+    - port: policy_enforcement
+      adapter: "contract-reference:policy_enforcement"
+    - port: tracker
+      adapter: "contract-reference:tracker"
+    - port: source_host
+      adapter: "contract-reference:source_host"
+proof_cells:
+  - id: beta-reference-stack-base
+    kind: base_end_to_end
+    stack: python-uv-pytest
+    status: not_run
+    note: "The base end-to-end proof cell has no recorded passing execution yet; its execution proof ships with STACK-04 and is recorded here only once it passes."
+  - id: typescript-pnpm-vitest-base
+    kind: base_end_to_end
+    stack: typescript-pnpm-vitest
+    status: passed
+    evidence: "TypeScript supported-stack proof receipt backend/tests/fixtures/typescript_supported_stack/receipt.json (sha256:cce41d8375a97e6782739638ad44b05142e9223d74c60b2fbd947b890184f9c0) minted by scripts/run_typescript_stack_proof.py against the committed TypeScript fixture backend/tests/fixtures/typescript_supported_stack/fixture: the repository probe passes the fixture with observed TypeScript dependency and tsconfig.json evidence and derived toolchain, test and lint commands; the probe-discovered commands pnpm install --frozen-lockfile, pnpm exec vitest run and pnpm exec eslint . executed against the pinned pnpm 12.31.0, TypeScript 6.0.2, vitest 5.1.2 and eslint 10.17.0 on Node 26 with exit 0, plus pnpm exec tsc6 --noEmit exit 0 and the shared reference-stack conformance kit passed, with exact commands, exit codes, observed evidence and per-field derived/observed/unavailable provenance recorded in the receipt; verified by backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_pnpm_vitest_supported_stack_end_to_end (which also probes the real frontend/ and asserts a JavaScript repository without TypeScript declines with the named repository_unrecognised reason naming the missing TypeScript linkage, and verifies the receipt and generated tables) and reproduced live by backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_supported_stack_live_proof_reproduces_receipt where the Node 26 toolchain is available. The governed ticket-to-PR run (WIZ-05) and TypeScript workspace rules projection (RULES-04) are recorded as unavailable and are not claimed by this cell."
+ci_matrix:
+  base_cell:
+    id: beta-reference-stack-base
+    name: Beta reference stack base end-to-end cell
+    packaging_shape: "Linux amd64, Docker Engine, Compose v2, one host, one runner"
+    stack: python-uv-pytest
+supported_stacks:
+  - id: python-uv-pytest
+    name: Python with uv and pytest
+    milestone: Beta
+    status: not_yet_supported
+    versions:
+      language: "3.12.4"
+      toolchain: "0.11.13"
+      package_manager: "0.11.13"
+      test: "9.1.1"
+      lint: "0.17.8"
+    support_window: "Python 3.12 through 3.14 (backend/pyproject.toml requires-python >=3.12,<3.15)"
+    repository_probe: "Pass: the uv toolchain, pytest test command and ruff lint command are discovered from repository files with provenance"
+    declined_outcome: "Decline with a named reason shown in the wizard; setup stops and no run is created"
+    proof_cell: beta-reference-stack-base
+    pending_reason: "Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome and declined outcome are recorded from the repository probe; a passing base end-to-end proof cell is not recorded yet, so the tuple is not listed as supported."
+  - id: typescript-pnpm-vitest
+    name: TypeScript with pnpm and vitest
+    milestone: v1
+    status: supported
+    versions:
+      language: "6.0.2"
+      toolchain: "12.31.0"
+      package_manager: "12.31.0"
+      test: "5.1.2"
+      lint: "10.17.0"
+    support_window: "Node 26 with TypeScript 6.0 through 6.x, pnpm 12, vitest 5 and eslint 10 (CI pins Node 26; frontend/package.json pins pnpm 12.31.0 and the frontend/pnpm-lock.yaml pins @typescript/typescript6 6.0.2, vitest 5.1.2 and eslint 10.17.0)"
+    repository_probe: "Pass: the pnpm toolchain, vitest test command, eslint lint command and TypeScript linkage (typescript dependency or tsconfig.json) are discovered from repository files with provenance"
+    declined_outcome: "Decline with a named reason shown in the wizard (including repository_unrecognised naming the missing TypeScript linkage when the repository has no typescript dependency and no tsconfig.json); setup stops and no run is created"
+    proof_cell: typescript-pnpm-vitest-base
+components:
+  - id: control_plane
+    name: Control plane
+    status: present
+    version: null
+    version_source: "backend/pyproject.toml [project].version"
+    digest: null
+    licence: BUSL-1.1
+    pin_source: "published image ghcr.io/farnalabs/farna-control"
+  - id: worker
+    name: Worker
+    status: present
+    version: null
+    version_source: "backend/pyproject.toml [project].version"
+    digest: null
+    licence: BUSL-1.1
+    pin_source: "runs the shared backend image"
+  - id: postgres
+    name: PostgreSQL
+    status: present
+    version: "16-alpine"
+    digest: null
+    licence: PostgreSQL
+    pin_source: "docker-compose.yml image tag; bundled native build pins 16.15 in scripts/bundle-versions.env"
+  - id: queue
+    name: Queue
+    status: present
+    version: "8-alpine"
+    digest: null
+    licence: "AGPLv3 / RSALv2 / SSPLv1"
+    pin_source: "docker-compose.yml image tag; bundled native build pins 8.0.2 in scripts/bundle-versions.env"
+    note: "The current stack uses Redis 8; the reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta."
+  - id: runner_service
+    name: Runner service
+    status: pending
+    version: null
+    digest: null
+    licence: BUSL-1.1
+    pin_source: "Existing runner-opencode image is published by the release pipeline and resolved to a digest at release time"
+    pending_reason: "The Beta reference runner image (digest-pinned, baking pi, Node 22.22 or later, the bootstrapper, the enforcement point and the policy bundle) is not built yet."
+  - id: per_run_job_container
+    name: Per-run job container
+    status: pending
+    version: null
+    digest: null
+    licence: BUSL-1.1
+    pending_reason: "Starts from the same digest-pinned reference runner image as the runner service, which is not built yet."
+  - id: enforcement_sidecar
+    name: Enforcement sidecar
+    status: pending
+    version: null
+    digest: null
+    licence: BUSL-1.1
+    pending_reason: "Not yet delivered in the reference stack; it carries the enforcement point and policy bundle for each job container."
+farna_router:
+  id: farna_router
+  name: Farna Router gateway
+  status: pending
+  version: null
+  digest: null
+  wrapped_gateway_licence: MIT
+  wrapper_licence: BUSL-1.1
+  pending_reason: "Not yet bundled in this repository; the router packaging work pins the wrapped MIT gateway by digest and records that digest here."
+bindings:
+  - port: tracker
+    adapter: linear
+    role: beta_proof
+    contract_version: "1.0"
+  - port: tracker
+    adapter: jira
+    role: additional_named
+    contract_version: "1.0"
+  - port: source_host
+    adapter: github
+    role: beta_proof
+    contract_version: "1.0"
+  - port: source_host
+    adapter: gitlab
+    role: additional_named
+    contract_version: "1.0"
+  - port: rules_projection
+    adapter: python-workspace-rules
+    role: beta_proof
+    contract_version: "1.0"
+  - port: agent_runtime
+    adapter: local-process-runtime
+    role: additional_named
+    contract_version: "1.0"
+  - port: model_endpoint
+    adapter: loopback-http-model-endpoint
+    role: additional_named
+    contract_version: "1.0"
+capabilities:
+  - port: tracker
+    adapter: linear
+    contract_version: "1.0"
+    required:
+      - ticket.link
+      - ticket.read
+      - ticket.write
+    optional: []
+    status: supported
+    proof: "conformance-kit:tracker:sha256:8f9b1b34b70c0661f0e754b09ddf8363f0c1be34f7418646776ad74970271a8c:1.0"
+  - port: tracker
+    adapter: jira
+    contract_version: "1.0"
+    required:
+      - ticket.link
+      - ticket.read
+      - ticket.write
+    optional: []
+    status: supported
+    proof: "conformance-kit:tracker:sha256:6bc1590aad9d3a1df74a860e6f0957a7ce3e5f1ccaaea6b705a4bf0fa74c47d7:1.0"
+  - port: source_host
+    adapter: github
+    contract_version: "1.0"
+    required:
+      - branch.create
+      - commit.create
+      - pull_request.create
+      - pull_request.read
+      - repo.read
+    optional:
+      - repo.write
+    status: supported
+    proof: "conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0"
+  - port: source_host
+    adapter: gitlab
+    contract_version: "1.0"
+    required:
+      - branch.create
+      - commit.create
+      - pull_request.create
+      - pull_request.read
+      - repo.read
+    optional:
+      - repo.write
+    status: supported
+    proof: "conformance-kit:source_host:sha256:c17866920dbae22c2afd428d0a643e04ae7f503340aa262c70213826bf850b8a:1.0"
+  - port: rules_projection
+    adapter: python-workspace-rules
+    contract_version: "1.0"
+    required:
+      - rules.compile
+      - rules.digest.pin
+      - rules.drift.detect
+      - rules.project
+    optional: []
+    status: supported
+    proof: "conformance-kit:rules_projection:sha256:56d20906102ad7a54679a072ea84a30bcf9f829d4e6fa83a90eb63a47d5542f5:1.0"
+  - port: agent_runtime
+    adapter: local-process-runtime
+    contract_version: "1.0"
+    required:
+      - artifact.read
+      - log.tail
+      - session.cancel
+      - session.create
+      - session.execute
+      - session.stream
+      - session.teardown
+      - tool.call
+      - usage.report
+    optional: []
+    status: supported
+    proof: "conformance-kit:agent_runtime:sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3:1.0"
+  - port: model_endpoint
+    adapter: loopback-http-model-endpoint
+    contract_version: "1.0"
+    required:
+      - completion.invoke
+      - completion.stream
+      - completion.structured
+      - embeddings.create
+      - health.probe
+      - model.list
+      - usage.report
+    optional: []
+    status: supported
+    proof: "conformance-kit:model_endpoint:sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a:1.0"
+capability_deltas:
+  - port: tracker
+    adapter: linear
+    capability: work_item.list
+    requirement: optional
+    reason: "The tracker binding is bound by issue reference and does not list work items."
+    effect: "The run proceeds without work-item listing; ticket read, link and write remain available."
+  - port: tracker
+    adapter: jira
+    capability: work_item.list
+    requirement: optional
+    reason: "The tracker binding is bound by issue reference and does not list work items."
+    effect: "The run proceeds without work-item listing; ticket read, link and write remain available."

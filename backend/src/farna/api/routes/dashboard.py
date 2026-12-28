@@ -4,7 +4,7 @@ Supports an optional ``days`` query param (1..90) that makes the stat
 numbers period-scoped: an additive ``period`` block with ``{current, previous,
 delta_pct}`` per metric, computed from ``run_daily_facts`` (count/status/tokens/
 success/duration), the ``org_daily_run_counts`` ledger (spend) and
-``eval_results`` (eval pass rate). When ``days`` is omitted the response is
+``check_results`` (check pass rate). When ``days`` is omitted the response is
 unchanged (all-time scalars) — non-breaking for existing consumers.
 
 The period block is gated on the ``analytics_page`` feature flag (FAR-92):
@@ -37,10 +37,10 @@ from farna.core.analytics.facts_window import facts_window as _facts_window
 from farna.core.assistant.config_service import AssistantConfigService
 from farna.core.feature_flags import PlanContext
 from farna.core.run_provenance import run_provenance_fields
+from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.daily_run_count import org_level_predicate
-from farna.db.crud.eval_run import non_guardrail_eval_results_clause
+from farna.db.models.check_result import CheckResult
 from farna.db.models.daily_run_count import OrgDailyRunCount
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.feedback_record import FeedbackRecord
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.model_backend import ModelBackend
@@ -213,23 +213,23 @@ async def _ledger_spend_window(
     return float(total) if total is not None else 0.0
 
 
-async def _eval_rate_window(
+async def _check_rate_window(
     session: AsyncSession,
     org_id: uuid.UUID,
     window_start: datetime,
     window_end: datetime,
 ) -> float | None:
-    """Eval pass rate (percent) over one window — the series /trends uses."""
+    """Check pass rate (percent) over one window — the series /trends uses."""
     row = (
         await session.execute(
             select(
                 func.count().label("total"),
-                func.sum(case((EvalResult.passed.is_(True), 1), else_=0)).label("passed"),
+                func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
             ).where(
-                EvalResult.organisation_id == org_id,
-                EvalResult.evaluated_at >= window_start,
-                EvalResult.evaluated_at < window_end,
-                non_guardrail_eval_results_clause(),
+                CheckResult.organisation_id == org_id,
+                CheckResult.evaluated_at >= window_start,
+                CheckResult.evaluated_at < window_end,
+                non_guardrail_check_results_clause(),
             )
         )
     ).one()
@@ -249,7 +249,7 @@ async def _compute_period_metrics(
     (exclusive): ``[today - days, today)``; the previous window is the
     immediately-preceding equal-length period ``[today - 2*days, today - days)``.
     Facts and status counts filter on ``run_date`` (the day-level bucket key),
-    matching the spend ledger; eval pass rate keeps a ``now``-based rolling
+    matching the spend ledger; check pass rate keeps a ``now``-based rolling
     window on ``evaluated_at`` (a timestamp, not a day bucket). Every metric
     compares the same source over the same window so the value and its trend
     arrow are always consistent.
@@ -270,8 +270,8 @@ async def _compute_period_metrics(
     previous_spend = await _ledger_spend_window(session, org_id, prev_start, prev_end)
 
     now = datetime.now(UTC)
-    current_eval = await _eval_rate_window(session, org_id, now - timedelta(days=days), now)
-    previous_eval = await _eval_rate_window(session, org_id, now - timedelta(days=2 * days), now - timedelta(days=days))
+    current_check = await _check_rate_window(session, org_id, now - timedelta(days=days), now)
+    previous_check = await _check_rate_window(session, org_id, now - timedelta(days=2 * days), now - timedelta(days=days))
 
     status_metrics = {run_status: _period_metric(current_status.get(run_status, 0), previous_status.get(run_status, 0)) for run_status in _TRACKED_STATUSES}
 
@@ -284,7 +284,7 @@ async def _compute_period_metrics(
             "tokens": _period_metric(current_facts["tokens"], previous_facts["tokens"]),
             "success_rate": _period_metric(current_facts["success_rate"], previous_facts["success_rate"]),
             "avg_duration_ms": _period_metric(current_facts["avg_duration_ms"], previous_facts["avg_duration_ms"]),
-            "eval_pass_rate": _period_metric(current_eval, previous_eval),
+            "check_pass_rate": _period_metric(current_check, previous_check),
             "spend": _period_metric(current_spend, previous_spend),
         },
     }
@@ -403,50 +403,50 @@ async def _load_team_metrics(
     return team_metrics
 
 
-async def _load_eval_stats(
+async def _load_check_stats(
     session: AsyncSession,
     org_id: uuid.UUID,
 ) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]]]:
-    """Load eval pass-rate aggregates (overall, per pipeline, per team+pipeline).
+    """Load check pass-rate aggregates (overall, per pipeline, per team+pipeline).
 
-    Returns ``(eval_pass_rate, per_team_eval)`` where ``per_team_eval`` holds the
-    aggregated eval stats keyed by team id (used to enrich team metrics).
+    Returns ``(check_pass_rate, per_team_check)`` where ``per_team_check`` holds the
+    aggregated check stats keyed by team id (used to enrich team metrics).
     """
-    eval_totals_query = (
+    check_totals_query = (
         select(
             func.count().label("total"),
-            func.sum(case((EvalResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
         )
-        .select_from(EvalResult)
+        .select_from(CheckResult)
         .where(
-            EvalResult.organisation_id == org_id,
-            non_guardrail_eval_results_clause(),
+            CheckResult.organisation_id == org_id,
+            non_guardrail_check_results_clause(),
         )
     )
-    eval_totals_row = (await session.execute(eval_totals_query)).one()
-    eval_total = int(eval_totals_row.total) if eval_totals_row.total is not None else 0
-    eval_passed = int(eval_totals_row.passed) if eval_totals_row.passed is not None else 0
+    check_totals_row = (await session.execute(check_totals_query)).one()
+    check_total = int(check_totals_row.total) if check_totals_row.total is not None else 0
+    check_passed = int(check_totals_row.passed) if check_totals_row.passed is not None else 0
 
-    # Superset query: per-team-pipeline eval breakdown; derive per-team and per-pipeline client-side
+    # Superset query: per-team-pipeline check breakdown; derive per-team and per-pipeline client-side
     per_team_pipeline_query = (
         select(
             Run.owner_team_id,
             Run.pipeline_id,
             func.count().label("total"),
-            func.sum(case((EvalResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
         )
-        .select_from(EvalResult)
-        .join(Run, EvalResult.run_id == Run.id)
+        .select_from(CheckResult)
+        .join(Run, CheckResult.run_id == Run.id)
         .where(
-            EvalResult.organisation_id == org_id,
+            CheckResult.organisation_id == org_id,
             Run.owner_team_id.is_not(None),
-            non_guardrail_eval_results_clause(),
+            non_guardrail_check_results_clause(),
         )
         .group_by(Run.owner_team_id, Run.pipeline_id)
     )
     per_team_pipeline_rows = (await session.execute(per_team_pipeline_query)).all()
     per_team_pipeline: dict[str, dict[str, dict[str, Any]]] = {}
-    per_team_eval: dict[str, dict[str, Any]] = {}
+    per_team_check: dict[str, dict[str, Any]] = {}
     per_pipeline: dict[str, dict[str, Any]] = {}
     for row in per_team_pipeline_rows:
         team_id = str(row.owner_team_id)
@@ -455,45 +455,45 @@ async def _load_eval_stats(
         passed = int(row.passed)
         pr = round(passed / total * 100, 1) if total > 0 else 0.0
         per_team_pipeline.setdefault(team_id, {})[pipeline_id] = {
-            "total_evals": total,
-            "passed_evals": passed,
+            "total_checks": total,
+            "passed_checks": passed,
             "pass_rate": pr,
         }
         # Derive per-team aggregates
-        team_entry = per_team_eval.setdefault(team_id, {"total_evals": 0, "passed_evals": 0, "pass_rate": 0.0})  # nosec B105 — numeric zero default, not a password
-        team_entry["total_evals"] += total
-        team_entry["passed_evals"] += passed
-        team_entry["pass_rate"] = round(team_entry["passed_evals"] / team_entry["total_evals"] * 100, 1) if team_entry["total_evals"] > 0 else 0.0
+        team_entry = per_team_check.setdefault(team_id, {"total_checks": 0, "passed_checks": 0, "pass_rate": 0.0})  # nosec B105 — numeric zero default, not a password
+        team_entry["total_checks"] += total
+        team_entry["passed_checks"] += passed
+        team_entry["pass_rate"] = round(team_entry["passed_checks"] / team_entry["total_checks"] * 100, 1) if team_entry["total_checks"] > 0 else 0.0
         # Derive per-pipeline aggregates
         pipe_entry = per_pipeline.setdefault(
             pipeline_id,
-            {"total_evals": 0, "passed_evals": 0, "pass_rate": 0.0},  # nosec B105 — numeric zero default, not a password
+            {"total_checks": 0, "passed_checks": 0, "pass_rate": 0.0},  # nosec B105 — numeric zero default, not a password
         )
-        pipe_entry["total_evals"] += total
-        pipe_entry["passed_evals"] += passed
-        pipe_entry["pass_rate"] = round(pipe_entry["passed_evals"] / pipe_entry["total_evals"] * 100, 1) if pipe_entry["total_evals"] > 0 else 0.0
+        pipe_entry["total_checks"] += total
+        pipe_entry["passed_checks"] += passed
+        pipe_entry["pass_rate"] = round(pipe_entry["passed_checks"] / pipe_entry["total_checks"] * 100, 1) if pipe_entry["total_checks"] > 0 else 0.0
 
-    eval_pass_rate: dict[str, Any] | None = None
-    if eval_total > 0:
-        eval_pass_rate = {
-            "overall_pass_rate": round(eval_passed / eval_total * 100, 1),
-            "total_evals": eval_total,
-            "passed_evals": eval_passed,
+    check_pass_rate: dict[str, Any] | None = None
+    if check_total > 0:
+        check_pass_rate = {
+            "overall_pass_rate": round(check_passed / check_total * 100, 1),
+            "total_checks": check_total,
+            "passed_checks": check_passed,
             "per_pipeline": per_pipeline,
             "per_team_pipeline": per_team_pipeline,
         }
-    return eval_pass_rate, per_team_eval
+    return check_pass_rate, per_team_check
 
 
-def _attach_team_eval_rates(team_metrics: list[dict[str, Any]], per_team_eval: dict[str, dict[str, Any]]) -> None:
-    """Attach each team's aggregated eval pass-rate data to its metrics entry."""
+def _attach_team_check_rates(team_metrics: list[dict[str, Any]], per_team_check: dict[str, dict[str, Any]]) -> None:
+    """Attach each team's aggregated check pass-rate data to its metrics entry."""
     for team_entry in team_metrics:
-        if team_eval_data := per_team_eval.get(team_entry["id"]):
-            team_entry["eval_pass_rate"] = team_eval_data
+        if team_check_data := per_team_check.get(team_entry["id"]):
+            team_entry["check_pass_rate"] = team_check_data
 
 
 async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[dict[str, Any]]:
-    """Load the last 7 days of run-count / eval-pass / spend figures."""
+    """Load the last 7 days of run-count / check-pass / spend figures."""
     today = datetime.now(UTC).date()
     seven_days_ago = today - timedelta(days=6)
 
@@ -519,26 +519,26 @@ async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[di
             float(dr_row.total_spend) if dr_row.total_spend else 0.0,
         )
 
-    daily_eval_query = (
+    daily_check_query = (
         select(
-            cast(EvalResult.evaluated_at, Date).label("eval_date"),
+            cast(CheckResult.evaluated_at, Date).label("check_date"),
             func.count().label("total"),
-            func.sum(case((EvalResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
         )
         .where(
-            EvalResult.organisation_id == org_id,
-            EvalResult.evaluated_at >= seven_days_ago,
-            non_guardrail_eval_results_clause(),
+            CheckResult.organisation_id == org_id,
+            CheckResult.evaluated_at >= seven_days_ago,
+            non_guardrail_check_results_clause(),
         )
-        .group_by(cast(EvalResult.evaluated_at, Date))
-        .order_by(cast(EvalResult.evaluated_at, Date))
+        .group_by(cast(CheckResult.evaluated_at, Date))
+        .order_by(cast(CheckResult.evaluated_at, Date))
     )
-    daily_eval_rows = (await session.execute(daily_eval_query)).all()
-    daily_eval_map: dict[date, float | None] = {}
-    for de_row in daily_eval_rows:
+    daily_check_rows = (await session.execute(daily_check_query)).all()
+    daily_check_map: dict[date, float | None] = {}
+    for de_row in daily_check_rows:
         total = int(de_row.total)
         passed = int(de_row.passed)
-        daily_eval_map[de_row.eval_date] = round(passed / total * 100, 1) if total > 0 else None
+        daily_check_map[de_row.check_date] = round(passed / total * 100, 1) if total > 0 else None
 
     trend: list[dict[str, Any]] = []
     for i in range(7):
@@ -548,7 +548,7 @@ async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[di
             {
                 "date": d.isoformat(),
                 "run_count": rc,
-                "eval_pass_rate": daily_eval_map.get(d),
+                "check_pass_rate": daily_check_map.get(d),
                 "token_spend_usd": sp,
             }
         )
@@ -654,7 +654,7 @@ async def dashboard_summary(
     principal: TenantPrincipal = require_permission("dashboard.summary"),
     plan: PlanContext = Depends(get_plan_context),
 ) -> dict[str, Any]:
-    """Org-level dashboard summary with counts, team breakdown, eval pass rate, and 7-day trend.
+    """Org-level dashboard summary with counts, team breakdown, check pass rate, and 7-day trend.
 
     Optional ``days`` (1..90) adds a period-scoped ``{current, previous, delta_pct}``
     block per metric (FAR-92); ignored — the legacy all-time shape is preserved —
@@ -716,8 +716,8 @@ async def build_dashboard_summary(
             status_counts = await _load_status_counts(session, org_id)
             teams = await _load_teams(session, org_id)
             team_metrics = await _load_team_metrics(session, org_id, teams)
-            eval_pass_rate, per_team_eval = await _load_eval_stats(session, org_id)
-            _attach_team_eval_rates(team_metrics, per_team_eval)
+            check_pass_rate, per_team_check = await _load_check_stats(session, org_id)
+            _attach_team_check_rates(team_metrics, per_team_check)
             trend = await _load_daily_trend(session, org_id)
             recent_runs = await _load_recent_runs(session, org_id)
             config_warnings = await _load_config_warnings(session, org_id)
@@ -728,7 +728,7 @@ async def build_dashboard_summary(
             "active_pipelines": active_pipelines,
             "run_counts_by_status": status_counts,
             "teams": team_metrics,
-            "eval_pass_rate": eval_pass_rate,
+            "check_pass_rate": check_pass_rate,
             "trend": trend,
             "recent_runs": recent_runs,
             "config_warnings": config_warnings,
@@ -763,35 +763,35 @@ async def build_dashboard_summary(
         ) from exc
 
 
-async def _load_trend_eval_rates(session: AsyncSession, org_id: uuid.UUID, start_date: date) -> list[dict[str, Any]]:
-    eval_query = (
+async def _load_trend_check_rates(session: AsyncSession, org_id: uuid.UUID, start_date: date) -> list[dict[str, Any]]:
+    check_query = (
         select(
-            cast(EvalResult.evaluated_at, Date).label("eval_date"),
+            cast(CheckResult.evaluated_at, Date).label("check_date"),
             func.count().label("total"),
-            func.sum(case((EvalResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
         )
         .where(
-            EvalResult.organisation_id == org_id,
-            EvalResult.evaluated_at >= start_date,
-            non_guardrail_eval_results_clause(),
+            CheckResult.organisation_id == org_id,
+            CheckResult.evaluated_at >= start_date,
+            non_guardrail_check_results_clause(),
         )
-        .group_by(cast(EvalResult.evaluated_at, Date))
-        .order_by(cast(EvalResult.evaluated_at, Date))
+        .group_by(cast(CheckResult.evaluated_at, Date))
+        .order_by(cast(CheckResult.evaluated_at, Date))
     )
-    eval_result = await session.execute(eval_query)
-    eval_rates: list[dict[str, Any]] = []
-    for row in eval_result.all():
+    check_result = await session.execute(check_query)
+    check_rates: list[dict[str, Any]] = []
+    for row in check_result.all():
         total = int(row.total)
         passed = int(row.passed)
-        eval_rates.append(
+        check_rates.append(
             {
-                "date": str(row.eval_date),
-                "total_evals": total,
-                "passed_evals": passed,
+                "date": str(row.check_date),
+                "total_checks": total,
+                "passed_checks": passed,
                 "pass_rate": round(passed / total * 100, 1) if total > 0 else None,
             }
         )
-    return eval_rates
+    return check_rates
 
 
 async def _load_trend_run_and_spend(session: AsyncSession, org_id: uuid.UUID, start_date: date) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -821,7 +821,7 @@ async def _load_hitl_series(
     org_id: uuid.UUID,
     start_date: date,
     days: int,
-    eval_rates: list[dict[str, Any]],
+    check_rates: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Build the HITL volume / rejection-rate / correlation series for the trend window (§8.20)."""
     hitl_decision_query = (
@@ -887,13 +887,13 @@ async def _load_hitl_series(
             }
         )
 
-    # Correlation: eval pass rate vs rejection rate per day
-    eval_rate_map: dict[str, float | None] = {r["date"]: r.get("pass_rate") for r in eval_rates}
+    # Correlation: check pass rate vs rejection rate per day
+    check_rate_map: dict[str, float | None] = {r["date"]: r.get("pass_rate") for r in check_rates}
     correlation = [
         {
             "date": h["date"],
             "rejection_rate": h["rejection_rate"],
-            "eval_pass_rate": eval_rate_map.get(h["date"]),
+            "check_pass_rate": check_rate_map.get(h["date"]),
         }
         for h in hitl_volume
     ]
@@ -948,7 +948,7 @@ async def dashboard_trends(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("dashboard.trends"),
 ) -> dict[str, Any]:
-    """Trend data over the specified number of days — run counts, eval pass rate, token spend."""
+    """Trend data over the specified number of days — run counts, check pass rate, token spend."""
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -957,15 +957,15 @@ async def dashboard_trends(
             today = datetime.now(UTC).date()
             start_date = today - timedelta(days=days - 1)
 
-            eval_rates = await _load_trend_eval_rates(session, org_id, start_date)
+            check_rates = await _load_trend_check_rates(session, org_id, start_date)
             run_counts, token_spend = await _load_trend_run_and_spend(session, org_id, start_date)
-            hitl_volume, rejection_trend, correlation = await _load_hitl_series(session, org_id, start_date, days, eval_rates)
+            hitl_volume, rejection_trend, correlation = await _load_hitl_series(session, org_id, start_date, days, check_rates)
             feedback_volume = await _load_feedback_volume(session, org_id, start_date, days)
 
         return {
             "days": days,
             "run_counts": run_counts,
-            "eval_pass_rates": eval_rates,
+            "check_pass_rates": check_rates,
             "token_spend": token_spend,
             "hitl_volume": hitl_volume,
             "rejection_trend": rejection_trend,

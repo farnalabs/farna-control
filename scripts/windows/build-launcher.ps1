@@ -9,6 +9,10 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# Repository root captured at load time (this script is dot-sourced by CI and
+# tests), used to locate the ONE shared MXC verifier.
+$script:FarnaRepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+
 # The canonical Redis-compatible executable the Windows bundle must expose.
 # farna.launcher.entry.WINDOWS_REQUIRED_BUNDLED_BINARIES resolves ``GarnetServer``
 # out of the bundle's single bin directory (FAR-2323: Garnet replaced the
@@ -95,6 +99,65 @@ function Import-GarnetPayload {
     }
 }
 
+function Invoke-MxcStageVerifier {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Directory
+    )
+
+    # The ONE MXC verifier: scripts/mxc_bundle_stage.py verify delegates to
+    # mxc_gates.verify_platform_directory against deploy/mxc/PIN.json, so the
+    # asset list, executor name, licence text, SHA256SUMS paths/digests, symlink
+    # rejection and unlisted-file rule are owned there and never repeated here.
+    $scriptPath = Join-Path $script:FarnaRepoRoot 'scripts/mxc_bundle_stage.py'
+    $pinPath = Join-Path $script:FarnaRepoRoot 'deploy/mxc/PIN.json'
+    if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+        throw "MXC verifier script is missing: $scriptPath"
+    }
+    if (-not (Test-Path -LiteralPath $pinPath -PathType Leaf)) {
+        throw "MXC pin is missing: $pinPath"
+    }
+    $python = $null
+    foreach ($candidate in @('python', 'python3')) {
+        $command = Get-Command -Name $candidate -ErrorAction SilentlyContinue
+        if ($command) {
+            $python = $command.Source
+            break
+        }
+    }
+    if (-not $python) {
+        throw 'MXC payload verification requires a Python interpreter (python or python3) on PATH'
+    }
+    $output = & $python $scriptPath verify --pin $pinPath --platform windows-x64 --directory $Directory 2>&1
+    $exitCode = [int]$LASTEXITCODE
+    if ($exitCode -ne 0) {
+        $detail = ($output | ForEach-Object { "$_" }) -join "`n"
+        throw "MXC payload verification FAILED for ${Directory} (mxc_bundle_stage.py verify exit ${exitCode}): ${detail}"
+    }
+}
+
+function Import-MxcPayload {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$MxcSource,
+        [Parameter(Mandatory)] [string]$StagePath
+    )
+
+    # FAR-3318: stage the pinned MXC Windows executor payload into
+    # <bundle>\mxc, the path the launcher exports as FARNA_CONTROL_INSTALL_ROOT
+    # and the resolver reads (<install_root>\mxc\wxc-exec.exe). Verification is
+    # delegated to the ONE shared verifier before and after the copy, so a
+    # tampered or incomplete payload fails staging, not the operator's first
+    # dispatch.
+    if (-not (Test-Path -LiteralPath $MxcSource -PathType Container)) {
+        throw "MXC payload source directory is missing: $MxcSource"
+    }
+    Invoke-MxcStageVerifier -Directory $MxcSource
+    $destination = Join-Path $StagePath 'mxc'
+    Copy-DirectoryContents -Source $MxcSource -Destination $destination
+    Invoke-MxcStageVerifier -Directory $destination
+}
+
 function Copy-RuntimeDlls {
     [CmdletBinding()]
     param(
@@ -129,6 +192,39 @@ function Copy-RuntimeDlls {
     }
 }
 
+function Copy-BackendRootFiles {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$BackendSource,
+        [Parameter(Mandatory)] [string]$StagePath
+    )
+
+    # FAR-2346: the bundle must carry the backend's Alembic config beside
+    # backend/src. The API (_resolve_alembic_ini) and the launcher
+    # (health_checks.resolve_alembic_ini) walk parents of the module looking
+    # for alembic.ini; with none in the bundle that walk falls through to the
+    # cwd and resolve_migration_script_location() then looks for
+    # <cwd>/src/farna/db/migrations - missing in a bundle - so boot fails with
+    # FileNotFoundError. BackendSource is the src tree (the workflow passes
+    # backend/src), so the backend root holding alembic.ini, pyproject.toml and
+    # uv.lock is its parent. alembic.ini is REQUIRED: fail staging loudly rather
+    # than produce a bundle that dies on the operator's first boot.
+    $backendRoot = Split-Path -Parent ((Get-Item -LiteralPath $BackendSource -Force).FullName)
+    $backendRootFiles = @('alembic.ini', 'pyproject.toml', 'uv.lock')
+    $alembicIniSource = Join-Path $backendRoot 'alembic.ini'
+    if (-not (Test-Path -LiteralPath $alembicIniSource -PathType Leaf)) {
+        throw "Backend source is missing alembic.ini: $alembicIniSource (the Windows bundle requires backend/alembic.ini beside backend/src; without it the boot resolves the migration tree under the bundle root and fails)"
+    }
+    foreach ($backendRootFile in $backendRootFiles) {
+        $sourcePath = Join-Path $backendRoot $backendRootFile
+        # pyproject.toml and uv.lock are copied when present (macOS/Linux bundle
+        # parity); only alembic.ini is required, checked above.
+        if (Test-Path -LiteralPath $sourcePath -PathType Leaf) {
+            Copy-Item -LiteralPath $sourcePath -Destination (Join-Path $StagePath ('backend/' + $backendRootFile)) -Force
+        }
+    }
+}
+
 function Invoke-WindowsBundleStaging {
     [CmdletBinding()]
     param(
@@ -154,6 +250,9 @@ function Invoke-WindowsBundleStaging {
         # assemblies) are merged into <bundle>\bin, where the launcher resolves
         # GarnetServer.exe and Windows resolves the adjacent DLLs.
         [string]$GarnetSource,
+        # FAR-3318: the verified pinned MXC Windows executor payload (mxc-windows-x64
+        # artefact staged by scripts/mxc_bundle_stage.py). Copied to <bundle>\mxc.
+        [string]$MxcSource,
         [switch]$PreserveExisting
     )
 
@@ -177,6 +276,7 @@ function Invoke-WindowsBundleStaging {
     }
     Copy-DirectoryContents -Source $PythonRoot -Destination (Join-Path $StagePath 'runtime/python')
     Copy-DirectoryContents -Source $BackendSource -Destination (Join-Path $StagePath 'backend/src')
+    Copy-BackendRootFiles -BackendSource $BackendSource -StagePath $StagePath
     Copy-DirectoryContents -Source $SitePackagesSource -Destination (Join-Path $StagePath 'runtime/python/Lib/site-packages')
     Copy-DirectoryContents -Source $FrontendDistSource -Destination (Join-Path $StagePath 'frontend-dist')
     # FAR-2556: stage the bundled PostgreSQL + Garnet runtime payload. The launcher
@@ -197,6 +297,9 @@ function Invoke-WindowsBundleStaging {
     if ($GarnetSource) {
         Import-GarnetPayload -GarnetSource $GarnetSource -StagePath $StagePath
     }
+    if ($MxcSource) {
+        Import-MxcPayload -MxcSource $MxcSource -StagePath $StagePath
+    }
     Copy-Item -LiteralPath $LauncherPath -Destination (Join-Path $StagePath 'bin/modulo.exe') -Force
     # The launcher invokes runtime\bin\python3.exe; provide both interpreter entry points.
     $runtimeBin = Join-Path $StagePath 'runtime/bin'
@@ -209,6 +312,7 @@ function Invoke-WindowsBundleStaging {
         (Join-Path $StagePath 'runtime/bin/python312.dll'),
         (Join-Path $StagePath 'runtime/bin/python3.dll'),
         (Join-Path $StagePath 'backend/src'),
+        (Join-Path $StagePath 'backend/alembic.ini'),
         (Join-Path $StagePath 'runtime/python/Lib/site-packages'),
         (Join-Path $StagePath 'frontend-dist'),
         (Join-Path $StagePath 'bin/modulo.exe')
@@ -298,8 +402,12 @@ function Test-WindowsStagedRuntime {
     # renders a "Usage:" banner, so that is what a successful run must contain.
     $help = & $launcher --help 2>&1
     $helpExit = [int]$LASTEXITCODE
-    if ($helpExit -ne 0 -or ($help -notmatch 'Usage')) {
-        throw "Staged launcher --help failed: exit=$helpExit output=$(($help | Out-String).Trim())"
+    # PowerShell's -notmatch over an array filters per line, so it is truthy on
+    # any multi-line output with a line lacking the pattern. Flatten the help
+    # into one string before matching, the same way the workflow gate does.
+    $helpText = $help -join "`n"
+    if ($helpExit -ne 0 -or ($helpText -notmatch 'Usage')) {
+        throw "Staged launcher --help failed: exit=$helpExit output=$(($helpText).Trim())"
     }
     return $true
 }

@@ -266,7 +266,7 @@ async def test_heartbeat_stale_reset_run_is_not_never_dispatched(
     assert reset["retried"] == 1
     after_reset = await _fetch_run(db_engine, run_id)
     assert after_reset["status"] == "pending"
-    assert after_reset["error_code"] == "heartbeat_stale"
+    assert after_reset["error_code"] == "harness.heartbeat_stale"
     assert after_reset["dispatched_at"] is None
     assert after_reset["dispatcher"] is None
     assert after_reset["claim_count"] == 1
@@ -280,7 +280,7 @@ async def test_heartbeat_stale_reset_run_is_not_never_dispatched(
     assert lost == 0
     after_sweep = await _fetch_run(db_engine, run_id)
     assert after_sweep["status"] == "pending"
-    assert after_sweep["error_code"] == "heartbeat_stale"
+    assert after_sweep["error_code"] == "harness.heartbeat_stale"
 
     # Step 3 — the spared run is now ADMITTED by the re-dispatch predicate, so
     # the reconcile path actually re-dispatches it. This is the positive
@@ -319,7 +319,7 @@ async def test_genuinely_never_dispatched_run_still_fails(
     assert lost == 0
     after_sweep = await _fetch_run(db_engine, run_id)
     assert after_sweep["status"] == "failed"
-    assert after_sweep["error_code"] == "never_dispatched"
+    assert after_sweep["error_code"] == "harness.dispatch_failed"
 
 
 async def test_sweep_is_org_scoped(
@@ -367,7 +367,7 @@ async def test_sweep_is_org_scoped(
         assert lost == 0
         after_a = await _fetch_run(db_engine, run_a)
         assert after_a["status"] == "failed"
-        assert after_a["error_code"] == "never_dispatched"
+        assert after_a["error_code"] == "harness.dispatch_failed"
         # Org B's run is untouched — still pending, no error code.
         after_b = await _fetch_run(db_engine, run_b)
         assert after_b["status"] == "pending"

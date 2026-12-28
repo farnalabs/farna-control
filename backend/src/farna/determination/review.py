@@ -233,7 +233,7 @@ def _apply_corrections(
         updated.append(fact if edit is None else _corrected_fact(fact, edit))
 
     corrected = proposal.model_copy(update={"derived_elements": updated})
-    # Revalidate through the contract so an edit can never produce an
+    # Rcheckidate through the contract so an edit can never produce an
     # unparseable proposal (e.g. a non-derived fact in derived_elements).
     return ProposalContract.model_validate(corrected.model_dump())
 

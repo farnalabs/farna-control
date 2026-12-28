@@ -106,7 +106,7 @@ def _make_feature(name: str, description: str) -> MagicMock:
 
 def _feature_name_for(flag: str) -> str:
     descriptions = {
-        "eval_system": "Built-in eval runner for LLM output quality gates",
+        "eval_system": "Built-in check runner for LLM output quality gates",
     }
     return descriptions.get(flag, flag)
 

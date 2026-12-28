@@ -33,6 +33,7 @@ import pytest
 from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.credential_redaction import REDACTED_VALUE
 from farna.db.crud.run import (
     COALESCE_KEY_FIELD,
     WorkItemRefsRequiredError,
@@ -55,12 +56,16 @@ from farna.db.lifecycle_refs import (
     validate_ref_entry,
 )
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.variant_group import VariantGroup
@@ -77,11 +82,15 @@ _TABLES: list[Table] = cast(
         Pipeline.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
+        ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -112,9 +121,34 @@ def refs_events() -> list[tuple[str, dict[str, Any]]]:
     set_refs_counter_hook(None)
 
 
+async def _seed_bound_snapshot(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    if await session.get(PipelineSnapshot, _SNAPSHOT) is not None:
+        return
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
+    await session.flush()
+
+
 async def _seed_org(session: AsyncSession, org_id: uuid.UUID = _ORG) -> None:
     session.add(Organisation(id=org_id, name="test org", slug=f"test-{org_id}"))
     await session.flush()
+    await _seed_bound_snapshot(session)
 
 
 async def _seed_pipeline(
@@ -603,6 +637,7 @@ class TestAgentMintFlagHydration:
             )
         )
         await session.flush()
+        await _seed_bound_snapshot(session)
 
     async def test_flag_on_mints_agent_ref_with_agent_provenance(self, session: AsyncSession, refs_events: list) -> None:
         await self._seed_org_with_flag(session, flag=True)
@@ -715,6 +750,31 @@ class TestCoalesceRefsMerge:
         ]
         assert merged.input_payload is not None
         assert merged.input_payload[WORK_ITEM_REFS_KEY] == merged.work_item_refs
+
+    async def test_coalesce_scrubs_credentials_and_hashes_the_scrubbed_payload(self, session: AsyncSession) -> None:
+        """OBS-02: replacing a pending run's payload scrubs credentials before
+        the durable write AND the hash is derived from the scrubbed payload."""
+        await _seed_org(session)
+        seeded = "ghp_" + ("a" * 40)
+        pending = await _create_pending(
+            session,
+            trigger_type="webhook",
+            coalesce_key="github:o/r:pr:1",
+            input_payload={"spec": "initial"},
+        )
+        merged = await coalesce_pending_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            coalesce_key="github:o/r:pr:1",
+            input_payload={"api_key": "opaque-api-secret", "notes": f"use {seeded}"},
+        )
+        assert merged is pending
+        assert merged.input_payload is not None
+        assert seeded not in str(merged.input_payload)
+        assert "opaque-api-secret" not in str(merged.input_payload)
+        assert merged.input_payload["api_key"] == REDACTED_VALUE
+        assert merged.input_hash == _input_hash(merged.input_payload)
 
     async def test_rank_guard_existing_caller_wins_over_new_derived(self, session: AsyncSession) -> None:
         await _seed_org(session)

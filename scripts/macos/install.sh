@@ -117,6 +117,26 @@ done < <(for candidate in "$MOUNT"/*.app; do [[ -d "$candidate" && ! -L "$candid
 [[ "$app_count" -eq 1 ]] || { echo "ERROR: expected exactly one non-symlink .app bundle on the DMG, found ${app_count}" >&2; exit 1; }
 [[ -d "$APP" && ! -L "$APP" ]] || { echo 'ERROR: DMG does not contain the expected non-symlink .app bundle' >&2; exit 1; }
 codesign --verify --deep --strict "$APP"
+# FAR-3318: the bundled MXC executor is staged at the launcher's install-root
+# path (<bundle>/mxc/mxc-exec-mac). The app's code-signature seal above already
+# detects a missing or modified executor; this states the path explicitly so a
+# bundle built without it fails closed with an actionable message.
+MXC_DIR="$APP/Contents/Resources/bundle/mxc"
+[[ -x "$MXC_DIR/mxc-exec-mac" ]] || {
+  echo "ERROR: app bundle is missing the executable MXC executor: $MXC_DIR/mxc-exec-mac" >&2
+  exit 1
+}
+[[ -s "$MXC_DIR/LICENSE" ]] || {
+  echo "ERROR: app bundle is missing the MXC licence: $MXC_DIR/LICENSE" >&2
+  exit 1
+}
+# The executor itself must carry a valid code signature (the app's deep-strict
+# seal above already covers it; this names the exact failure if it is unsigned
+# or modified).
+codesign --verify --strict "$MXC_DIR/mxc-exec-mac" || {
+  echo "ERROR: the bundled MXC executor failed codesign verification: $MXC_DIR/mxc-exec-mac" >&2
+  exit 1
+}
 LAUNCHER="$APP/Contents/MacOS/FarnaControl"
 [[ -f "$LAUNCHER" && ! -L "$LAUNCHER" ]] || { echo "ERROR: app bundle is missing its native launcher: $LAUNCHER" >&2; exit 1; }
 LAUNCHER_FILE_OUTPUT="$(file "$LAUNCHER" 2>&1)"
@@ -377,7 +397,55 @@ configure_product_analytics() {
   printf 'product analytics: on, recorded in %s (mode 600; never commit this file)\n' "$config_path"
 }
 
+# FAR-3546: create the default host workspace folder for the built-in runner.
+# Idempotent and non-destructive: an existing folder is kept exactly as it is.
+# Precedence mirrors the launcher: operator environment > existing config.env
+# (so an upgrade keeps a previously persisted custom folder) > default.
+_workspace_dir_persisted=""
+if [[ -z "${FARNA_CONTROL_LOCAL_WORKSPACE_DIR:-}" && -f "$DATA_DIR/config.env" ]]; then
+  _workspace_dir_persisted="$(sed -n 's/^FARNA_CONTROL_LOCAL_WORKSPACE_DIR=//p' "$DATA_DIR/config.env" | head -n 1)"
+fi
+WORKSPACE_DIR="${FARNA_CONTROL_LOCAL_WORKSPACE_DIR:-${_workspace_dir_persisted:-$HOME/.farna-control/workspace}}"
+case "$WORKSPACE_DIR" in
+  /*) ;;
+  *) echo "ERROR: FARNA_CONTROL_LOCAL_WORKSPACE_DIR must be an absolute path: $WORKSPACE_DIR" >&2; exit 1 ;;
+esac
+if [[ ! -d "$WORKSPACE_DIR" ]]; then
+  if [[ -e "$WORKSPACE_DIR" ]]; then
+    echo "ERROR: default workspace path $WORKSPACE_DIR exists but is not a directory" >&2
+    exit 1
+  fi
+  mkdir -p "$WORKSPACE_DIR" || { echo "ERROR: could not create default workspace directory $WORKSPACE_DIR" >&2; exit 1; }
+  chmod 700 "$WORKSPACE_DIR" 2>/dev/null || true
+fi
+
+persist_local_workspace_dir() {
+  # Persist the resolved default workspace folder into config.env so the
+  # LaunchAgent (which does not inherit an interactive shell environment) and
+  # the installer agree on the same path. Preserves every other line and keeps
+  # the file owner-only (mode 600).
+  local config_path="$1" existing="" temp_path
+  mkdir -p "$(dirname "$config_path")" || return 1
+  chmod 700 "$(dirname "$config_path")" 2>/dev/null || true
+  if [[ -f "$config_path" ]]; then
+    existing="$(cat -- "$config_path")" || return 1
+  fi
+  temp_path="${config_path}.workspace.$$"
+  (
+    umask 077
+    {
+      if [[ -n "$existing" ]]; then
+        printf '%s\n' "$existing" | sed '/^FARNA_CONTROL_LOCAL_WORKSPACE_DIR=/d'
+      fi
+      printf 'FARNA_CONTROL_LOCAL_WORKSPACE_DIR=%s\n' "$WORKSPACE_DIR"
+    } > "$temp_path"
+  ) || { rm -f "$temp_path"; return 1; }
+  chmod 600 "$temp_path" || { rm -f "$temp_path"; return 1; }
+  mv -f "$temp_path" "$config_path"
+}
+
 configure_product_analytics
+persist_local_workspace_dir "$DATA_DIR/config.env" || { echo "ERROR: could not persist FARNA_CONTROL_LOCAL_WORKSPACE_DIR in $DATA_DIR/config.env" >&2; exit 1; }
 PYTHONPATH="$TARGET/Contents/Resources/bundle/backend/src:$TARGET/Contents/Resources/bundle/backend/.venv/lib/python3.12/site-packages" \
   "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B - "$TARGET" "$PLIST" "$DATA_DIR" <<'PY'
 import sys

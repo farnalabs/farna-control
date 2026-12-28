@@ -1,13 +1,48 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import type { RouteLocationNormalizedLoaded } from 'vue-router'
+import type { components } from '../lib/api/schema'
+import type { SchemaField } from '../utils/schema-definition'
+import type { SchemaItem } from '../components/schema/SchemaEditorSidebar.vue'
+import type { SchemaVersion } from '../components/schema/SchemaVersionHistory.vue'
+
+type SchemaCreateBody = components['schemas']['farna__api__routes__schemas__SchemaCreate']
+type SchemaUpdateBody = components['schemas']['farna__api__routes__schemas__SchemaUpdate']
+type SchemaVersionCreateBody = components['schemas']['SchemaVersionCreate']
+type SchemaValidateBody = components['schemas']['SchemaValidateRequest']
+
+type ApiRequestBody = SchemaCreateBody | SchemaUpdateBody | SchemaVersionCreateBody | SchemaValidateBody
+
+interface ApiRequestInit {
+  params?: {
+    path?: Record<string, string>
+    query?: Record<string, number>
+  }
+  body?: ApiRequestBody
+}
+
+interface ApiResponse {
+  data?: unknown
+  error?: { detail: string } | undefined
+}
+
+type ApiCall = (url: string, init?: ApiRequestInit) => Promise<ApiResponse>
+
+const { apiGet, apiPost, apiPatch, apiPut, apiDelete } = vi.hoisted(() => ({
+  apiGet: vi.fn<ApiCall>(),
+  apiPost: vi.fn<ApiCall>(),
+  apiPatch: vi.fn<ApiCall>(),
+  apiPut: vi.fn<ApiCall>(),
+  apiDelete: vi.fn<ApiCall>(),
+}))
 
 vi.mock('vue-router', () => ({
   useRoute: vi.fn(() => ({ params: {}, path: '/schemas/editor' })),
   useRouter: vi.fn(() => ({ push: vi.fn() })),
 }))
 
-const mockSchemas = [
+const mockSchemas: SchemaItem[] = [
   {
     id: 'schema-1',
     organisation_id: 'org-1',
@@ -36,32 +71,11 @@ const mockSchemas = [
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn().mockImplementation((_url: string) => {
-      if (String(_url).includes('/versions')) {
-        return Promise.resolve({
-          data: { items: [], total: 0, page: 1, page_size: 1 },
-          error: undefined,
-        })
-      }
-      return Promise.resolve({
-        data: { items: mockSchemas, total: 2, page: 1, page_size: 100 },
-        error: undefined,
-      })
-    }),
-    POST: vi.fn().mockImplementation((_url: string) => {
-      return Promise.resolve({
-        data: { id: 'schema-new', name: 'New Schema' },
-        error: undefined,
-      })
-    }),
-    PATCH: vi.fn().mockImplementation((_url: string) => {
-      return Promise.resolve({
-        data: { ...mockSchemas[0], name: 'User Profile' },
-        error: undefined,
-      })
-    }),
-    PUT: vi.fn(),
-    DELETE: vi.fn(),
+    GET: apiGet,
+    POST: apiPost,
+    PATCH: apiPatch,
+    PUT: apiPut,
+    DELETE: apiDelete,
   },
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
@@ -75,9 +89,108 @@ vi.mock('../stores/planStore', () => ({
   })),
 }))
 
-import { api } from '../lib/api/client'
 import SchemaEditorView from '../views/SchemaEditorView.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+
+apiGet.mockImplementation((url: string) => {
+  if (String(url).includes('/versions')) {
+    return Promise.resolve({
+      data: { items: [], total: 0, page: 1, page_size: 1 },
+      error: undefined,
+    })
+  }
+  return Promise.resolve({
+    data: { items: mockSchemas, total: 2, page: 1, page_size: 100 },
+    error: undefined,
+  })
+})
+apiPost.mockImplementation(() =>
+  Promise.resolve({
+    data: { id: 'schema-new', name: 'New Schema' },
+    error: undefined,
+  }),
+)
+apiPatch.mockImplementation(() =>
+  Promise.resolve({
+    data: { ...mockSchemas[0], name: 'User Profile' },
+    error: undefined,
+  }),
+)
+
+/** The setup bindings SchemaEditorView exposes on wrapper.vm in a mount. */
+interface SchemaEditorVm {
+  fields: SchemaField[]
+  saveError: string | null
+  saveSuccess: string | null
+  selectedSchemaId: string | null
+  isNew: boolean
+  editingSchema: boolean
+  schemaName: string
+  schemaVersion: string
+  versions: SchemaVersion[]
+  schemas: SchemaItem[]
+  loadingSchemas: boolean
+  restoreVersion: (version: SchemaVersion) => void
+  copyJsonPreview: () => Promise<void>
+  validateSchema: () => Promise<boolean>
+  saveSchema: () => Promise<void>
+}
+
+function isSchemaEditorVm(vm: unknown): vm is SchemaEditorVm {
+  if (typeof vm !== 'object' || vm === null) return false
+  return (
+    'fields' in vm &&
+    'saveError' in vm &&
+    'saveSuccess' in vm &&
+    'selectedSchemaId' in vm &&
+    'isNew' in vm &&
+    'editingSchema' in vm &&
+    'schemaName' in vm &&
+    'schemaVersion' in vm &&
+    'versions' in vm &&
+    'schemas' in vm &&
+    'loadingSchemas' in vm &&
+    'restoreVersion' in vm &&
+    'copyJsonPreview' in vm &&
+    'validateSchema' in vm &&
+    'saveSchema' in vm &&
+    typeof vm.restoreVersion === 'function' &&
+    typeof vm.copyJsonPreview === 'function' &&
+    typeof vm.validateSchema === 'function' &&
+    typeof vm.saveSchema === 'function'
+  )
+}
+
+function schemaEditorVm(vm: unknown): SchemaEditorVm {
+  if (!isSchemaEditorVm(vm)) {
+    throw new Error('SchemaEditorView vm does not expose the expected setup bindings')
+  }
+  return vm
+}
+
+function routeWith(params: Record<string, string>): RouteLocationNormalizedLoaded {
+  return {
+    name: undefined,
+    path: '/schemas/editor',
+    fullPath: '/schemas/editor',
+    params,
+    query: {},
+    hash: '',
+    matched: [],
+    meta: {},
+    redirectedFrom: undefined,
+  }
+}
+
+function emailField(): SchemaField {
+  return { _key: 1, name: 'email', type: 'string', required: false, description: '', defaultValue: '' }
+}
+
+function versionNumberOf(call: [string, ApiRequestInit?] | undefined): number | undefined {
+  const body = call?.[1]?.body
+  if (body && 'version_number' in body) return body.version_number
+  return undefined
+}
 
 describe('SchemaEditorView', () => {
   beforeEach(() => {
@@ -239,7 +352,7 @@ describe('SchemaEditorView', () => {
     const nameInput = wrapper.find('[data-testid="schema-editor-field-name"]')
     await nameInput.setValue('email')
 
-    ;(wrapper.vm as any).fields[0].type = 'string'
+    ;schemaEditorVm(wrapper.vm).fields[0].type = 'string'
     await nextTick()
 
     const preview = wrapper.find('[data-testid="schema-editor-json-preview"]')
@@ -359,7 +472,6 @@ describe('SchemaEditorView', () => {
   })
 
   it('loads schema versions when selecting an existing schema', async () => {
-    const apiGet = vi.mocked(api.GET)
     // Mock the versions endpoint to return version data
     apiGet.mockImplementation((_url: string) => {
       if (String(_url).includes('/versions')) {
@@ -395,7 +507,7 @@ describe('SchemaEditorView', () => {
   })
 
   it('handles loadSchemas API error gracefully', async () => {
-    vi.mocked(api.GET).mockImplementation((_url: string) => {
+    apiGet.mockImplementation((_url: string) => {
       if (String(_url).includes('/schemas') && !String(_url).includes('/versions')) {
         return Promise.resolve({
           data: null,
@@ -418,13 +530,13 @@ describe('SchemaEditorView', () => {
     await flushPromises()
 
     // The error should be shown as saveError (check vm directly since i18n may differ)
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     expect(vm.saveError).toBeTruthy()
     expect(vm.saveError).toContain('schemas_unavailable')
   })
 
   it('handles loadSchemas network exception gracefully', async () => {
-    vi.mocked(api.GET).mockImplementation((_url: string) => {
+    apiGet.mockImplementation((_url: string) => {
       if (String(_url).includes('/schemas') && !String(_url).includes('/versions')) {
         return Promise.reject(new Error('network down'))
       }
@@ -443,7 +555,7 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     expect(vm.saveError).toBeTruthy()
     expect(vm.saveError).toContain('network down')
   })
@@ -460,7 +572,7 @@ describe('SchemaEditorView', () => {
     await flushPromises()
 
     // Open editor via VM directly to avoid sidebar rendering issues
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.selectedSchemaId = 'schema-1'
     vm.isNew = false
     vm.editingSchema = true
@@ -470,9 +582,13 @@ describe('SchemaEditorView', () => {
 
     // Directly call restoreVersion with a mock version
     vm.restoreVersion({
+      id: 'version-2',
+      schema_id: 'schema-1',
       version: '2.0.0',
       version_number: 2,
       definition_json: { type: 'object', properties: { email: { type: 'string' } } },
+      published: true,
+      created_at: '2026-02-01T00:00:00Z',
     })
     await nextTick()
 
@@ -499,7 +615,7 @@ describe('SchemaEditorView', () => {
     await newBtn.trigger('click')
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     await vm.copyJsonPreview()
     await nextTick()
 
@@ -525,7 +641,7 @@ describe('SchemaEditorView', () => {
     await newBtn.trigger('click')
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     // Should not throw
     await vm.copyJsonPreview()
     await nextTick()
@@ -535,7 +651,7 @@ describe('SchemaEditorView', () => {
   })
 
   it('saves a new schema successfully', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
@@ -578,12 +694,12 @@ describe('SchemaEditorView', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     expect(vm.saveSuccess).toContain('Schema created')
   })
 
   it('shows save error when schema creation fails', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
@@ -619,7 +735,7 @@ describe('SchemaEditorView', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     expect(vm.saveError).toBeTruthy()
     expect(vm.saveError).toContain('create_failed')
 
@@ -638,7 +754,7 @@ describe('SchemaEditorView', () => {
 
   it('handles version creation failure after schema is created', async () => {
     let postCallCount = 0
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       postCallCount++
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
@@ -684,7 +800,6 @@ describe('SchemaEditorView', () => {
   })
 
   it('saves an existing schema with version update', async () => {
-    const apiGet = vi.mocked(api.GET)
     let postCallCount = 0
 
     apiGet.mockImplementation((_url: string) => {
@@ -700,7 +815,7 @@ describe('SchemaEditorView', () => {
       })
     })
 
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       postCallCount++
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
@@ -719,12 +834,12 @@ describe('SchemaEditorView', () => {
     await flushPromises()
 
     // Select schema to edit via VM
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.selectedSchemaId = 'schema-1'
     vm.isNew = false
     vm.editingSchema = true
     vm.schemaName = 'User Profile'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     await nextTick()
 
     // Save (update existing)
@@ -737,7 +852,6 @@ describe('SchemaEditorView', () => {
   })
 
   it('handles schema update API error', async () => {
-    const apiGet = vi.mocked(api.GET)
     let postCallCount = 0
 
     apiGet.mockImplementation((_url: string) => {
@@ -753,7 +867,7 @@ describe('SchemaEditorView', () => {
       })
     })
 
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       postCallCount++
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
@@ -761,7 +875,7 @@ describe('SchemaEditorView', () => {
       return Promise.resolve({ data: { id: 'schema-1', name: 'User Profile' }, error: undefined })
     })
 
-    ;(vi.mocked(api.PATCH) as any).mockRejectedValueOnce(new Error('update_denied'))
+    apiPatch.mockRejectedValueOnce(new Error('update_denied'))
 
     const wrapper = mount(SchemaEditorView, {
       global: {
@@ -774,12 +888,12 @@ describe('SchemaEditorView', () => {
     await flushPromises()
 
     // Open editor via VM directly
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.selectedSchemaId = 'schema-1'
     vm.isNew = false
     vm.editingSchema = true
     vm.schemaName = 'User Profile'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     await nextTick()
 
     const saveBtn = wrapper.find('[data-testid="schema-editor-save"]')
@@ -792,7 +906,7 @@ describe('SchemaEditorView', () => {
   })
 
   it('shows API validation errors from the validate endpoint', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({
           data: { valid: false, errors: [{ path: '/name', message: 'Name is required' }] },
@@ -856,8 +970,7 @@ describe('SchemaEditorView', () => {
 
   it('watches route params.id to auto-select a schema', async () => {
     const { useRoute } = await import('vue-router')
-    const mockRoute = { params: { id: 'schema-1' }, path: '/schemas/editor' }
-    vi.mocked(useRoute).mockReturnValue(mockRoute as any)
+    vi.mocked(useRoute).mockReturnValue(routeWith({ id: 'schema-1' }))
 
     const wrapper = mount(SchemaEditorView, {
       global: {
@@ -870,7 +983,7 @@ describe('SchemaEditorView', () => {
     await flushPromises()
 
     // The onMounted handler should have called selectSchema for route.params.id
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     // schemas loaded, route param triggered selectSchema
     expect(vm.schemas.length).toBeGreaterThan(0)
     // The selectSchema was called (selectedSchemaId might be null if schema not found in list,
@@ -879,7 +992,7 @@ describe('SchemaEditorView', () => {
   })
 
   it('shows save error when saveSchema network call throws', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
@@ -915,13 +1028,12 @@ describe('SchemaEditorView', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     expect(vm.saveError).toBeTruthy()
     expect(vm.saveError).toContain('network_error')
   })
 
   it('handles loadVersions network error gracefully', async () => {
-    const apiGet = vi.mocked(api.GET)
     apiGet.mockImplementation((_url: string) => {
       if (String(_url).includes('/versions')) {
         return Promise.reject(new Error('versions_unavailable'))
@@ -947,7 +1059,7 @@ describe('SchemaEditorView', () => {
     await nextTick()
 
     // Should still render, versions just empty
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     expect(vm.versions).toEqual([])
   })
 
@@ -1023,7 +1135,7 @@ describe('SchemaEditorView', () => {
     await nextTick()
 
     // Don't set a field name, try to save via the saveSchema method
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     const valid = await vm.validateSchema()
     await nextTick()
 
@@ -1032,7 +1144,7 @@ describe('SchemaEditorView', () => {
   })
 
   it('validates against API validation endpoint', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({
           data: { valid: false, errors: [{ path: '/properties', message: 'Invalid property type' }] },
@@ -1076,7 +1188,7 @@ describe('SchemaEditorView', () => {
 
   it('shows version creation failure when updating existing schema', async () => {
     let postCallCount = 0
-    ;(vi.mocked(api.POST) as any).mockImplementation((_url: string) => {
+    apiPost.mockImplementation((_url: string) => {
       postCallCount++
       if (String(_url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
@@ -1088,7 +1200,7 @@ describe('SchemaEditorView', () => {
       return Promise.resolve({ data: { id: 'schema-1', name: 'User Profile' }, error: undefined })
     })
 
-    ;(vi.mocked(api.PATCH) as any).mockImplementation((_url: string) => {
+    apiPatch.mockImplementation((_url: string) => {
       return Promise.resolve({ data: { id: 'schema-1', name: 'User Profile' }, error: undefined })
     })
 
@@ -1103,12 +1215,12 @@ describe('SchemaEditorView', () => {
     await flushPromises()
 
     // Set up an existing schema being edited
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.selectedSchemaId = 'schema-1'
     vm.isNew = false
     vm.editingSchema = true
     vm.schemaName = 'User Profile'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     vm.schemaVersion = '1.0.0'
     await nextTick()
 
@@ -1125,11 +1237,12 @@ describe('SchemaEditorView', () => {
 
   it('route watch triggers selectSchema when params.id changes', async () => {
     const { useRoute, useRouter } = await import('vue-router')
-    const mockPush = vi.fn()
-    vi.mocked(useRouter).mockReturnValue({ push: mockPush } as any)
+    const { createMemoryHistory, createRouter } = await vi.importActual<typeof import('vue-router')>('vue-router')
+    const router = createRouter({ history: createMemoryHistory(), routes: [] })
+    vi.mocked(useRouter).mockReturnValue(router)
 
     // Start with no route id
-    vi.mocked(useRoute).mockReturnValue({ params: {}, path: '/schemas/editor' } as any)
+    vi.mocked(useRoute).mockReturnValue(routeWith({}))
 
     const wrapper = mount(SchemaEditorView, {
       global: {
@@ -1141,11 +1254,11 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     expect(vm.schemas.length).toBeGreaterThan(0)
 
     // Simulate route change by setting route params
-    vi.mocked(useRoute).mockReturnValue({ params: { id: 'schema-1' }, path: '/schemas/editor' } as any)
+    vi.mocked(useRoute).mockReturnValue(routeWith({ id: 'schema-1' }))
 
     // Trigger the watch manually by calling the watch handler
     vm.selectedSchemaId = 'schema-1'
@@ -1158,7 +1271,7 @@ describe('SchemaEditorView', () => {
   })
 
   it('aborts save when the validate endpoint returns an error', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (String(url).includes('/schemas/validate')) {
         return Promise.resolve({ data: null, error: { detail: 'validator_unavailable' } })
       }
@@ -1175,22 +1288,22 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.isNew = true
     vm.schemaName = 'Valid Name'
     vm.schemaVersion = '1.0.0'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     await nextTick()
 
     await vm.saveSchema()
 
     expect(vm.saveError).toBeNull()
     expect(vm.saveSuccess).toBeNull()
-    expect(vi.mocked(api.POST)).toHaveBeenCalledTimes(1)
+    expect(apiPost).toHaveBeenCalledTimes(1)
   })
 
   it('stops before version creation when the created schema response is empty', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (String(url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
@@ -1210,22 +1323,21 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.isNew = true
     vm.schemaName = 'Empty Create'
     vm.schemaVersion = '1.0.0'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     await nextTick()
 
     await vm.saveSchema()
 
     expect(vm.saveSuccess).toBeNull()
     // validate + create only; the versions POST must not run
-    expect(vi.mocked(api.POST)).toHaveBeenCalledTimes(2)
+    expect(apiPost).toHaveBeenCalledTimes(2)
   })
 
   it('numbers the first version 1 when the existing schema has no versions', async () => {
-    const apiGet = vi.mocked(api.GET)
     apiGet.mockImplementation((url: string) => {
       if (String(url).includes('/versions')) {
         return Promise.resolve({ data: { items: [], total: 0, page: 1, page_size: 50 }, error: undefined })
@@ -1236,14 +1348,14 @@ describe('SchemaEditorView', () => {
       })
     })
 
-    ;(vi.mocked(api.POST) as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (String(url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
       return Promise.resolve({ data: { id: 'schema-1', version: '1.0.0' }, error: undefined })
     })
 
-    ;(vi.mocked(api.PATCH) as any).mockImplementation(() => {
+    apiPatch.mockImplementation(() => {
       return Promise.resolve({ data: { id: 'schema-1', name: 'User Profile' }, error: undefined })
     })
 
@@ -1257,24 +1369,22 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.selectedSchemaId = 'schema-1'
     vm.isNew = false
     vm.schemaName = 'User Profile'
     vm.schemaVersion = '1.0.0'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     await nextTick()
 
     await vm.saveSchema()
 
-    const versionCall = (vi.mocked(api.POST) as any).mock.calls.find(([url]: [string]) =>
-      String(url).includes('/versions'),
-    )
-    expect((versionCall?.[1] as { body?: { version_number?: number } } | undefined)?.body?.version_number).toBe(1)
+    const versionCall = apiPost.mock.calls.find(([url]) => String(url).includes('/versions'))
+    expect(versionNumberOf(versionCall)).toBe(1)
   })
 
   it('reports a version failure after creating a schema', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (String(url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
@@ -1294,11 +1404,11 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.isNew = true
     vm.schemaName = 'Version Fail'
     vm.schemaVersion = '1.0.0'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     await nextTick()
 
     await vm.saveSchema()
@@ -1309,13 +1419,13 @@ describe('SchemaEditorView', () => {
   })
 
   it('reports an update error returned by the PATCH endpoint', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (String(url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
       return Promise.resolve({ data: { id: 'schema-1', version: '1.0.0' }, error: undefined })
     })
-    ;(vi.mocked(api.PATCH) as any).mockResolvedValue({ data: null, error: { detail: 'update_denied' } })
+    apiPatch.mockResolvedValue({ data: null, error: { detail: 'update_denied' } })
 
     const wrapper = mount(SchemaEditorView, {
       global: {
@@ -1327,12 +1437,12 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.selectedSchemaId = 'schema-1'
     vm.isNew = false
     vm.schemaName = 'User Profile'
     vm.schemaVersion = '1.0.0'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     await nextTick()
 
     await vm.saveSchema()
@@ -1342,13 +1452,13 @@ describe('SchemaEditorView', () => {
   })
 
   it('reports a version failure after updating a schema', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (String(url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
       return Promise.resolve({ data: null, error: { detail: 'version_conflict' } })
     })
-    ;(vi.mocked(api.PATCH) as any).mockResolvedValue({ data: { id: 'schema-1', name: 'User Profile' }, error: undefined })
+    apiPatch.mockResolvedValue({ data: { id: 'schema-1', name: 'User Profile' }, error: undefined })
 
     const wrapper = mount(SchemaEditorView, {
       global: {
@@ -1360,12 +1470,12 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.selectedSchemaId = 'schema-1'
     vm.isNew = false
     vm.schemaName = 'User Profile'
     vm.schemaVersion = '1.0.0'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     await nextTick()
 
     await vm.saveSchema()
@@ -1375,13 +1485,13 @@ describe('SchemaEditorView', () => {
   })
 
   it('increments the next version number from the loaded versions', async () => {
-    ;(vi.mocked(api.POST) as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (String(url).includes('/schemas/validate')) {
         return Promise.resolve({ data: { valid: true, errors: [] }, error: undefined })
       }
       return Promise.resolve({ data: { id: 'schema-1', version: '1.1.0' }, error: undefined })
     })
-    ;(vi.mocked(api.PATCH) as any).mockResolvedValue({ data: { id: 'schema-1', name: 'User Profile' }, error: undefined })
+    apiPatch.mockResolvedValue({ data: { id: 'schema-1', name: 'User Profile' }, error: undefined })
 
     const wrapper = mount(SchemaEditorView, {
       global: {
@@ -1393,23 +1503,37 @@ describe('SchemaEditorView', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = schemaEditorVm(wrapper.vm)
     vm.selectedSchemaId = 'schema-1'
     vm.isNew = false
     vm.schemaName = 'User Profile'
     vm.schemaVersion = '1.1.0'
-    vm.fields = [{ name: 'email', type: 'string' }]
+    vm.fields = [emailField()]
     vm.versions = [
-      { version: '1.0.0', version_number: 1, definition_json: {} },
-      { version: '1.0.1', version_number: 2, definition_json: {} },
+      {
+        id: 'version-1',
+        schema_id: 'schema-1',
+        version: '1.0.0',
+        version_number: 1,
+        definition_json: {},
+        published: true,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'version-2',
+        schema_id: 'schema-1',
+        version: '1.0.1',
+        version_number: 2,
+        definition_json: {},
+        published: true,
+        created_at: '2026-01-02T00:00:00Z',
+      },
     ]
     await nextTick()
 
     await vm.saveSchema()
 
-    const versionCall = (vi.mocked(api.POST) as any).mock.calls.find(([url]: [string]) =>
-      String(url).includes('/versions'),
-    )
-    expect((versionCall?.[1] as { body?: { version_number?: number } } | undefined)?.body?.version_number).toBe(3)
+    const versionCall = apiPost.mock.calls.find(([url]) => String(url).includes('/versions'))
+    expect(versionNumberOf(versionCall)).toBe(3)
   })
 })

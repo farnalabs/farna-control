@@ -11,7 +11,7 @@ is unchanged.
   detail sanitisation and the finalize-lock retry predicate.
 * :mod:`.outcomes` — node-output, connector and terminal-outcome classification.
 * :mod:`.run_shape` — graph shape/timeouts, admission capacity, work-intact,
-  token/OTel accounting, interrupt payload readers and eval-mode helpers.
+  token/OTel accounting, interrupt payload readers and check-mode helpers.
 
 Steps 2-4 split seven of the class's method groups into mixins that
 ``PipelineExecutor`` inherits (and that nothing else is meant to import):

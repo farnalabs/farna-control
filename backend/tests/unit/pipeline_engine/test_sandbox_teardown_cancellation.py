@@ -29,6 +29,7 @@ import pytest
 
 from farna.core.pipeline_engine import node_runner as nr
 from farna.core.pipeline_engine.node_runner import make_sandbox_agent_fn
+from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
 from tests.unit.pipeline_engine.conftest import FakeFileIOProvider, install_fake_dispatch
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
@@ -74,7 +75,7 @@ def _install_bridge(monkeypatch: pytest.MonkeyPatch, close_side_effect: BaseExce
         _state.bridge_server = bridge
         return rendered_agent_command
 
-    monkeypatch.setattr(nr, "_sandbox_wrap_command_with_bridge", _fake_wrap)
+    monkeypatch.setattr(sandbox_execution, "_sandbox_wrap_command_with_bridge", _fake_wrap)
     return bridge
 
 
@@ -94,7 +95,7 @@ def _spy_marker_clear(monkeypatch: pytest.MonkeyPatch, *, raise_exc: BaseExcepti
             raise raise_exc
         await original(ctx)
 
-    monkeypatch.setattr(nr, "_exec_clear_dispatch_marker", _spy)
+    monkeypatch.setattr("farna.core.pipeline_engine.sandbox_agent.entrypoint._exec_clear_dispatch_marker", _spy)
     return cleared
 
 

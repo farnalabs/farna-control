@@ -978,17 +978,43 @@ class TestEnrichedColumns:
         )
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         keys = {b["key"] for b in resp.json()["buckets"]}
-        assert "harness.unknown" in keys, f"unmapped raw error_code must canonicalize into the harness.unknown dimension slice, got {keys}"
+        assert "harness.executor_failed" in keys, f"class-shaped unmapped raw error_code must canonicalize into harness.executor_failed, got {keys}"
 
-        # The aggregate filter (NOT IN over the complement of known codes) must
-        # match the SAME raw row the unknown slice shows.
+        # The canonical executor_failed filter must match the class-shaped raw
+        # row the dimension slice charts.
         resp = await integration_client.get(
-            f"/api/v1/analytics/query?date_from={day.isoformat()}&date_to={day.isoformat()}&error_code=harness.unknown",
+            f"/api/v1/analytics/query?date_from={day.isoformat()}&date_to={day.isoformat()}&error_code=harness.executor_failed",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         total = sum(b["count"] for b in resp.json()["buckets"])
-        assert total == 1, f"error_code=harness.unknown must return the unmapped raw row, got {total}"
+        assert total == 1, f"error_code=harness.executor_failed must return the class-shaped raw row, got {total}"
+
+        # An unmapped lowercase raw spelling is the harness.unknown slice.
+        unknown_day = date(2026, 7, 22)
+        await _insert_fact(
+            db_engine,
+            org_id=org_a,
+            run_id=uuid.uuid4(),
+            run_date=unknown_day,
+            status="failed",
+            error_code="some_mystery_code",
+        )
+        resp = await integration_client.get(
+            f"/api/v1/analytics/query?date_from={unknown_day.isoformat()}&date_to={unknown_day.isoformat()}&dimension=error_code",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        keys = {b["key"] for b in resp.json()["buckets"]}
+        assert "harness.unknown" in keys, f"unmapped lowercase raw error_code must canonicalize into harness.unknown, got {keys}"
+
+        resp = await integration_client.get(
+            f"/api/v1/analytics/query?date_from={unknown_day.isoformat()}&date_to={unknown_day.isoformat()}&error_code=harness.unknown",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        total = sum(b["count"] for b in resp.json()["buckets"])
+        assert total == 1, f"error_code=harness.unknown must return the unmapped lowercase raw row, got {total}"
 
 
 class TestExportEndpoint:

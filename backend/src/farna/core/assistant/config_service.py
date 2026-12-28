@@ -42,6 +42,9 @@ class AssistantConfig(BaseModel):
     default_context_window: int = 200000
     allowed_providers: list[str] = Field(default_factory=lambda: ["anthropic", "openai", "gemini", "deepseek", "groq"])
     allowed_models: list[str] = Field(default_factory=list)  # empty = all models for allowed providers
+    # FAR-3443: optional system-wide model backend selected for the assistant.
+    # ``None`` keeps the first-configured-backend fallback.
+    model_backend_id: uuid.UUID | None = None
     context_sources: dict[str, str] = Field(
         default_factory=lambda: {
             "page_context": "always_on",
@@ -82,7 +85,7 @@ class AssistantConfigService:
             await update_config(
                 self._session,
                 key=f"{_CONFIG_KEY_PREFIX}{org_id}",
-                value=config.model_dump(),
+                value=config.model_dump(mode="json"),
             )
             await self._session.flush()
         except SQLAlchemyError:

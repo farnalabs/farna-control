@@ -521,7 +521,7 @@ describe('RunDetailView coverage — script logic branches', () => {
   // ── guardrail override: success ─────────────────────────────────
   it('shows success after successful override', async () => {
     getMock.mockImplementation((url: string) => {
-      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'eval_failed', error_code: 'eval_blocked' }), error: undefined })
+      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'check_failed', error_code: 'check_blocked' }), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: { outputs_json: null }, error: undefined })
       return Promise.resolve({ data: null, error: undefined })
     })
@@ -549,7 +549,7 @@ describe('RunDetailView coverage — script logic branches', () => {
   // ── guardrail override: non-422 error ──────────────────────────
   it('shows generic error for non-422 failures', async () => {
     getMock.mockImplementation((url: string) => {
-      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'eval_failed', error_code: 'eval_blocked' }), error: undefined })
+      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'check_failed', error_code: 'check_blocked' }), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: { outputs_json: null }, error: undefined })
       return Promise.resolve({ data: null, error: undefined })
     })
@@ -574,7 +574,7 @@ describe('RunDetailView coverage — script logic branches', () => {
   // ── guardrail override: exception ───────────────────────────────
   it('shows error when override POST throws', async () => {
     getMock.mockImplementation((url: string) => {
-      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'eval_failed', error_code: 'eval_blocked' }), error: undefined })
+      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'check_failed', error_code: 'check_blocked' }), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: { outputs_json: null }, error: undefined })
       return Promise.resolve({ data: null, error: undefined })
     })
@@ -622,9 +622,9 @@ describe('RunDetailView coverage — script logic branches', () => {
   // ── breakdownEntries: zero + error stays visible ────────────────
   it('shows zero-amount rows with errors', async () => {
     const wrapper = await mountWith(
-      baseRun({ cost_breakdown: [{ component: 'eval', amount_usd: '0.000000', error: 'pricing_unavailable' }] }),
+      baseRun({ cost_breakdown: [{ component: 'check', amount_usd: '0.000000', error: 'pricing_unavailable' }] }),
     )
-    expect(wrapper.findAll('tbody tr').find(r => r.text().includes('eval'))!.text()).toContain('eval error')
+    expect(wrapper.findAll('tbody tr').find(r => r.text().includes('check'))!.text()).toContain('check error')
   })
 
   // ── breakdownEntries: zero + no error hidden ────────────────────

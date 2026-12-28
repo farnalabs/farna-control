@@ -1,4 +1,4 @@
-"""Step definitions for the Feedback Review Inbox and Eval Proposals BDD scenarios (PRD §8.20).
+"""Step definitions for the Feedback Review Inbox and Check Proposals BDD scenarios (PRD §8.20).
 
 Wires the scenarios in ``feedback_inbox.feature`` to the real
 ``/api/v1/feedback/inbox``, ``/api/v1/feedback/proposals``, review,
@@ -8,7 +8,7 @@ dashboard step modules. The FeedbackManager CRUD seams are patched at their
 route use-site while the routing, permission gating (``require_permission``
 resolving through the real tenant principal), request parsing, validation,
 audit dispatch and response serialisation all run for real — so the scenarios
-assert the actual API contract for the review workflow and the eval-proposal
+assert the actual API contract for the review workflow and the check-proposal
 publish surface.
 """
 
@@ -28,7 +28,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.settings import Settings, get_settings
 from tests.bdd.conftest import harden_session_double
 
-scenarios("../features/eval/feedback_inbox.feature")
+scenarios("../features/check/feedback_inbox.feature")
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -69,7 +69,7 @@ def _make_record(**overrides: object) -> MagicMock:
     r.feedback_status = overrides.get("feedback_status", "pending")
     r.feedback_handler_type = overrides.get("feedback_handler_type", "human")
     r.correction_run_id = overrides.get("correction_run_id")
-    r.eval_gap = overrides.get("eval_gap", False)
+    r.check_gap = overrides.get("check_gap", False)
     r.needs_human_review = overrides.get("needs_human_review", True)
     r.annotation = overrides.get("annotation")
     r.created_at = overrides.get("created_at", datetime(2025, 1, 1, tzinfo=UTC))
@@ -192,7 +192,7 @@ def _given_auth_reviewer() -> None:
 def _given_inbox_records(request: Any) -> None:
     ctx = _ctx(request)
     ctx["state"] = "inbox"
-    ctx["record"] = _make_record(eval_gap=False, run_id=_RUN_ID)
+    ctx["record"] = _make_record(check_gap=False, run_id=_RUN_ID)
 
 
 @given(parsers.parse('a feedback record with id "{record_id}" is in the inbox'))
@@ -200,28 +200,28 @@ def _given_inbox_item(request: Any, record_id: str) -> None:
     ctx = _ctx(request)
     ctx["state"] = "inbox-item"
     ctx["record_id"] = record_id
-    ctx["record"] = _make_record(id=_record_uuid(record_id), eval_gap=False, run_id=_RUN_ID)
+    ctx["record"] = _make_record(id=_record_uuid(record_id), check_gap=False, run_id=_RUN_ID)
 
 
-@given("the organisation has an eval proposal record")
+@given("the organisation has an check proposal record")
 def _given_gap_proposal(request: Any) -> None:
     ctx = _ctx(request)
     ctx["state"] = "proposal-gap"
-    ctx["record"] = _make_record(id=_record_uuid("rec-1"), eval_gap=True, run_id=_RUN_ID)
+    ctx["record"] = _make_record(id=_record_uuid("rec-1"), check_gap=True, run_id=_RUN_ID)
 
 
 @given("the organisation has a non-gap feedback record")
 def _given_non_gap(request: Any) -> None:
     ctx = _ctx(request)
     ctx["state"] = "proposal-nongap"
-    ctx["record"] = _make_record(id=_record_uuid("rec-1"), eval_gap=False, run_id=_RUN_ID)
+    ctx["record"] = _make_record(id=_record_uuid("rec-1"), check_gap=False, run_id=_RUN_ID)
 
 
 @given("the organisation has a resolved feedback record")
 def _given_resolved_record(request: Any) -> None:
     ctx = _ctx(request)
     ctx["state"] = "proposal-resolved"
-    ctx["record"] = _make_record(id=_record_uuid("rec-1"), eval_gap=True, feedback_status="resolved", run_id=_RUN_ID)
+    ctx["record"] = _make_record(id=_record_uuid("rec-1"), check_gap=True, feedback_status="resolved", run_id=_RUN_ID)
 
 
 @given("no feedback record exists")
@@ -241,7 +241,7 @@ def _when_get_inbox(request: Any, query: str = "") -> None:
     ctx = _ctx(request)
     inbox = AsyncMock(
         return_value={
-            "items": [ctx.get("record") or _make_record(eval_gap=False, run_id=_RUN_ID)],
+            "items": [ctx.get("record") or _make_record(check_gap=False, run_id=_RUN_ID)],
             "pipeline_map": {str(_RUN_ID): _RECORD_PIPELINE_NAME},
             "total": 1,
             "page": 1,
@@ -310,7 +310,7 @@ def _when_review(request: Any, record_id: str, action: str) -> None:
     _dispatch(request, "POST", f"/api/v1/feedback/inbox/{_record_uuid(record_id)}/review", json={"action": action})
 
 
-@when(parsers.parse('I run eval-gap detection on the feedback record "{record_id}"'))
+@when(parsers.parse('I run check-gap detection on the feedback record "{record_id}"'))
 def _when_detect_gap(request: Any, record_id: str) -> None:
     ctx = _ctx(request)
     record = ctx.get("record")
@@ -321,7 +321,7 @@ def _when_detect_gap(request: Any, record_id: str) -> None:
             "farna.api.routes.feedback.FeedbackManager.get_feedback_record",
             new=AsyncMock(return_value=record),
         ),
-        patch("farna.api.routes.feedback.FeedbackManager.detect_eval_gap", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.feedback.FeedbackManager.detect_check_gap", new=AsyncMock(return_value=True)),
     ]
     _dispatch(request, "POST", f"/api/v1/feedback/{_record_uuid(record_id)}/detect-gap")
 
@@ -342,12 +342,12 @@ def _when_get_proposals(request: Any) -> None:
     ctx["session"] = _make_session()
     ctx["patchers"] = [
         *_standard_patches(),
-        patch("farna.api.routes.feedback.FeedbackManager.get_eval_proposals", new=proposals),
+        patch("farna.api.routes.feedback.FeedbackManager.get_check_proposals", new=proposals),
     ]
     _dispatch(request, "GET", "/api/v1/feedback/proposals")
 
 
-@when(parsers.parse('I publish the proposal "{record_id}" as eval "{name}"'))
+@when(parsers.parse('I publish the proposal "{record_id}" as check "{name}"'))
 def _when_publish(request: Any, record_id: str, name: str) -> None:
     ctx = _ctx(request)
     state = ctx.get("state")
@@ -390,7 +390,7 @@ def _when_publish(request: Any, record_id: str, name: str) -> None:
         f"/api/v1/feedback/proposals/{_record_uuid(record_id)}/publish",
         json={
             "name": name,
-            "eval_type": "regex",
+            "check_type": "regex",
             "config": {"pattern": "42", "field": "answer"},
             "node_id": str(_NODE_ID),
         },
@@ -449,9 +449,9 @@ def _then_correction_spawned(request: Any) -> None:
     spawn.assert_awaited_once()
 
 
-@then("the detection response reports eval_gap true")
+@then("the detection response reports check_gap true")
 def _then_detect_gap(request: Any) -> None:
-    assert _body(request)["eval_gap"] is True
+    assert _body(request)["check_gap"] is True
 
 
 @then("the proposals response contains the proposal record")
@@ -459,11 +459,11 @@ def _then_proposals(request: Any) -> None:
     body = _body(request)
     assert body["total"] == 1
     item = body["items"][0]
-    assert item["eval_gap"] is True
+    assert item["check_gap"] is True
     assert item["feedback_status"] == "pending"
 
 
-@then("the published eval is scoped to the record's pipeline and node")
+@then("the published check is scoped to the record's pipeline and node")
 def _then_published_scoped(request: Any) -> None:
     body = _body(request)
     assert body["pipeline_id"] == str(_PIPELINE_ID)
@@ -471,6 +471,6 @@ def _then_published_scoped(request: Any) -> None:
     assert body["feedback_status"] == "resolved"
 
 
-@then(parsers.parse('the published eval has type "{eval_type}"'))
-def _then_published_type(request: Any, eval_type: str) -> None:
-    assert _body(request)["eval_type"] == eval_type
+@then(parsers.parse('the published check has type "{check_type}"'))
+def _then_published_type(request: Any, check_type: str) -> None:
+    assert _body(request)["check_type"] == check_type

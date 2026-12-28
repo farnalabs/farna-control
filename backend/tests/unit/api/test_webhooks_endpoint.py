@@ -14,14 +14,17 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_system_db_session
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, create_access_token
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import TriggerNotFoundError, verify_github_signature
 from farna.db.models.trigger_event import TriggerEvent
+from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.conftest import make_system_session_mock
 from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
@@ -194,6 +197,24 @@ def test_receive_webhook_returns_202(client: TestClient) -> None:
     body = resp.json()
     assert body["status"] == "accepted"
     assert body["run_id"] == str(_RUN_ID)
+
+
+def test_receive_webhook_unbound_installation_slot_returns_409(client: TestClient) -> None:
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    with (
+        patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+            json={"event": "test"},
+            headers={"X-Farna-Control-Timestamp": "1700000000", "X-Farna-Control-Webhook-Secret": "test-hmac"},
+        )
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert error.slot in detail
+    assert error.requirement in detail
 
 
 def test_receive_webhook_records_error_event_on_dispatch_failure(client: TestClient) -> None:
@@ -616,10 +637,10 @@ def test_receive_webhook_paused_org_missing_row_returns_202_without_event(client
 
 def test_receive_webhook_guardrail_blocked_run_acks_422(client: TestClient) -> None:
     """FAR-213 webhook ack-after-validate: a run created guardrail-blocked
-    (terminal eval_failed / error_code eval_blocked) is acked with a non-success
+    (terminal check_failed / error_code check_blocked) is acked with a non-success
     422, NEVER a false 'accepted' — and no background dispatch fires."""
     run_mock = _make_mock_run()
-    run_mock.error_code = "eval_blocked"
+    run_mock.error_code = "check_blocked"
     with (
         patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock) as m,
         patch("farna.api.routes.webhooks._dispatch_webhook_run", new_callable=AsyncMock) as dispatch,
@@ -637,8 +658,8 @@ def test_receive_webhook_guardrail_blocked_run_acks_422(client: TestClient) -> N
     dispatch.assert_not_called()
 
 
-def test_receive_webhook_blocked_run_without_eval_blocked_acks_202(client: TestClient) -> None:
-    """A run whose error_code is NOT eval_blocked must still ack 'accepted' — the
+def test_receive_webhook_blocked_run_without_check_blocked_acks_202(client: TestClient) -> None:
+    """A run whose error_code is NOT check_blocked must still ack 'accepted' — the
     422 ack is reserved strictly for guardrail-blocked runs (FAR-213)."""
     run_mock = _make_mock_run()
     run_mock.error_code = "node_cancelled"
@@ -1138,6 +1159,24 @@ def test_replay_webhook_returns_202(client: TestClient) -> None:
     assert body["run_id"] == str(_RUN_ID)
 
 
+def test_replay_webhook_unbound_installation_slot_returns_409(client: TestClient) -> None:
+    event_id = uuid.uuid4()
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    with (
+        patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook/replay/{event_id}",
+            headers=_auth_headers("admin"),
+        )
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert error.slot in detail
+    assert error.requirement in detail
+
+
 def test_replay_webhook_not_found_returns_404(client: TestClient) -> None:
     from farna.core.trigger_engine import ReplayNotFoundError
 
@@ -1562,12 +1601,12 @@ def test_receive_webhook_trigger_busy_re_records_original_payload_hash_after_unw
 
 
 def test_receive_webhook_guardrail_blocked_run_422_with_committed_rows(client: TestClient) -> None:
-    """FAR-213: an eval-blocked run is acked 422 and the run + TriggerEvent
+    """FAR-213: an check-blocked run is acked 422 and the run + TriggerEvent
     rows STAY COMMITTED — the begin() block unwinds cleanly (last aexit with
     no exception), proving the blocked delivery remains visible in the run
     list instead of being rolled back with the refusal."""
     run_mock = _make_mock_run()
-    run_mock.error_code = "eval_blocked"
+    run_mock.error_code = "check_blocked"
     session = _make_mock_session()
     begin_cm = session.begin.return_value
 
@@ -1601,12 +1640,12 @@ def test_receive_webhook_guardrail_blocked_run_422_with_committed_rows(client: T
 
 
 def test_replay_webhook_guardrail_blocked_run_422_with_committed_rows(client: TestClient) -> None:
-    """FAR-213 replay mirror: an eval-blocked replayed run is acked 422 (never
+    """FAR-213 replay mirror: an check-blocked replayed run is acked 422 (never
     a false 'accepted'), no background dispatch fires, and the run +
     TriggerEvent rows stay committed."""
     event_id = uuid.uuid4()
     run_mock = _make_mock_run()
-    run_mock.error_code = "eval_blocked"
+    run_mock.error_code = "check_blocked"
     session = _make_mock_session()
     begin_cm = session.begin.return_value
 
@@ -1986,3 +2025,71 @@ def test_verify_github_signature_non_ascii_header_is_rejected_not_raised() -> No
 
 def test_verify_github_signature_none_header_is_rejected() -> None:
     assert verify_github_signature(_GH_BODY, _GH_SECRET, None) is False
+
+
+def test_receive_webhook_environment_profile_binding_error_returns_422(client: TestClient) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ),
+        patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock) as engine,
+        patch("farna.api.routes.webhooks._dispatch_webhook_run", new_callable=AsyncMock) as dispatch,
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+            json={"event": "test"},
+            headers={"X-Farna-Control-Timestamp": str(int(time.time()))},
+        )
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+    engine.assert_not_awaited()
+    dispatch.assert_not_awaited()
+
+
+def test_replay_webhook_environment_profile_binding_error_returns_422(client: TestClient) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    event_id = uuid.uuid4()
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ),
+        patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock) as engine,
+        patch("farna.api.routes.webhooks._dispatch_webhook_run", new_callable=AsyncMock) as dispatch,
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook/replay/{event_id}",
+            headers=_auth_headers("admin"),
+        )
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+    engine.assert_not_awaited()
+    dispatch.assert_not_awaited()
+
+
+async def test_create_tracker_snapshot_maps_environment_profile_binding_error_to_422() -> None:
+    from farna.api.routes.webhooks import _create_tracker_snapshot
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await _create_tracker_snapshot(AsyncMock(), uuid.uuid4())
+    assert exc_info.value.status_code == 422
+    assert "node_environment_profile_invalid" in exc_info.value.detail

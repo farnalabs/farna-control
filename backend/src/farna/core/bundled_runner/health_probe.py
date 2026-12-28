@@ -7,6 +7,11 @@ resources (``/info`` CPU/memory for the engine-resource preflight) — and
 upserts one :class:`~farna.db.models.runner_probe_cache.RunnerProbeCache`
 row per (organisation, machine).
 
+This probe is DOCKER-ONLY: it sweeps only orgs holding a non-deleted
+``runner_docker`` profile. Kubernetes Runner profiles are configured by the
+Kubernetes runtime provider registration and are never engine-probed; E2B
+has no probe. Neither Kubernetes nor E2B readiness reads this cache.
+
 The Runners page + node editor read ONLY this cache; a synchronous probe
 never runs on the request path. Multi-machine deployments get per-machine
 rows (one shared row would collapse per-machine engine health); the strip
@@ -52,6 +57,7 @@ from aiohttp import ClientTimeout
 from sqlalchemy.exc import SQLAlchemyError
 
 from farna.core.bundled_runner.engine_boundary import DockerEngineBoundary, resolve_docker_host
+from farna.core.runtime_provider.docker_endpoint import scrub_url_credentials
 from farna.db.bundled_runner_template import is_placeholder_bundled_runner_image_ref
 
 _log = logging.getLogger(__name__)
@@ -64,82 +70,9 @@ PER_CONTAINER_MEM_MB = 1024
 NOTIFICATION_CATEGORY = "runner"
 NOTIFICATION_ACTION_URL = "/admin/runners/concurrency"
 
-#: Terminators for a URL userinfo block: the path/query/fragment delimiters and
-#: the ``:``/``@`` that separate its credential halves. Whitespace terminates
-#: too (checked via ``str.isspace``). This is the character class the previous
-#: regex encoded; the scrubber below replaced that regex with a single linear
-#: scan (SonarCloud S8786 — no super-linear backtracking).
-_USERINFO_TERMINATORS = frozenset("/?#:@")
-
 #: qa F17: the strip states are a closed contract shared with the wire
 #: schema (routes/runners derives its Pydantic Literals from this union).
 StripState = Literal["healthy", "engine_unreachable", "image_not_pulled", "stale"]
-
-
-def _is_userinfo_char(ch: str) -> bool:
-    """True when *ch* may appear inside a userinfo half (user or password)."""
-    return ch not in _USERINFO_TERMINATORS and not ch.isspace()
-
-
-def _userinfo_end(text: str, start: int) -> int | None:
-    """Return the index just past a ``user:password@`` block beginning at *start*.
-
-    The block is exactly ``user`` ``:`` ``password`` ``@`` where each half is
-    non-empty and free of userinfo terminators — meaning a block with an
-    embedded ``:`` (a password containing ``:``) does not match, and neither
-    does a bare ``:`` pair with an empty half. Returns ``None`` when no such
-    block begins at *start*.
-
-    Single forward scan: *start* .. the ``@`` is walked once, never re-read.
-    """
-    length = len(text)
-    cursor = start
-    while cursor < length and _is_userinfo_char(text[cursor]):
-        cursor += 1
-    if cursor == start or cursor >= length or text[cursor] != ":":
-        return None
-    password_start = cursor + 1
-    cursor = password_start
-    while cursor < length and _is_userinfo_char(text[cursor]):
-        cursor += 1
-    if cursor == password_start or cursor >= length or text[cursor] != "@":
-        return None
-    return cursor + 1
-
-
-def scrub_url_credentials(text: str) -> str:
-    """Replace any ``user:password@`` userinfo in URL occurrences with ``***@``.
-
-    Docker URLs may embed registry/proxy credentials
-    (``tcp://user:pass@host:2375``); aiohttp/aiodocker error strings include
-    the URL verbatim, so every persisted ``probe_error`` and every log line
-    derived from an engine exception must pass through here first.
-
-    Implemented as a single forward scan over the string (no regular
-    expression), so it cannot exhibit super-linear backtracking (S8786). A
-    candidate block is only considered immediately after a ``//``; the scan
-    then consumes the two userinfo halves once and requires the ``@``.
-    """
-    out: list[str] = []
-    cursor = 0
-    search = 0
-    length = len(text)
-    while search < length - 1:
-        slash = text.find("//", search)
-        if slash == -1:
-            break
-        end = _userinfo_end(text, slash + 2)
-        if end is None:
-            # No block here; advance one char so an overlapping ``//`` later in
-            # the string is still considered (regex scan semantics).
-            search = slash + 1
-            continue
-        out.append(text[cursor : slash + 2])
-        out.append("***@")
-        cursor = end
-        search = end
-    out.append(text[cursor:])
-    return "".join(out)
 
 
 class EngineProbeOutcome:
@@ -171,18 +104,19 @@ def docker_engine_configured() -> bool:
     FAR-3070: the status probe must answer the SAME question ``build_hub``
     answers, or the UI reports a healthy engine the dispatcher cannot use (the
     reported bug: status healthy, dispatch ``SandboxDispatchUnboundError``). So
-    this delegates to :func:`farna.core.runtime_provider.docker_endpoint.docker_provider_would_register`
-    — an explicit env endpoint that also passes the FAR-1038 TLS gate — rather
-    than the orphan sweep's broader "is any endpoint present" question. A
-    native install gets the env endpoint from the launcher at boot; a
-    configured-but-unusable endpoint (e.g. remote without TLS) reads here as
-    NOT configured, never healthy.
+    this delegates to the shared registration gate
+    :func:`farna.core.runtime_provider.configured_runner_providers` and reads
+    ``runner_docker`` from its answer: an explicit env endpoint that passes the
+    FAR-1038 TLS gate AND a Docker provider module that imports. A native
+    install gets the env endpoint from the launcher at boot; a
+    configured-but-unusable endpoint (e.g. remote without TLS) or an
+    unimportable Docker provider module reads here as NOT configured, never
+    healthy — matching the hub, which registers no Docker provider in either
+    case.
     """
-    # Imported lazily to keep this module's import graph free of the
-    # runtime-provider package (it is only needed on the request path).
-    from farna.core.runtime_provider.docker_endpoint import docker_provider_would_register
+    from farna.core.runtime_provider import configured_runner_providers
 
-    return docker_provider_would_register()
+    return "runner_docker" in configured_runner_providers()
 
 
 class _EngineBoundary(DockerEngineBoundary):
@@ -340,9 +274,10 @@ async def _emit_unreachable_transition(
 
 
 async def _read_org_refs(session_factory: Any) -> dict[Any, list[str]]:
-    """Phase 1 (read): the orgs holding runner profiles + their pinned refs.
+    """Phase 1 (read): the orgs holding runner_docker profiles + their pinned refs.
 
-    Short read, no engine calls. qa (bundled-runner-probe): an explicit
+    Only Docker (``runner_docker``) profiles are swept — Kubernetes profiles
+    are never engine-probed. Short read, no engine calls. qa (bundled-runner-probe): an explicit
     ``begin()`` is REQUIRED here, not only on the write phase — the system
     session factory is built with ``autobegin=False``
     (saq_worker._make_system_session_factory), so ``session.execute()`` without

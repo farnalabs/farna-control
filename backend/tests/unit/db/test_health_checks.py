@@ -8,6 +8,7 @@ plus the module-relative alembic.ini resolution.
 """
 
 import os
+import threading
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock
@@ -128,6 +129,25 @@ async def test_db_is_at_migration_head_false_when_head_unresolvable(monkeypatch:
 async def test_db_is_at_migration_head_false_when_scriptdir_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_head(monkeypatch, RuntimeError("bad ini"))
     assert await db_is_at_migration_head(_engine_with_rows([])) is False
+
+
+@pytest.mark.anyio
+async def test_alembic_head_parse_runs_off_event_loop_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3509: the synchronous Alembic ScriptDirectory parse runs in a worker thread."""
+    loop_thread = threading.get_ident()
+    seen_threads: list[int] = []
+    script_dir = MagicMock()
+
+    def _head() -> str:
+        seen_threads.append(threading.get_ident())
+        return "head123"
+
+    script_dir.get_current_head = _head
+    monkeypatch.setattr("alembic.script.ScriptDirectory.from_config", MagicMock(return_value=script_dir))
+    engine = _engine_with_rows([("head123",)])
+    assert await db_is_at_migration_head(engine) is True
+    assert len(seen_threads) == 1
+    assert seen_threads[0] != loop_thread
 
 
 class _FakeConfig:

@@ -1,6 +1,6 @@
 """Run-termination compensation for guardrail-blocked runs (FAR-213).
 
-When a run terminalizes ``eval_failed``/``eval_blocked`` from a guardrail block
+When a run terminalizes ``check_failed``/``check_blocked`` from a guardrail block
 (T1 terminal-block semantics), any external side effects its executed nodes
 already performed (a pushed PR, a flipped Linear status, a sent notification)
 stand unless compensated. This module orchestrates per-node connector
@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +37,7 @@ from farna.connectors.base import (
 )
 from farna.core.audit_logger import append_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 
@@ -159,7 +160,7 @@ async def _append_summary_audit(
     *,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
-    blocking_eval_name: str,
+    blocking_check_name: str,
     executed: dict[str, Any],
 ) -> None:
     """Record the blocked_partial summary write (best-effort, guard-the-guard)."""
@@ -172,8 +173,8 @@ async def _append_summary_audit(
             resource_id=run_id,
             payload_json={
                 "actor": SYSTEM_ACTOR,
-                "summary": (f'Compensation summary written for run {short_id(run_id) or "unknown"}: {len(executed)} executed node(s), blocking eval "{blocking_eval_name}"'),
-                "blocking_eval_name": blocking_eval_name or None,
+                "summary": (f'Compensation summary written for run {short_id(run_id) or "unknown"}: {len(executed)} executed node(s), blocking check "{blocking_check_name}"'),
+                "blocking_check_name": blocking_check_name or None,
                 "executed_node_count": len(executed),
             },
         )
@@ -305,14 +306,14 @@ async def _compensate_one_node(
 def _build_summary(
     run: Run,
     guardrail_block: str,
-    blocking_eval_name: str,
+    blocking_check_name: str,
     executed: dict[str, Any],
     per_node: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Build the blocked_partial run summary (references, never raw payloads)."""
     return {
         "blocked": True,
-        "blocking_eval_name": blocking_eval_name or None,
+        "blocking_check_name": blocking_check_name or None,
         "block_message": (guardrail_block or "")[:_SUMMARY_MESSAGE_CAP],
         "run_id": str(run.id),
         "executed_nodes": list(executed),
@@ -327,11 +328,11 @@ async def compensate_blocked_run(
     connector_hub: Any | None = None,
     executed_nodes: dict[str, Any] | None = None,
     *,
-    blocking_eval_name: str = "",
+    blocking_check_name: str = "",
 ) -> dict[str, Any]:
     """Compensate a guardrail-blocked run's external side effects (FAR-213).
 
-    Called AFTER the terminal ``eval_failed``/``eval_blocked`` status write.
+    Called AFTER the terminal ``check_failed``/``check_blocked`` status write.
     Walks the run's executed node outputs; for each node whose graph binding
     names a connector write resource, invokes the connector's compensating
     callback (via the hub). One node's failure never prevents the others and
@@ -368,7 +369,13 @@ async def compensate_blocked_run(
                 )
             )
 
-    summary = _build_summary(run, guardrail_block, blocking_eval_name, executed, per_node)
+    summary = _build_summary(run, guardrail_block, blocking_check_name, executed, per_node)
+    # OBS-02: the guardrail block message can echo an evaluated output/reason;
+    # scrub credentials before the summary JSONB column is persisted.
+    scrubbed_summary = cast(
+        dict[str, Any],
+        scrub_credentials(summary, sentinel=REDACTED_VALUE, scrub_keys=True)[0],
+    )
     try:
         # SAVEPOINT-scoped write (guard-the-guard): a failed summary flush rolls
         # back only the summary write and leaves the terminalization
@@ -378,7 +385,7 @@ async def compensate_blocked_run(
         # was caught here — defeating the "never crashes terminalization"
         # contract.
         async with session.begin_nested():
-            run.blocked_partial_summary = summary
+            run.blocked_partial_summary = scrubbed_summary
             await session.flush()
     except asyncio.CancelledError:
         raise
@@ -389,7 +396,7 @@ async def compensate_blocked_run(
         session,
         org_id=org_id,
         run_id=run.id,
-        blocking_eval_name=blocking_eval_name,
+        blocking_check_name=blocking_check_name,
         executed=executed,
     )
-    return summary
+    return scrubbed_summary

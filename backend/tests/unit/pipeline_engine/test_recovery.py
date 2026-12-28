@@ -9,6 +9,7 @@ Tests that ``recover_node``:
 - Uses pipeline-level FOR UPDATE to prevent concurrent races
 """
 
+import json
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -26,6 +27,7 @@ from farna.core.pipeline_engine.recovery import (
     guardrail_override,
     recover_node,
 )
+from farna.credential_redaction import REDACTED_VALUE
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -204,6 +206,45 @@ async def test_recover_node_with_valid_input():
     # origin — present as a key with the row's own value (NULL for a
     # Modulo-executed run), never omitted (audit payloads are immutable).
     assert audit_kwargs["payload_json"]["execution_origin"] is None
+
+
+@pytest.mark.asyncio
+async def test_recover_node_scrubs_credentials_before_persisting_markers():
+    """OBS-02: operator recovery input is credential-scrubbed before it is
+    written to the node outputs and telemetry sides."""
+    seeded = "ghp_" + ("a" * 40)
+    run = _make_run(status="failed", outputs_json={})
+    session = _mock_session()
+    captured: dict[str, Any] = {}
+
+    with (
+        patch("farna.core.pipeline_engine.recovery.get_run", return_value=run),
+        patch("farna.core.pipeline_engine.recovery.read_run_blobs", _stub_blob_reader(run)),
+        patch("farna.db.crud.run_node_outputs.read_run_blobs", _stub_blob_reader(run)),
+        patch("farna.core.pipeline_engine.recovery.append_audit_event", AsyncMock()),
+        patch("farna.db.crud.run.write_run_outputs_from_run", _capturing_store_write(captured)),
+    ):
+        pipeline_result = MagicMock()
+        pipeline_result.scalar_one.return_value = MagicMock()
+        snapshot_result = MagicMock()
+        snapshot_result.scalar_one_or_none.return_value = _make_snapshot()
+        locked_result = MagicMock()
+        locked_result.scalar_one_or_none.return_value = _RUN_ID
+        session.execute = AsyncMock(side_effect=[pipeline_result, snapshot_result, locked_result])
+        await recover_node(
+            session,
+            org_id=_ORG_ID,
+            run_id=_RUN_ID,
+            node_id=_NODE_ID,
+            input_data={"review": "approved", "api_key": seeded, "comments": f"use {seeded}"},
+            actor_id=_ACTOR_ID,
+        )
+
+    captured_text = json.dumps(captured, default=str)
+    assert seeded not in captured_text
+    assert captured["outputs"][_NODE_ID]["review"] == "approved"
+    assert captured["outputs"][_NODE_ID]["api_key"] == REDACTED_VALUE
+    assert captured["telemetry"][_NODE_ID]["recovery_input"]["api_key"] == REDACTED_VALUE
 
 
 @pytest.mark.asyncio
@@ -393,13 +434,13 @@ async def test_recover_node_terminal_status():
 
 @pytest.mark.asyncio
 async def test_recover_node_refuses_guardrail_blocked_run():
-    """A guardrail-blocked run (eval_failed / eval_blocked) must NOT be
+    """A guardrail-blocked run (check_failed / check_blocked) must NOT be
     resurrected through the generic recovery path (MAJOR-1) — the generic path
     does not re-run the guardrail pass on the supplied input and would resume
     execution on the blocked payload. Only the guardrail-override endpoint may
     remediate it."""
-    run = _make_run(status="eval_failed")
-    run.error_code = "eval_blocked"
+    run = _make_run(status="check_failed")
+    run.error_code = "check_blocked"
     session = _mock_session()
 
     with patch("farna.core.pipeline_engine.recovery.get_run", return_value=run):
@@ -420,12 +461,11 @@ async def test_recover_node_refuses_guardrail_blocked_run():
 
 
 @pytest.mark.asyncio
-async def test_recover_node_eval_failed_non_blocked_still_rejected():
-    """An eval_failed run with a NON-guardrail error_code is not recoverable
-    via the generic path either (eval_failed is no longer a generic recoverable
-    status) — it gets the plain RecoveryNotAllowedError."""
-    run = _make_run(status="eval_failed")
-    run.error_code = "eval.blocked"  # output-side eval block, not guardrail-blocked
+async def test_recover_node_refuses_legacy_eval_blocked_run_read_both():
+    """R1 read-both: a historical run row (status eval_blocked error_code read
+    as eval_blocked) is still recognised as guardrail-blocked."""
+    run = _make_run(status="check_failed")
+    run.error_code = "eval_blocked"
     session = _mock_session()
 
     with patch("farna.core.pipeline_engine.recovery.get_run", return_value=run):
@@ -433,7 +473,7 @@ async def test_recover_node_eval_failed_non_blocked_still_rejected():
         pipeline_result.scalar_one.return_value = MagicMock()
         session.execute = AsyncMock(side_effect=[pipeline_result])
 
-        with pytest.raises(RecoveryNotAllowedError) as exc_info:
+        with pytest.raises(GuardrailOverrideRequiredError):
             await recover_node(
                 session,
                 org_id=_ORG_ID,
@@ -442,7 +482,30 @@ async def test_recover_node_eval_failed_non_blocked_still_rejected():
                 input_data={"foo": "bar"},
             )
 
-    assert "eval_failed" in str(exc_info.value)
+
+@pytest.mark.asyncio
+async def test_recover_node_check_failed_canonical_blocked_spelling_requires_override():
+    """The canonical dotted ``check.blocked`` is the same guardrail/check block
+    as the legacy ``check_blocked`` spelling — both require the override path."""
+    run = _make_run(status="check_failed")
+    run.error_code = "check.blocked"
+    session = _mock_session()
+
+    with patch("farna.core.pipeline_engine.recovery.get_run", return_value=run):
+        pipeline_result = MagicMock()
+        pipeline_result.scalar_one.return_value = MagicMock()
+        session.execute = AsyncMock(side_effect=[pipeline_result])
+
+        with pytest.raises(GuardrailOverrideRequiredError) as exc_info:
+            await recover_node(
+                session,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                node_id=_NODE_ID,
+                input_data={"foo": "bar"},
+            )
+
+    assert "blocked by a guardrail" in str(exc_info.value)
 
 
 @pytest.mark.asyncio
@@ -714,8 +777,8 @@ async def test_guardrail_override_run_not_found():
 @pytest.mark.asyncio
 async def test_guardrail_override_disappears_after_lock():
     """If the run vanishes after the pipeline lock, raise GuardrailOverrideError."""
-    run = _make_run(status="eval_failed")
-    run.error_code = "eval_blocked"
+    run = _make_run(status="check_failed")
+    run.error_code = "check_blocked"
     session = _mock_session()
 
     with patch("farna.core.pipeline_engine.recovery.get_run", side_effect=[run, None]):
@@ -738,8 +801,8 @@ async def test_guardrail_override_disappears_after_lock():
 @pytest.mark.asyncio
 async def test_guardrail_override_audit_failure_is_logged_not_fatal():
     """An append_audit_event failure must not abort the override."""
-    run = _make_run(status="eval_failed")
-    run.error_code = "eval_blocked"
+    run = _make_run(status="check_failed")
+    run.error_code = "check_blocked"
     session = _mock_session()
 
     with (

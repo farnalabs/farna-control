@@ -219,6 +219,16 @@ class TestRuntimeConfigRoute:
         assert resp.status_code == 400
         assert "must be an integer" in resp.json()["detail"]
 
+    def test_put_non_positive_concurrency_returns_400(self, admin_client: TestClient) -> None:
+        for value in ("0", "-1"):
+            resp = admin_client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_MAX_LOCAL_CONCURRENCY": value}})
+            assert resp.status_code == 400, value
+            assert "at least 1" in resp.json()["detail"]
+
+    def test_put_positive_concurrency_returns_200(self, admin_client: TestClient) -> None:
+        resp = admin_client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_MAX_LOCAL_CONCURRENCY": "5"}})
+        assert resp.status_code == 200
+
     def test_put_hot_key_runs_apply_hook(self, admin_client: TestClient) -> None:
         """FARNA_CONTROL_LOG_LEVEL override is applied to the root logger immediately."""
         import logging
@@ -286,9 +296,63 @@ class TestRuntimeConfigRoute:
             "FARNA_CONTROL_LICENSE_KEY",
             "FARNA_CONTROL_SAML_SP_PRIVATE_KEY",
             "DATABASE_URL",
+            "OPENBAO_TOKEN",
+            "OPENBAO_SECRET_ID",
         }
         for item in items:
             key = item["key"]
             val = item.get("current_value")
             if val and isinstance(val, str) and key in sensitive:
                 assert val == SENSITIVE_VALUE_MASK, f"{key} should be masked, got {val}"
+
+    def test_openbao_keys_registered_with_expected_defaults(self, admin_client: TestClient) -> None:
+        resp = admin_client.get("/api/v1/admin/runtime-config")
+        assert resp.status_code == 200
+        items = {item["key"]: item for item in resp.json()["items"]}
+        openbao_keys = {
+            "OPENBAO_ADDR",
+            "OPENBAO_TOKEN",
+            "OPENBAO_ROLE_ID",
+            "OPENBAO_SECRET_ID",
+            "OPENBAO_MOUNT_POINT",
+            "OPENBAO_PATH_PREFIX",
+            "OPENBAO_NAMESPACE",
+        }
+        missing = openbao_keys - items.keys()
+        assert not missing, f"OpenBao runtime-config keys missing: {sorted(missing)}"
+        assert items["OPENBAO_MOUNT_POINT"]["default_value"] == "secret"
+        assert items["OPENBAO_PATH_PREFIX"]["default_value"] == "farna-control/secrets"
+
+    def test_openbao_secrets_are_masked_like_vault(
+        self,
+        admin_client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("VAULT_TOKEN", "vault-token")
+        monkeypatch.setenv("OPENBAO_TOKEN", "openbao-token")
+        monkeypatch.setenv("OPENBAO_SECRET_ID", "openbao-secret")
+        monkeypatch.setenv("OPENBAO_ADDR", "http://openbao:8200")
+        resp = admin_client.get("/api/v1/admin/runtime-config")
+        assert resp.status_code == 200
+        items = {item["key"]: item for item in resp.json()["items"]}
+        assert items["VAULT_TOKEN"]["current_value"] == SENSITIVE_VALUE_MASK
+        assert items["OPENBAO_TOKEN"]["current_value"] == SENSITIVE_VALUE_MASK
+        assert items["OPENBAO_SECRET_ID"]["current_value"] == SENSITIVE_VALUE_MASK
+        assert items["OPENBAO_ADDR"]["current_value"] == "http://openbao:8200"
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "OPENBAO_ADDR",
+            "OPENBAO_TOKEN",
+            "OPENBAO_ROLE_ID",
+            "OPENBAO_SECRET_ID",
+            "OPENBAO_MOUNT_POINT",
+            "OPENBAO_PATH_PREFIX",
+            "OPENBAO_NAMESPACE",
+        ],
+    )
+    def test_put_openbao_key_returns_400_boot_only(self, admin_client: TestClient, key: str) -> None:
+        resp = admin_client.put("/api/v1/admin/runtime-config", json={"overrides": {key: "value"}})
+        assert resp.status_code == 400
+        assert "cannot be overridden at runtime" in resp.json()["detail"]

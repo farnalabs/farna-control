@@ -6,7 +6,7 @@ Covers the acceptance criteria that do not need a live Postgres:
 * §3.4 run-start verification three-case table (C4 shape, C5, C6, C15)
 * §5 operator control — SINGLE-SOURCED at the executor build (F8): the
   run-start interception seam performs NO disabled-gate filtering; C8/C9
-  behaviour lives in ``test_policy_gate_eval_wiring.py``
+  behaviour lives in ``test_policy_gate_check_wiring.py``
 * F1 pin-mismatch override refusal (``guardrail_override``)
 * §3.1/3.2 pin construction + snapshot persistence wiring (C1, C3, C14)
 * schema-contract assertions (C11, C12, model-DDL level; F4 server default)
@@ -24,7 +24,7 @@ from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.schema import CreateTable
 
-from farna.core.eval_engine.policy_gate import fingerprint_policy_gate_pins
+from farna.core.check_engine.policy_gate import fingerprint_policy_gate_pins
 from farna.db.crud.pipeline_snapshot import (
     _build_policy_gate_pins,
     _load_policy_gate_rows_for_pipeline,
@@ -68,7 +68,7 @@ def _scalars_result(values: list[object]) -> MagicMock:
 def _gate_pin(action: str = "block") -> dict[str, str]:
     return {
         "policy_gate_id": str(uuid.uuid4()),
-        "eval_id": str(uuid.uuid4()),
+        "check_id": str(uuid.uuid4()),
         "action": action,
         "node_id": str(uuid.uuid4()),
         "evaluation_mode": "automatic",
@@ -116,7 +116,7 @@ def _policy_gate_row(
 ) -> MagicMock:
     row = MagicMock()
     row.id = gate_id
-    row.eval_id = uuid.uuid4()
+    row.check_id = uuid.uuid4()
     row.node_id = node_id if node_id is not None else uuid.uuid4()
     row.action = action
     row.evaluation_mode = evaluation_mode
@@ -350,7 +350,7 @@ def test_verify_evaluation_mode_only_tamper_fails_closed() -> None:
     The pinned mode is a governance field: a pinned ``human`` gate flipped
     to ``automatic`` would silently lose its human decision. This test is
     load-bearing against a fingerprint computed over a field SUBSET (the
-    pre-FAR-1749 ``policy_gate_id``/``eval_id``/``action``/``node_id``
+    pre-FAR-1749 ``policy_gate_id``/``check_id``/``action``/``node_id``
     shape): such a digest would verify this tampered set clean."""
     pins = _pins(2)
     tampered = [dict(entry) for entry in pins]
@@ -391,15 +391,15 @@ def test_verify_mismatch_message_directs_at_a_new_run_only() -> None:
     assert message.endswith("create a new run)")
 
 
-def test_stamp_guardrail_blocked_run_marks_terminal_eval_failed() -> None:
+def test_stamp_guardrail_blocked_run_marks_terminal_check_failed() -> None:
     """C15 run-side: an interception-blocked run — including the policy-gate
-    fingerprint block — is stamped TERMINAL (eval_failed), never dispatched
+    fingerprint block — is stamped TERMINAL (check_failed), never dispatched
     to the executor, never auto-retried."""
     run = MagicMock()
     message = "policy gate mechanism error: snapshot policy-gate pin fingerprint mismatch (remediation: create a new run)"
     _stamp_guardrail_blocked_run(run, message)
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert run.error_detail == message
     assert run.completed_at is not None
 
@@ -413,8 +413,8 @@ def _override_run(*, error_detail: str) -> MagicMock:
     run = MagicMock()
     run.id = uuid.uuid4()
     run.pipeline_id = uuid.uuid4()
-    run.status = "eval_failed"
-    run.error_code = "eval_blocked"
+    run.status = "check_failed"
+    run.error_code = "check_blocked"
     run.error_detail = error_detail
     return run
 
@@ -485,7 +485,7 @@ async def test_guardrail_override_still_runs_for_plain_guardrail_blocks(
     re_run_pass = AsyncMock(
         return_value=MagicMock(
             blocked=True,
-            blocking_eval_name="PII pattern",
+            blocking_check_name="PII pattern",
             block_message="still matches",
             payload={},
         )
@@ -517,8 +517,8 @@ async def test_guardrail_override_still_runs_for_plain_guardrail_blocks(
 
 def test_operator_control_has_one_implementation_in_the_executor_build() -> None:
     """F8 load-bearing: disabled-gate exclusion exists in exactly ONE place —
-    the executor's per-gate eval-def build (``eval_defs.gate_disabled_excluded``,
-    exercised in ``test_policy_gate_eval_wiring.py`` C8/C9). The former
+    the executor's per-gate check-def build (``check_defs.gate_disabled_excluded``,
+    exercised in ``test_policy_gate_check_wiring.py`` C8/C9). The former
     duplicate filter copy at the run-start interception seam was removed;
     re-adding a second filter here would reintroduce the drift risk this
     single-sourcing exists to prevent."""
@@ -666,7 +666,7 @@ async def test_intercept_non_replay_mismatch_blocks_at_run_start(
     assert record.__dict__["recomputed_fingerprint"] == recomputed
     assert record.__dict__["pipeline_id"] == str(request.pipeline_id)
     # Terminal/non-retryable (C15): the block never reaches the guardrail
-    # pass and the run-side stamp makes it eval_failed / never dispatched.
+    # pass and the run-side stamp makes it check_failed / never dispatched.
     assert session.execute.await_count == 1
 
 
@@ -724,7 +724,7 @@ async def test_intercept_non_replay_legacy_snapshot_falls_back_to_live(
 
 
 def test_build_policy_gate_pins_serialises_entry_fields() -> None:
-    """C1: each pin entry carries policy_gate_id, eval_id, action, node_id —
+    """C1: each pin entry carries policy_gate_id, check_id, action, node_id —
     enough identity to reconstruct the gate's evaluation context and detect
     corruption of the action field. FAR-1749 adds ``evaluation_mode`` so the
     run-start mode is frozen for the gate's whole universe."""
@@ -735,7 +735,7 @@ def test_build_policy_gate_pins_serialises_entry_fields() -> None:
     assert _build_policy_gate_pins([row]) == [
         {
             "policy_gate_id": str(gate_id),
-            "eval_id": str(row.eval_id),
+            "check_id": str(row.check_id),
             "action": "block",
             "node_id": str(node_id),
             "evaluation_mode": "automatic",
@@ -815,7 +815,7 @@ async def test_creation_loader_compiled_sql_excludes_disabled_and_deleted() -> N
     compiled = str(stmt.compile(dialect=postgresql.dialect()))
     assert "policy_gates.enabled IS true" in compiled
     assert "policy_gates.deleted_at IS NULL" in compiled
-    assert "evals.pipeline_id" in compiled
+    assert "checks.pipeline_id" in compiled
     assert "policy_gates.organisation_id" in compiled
 
 
@@ -889,7 +889,7 @@ async def test_creation_writes_policy_gate_pins_and_fingerprint_to_snapshot() ->
     expected_pins = [
         {
             "policy_gate_id": str(row.id),
-            "eval_id": str(row.eval_id),
+            "check_id": str(row.check_id),
             "action": row.action,
             "node_id": str(row.node_id),
             "evaluation_mode": row.evaluation_mode,
@@ -996,7 +996,7 @@ def test_raw_insert_omitting_enabled_at_takes_the_server_default() -> None:
         }
         with engine.begin() as conn:
             conn.execute(
-                text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action, version, enabled) VALUES (:i, :o, :e, :n, 'warn', 1, 1)"),
+                text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, version, enabled) VALUES (:i, :o, :e, :n, 'warn', 1, 1)"),
                 ids,
             )
             enabled_at = conn.execute(
@@ -1041,7 +1041,7 @@ def test_sqlite_create_all_enforces_enabled_timestamps_check() -> None:
         }
         with pytest.raises(IntegrityError), engine.begin() as conn:
             conn.execute(
-                text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action, version, enabled, enabled_at, disabled_at) VALUES (:i, :o, :e, :n, 'warn', 1, 1, NULL, NULL)"),
+                text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, version, enabled, enabled_at, disabled_at) VALUES (:i, :o, :e, :n, 'warn', 1, 1, NULL, NULL)"),
                 invalid,
             )
         valid = {
@@ -1052,7 +1052,7 @@ def test_sqlite_create_all_enforces_enabled_timestamps_check() -> None:
         }
         with engine.begin() as conn:
             conn.execute(
-                text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action, version, enabled, enabled_at, disabled_at) VALUES (:i, :o, :e, :n, 'warn', 1, 1, '2026-01-01 00:00:00', NULL)"),
+                text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, version, enabled, enabled_at, disabled_at) VALUES (:i, :o, :e, :n, 'warn', 1, 1, '2026-01-01 00:00:00', NULL)"),
                 valid,
             )
     finally:
@@ -1062,10 +1062,10 @@ def test_sqlite_create_all_enforces_enabled_timestamps_check() -> None:
 def test_orm_insert_stamps_enabled_at_by_default() -> None:
     """§4.3 / CO-2 creation semantics, enforced at the MODEL: every ORM
     insert path stamps ``enabled_at`` so the symmetric CHECK is satisfied by
-    construction.  ``eval_definition_write`` persists an Eval+PolicyGate
+    construction.  ``check_definition_write`` persists an Check+PolicyGate
     WITHOUT touching the audit columns — before the model default, that
     insert violated ``ck_policy_gates_enabled_timestamps`` on Postgres
-    (IntegrationError) for every eval created with a failure behaviour."""
+    (IntegrationError) for every check created with a failure behaviour."""
     from sqlalchemy.orm import Session
 
     engine = _sqlite_engine_for([PolicyGate])
@@ -1074,7 +1074,7 @@ def test_orm_insert_stamps_enabled_at_by_default() -> None:
             gate = PolicyGate(
                 id=uuid.uuid4(),
                 organisation_id=uuid.uuid4(),
-                eval_id=uuid.uuid4(),
+                check_id=uuid.uuid4(),
                 node_id=uuid.uuid4(),
                 action="warn",
                 version=1,

@@ -191,7 +191,7 @@ describe('evidencePresentation', () => {
     expect(looksLikeSecret('api_key=abc123')).toBe(true)
     expect(looksLikeSecret('client_secret: s3cr3tValue')).toBe(true)
     expect(looksLikeSecret('password = hunter2')).toBe(true)
-    expect(looksLikeSecret('authtoken=opaquevalue')).toBe(true)
+    expect(looksLikeSecret('authtoken=opaqucheckue')).toBe(true)
     expect(looksLikeSecret('refresh-token: abc123')).toBe(true)
     // A bare mention with no assignment operator is not a credential.
     expect(looksLikeSecret('the password field is optional')).toBe(false)

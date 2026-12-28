@@ -31,6 +31,13 @@ from farna.core.library_service.install import (
     remap_template_node_references,
     template_declares_triggers,
 )
+from farna.core.secret_use import (
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    SecretUsePolicy,
+    actor_from_principal,
+    enforce_graph_secret_use,
+    record_graph_secret_ref_stamps,
+)
 from farna.core.team_visibility import extract_connector_bindings
 from farna.db.crud.pipeline import (
     ManualNodeOutputSchemaError,
@@ -192,7 +199,7 @@ def _resolve_template_nodes(
     freshly allocated agent id; anything else becomes a manual step.
 
     FAR-1666: a template is not a pipeline, so it cannot carry declared policy
-    gates (evals/gates are not cloned on create-from-template). Strip any
+    gates (checks/gates are not cloned on create-from-template). Strip any
     ``policy_gate`` block from the source nodes through the shared helper so
     the persisted graph can never hold an INERT declaration, and record what
     was dropped.
@@ -352,7 +359,7 @@ async def create_pipeline_from_template_endpoint(
         graph_nodes: list[dict[str, Any]] = content.get("graph_nodes", [])
         edges: list[dict[str, Any]] = content.get("edges", [])
         # FAR-1666: this writer persists ``graph_nodes_json`` directly and cannot
-        # carry the template's declared policy gates (evals/gates are not cloned),
+        # carry the template's declared policy gates (checks/gates are not cloned),
         # so ``_resolve_template_nodes`` strips any ``policy_gate`` block through
         # the shared helper and records a warning rather than failing or storing
         # an INERT declaration.
@@ -390,6 +397,40 @@ async def create_pipeline_from_template_endpoint(
                     detail=first_error.message,
                 )
 
+            # FAR-3512: this writer persists graph_nodes_json directly, so it
+            # must run the same node environment-profile validation (flag, type,
+            # same-org existence, team visibility) as every pipeline graph writer
+            # BEFORE creating the pipeline row.
+            from farna.api.routes.pipelines import (
+                _validate_node_agent_version_bindings,
+                _validate_node_environment_profile_bindings,
+            )
+
+            await _validate_node_environment_profile_bindings(
+                session,
+                resolved_nodes,
+                principal.organisation_id,
+                None,
+            )
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=None,
+                incoming_nodes=resolved_nodes,
+                stored_nodes=None,
+                operation="templates.create_pipeline",
+                resource_type="pipeline",
+                policy=SecretUsePolicy(is_new_resource=True, copy_or_import=True),
+                audit_context={"template_id": str(template_id)},
+            )
+            await _validate_node_agent_version_bindings(
+                session,
+                resolved_nodes,
+                principal.organisation_id,
+            )
+
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
@@ -399,6 +440,14 @@ async def create_pipeline_from_template_endpoint(
             )
 
             pipeline.graph_nodes_json = resolved_nodes
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline.id,
+                nodes=resolved_nodes,
+                pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            )
             # FAR-1515 MAJOR 4 parity: the materialised graph must not pin a
             # team-private connector from another team; the named 409 rolls the
             # whole create back.

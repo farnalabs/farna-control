@@ -11,6 +11,16 @@
         </template>
       </PageHeader>
 
+      <div
+        v-if="loading"
+        class="mb-4 flex items-center gap-2 rounded-lg border bg-card px-4 py-3 text-sm shadow-sm"
+        data-testid="hk-scan-banner"
+        aria-live="polite"
+      >
+        <LoaderCircle class="h-4 w-4 animate-spin text-muted-foreground" aria-hidden="true" />
+        <span>{{ $t('views.AdminHousekeepingView.analysing_banner') }}</span>
+      </div>
+
       <div v-if="loading" data-testid="hk-loading">
         <output class="sr-only" aria-live="polite">{{ $t('common.loading') }}</output>
         <div class="space-y-4" aria-busy="true">
@@ -69,7 +79,7 @@
             <Checkbox
               :model-value="allSelected"
               :indeterminate="someSelected && !allSelected"
-              :label="$t('views.AdminHousekeepingView.select_all')"
+              :label="$t('views.AdminHousekeepingView.select_all', { count: allCandidates.length })"
               class="flex items-center gap-2 text-sm"
               data-testid="hk-select-all"
               @update:model-value="toggleSelectAll"
@@ -105,7 +115,7 @@
             <template #leading>
               <Checkbox
                 bare
-                :aria-label="cat.label"
+                :aria-label="$t('views.AdminHousekeepingView.select_all_in_category', { count: cat.candidates.length, label: cat.label })"
                 :model-value="categorySelected(cat.category)"
                 :indeterminate="categoryPartial(cat.category)"
                 :disabled="isFailed(cat)"
@@ -146,32 +156,62 @@
             {{ $t('views.AdminHousekeepingView.no_candidates') }}
           </div>
 
-          <div
-            v-for="c in cat.candidates"
-            :key="c.id"
-            class="flex items-center gap-3 border-t px-4 py-2.5"
-            data-testid="hk-candidate"
-          >
-            <Checkbox
-              bare
-              :aria-label="c.name"
-              :model-value="isSelected(c.id)"
-              data-testid="hk-candidate-checkbox"
-              @update:model-value="toggleItem(c.id)"
-            />
-            <div class="flex-1 min-w-0">
-              <p class="truncate text-sm font-medium">{{ c.name }}</p>
-              <p class="truncate text-xs text-muted-foreground">{{ c.detail }}</p>
-            </div>
-            <span class="whitespace-nowrap text-xs text-muted-foreground">
-              {{ c.created_at ? formatDate(c.created_at) : '—' }}
-            </span>
-            <span
-              class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+          <template v-else>
+            <div
+              v-for="c in pagedCandidates(cat)"
+              :key="c.id"
+              class="flex items-center gap-3 border-t px-4 py-2.5"
+              data-testid="hk-candidate"
             >
-              {{ cat.category }}
-            </span>
-          </div>
+              <Checkbox
+                bare
+                :aria-label="c.name"
+                :model-value="isSelected(c.id)"
+                data-testid="hk-candidate-checkbox"
+                @update:model-value="toggleItem(c.id)"
+              />
+              <div class="flex-1 min-w-0">
+                <p class="truncate text-sm font-medium">{{ c.name }}</p>
+                <p class="truncate text-xs text-muted-foreground">{{ c.detail }}</p>
+              </div>
+              <span class="whitespace-nowrap text-xs text-muted-foreground">
+                {{ c.created_at ? formatDate(c.created_at) : '—' }}
+              </span>
+              <span
+                class="rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+              >
+                {{ cat.category }}
+              </span>
+            </div>
+
+            <!--
+              Paging footer: rendered from the CATEGORY's total, never from the
+              current page's rows, so an empty slice can never hide the control.
+            -->
+            <div
+              v-if="cat.candidates.length > PAGE_SIZE"
+              class="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3"
+            >
+              <Checkbox
+                :model-value="pageSelected(cat)"
+                :indeterminate="pagePartial(cat)"
+                :label="$t('views.AdminHousekeepingView.select_page')"
+                class="flex items-center gap-2 text-sm"
+                data-testid="hk-select-page"
+                @update:model-value="togglePage(cat)"
+              />
+              <Pagination
+                :has-prev="pageOf(cat) > 1"
+                :has-next="pageOf(cat) * PAGE_SIZE < cat.candidates.length"
+                :page-label="pageLabel(cat)"
+                prev-testid="hk-prev-page"
+                next-testid="hk-next-page"
+                status-testid="hk-page-label"
+                @prev="prevPage(cat)"
+                @next="nextPage(cat)"
+              />
+            </div>
+          </template>
         </BaseCard>
       </div>
 
@@ -257,11 +297,13 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { LoaderCircle } from '@lucide/vue'
 import { useApi } from '../composables/useApi'
 import type { components } from '../lib/api/schema'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Input from '../components/ui/Input.vue'
+import Pagination from '../components/shared/Pagination.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
@@ -298,11 +340,16 @@ interface CheckpointRetentionPurgeResponse {
 const { get, post } = useApi()
 const { t } = useI18n()
 
+const PAGE_SIZE = 25
+
 const loading = ref(false)
 const error = ref<string | null>(null)
 const categories = ref<HousekeepingCategory[]>([])
 const totalCount = ref(0)
 const selectedIds = ref<Set<string>>(new Set())
+// Per-category current page (1-based); selection lives in selectedIds so it
+// survives page changes.
+const pages = ref<Record<string, number>>({})
 const showConfirm = ref(false)
 const cleaningUp = ref(false)
 
@@ -346,6 +393,7 @@ async function scan() {
     categories.value = resp.categories ?? []
     totalCount.value = resp.total_count ?? 0
     selectedIds.value = new Set()
+    pages.value = {}
   } catch (e: unknown) {
     error.value = e instanceof Error ? e.message : t('views.AdminHousekeepingView.scan_error')
   } finally {
@@ -441,6 +489,56 @@ function toggleCategory(category: string) {
     for (const id of allInCat) next.delete(id)
   } else {
     for (const id of allInCat) next.add(id)
+  }
+  selectedIds.value = next
+}
+
+function pageOf(cat: HousekeepingCategory): number {
+  const totalPages = Math.max(1, Math.ceil(cat.candidates.length / PAGE_SIZE))
+  return Math.min(pages.value[cat.category] ?? 1, totalPages)
+}
+
+function pagedCandidates(cat: HousekeepingCategory): HousekeepingCategory['candidates'] {
+  const page = pageOf(cat)
+  const start = (page - 1) * PAGE_SIZE
+  return cat.candidates.slice(start, start + PAGE_SIZE)
+}
+
+function pageLabel(cat: HousekeepingCategory): string {
+  const totalPages = Math.max(1, Math.ceil(cat.candidates.length / PAGE_SIZE))
+  return t('views.AdminHousekeepingView.page_of', { page: pageOf(cat), total: totalPages })
+}
+
+function setPage(cat: HousekeepingCategory, page: number): void {
+  pages.value = { ...pages.value, [cat.category]: page }
+}
+
+function prevPage(cat: HousekeepingCategory): void {
+  setPage(cat, Math.max(1, pageOf(cat) - 1))
+}
+
+function nextPage(cat: HousekeepingCategory): void {
+  const totalPages = Math.max(1, Math.ceil(cat.candidates.length / PAGE_SIZE))
+  setPage(cat, Math.min(totalPages, pageOf(cat) + 1))
+}
+
+function pageSelected(cat: HousekeepingCategory): boolean {
+  return pagedCandidates(cat).every(c => selectedIds.value.has(c.id))
+}
+
+function pagePartial(cat: HousekeepingCategory): boolean {
+  const rows = pagedCandidates(cat)
+  const some = rows.some(c => selectedIds.value.has(c.id))
+  return some && !pageSelected(cat)
+}
+
+function togglePage(cat: HousekeepingCategory): void {
+  const rows = pagedCandidates(cat)
+  const next = new Set(selectedIds.value)
+  if (pageSelected(cat)) {
+    for (const c of rows) next.delete(c.id)
+  } else {
+    for (const c of rows) next.add(c.id)
   }
   selectedIds.value = next
 }

@@ -140,16 +140,19 @@ async def _seed_pipeline(
     label: str = "v1",
     output_schema_id: uuid.UUID,
 ) -> uuid.UUID:
+    from tests.helpers.run_binding import insert_local_profile
+
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
                 "run_context_defaults, graph_nodes_json, default_autonomy_level, "
-                "visibility, owner_team_id) "
+                "visibility, owner_team_id, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', NULL)"
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', NULL, :profile)"
             ),
             {
                 "id": str(pipeline_id),
@@ -157,6 +160,7 @@ async def _seed_pipeline(
                 "name": f"cron-snapshot-{pipeline_id.hex[:8]}",
                 "uid": str(user_id),
                 "graph": json.dumps(_graph_payload(label, output_schema_id)["nodes"]),
+                "profile": str(profile_id),
             },
         )
     return pipeline_id

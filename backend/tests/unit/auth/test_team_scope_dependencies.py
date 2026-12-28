@@ -182,8 +182,8 @@ class TestRunsSpecialCase:
             "environment_profiles",
             "library_primitives",
             "lifecycle_maps",
-            "eval_datasets",
-            "eval_suites",
+            "check_datasets",
+            "check_suites",
             # FAR-1692: registries carry the visibility pair; registered for
             # completeness, enforced by DB RLS alone (never route-wired).
             "external_agents",

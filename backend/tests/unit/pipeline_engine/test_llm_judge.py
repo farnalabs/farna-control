@@ -1,13 +1,13 @@
 """Unit tests for the FAR-1652 shared model-judge resolver and sync bridge.
 
-``llm_judge.py`` owns the resolver both eval call sites share plus the two
+``llm_judge.py`` owns the resolver both check call sites share plus the two
 bounds that keep a hung judge from wedging a run.  The gate-level tests in
 ``test_hitl_review_llm_judge.py`` prove the end-to-end behaviour; this module
 pins the branches they do not reach:
 
 * the malformed ``model_backend_id`` fail-closed judge,
 * the non-JSON response fallback,
-* ``resolve_model_judge_callable``'s ``None`` guards (non-judge eval, absent hub),
+* ``resolve_model_judge_callable``'s ``None`` guards (non-judge check, absent hub),
 * the caller-side bridge timeout's two arms — a still-queued future is
   cancelled and its coroutine closed, while an already-running future is left
   to the inner :func:`invoke_backend` bound.
@@ -23,8 +23,8 @@ import pytest
 from langchain_core.messages import AIMessage
 
 import farna.core.pipeline_engine.llm_judge as llm_judge
-from farna.core.eval_engine import EvalDefinition, EvalType
-from farna.core.eval_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
+from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
 
 
 class _FakeBackend:
@@ -47,17 +47,17 @@ class _FakeHub:
         return self._backend
 
 
-def _make_eval_def(
+def _make_check_def(
     *,
-    eval_type: EvalType = EvalType.MODEL_JUDGE,
+    check_type: CheckType = CheckType.MODEL_JUDGE,
     config: dict[str, Any] | None = None,
-) -> EvalDefinition:
-    return EvalDefinition(
+) -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         node_id="n1",
         name="judge-quality",
-        eval_type=eval_type,
+        check_type=check_type,
         config=config or {"field": "content"},
         failure_behaviour="warn",
     )
@@ -71,13 +71,13 @@ def _make_eval_def(
 def test_malformed_model_backend_id_is_a_configuration_error() -> None:
     """A non-UUID ``model_backend_id`` yields a coded configuration error.
 
-    It never raises out of the eval loop uncaught — the engine turns the coded
-    error into ``outcome=error`` (no verdict), so sibling evals still run.
+    It never raises out of the check loop uncaught — the engine turns the coded
+    error into ``outcome=error`` (no verdict), so sibling checks still run.
     """
     judge = llm_judge.build_model_judge_callable(_FakeHub("ignored"), "not-a-uuid")
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        judge({"content": "some output"}, _make_eval_def())
+        judge({"content": "some output"}, _make_check_def())
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
     assert "malformed" in exc_info.value.detail
@@ -96,7 +96,7 @@ def test_non_json_response_is_a_malformed_response_error() -> None:
     )
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        judge({"content": "some output"}, _make_eval_def())
+        judge({"content": "some output"}, _make_check_def())
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
     assert "non-JSON" in exc_info.value.detail
@@ -117,7 +117,7 @@ def test_non_boolean_passed_is_a_malformed_response(raw_response: str) -> None:
     judge = llm_judge.build_model_judge_callable(_FakeHub(raw_response), str(uuid.uuid4()))
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        judge({"content": "some output"}, _make_eval_def())
+        judge({"content": "some output"}, _make_check_def())
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
 
@@ -129,7 +129,7 @@ def test_response_detail_null_is_coerced_to_empty_string() -> None:
         str(uuid.uuid4()),
     )
 
-    result = judge({"content": "some output"}, _make_eval_def())
+    result = judge({"content": "some output"}, _make_check_def())
 
     assert result["passed"] is True
     assert not result["detail"]
@@ -140,20 +140,20 @@ def test_response_detail_null_is_coerced_to_empty_string() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_model_judge_returns_none_for_non_judge_eval() -> None:
-    """A non-model_judge eval never resolves a judge, even with a backend id."""
-    eval_def = _make_eval_def(
-        eval_type=EvalType.REGEX,
+def test_resolve_model_judge_returns_none_for_non_judge_check() -> None:
+    """A non-model_judge check never resolves a judge, even with a backend id."""
+    check_def = _make_check_def(
+        check_type=CheckType.REGEX,
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
 
-    assert llm_judge.resolve_model_judge_callable(eval_def) is None
+    assert llm_judge.resolve_model_judge_callable(check_def) is None
 
 
 def test_resolve_model_judge_returns_none_when_hub_unavailable() -> None:
-    """A model_judge eval with no ambient ModelBackendHub resolves to ``None``
-    (the caller then fails the eval closed, pre-existing behaviour)."""
-    eval_def = _make_eval_def(
+    """A model_judge check with no ambient ModelBackendHub resolves to ``None``
+    (the caller then fails the check closed, pre-existing behaviour)."""
+    check_def = _make_check_def(
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
 
@@ -161,12 +161,12 @@ def test_resolve_model_judge_returns_none_when_hub_unavailable() -> None:
         "farna.core.pipeline_engine.decorator.get_model_backend_hub",
         return_value=None,
     ):
-        assert llm_judge.resolve_model_judge_callable(eval_def) is None
+        assert llm_judge.resolve_model_judge_callable(check_def) is None
 
 
 def test_resolve_model_judge_builds_callable_when_hub_present() -> None:
     """With an ambient hub, the resolver returns a working judge backed by it."""
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
     hub = _FakeHub('{"passed": true, "score": 0.9, "detail": "ok"}')
@@ -175,10 +175,10 @@ def test_resolve_model_judge_builds_callable_when_hub_present() -> None:
         "farna.core.pipeline_engine.decorator.get_model_backend_hub",
         return_value=hub,
     ):
-        judge = llm_judge.resolve_model_judge_callable(eval_def)
+        judge = llm_judge.resolve_model_judge_callable(check_def)
 
     assert judge is not None
-    result = judge({"content": "some output"}, eval_def)
+    result = judge({"content": "some output"}, check_def)
     assert result["passed"] is True
     assert result["score"] == pytest.approx(0.9)
 
@@ -263,7 +263,7 @@ def test_bridge_timeout_leaves_running_coroutine_to_inner_bound(
 def test_a_typed_config_ignores_a_top_level_model_backend_id() -> None:
     """``backing.model_backend_id`` is the only source for a typed config."""
     backing_id = uuid.uuid4()
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         config={
             "answer_contract": "typed_questions",
             "field": "content",
@@ -272,11 +272,11 @@ def test_a_typed_config_ignores_a_top_level_model_backend_id() -> None:
         }
     )
 
-    assert llm_judge._judge_backend_id(eval_def.config) == str(backing_id)
+    assert llm_judge._judge_backend_id(check_def.config) == str(backing_id)
 
 
 def test_a_typed_config_without_a_backing_id_does_not_fall_back_to_the_top_level() -> None:
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         config={
             "answer_contract": "typed_questions",
             "field": "content",
@@ -285,7 +285,7 @@ def test_a_typed_config_without_a_backing_id_does_not_fall_back_to_the_top_level
         }
     )
 
-    assert llm_judge._judge_backend_id(eval_def.config) is None
+    assert llm_judge._judge_backend_id(check_def.config) is None
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +334,7 @@ def test_a_nan_json_constant_is_a_malformed_response() -> None:
     )
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        judge({"content": "some output"}, _make_eval_def())
+        judge({"content": "some output"}, _make_check_def())
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
 
@@ -343,7 +343,7 @@ def test_a_non_object_json_response_is_a_malformed_response() -> None:
     judge = llm_judge.build_model_judge_callable(_FakeHub("[]"), str(uuid.uuid4()))
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        judge({"content": "some output"}, _make_eval_def())
+        judge({"content": "some output"}, _make_check_def())
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
 
@@ -354,11 +354,11 @@ def test_a_plain_string_response_is_parsed_like_a_message_content() -> None:
         str(uuid.uuid4()),
     )
 
-    assert judge({"content": "some output"}, _make_eval_def())["passed"] is True
+    assert judge({"content": "some output"}, _make_check_def())["passed"] is True
 
 
 def test_a_typed_config_builds_the_typed_prompt_and_parses_its_verdict() -> None:
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         config={
             "answer_contract": "typed_questions",
             "backing": {"kind": "model_backend", "model_backend_id": str(uuid.uuid4())},
@@ -368,7 +368,7 @@ def test_a_typed_config_builds_the_typed_prompt_and_parses_its_verdict() -> None
     )
     judge = llm_judge.build_model_judge_callable(_FakeHub('{"answers": {"q": true}}'), str(uuid.uuid4()))
 
-    result = judge({"content": "some output"}, eval_def)
+    result = judge({"content": "some output"}, check_def)
 
     assert result["outcome"] == "pass"
 
@@ -380,7 +380,7 @@ def test_an_unknown_backend_is_a_configuration_error() -> None:
     judge = llm_judge.build_model_judge_callable(_RaisingHub(BackendNotFoundError(backend_id)), str(backend_id))
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        judge({"content": "some output"}, _make_eval_def())
+        judge({"content": "some output"}, _make_check_def())
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
     assert "not an active" in exc_info.value.detail
@@ -390,7 +390,7 @@ def test_an_unclassified_backend_failure_is_a_judge_unavailable_error() -> None:
     judge = llm_judge.build_model_judge_callable(_RaisingHub(RuntimeError("boom")), str(uuid.uuid4()))
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        judge({"content": "some output"}, _make_eval_def())
+        judge({"content": "some output"}, _make_check_def())
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_UNAVAILABLE
     assert "no verdict was produced" in exc_info.value.detail
@@ -400,7 +400,7 @@ def test_a_keyboard_interrupt_is_never_swallowed() -> None:
     judge = llm_judge.build_model_judge_callable(_RaisingHub(KeyboardInterrupt()), str(uuid.uuid4()))
 
     with pytest.raises(KeyboardInterrupt):
-        judge({"content": "some output"}, _make_eval_def())
+        judge({"content": "some output"}, _make_check_def())
 
 
 def test_classify_provider_exception_names_a_missing_backend_configuration() -> None:

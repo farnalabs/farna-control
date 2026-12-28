@@ -358,7 +358,7 @@ sudo apt install ${PACKAGE}</code></pre>
     <p>Then, as your normal (non-root) user: <code>farna-control start --detach</code>.</p>
     <h2>Upgrade and pin</h2>
     <pre><code>sudo apt update &amp;&amp; sudo apt upgrade              # newest release
-apt list -a ${PACKAGE}                              # every published version
+apt list -a ${PACKAGE}                              # every version in this repository
 sudo apt install ${PACKAGE}=${newest}                 # a specific version
 sudo apt-mark hold ${PACKAGE}                        # stay on it</code></pre>
     <p>Signing key fingerprint: <code>${FPR}</code>

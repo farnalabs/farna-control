@@ -22,7 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from farna.api.routes.health import _check_database, _check_redis
+from farna.core.health import _check_database, _check_redis
 from farna.settings import get_settings
 
 pytestmark = pytest.mark.integration

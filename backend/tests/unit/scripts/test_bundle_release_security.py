@@ -510,7 +510,7 @@ def test_bundle_assembles_the_exact_executable_installer_and_internal_checksum()
     assert 'chmod 0755 "$BUNDLE/install.sh"' in text
     assert 'test -x "$BUNDLE/install.sh"' in text
     checksum_step = text[text.index("- name: Generate SHA256SUMS over every shipped file") :]
-    assert "find . -type f ! -name SHA256SUMS" in checksum_step
+    assert "find . -type f ! -path './SHA256SUMS'" in checksum_step
     assert "install.sh" in checksum_step
 
 

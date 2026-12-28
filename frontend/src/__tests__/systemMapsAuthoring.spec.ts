@@ -52,7 +52,7 @@ function node(overrides: Record<string, unknown> = {}) {
     pipeline_id: null,
     connector_instance_id: null,
     owner_team_id: null,
-    eval_id: null,
+    check_id: null,
     position_x: '40',
     position_y: '40',
     deleted_at: null,
@@ -212,19 +212,19 @@ describe('DiscoveryPanel', () => {
 
 describe('DiscoveryConfigPanel', () => {
   const backend = { id: 'backend-1', display_name: 'Primary', provider: 'openai', visibility: 'org', tier: 'ga' }
-  const evaluation = { id: 'eval-1', name: 'Judge', version: 3, eval_type: 'model_judge' }
+  const evaluation = { id: 'check-1', name: 'Judge', version: 3, check_type: 'model_judge' }
 
   // FAR-2612: the panel decides AI availability from org-readable resources
-  // (model backends + model-judge evals). The system-admin-only
+  // (model backends + model-judge checks). The system-admin-only
   // `/api/v1/admin/feature-flags` probe is gone, so an org admin is answered by
   // what their own organisation has configured.
-  function mockOptions(overrides: { backends?: unknown[]; evals?: unknown[]; status?: number } = {}) {
+  function mockOptions(overrides: { backends?: unknown[]; checks?: unknown[]; status?: number } = {}) {
     mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/model-backends') {
         if (overrides.status) return Promise.resolve({ data: undefined, error: { detail: 'nope' }, response: { status: overrides.status } })
         return Promise.resolve({ data: { items: overrides.backends ?? [] } })
       }
-      if (path === '/api/v1/evals') return Promise.resolve({ data: { items: overrides.evals ?? [] } })
+      if (path === '/api/v1/checks') return Promise.resolve({ data: { items: overrides.checks ?? [] } })
       return Promise.resolve({ data: {} })
     })
   }
@@ -238,7 +238,7 @@ describe('DiscoveryConfigPanel', () => {
   // The testids and the control ids differ for these two pickers; map them.
   const DISCOVERY_INPUT_ID: Record<string, string> = {
     'system-map-discovery-backend': 'discovery-backend',
-    'system-map-discovery-eval': 'discovery-eval',
+    'system-map-discovery-check': 'discovery-check',
   }
 
   function discoverySelect(wrapper: ReturnType<typeof mountConfig>, testid: string) {
@@ -288,13 +288,13 @@ describe('DiscoveryConfigPanel', () => {
   it('offers AI discovery to an org admin who has a model backend, without the system-admin probe', async () => {
     // An ordinary org admin gets 403 from the system-admin-only feature-flags
     // endpoint. That probe used to hide AI mode; availability must now come
-    // from the org's own model backend and eval instead.
+    // from the org's own model backend and check instead.
     mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/feature-flags') {
         return Promise.resolve({ data: undefined, error: { detail: 'nope' }, response: { status: 403 } })
       }
       if (path === '/api/v1/model-backends') return Promise.resolve({ data: { items: [backend] } })
-      if (path === '/api/v1/evals') return Promise.resolve({ data: { items: [evaluation] } })
+      if (path === '/api/v1/checks') return Promise.resolve({ data: { items: [evaluation] } })
       return Promise.resolve({ data: {} })
     })
 
@@ -307,14 +307,14 @@ describe('DiscoveryConfigPanel', () => {
     expect(wrapper.get('[data-testid="system-map-discovery-mode-ai"]').attributes('disabled')).toBeUndefined()
 
     await chooseDiscovery(wrapper, 'system-map-discovery-backend', 'backend-1')
-    await chooseDiscovery(wrapper, 'system-map-discovery-eval', 'eval-1')
+    await chooseDiscovery(wrapper, 'system-map-discovery-check', 'check-1')
     await wrapper.get('[data-testid="system-map-discovery-submit"]').trigger('click')
-    expect(wrapper.emitted('submit')![0][0]).toEqual(expect.objectContaining({ modelBackendId: 'backend-1', evalDefinitionId: 'eval-1' }))
+    expect(wrapper.emitted('submit')![0][0]).toEqual(expect.objectContaining({ modelBackendId: 'backend-1', checkDefinitionId: 'check-1' }))
     expect(mockGet).not.toHaveBeenCalledWith('/api/v1/admin/feature-flags')
   })
 
   it('tells an org admin with no model backend to configure one and links there', async () => {
-    mockOptions({ backends: [], evals: [evaluation] })
+    mockOptions({ backends: [], checks: [evaluation] })
     const wrapper = mountConfig()
     await vi.waitFor(() => expect(wrapper.find('[data-testid="system-map-discovery-no-model-backend"]').exists()).toBe(true))
 
@@ -327,12 +327,12 @@ describe('DiscoveryConfigPanel', () => {
     expect(wrapper.get('[data-testid="system-map-discovery-submit"]').attributes('disabled')).toBeUndefined()
   })
 
-  it('tells an author with no model-judge eval to create one and links there', async () => {
-    mockOptions({ backends: [backend], evals: [] })
+  it('tells an author with no model-judge check to create one and links there', async () => {
+    mockOptions({ backends: [backend], checks: [] })
     const wrapper = mountConfig()
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="system-map-discovery-no-eval-judge"]').exists()).toBe(true))
-    const link = wrapper.get('[data-testid="system-map-discovery-configure-eval-link"]')
-    expect(link.attributes('href')).toBe('/evals/editor')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="system-map-discovery-no-check-judge"]').exists()).toBe(true))
+    const link = wrapper.get('[data-testid="system-map-discovery-configure-check-link"]')
+    expect(link.attributes('href')).toBe('/checks/editor')
     expect(wrapper.get('[data-testid="system-map-discovery-mode-ai"]').attributes('disabled')).toBeDefined()
   })
 
@@ -372,7 +372,7 @@ describe('DiscoveryConfigPanel', () => {
         if (firstLoad) return Promise.resolve({ data: undefined, error: { detail: 'nope' }, response: { status: 500 } })
         return Promise.resolve({ data: { items: [backend] } })
       }
-      if (path === '/api/v1/evals') {
+      if (path === '/api/v1/checks') {
         if (firstLoad) return Promise.resolve({ data: undefined, error: { detail: 'nope' }, response: { status: 500 } })
         return Promise.resolve({ data: { items: [evaluation] } })
       }
@@ -388,16 +388,16 @@ describe('DiscoveryConfigPanel', () => {
     expect(mockGet).toHaveBeenCalledTimes(4)
   })
 
-  it('renders only authorised org backends and model-judge evals', async () => {
+  it('renders only authorised org backends and model-judge checks', async () => {
     mockOptions({
       backends: [
         backend,
         { id: 'backend-2', display_name: 'Team only', provider: 'openai', visibility: 'team', tier: 'ga' },
         { id: 'backend-3', display_name: 'In dev', provider: 'openai', visibility: 'org', tier: 'in_dev' },
       ],
-      evals: [
+      checks: [
         evaluation,
-        { id: 'eval-2', name: 'Other', version: 1, eval_type: 'quality' },
+        { id: 'check-2', name: 'Other', version: 1, check_type: 'quality' },
       ],
     })
     const wrapper = mountConfig()
@@ -408,13 +408,13 @@ describe('DiscoveryConfigPanel', () => {
     expect(backendLabels).toContain('Primary (openai)')
     expect(backendLabels).not.toContain('Team only (openai)')
     expect(backendLabels).not.toContain('In dev (openai)')
-    const evalLabels = discoveryOptions(wrapper, 'system-map-discovery-eval').map((option) => option.label)
-    expect(evalLabels).toContain('Judge (v3)')
-    expect(evalLabels).not.toContain('Other (v1)')
+    const checkLabels = discoveryOptions(wrapper, 'system-map-discovery-check').map((option) => option.label)
+    expect(checkLabels).toContain('Judge (v3)')
+    expect(checkLabels).not.toContain('Other (v1)')
   })
 
-  it('submits AI-assisted discovery only once a backend and eval are selected', async () => {
-    mockOptions({ backends: [backend], evals: [evaluation] })
+  it('submits AI-assisted discovery only once a backend and check are selected', async () => {
+    mockOptions({ backends: [backend], checks: [evaluation] })
     const wrapper = mountConfig()
     await wrapper.get('[data-testid="system-map-discovery-mode-ai"]').setValue(true)
     await vi.waitFor(() => expect(hasOption(wrapper, 'system-map-discovery-backend', 'backend-1')).toBe(true))
@@ -423,14 +423,14 @@ describe('DiscoveryConfigPanel', () => {
     await wrapper.get('[data-testid="system-map-discovery-submit"]').trigger('click')
     expect(wrapper.emitted('submit')).toBeUndefined()
 
-    await chooseDiscovery(wrapper, 'system-map-discovery-eval', 'eval-1')
+    await chooseDiscovery(wrapper, 'system-map-discovery-check', 'check-1')
     await wrapper.get('[data-testid="system-map-discovery-submit"]').trigger('click')
     expect(wrapper.emitted('submit')![0][0]).toEqual({
       modelBackendId: 'backend-1',
-      evalDefinitionId: 'eval-1',
+      checkDefinitionId: 'check-1',
       modelBackendName: 'Primary',
-      evalName: 'Judge',
-      evalVersion: 3,
+      checkName: 'Judge',
+      checkVersion: 3,
     })
   })
 
@@ -445,7 +445,7 @@ describe('DiscoveryConfigPanel', () => {
   })
 
   it('does not reload authorised options when AI access is withdrawn', async () => {
-    mockOptions({ backends: [backend], evals: [evaluation] })
+    mockOptions({ backends: [backend], checks: [evaluation] })
     const wrapper = mountConfig()
     await wrapper.get('[data-testid="system-map-discovery-mode-ai"]').setValue(true)
     await vi.waitFor(() => expect(hasOption(wrapper, 'system-map-discovery-backend', 'backend-1')).toBe(true))
@@ -459,7 +459,7 @@ describe('DiscoveryConfigPanel', () => {
   it('ignores a stale options response that resolves after a newer load', async () => {
     const loads: Array<Array<{ resolve: (value: unknown) => void; reject: (reason?: unknown) => void }>> = []
     let optionsCalls = 0
-    // Two reads per load: model backends + model-judge evals.
+    // Two reads per load: model backends + model-judge checks.
     mockGet.mockImplementation(() => {
       const loadIndex = Math.floor(optionsCalls++ / 2)
       const calls = loads[loadIndex] ?? (loads[loadIndex] = [])
@@ -657,10 +657,10 @@ describe('useSystemMapsStore authoring', () => {
     mockGet.mockResolvedValue({ data: { id: 'map-3', name: 'AI map', published_revision_id: null } })
 
     const store = useSystemMapsStore()
-    await store.discover('AI map', 'desc', { modelBackendId: 'backend-1', evalDefinitionId: 'eval-1' })
+    await store.discover('AI map', 'desc', { modelBackendId: 'backend-1', checkDefinitionId: 'check-1' })
 
     expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', {
-      body: { name: 'AI map', description: 'desc', model_backend_id: 'backend-1', eval_definition_id: 'eval-1' },
+      body: { name: 'AI map', description: 'desc', model_backend_id: 'backend-1', check_definition_id: 'check-1' },
     })
   })
 })

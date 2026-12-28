@@ -33,10 +33,11 @@ Gate semantics (FAR-252):
   ``trigger_run`` / ``get_run_status`` / ``get_run_logs``, the ticket-tracker
   ``update_ticket``, Authlib ``ClientMixin`` methods, the LangGraph
   ``BaseCheckpointSaver`` interface, the stub backend's ``BaseChatModel``
-  interface, Alembic ``downgrade`` migration entrypoints, Starlette middleware
-  ``dispatch``, ``StrEnum._missing_``, and the lazy-import ``__getattr__`` /
-  ``__dir__`` module protocol). None of these can be genuinely-dead in this
-  codebase, so the names are precise rather than broad.
+  interface, SQLAlchemy ``TypeDecorator`` binding/result hooks, Alembic
+  ``downgrade`` migration entrypoints, Starlette middleware ``dispatch``,
+  ``StrEnum._missing_``, and the lazy-import ``__getattr__`` / ``__dir__``
+  module protocol). None of these can be genuinely-dead in this codebase, so
+  the names are precise rather than broad.
 - ``unused variable`` findings are NON-BLOCKING (reported to stderr, exit 0):
   at 60% confidence vulture reports every Pydantic model field, dataclass
   field, SQLAlchemy ``mapped_column`` attribute, class constant and Alembic
@@ -100,6 +101,7 @@ _IGNORE_NAMES = (
     "get_client_id,get_default_redirect_uri,check_endpoint_auth_method,"
     "check_grant_type,check_response_type,"
     "get_tuple,put_writes,_load_blobs,_generate,_agenerate,_llm_type,"
+    "process_bind_param,process_result_value,"
     "_missing_,__getattr__,__dir__"
 )
 

@@ -159,6 +159,9 @@ async def _run_boot_seed(database: _BootSeedDatabase, monkeypatch: pytest.Monkey
     from farna.api import dependencies, main
     from farna.settings import Settings
 
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    monkeypatch.delenv("FARNA_CONTROL_KUBERNETES_ENABLED", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
     engine = create_async_engine(database.app_url, poolclass=NullPool)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:

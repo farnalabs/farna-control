@@ -76,15 +76,15 @@ def reject_edge_exists(source: str, target: str, ctx):
 
 @given(
     parsers.re(
-        r'the gate has eval definition "(?P<eval_name>[^"]+)" with threshold '
+        r'the gate has check definition "(?P<check_name>[^"]+)" with threshold '
         r'(?P<threshold>[\d.]+)(?: operator "(?P<operator>[^"]+)")?'
     )
 )
-def gate_has_eval_definition(eval_name: str, threshold: str, operator: str | None, ctx):
-    ctx["eval_definitions"] = [
+def gate_has_check_definition(check_name: str, threshold: str, operator: str | None, ctx):
+    ctx["check_definitions"] = [
         {
-            "name": eval_name,
-            "eval_type": "model_judge",
+            "name": check_name,
+            "check_type": "model_judge",
             "threshold": float(threshold),
             "operator": operator or "lt",
             "failure_behaviour": "interrupt",
@@ -167,16 +167,16 @@ def human_rejects_gate(ctx):
 @when(parsers.parse('the node "{node_id}" completes with score {score}'))
 def node_completes_with_score(node_id: str, score: str, ctx):
     score = float(score)
-    mock_eval = MagicMock()
-    mock_eval.evaluate = MagicMock(return_value={"passed": score >= 0.9, "score": score, "detail": "checked"})
-    ctx["eval_result"] = mock_eval.evaluate({})
-    ctx["eval_score"] = score
-    ctx["eval_threshold"] = ctx.get("eval_definitions", [{}])[0].get("threshold", 0.7)
-    ctx["eval_operator"] = ctx.get("eval_definitions", [{}])[0].get("operator", "lt")
-    if ctx["eval_operator"] == "lt":
-        ctx["eval_triggers_interrupt"] = score < ctx["eval_threshold"]
+    mock_check = MagicMock()
+    mock_check.evaluate = MagicMock(return_value={"passed": score >= 0.9, "score": score, "detail": "checked"})
+    ctx["check_result"] = mock_check.evaluate({})
+    ctx["check_score"] = score
+    ctx["check_threshold"] = ctx.get("check_definitions", [{}])[0].get("threshold", 0.7)
+    ctx["check_operator"] = ctx.get("check_definitions", [{}])[0].get("operator", "lt")
+    if ctx["check_operator"] == "lt":
+        ctx["check_triggers_interrupt"] = score < ctx["check_threshold"]
     else:
-        ctx["eval_triggers_interrupt"] = score > ctx["eval_threshold"]
+        ctx["check_triggers_interrupt"] = score > ctx["check_threshold"]
 
 
 @when(parsers.parse('the run reaches "{node_id}"'))
@@ -220,9 +220,9 @@ def run_routes_back_to(target: str, ctx):
     assert ctx["routed_target"] == target, f"Expected kick-back route to {target!r}, got {ctx['routed_target']!r}"
 
 
-@then("the eval triggers the HITL review")
-def eval_triggers_hitl_review(ctx):
-    assert ctx.get("eval_triggers_interrupt"), f"Expected eval to trigger interrupt (score={ctx.get('eval_score')}, threshold={ctx.get('eval_threshold')})"
+@then("the check triggers the HITL review")
+def check_triggers_hitl_review(ctx):
+    assert ctx.get("check_triggers_interrupt"), f"Expected check to trigger interrupt (score={ctx.get('check_score')}, threshold={ctx.get('check_threshold')})"
 
 
 @then('the run transitions to "awaiting_human"')
@@ -244,9 +244,9 @@ def run_completes_after_both_branches(ctx):
     assert len(branches) == len(ctx.get("parallel_targets", [])), f"Expected {len(ctx.get('parallel_targets', []))} branches, got {len(branches)}"
 
 
-@then("the eval does not trigger the HITL review")
-def eval_does_not_trigger_hitl_review(ctx):
-    assert not ctx.get("eval_triggers_interrupt"), f"Expected eval NOT to trigger interrupt (score={ctx.get('eval_score')}, threshold={ctx.get('eval_threshold')})"
+@then("the check does not trigger the HITL review")
+def check_does_not_trigger_hitl_review(ctx):
+    assert not ctx.get("check_triggers_interrupt"), f"Expected check NOT to trigger interrupt (score={ctx.get('check_score')}, threshold={ctx.get('check_threshold')})"
 
 
 @then("execution continues without interrupting")

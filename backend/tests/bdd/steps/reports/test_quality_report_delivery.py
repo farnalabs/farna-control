@@ -73,19 +73,19 @@ def report_cost_decreased(pct: int, request) -> None:
 def deliver_report(request) -> None:
     report = {
         "period": {"start": "2026-06-25", "end": "2026-07-01"},
-        "summary": {"total_runs": 10, "avg_eval_pass_rate": 90.0, "total_cost_usd": 5.0},
+        "summary": {"total_runs": 10, "avg_check_pass_rate": 90.0, "total_cost_usd": 5.0},
         "week_over_week": {
             "runs_delta_pct": None,
-            "eval_pass_rate_delta_pct": None,
+            "check_pass_rate_delta_pct": None,
             "cost_delta_pct": None,
             "previous_week_runs": 0,
             "previous_week_avg_pass_rate": None,
             "previous_week_cost_usd": 0.0,
         },
         "trend": [],
-        "eval_breakdown": {
-            "current_week": {"total_evals": 0, "passed_evals": 0, "pass_rate": None},
-            "previous_week": {"total_evals": 0, "passed_evals": 0, "pass_rate": None},
+        "check_breakdown": {
+            "current_week": {"total_checks": 0, "passed_checks": 0, "pass_rate": None},
+            "previous_week": {"total_checks": 0, "passed_checks": 0, "pass_rate": None},
         },
     }
     recipient_config: dict[str, Any] = request.node._recipient_config
@@ -106,10 +106,10 @@ def deliver_report(request) -> None:
 
 @when("I format the weekly trend section")
 def format_trend_section(request) -> None:
-    summary = {"total_runs": 100, "avg_eval_pass_rate": 85.0, "total_cost_usd": 50.0}
+    summary = {"total_runs": 100, "avg_check_pass_rate": 85.0, "total_cost_usd": 50.0}
     wow = {
         "runs_delta_pct": 10.0,
-        "eval_pass_rate_delta_pct": 5.0,
+        "check_pass_rate_delta_pct": 5.0,
         "cost_delta_pct": request.node._cost_delta_pct,
         "previous_week_runs": 90,
         "previous_week_avg_pass_rate": 80.0,

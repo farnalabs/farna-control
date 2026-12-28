@@ -1,0 +1,35 @@
+schema_version: 1
+run_paths:
+  - id: governed-run
+    description: "The governed ticket-to-PR run path shared by the runtime, model endpoint, execution environment, policy and rules ports."
+    ports:
+      - agent_runtime
+      - model_endpoint
+      - execution_environment
+      - policy_decision
+      - policy_enforcement
+      - rules_projection
+  - id: work-item-and-delivery
+    description: "Work-item intake and delivery path shared by the tracker, source host, runtime and model endpoint ports."
+    ports:
+      - tracker
+      - source_host
+      - agent_runtime
+      - model_endpoint
+live_parity:
+  - port: agent_runtime
+    seam: runtime
+    description: "Live parity check for the real second runtime binding against its live target."
+  - port: model_endpoint
+    seam: gateway
+    description: "Live parity check for the real second gateway endpoint binding against its live target."
+negative_controls:
+  - id: negative-control-mutation
+    kind: mutation_negative_controls
+    description: "Mutation runs proving the conformance kit and guards fail when a defect is injected."
+  - id: negative-control-import-contract
+    kind: import_contract
+    description: "Import-contract negative control proving a core module importing an adapter fails the boundary contract."
+  - id: negative-control-redaction
+    kind: redaction
+    description: "Redaction negative controls proving seeded credentials fail the redaction checks."

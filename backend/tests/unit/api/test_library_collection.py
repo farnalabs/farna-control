@@ -267,7 +267,7 @@ class TestPrimitiveTypesConstant:
             "integration",
             "lifecycle_map",
             "library_collection",
-            "eval",
+            "check",
         }
         assert set(PRIMITIVE_TYPES) == expected
 
@@ -1207,6 +1207,23 @@ class TestInstallCollectionEndpoint:
         assert data["runnable"] is True
         assert data["install_id"] == str(mock_install.install_id)
 
+    def test_install_passes_the_secret_use_actor(self, client: TestClient) -> None:
+        from farna.core.secret_use import SecretUseActor
+
+        mock_install = _make_install_record()
+        install_mock = AsyncMock(return_value=_install_result(mock_install))
+        with (
+            patch("farna.api.routes.library.install_collection", new=install_mock),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(f"/api/v1/libraries/collections/{mock_install.collection_id}/install")
+        assert resp.status_code == 201, resp.text
+        actor = install_mock.await_args.kwargs["secret_use_actor"]
+        assert isinstance(actor, SecretUseActor)
+        assert actor.organisation_id == _ORG_ID
+        assert actor.org_role == "admin"
+
     def test_install_runs_the_connector_team_gate(self, client: TestClient) -> None:
         """FAR-1515 MAJOR 4: an installed collection's pipeline is read back and
         its rewired bindings run through the connector-team gate.
@@ -1862,8 +1879,8 @@ class TestInstallCollectionService:
         assert install.resolved_manifest == {
             "schemas": {},
             "agents": {},
-            # FAR-2971: no eval pin, so nothing was materialised.
-            "evals": {},
+            # FAR-2971: no check pin, so nothing was materialised.
+            "checks": {},
             "pipeline_id": None,
             # FAR-2931: install-time trigger provenance snapshot.
             "trigger_ids": [],
@@ -2473,11 +2490,12 @@ class TestUpgradeCollectionEndpoint:
             "farna.api.routes.library.upgrade_collection",
             new_callable=AsyncMock,
             return_value=report,
-        ):
+        ) as upgrade_mock:
             resp = client.post(
                 f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{uuid.uuid4()}/upgrade",
             )
         assert resp.status_code == 200, resp.text
+        assert upgrade_mock.await_args.kwargs["secret_use_actor"] is not None
         data = resp.json()
         assert data["from_version"] == "1.0"
         assert data["to_version"] == "1.1"
@@ -2667,7 +2685,7 @@ class TestAllNewBundlesExist:
             assert coll.status == "published", f"Collection '{slug}' is not published"
 
     def test_all_collections_have_expected_tags(self) -> None:
-        from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_EVAL_TAG
+        from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_CHECK_TAG
 
         expected_tags = {
             "prompt-to-pr": {"library_collection", "code-generation", "pr", "github", "sandbox"},
@@ -2679,8 +2697,8 @@ class TestAllNewBundlesExist:
         }
         for slug, expected in expected_tags.items():
             coll = _BUILTIN_BY_SLUG[("library_collection", slug)]
-            # FAR-2940: every entry additionally carries the no-quality-eval label.
-            assert set(coll.tags) == expected | {NO_QUALITY_EVAL_TAG}, f"Tags mismatch for '{slug}'"
+            # FAR-2940: every entry additionally carries the no-quality-check label.
+            assert set(coll.tags) == expected | {NO_QUALITY_CHECK_TAG}, f"Tags mismatch for '{slug}'"
 
 
 class TestAllBundlePinsResolve:
@@ -2879,3 +2897,62 @@ class TestUpgradeCollectionDbErrors:
                 f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{uuid.uuid4()}/upgrade",
             )
         assert resp.status_code == expected
+
+
+class TestLibrarySecretUsePermissionMapping:
+    def test_install_collection_permission_denied_is_403(self, client: TestClient) -> None:
+        from farna.auth.permissions import PermissionDenied
+
+        with patch(
+            "farna.api.routes.library.install_collection",
+            new_callable=AsyncMock,
+            side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted"),
+        ):
+            resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/install")
+        assert resp.status_code == 403
+        assert "secret.use" in resp.json()["detail"]
+
+    def test_upgrade_collection_permission_denied_is_403(self, client: TestClient) -> None:
+        from farna.auth.permissions import PermissionDenied
+
+        with patch(
+            "farna.api.routes.library.upgrade_collection",
+            new_callable=AsyncMock,
+            side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted"),
+        ):
+            resp = client.post(f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{uuid.uuid4()}/upgrade")
+        assert resp.status_code == 403
+        assert "secret.use" in resp.json()["detail"]
+
+
+def test_batch_install_permission_denied_is_403(client: TestClient) -> None:
+    from farna.auth.permissions import PermissionDenied
+
+    with patch(
+        "farna.api.routes.library.install_collection_batch",
+        new_callable=AsyncMock,
+        side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted"),
+    ):
+        resp = client.post(
+            "/api/v1/libraries/collections/batch-install",
+            json={"collection_ids": [str(uuid.uuid4())]},
+        )
+    assert resp.status_code == 403
+    assert "secret.use" in resp.json()["detail"]
+
+
+def test_batch_install_with_owner_team_validates_team_and_forwards_secret_use(client: TestClient) -> None:
+    batch_service = AsyncMock(return_value=[])
+    validate_team = AsyncMock()
+    with (
+        patch("farna.api.routes.library.install_collection_batch", batch_service),
+        patch("farna.api.routes.library.validate_owner_team_for_create", validate_team),
+        patch("farna.api.routes.library._set_rls_context", new_callable=AsyncMock),
+    ):
+        resp = client.post(
+            "/api/v1/libraries/collections/batch-install",
+            json={"collection_ids": [str(uuid.uuid4())], "owner_team_id": str(_TEAM_A)},
+        )
+    assert resp.status_code == 200, resp.text
+    validate_team.assert_awaited_once()
+    assert batch_service.await_args.kwargs["secret_use_allowed"] is True

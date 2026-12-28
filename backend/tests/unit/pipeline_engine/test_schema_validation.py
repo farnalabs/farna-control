@@ -836,7 +836,7 @@ class TestNonUuidBackendId:
             "artifacts": [],
         }
         with (
-            patch("farna.core.pipeline_engine.node_runner._run_conformance_gate", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._run_conformance_gate", new=AsyncMock(return_value=None)),
             patch("farna.core.pipeline_engine.node_runner._invoke_node_model", new=AsyncMock(return_value="out")),
             patch("farna.core.pipeline_engine.node_runner._render_agent_prompt", new=lambda **kw: ("ok", None)),
         ):
@@ -863,7 +863,7 @@ class TestNonUuidBackendId:
             "artifacts": [],
         }
         with (
-            patch("farna.core.pipeline_engine.node_runner._run_conformance_gate", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._run_conformance_gate", new=AsyncMock(return_value=None)),
         ):
             result = await fn(state)
         # The early-return path fires before the repair code is reached
@@ -901,7 +901,7 @@ class TestMakeNodeFnTerminalSchemaFailure:
         persist = AsyncMock()
         with (
             patch(
-                "farna.core.pipeline_engine.node_runner._run_conformance_gate",
+                "farna.core.pipeline_engine.sandbox_agent.entrypoint._run_conformance_gate",
                 new=AsyncMock(return_value=None),
             ),
             patch(

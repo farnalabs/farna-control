@@ -1,4 +1,4 @@
-import { formatApiError } from '../lib/api/formatError'
+import { isChunkLoadError, noteRouterChunkHandling } from '../lib/chunkRecovery'
 import { decodeJwtPayload } from '../lib/jwt'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
@@ -19,8 +19,8 @@ import {
   type RoleTierOutcome,
   type RoleTierPlanFacts,
 } from './roleTierVisibility'
+import { agentsRoutes } from './agentsRoutes'
 export type { LockedRouteReason } from './roleTierVisibility'
-
 declare module 'vue-router' {
   interface RouteMeta {
     requiresSystemAdmin?: boolean
@@ -37,7 +37,6 @@ declare module 'vue-router' {
     title?: string
   }
 }
-
 const AnalyticsView = () => import('../views/AnalyticsView.vue')
 const DashboardView = () => import('../views/DashboardView.vue')
 const GovernanceStackView = () => import('../views/GovernanceStackView.vue')
@@ -53,23 +52,24 @@ const SettingsTeamsView = () => import('../views/SettingsTeamsView.vue')
 const SchemaInferenceView = () => import('../views/SchemaInferenceView.vue')
 const SchemaListView = () => import('../views/SchemaListView.vue')
 const SchemaEditorView = () => import('../views/SchemaEditorView.vue')
-const OnboardingWizard = () => import('../views/OnboardingWizard.vue')
 const FeedbackInboxView = () => import('../views/FeedbackInboxView.vue')
-const EvalsListView = () => import('../views/EvalsListView.vue')
-const EvalEditorView = () => import('../views/EvalEditorView.vue')
-const EvalProposalsQueueView = () => import('../views/EvalProposalsQueueView.vue')
+const ChecksListView = () => import('../views/ChecksListView.vue')
+const CheckEditorView = () => import('../views/CheckEditorView.vue')
+const CheckProposalsQueueView = () => import('../views/CheckProposalsQueueView.vue')
 const VariantCompareView = () => import('../views/VariantCompareView.vue')
 const VariantBatchCompareView = () => import('../views/VariantBatchCompareView.vue')
 const RunsListView = () => import('../views/RunsListView.vue')
 const RunDetailView = () => import('../views/RunDetailView.vue')
+const RunAgentActivityView = () => import('../views/RunAgentActivityView.vue')
 const AgentOutputDiffView = () => import('../views/AgentOutputDiffView.vue')
 const EvidenceView = () => import('../views/EvidenceView.vue')
 const RiskAssessmentView = () => import('../views/RiskAssessmentView.vue')
 const AdminAuditView = () => import('../views/AdminAuditView.vue')
-const AdminFeatureFlagsView = () => import('../views/AdminFeatureFlagsView.vue')
+const AdminFeaturesView = () => import('../views/AdminFeaturesView.vue')
+const PersonalFeaturesView = () => import('../views/PersonalFeaturesView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
-const AgentEditorView = () => import('../views/AgentEditorView.vue')
+const AgentVersionView = () => import('../views/AgentVersionView.vue')
 const CompositeEditorView = () => import('../views/pipeline/CompositeEditorView.vue')
 const CopyPipelineWizard = () => import('../views/CopyPipelineWizard.vue')
 // removed: PipelineTemplateGallery — merged into /library
@@ -125,11 +125,9 @@ const SystemMapDetailView = () => import('../views/SystemMapDetailView.vue')
 const DeterminationView = () => import('../views/DeterminationView.vue')
 const LockedRouteView = () => import('../views/LockedRouteView.vue')
 const SetupView = () => import('../views/SetupView.vue')
-
 import { documentTitleFor } from './pageMeta'
 export { focusRouteContent } from './pageMeta'
 export { documentTitleFor }
-
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -212,14 +210,16 @@ const router = createRouter({
       component: GovernanceStackView,
     },
     {
+      path: '/workspace-rules',
+      name: 'workspace-rules',
+      component: () => import('../views/WorkspaceRulesView.vue'),
+    },
+    {
       path: '/analytics',
       name: 'analytics',
       component: AnalyticsView,
     },
-    {
-      path: '/dashboard',
-      redirect: '/',
-    },
+    { path: '/dashboard', redirect: '/' },
     {
       path: '/library',
       name: 'library',
@@ -244,6 +244,11 @@ const router = createRouter({
       component: CollectionDetailView,
       props: true,
       meta: { breadcrumb: 'Collection', parent: 'library' },
+    },
+    {
+      path: '/settings/features',
+      name: 'settings-features',
+      component: PersonalFeaturesView,
     },
     {
       path: '/settings/notifications',
@@ -342,9 +347,7 @@ const router = createRouter({
     },
     {
       path: '/onboarding',
-      name: 'onboarding',
-      component: OnboardingWizard,
-      meta: { breadcrumb: 'Onboarding', parent: 'dashboard' },
+      redirect: '/',
     },
     {
       path: '/feedback/inbox',
@@ -352,19 +355,32 @@ const router = createRouter({
       component: FeedbackInboxView,
     },
     {
+      path: '/checks',
+      name: 'checks-list',
+      component: ChecksListView,
+    },
+    {
+      path: '/checks/editor',
+      name: 'check-editor',
+      component: CheckEditorView,
+    },
+    {
+      path: '/checks/proposals',
+      name: 'check-proposals-queue',
+      component: CheckProposalsQueueView,
+    },
+    {
+      // One-release redirects: legacy Eval paths must not 404.
       path: '/evals',
-      name: 'evals-list',
-      component: EvalsListView,
+      redirect: '/checks',
     },
     {
       path: '/evals/editor',
-      name: 'eval-editor',
-      component: EvalEditorView,
+      redirect: '/checks/editor',
     },
     {
       path: '/evals/proposals',
-      name: 'eval-proposals-queue',
-      component: EvalProposalsQueueView,
+      redirect: '/checks/proposals',
     },
     {
       path: '/variants/compare',
@@ -408,10 +424,8 @@ const router = createRouter({
       name: 'run-detail',
       component: RunDetailView,
     },
-    {
-      path: '/admin',
-      redirect: '/admin/assistant',
-    },
+    { path: '/runs/:id/activity', name: 'run-agent-activity', component: RunAgentActivityView },
+    { path: '/admin', redirect: '/admin/assistant' },
     {
       path: '/admin/my-profile',
       name: 'my-profile',
@@ -478,9 +492,15 @@ const router = createRouter({
       component: AdminModelBackendsView,
     },
     {
-      path: '/admin/feature-flags',
+      path: '/admin/features',
       name: 'admin-feature-flags',
-      component: AdminFeatureFlagsView,
+      component: AdminFeaturesView,
+    },
+    {
+      // FAR-3346: the old feature-flags page became the Features page; keep
+      // existing deep links working.
+      path: '/admin/feature-flags',
+      redirect: '/admin/features',
     },
     {
       path: '/admin/org',
@@ -584,27 +604,18 @@ const router = createRouter({
       name: 'pipeline-copy',
       component: CopyPipelineWizard,
     },
+    ...agentsRoutes,
     {
-      // FAR-2901: agents were API-only. One form view serves both the create
-      // and the edit route; the route name selects the mode.
-      path: '/agents/new',
-      name: 'agent-create',
-      component: AgentEditorView,
-    },
-    {
-      path: '/agents/:id/edit',
-      name: 'agent-edit',
-      component: AgentEditorView,
+      path: '/agents/:id/version',
+      name: 'agent-version',
+      component: AgentVersionView,
     },
     {
       path: '/pipelines',
       name: 'pipeline-list',
       component: PipelineListView,
     },
-    {
-      path: '/templates',
-      redirect: '/library',
-    },
+    { path: '/templates', redirect: '/library' },
     {
       path: '/pipelines/:id/editor',
       name: 'pipeline-editor',
@@ -791,10 +802,8 @@ const router = createRouter({
 })
 
 type RouteLocationTarget = Parameters<Parameters<typeof router.beforeEach>[0]>[0]
-
 import { findUnhydratedGatedManifestPath, hydrateManifestMeta, resolveManifestEntry } from './manifestHydration'
 export { entryCarriesGate, findUnhydratedGatedManifestPath, hydrateManifestMeta } from './manifestHydration'
-
 /**
  * Resolve whether the current user holds at least one of the route's
  * manifest-declared permissions.  Extracted from the navigation guard to keep
@@ -1195,9 +1204,6 @@ router.beforeEach(routeTierGuard)
  * own `afterEach` reset the counter, so `window.location.reload()` was
  * unreachable and the app stayed wedged for the life of the tab.
  */
-const CHUNK_LOAD_ERROR =
-  /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically|ChunkLoadError/i
-
 /** In-app retries before falling back to a hard document load. */
 const CHUNK_RETRY_LIMIT = 1
 
@@ -1292,13 +1298,17 @@ export function handleRouteChunkError(
   assign: (target: string) => void = (target) => window.location.assign(target),
 ): void {
   console.error('[router] navigation error:', err)
-  if (!CHUNK_LOAD_ERROR.test(formatApiError(err))) return
+  if (!isChunkLoadError(err)) return
 
   // No target means no navigation has started yet (the module is still
   // initialising, or the error came from outside a navigation); there is
-  // nothing to retry.
+  // nothing to retry. Leave it for the window-level chunk recovery.
   const target = _chunkRetryTarget
   if (!target) return
+
+  // Claim this chunk error so the window-level listener defers to the
+  // router's destination-aware retry/reload flow.
+  noteRouterChunkHandling()
 
   if (_chunkRetryCount < CHUNK_RETRY_LIMIT) {
     _chunkRetryCount += 1

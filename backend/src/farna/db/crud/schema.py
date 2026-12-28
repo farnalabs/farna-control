@@ -18,9 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.schema import Schema, SchemaVersion
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
+from farna.db.soft_delete import include_soft_deleted
 
 
 class SchemaDeletionProtectedError(Exception):
@@ -28,7 +30,7 @@ class SchemaDeletionProtectedError(Exception):
 
     def __init__(self, schema_id: uuid.UUID, detail: str | None = None) -> None:
         if detail is None:
-            detail = f"Schema {schema_id} cannot be deleted: one or more Agents reference it. Reassign or delete those Agents first."
+            detail = f"Schema {schema_id} cannot be deleted: one or more Agent definitions reference it. Reassign or delete those Agent definitions first."
         super().__init__(detail)
         self.schema_id = schema_id
 
@@ -144,7 +146,7 @@ async def delete_schema(
 ) -> bool:
     """Delete a schema.
 
-    Raises SchemaDeletionProtectedError if references exist (Agents,
+    Raises SchemaDeletionProtectedError if references exist (Agent definitions,
     SnapshotSchemaPins, LibraryPrimitives) unless force=True.
     """
     schema = await get_schema(session, schema_id)
@@ -162,18 +164,35 @@ async def delete_schema(
 
         agent_count = (
             await session.execute(
-                select(func.count())
-                .select_from(Agent)
-                .where(
-                    or_(
-                        Agent.input_schema_id == schema_id,
-                        Agent.output_schema_id == schema_id,
+                include_soft_deleted(
+                    select(func.count())
+                    .select_from(Agent)
+                    .where(
+                        or_(
+                            Agent.input_schema_id == schema_id,
+                            Agent.output_schema_id == schema_id,
+                        )
                     )
                 )
             )
         ).scalar_one()
         if agent_count:
-            refs.append("Agents")
+            refs.append("Agent definitions")
+
+        agent_version_count = (
+            await session.execute(
+                select(func.count())
+                .select_from(AgentVersion)
+                .where(
+                    or_(
+                        AgentVersion.input_schema_id == schema_id,
+                        AgentVersion.output_schema_id == schema_id,
+                    )
+                )
+            )
+        ).scalar_one()
+        if agent_version_count:
+            refs.append("AgentVersions")
 
         snap_pin_count = (await session.execute(select(func.count()).select_from(SnapshotSchemaPin).where(SnapshotSchemaPin.schema_id == schema_id).limit(1))).scalar_one()
         if snap_pin_count:

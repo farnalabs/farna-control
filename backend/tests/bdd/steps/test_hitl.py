@@ -302,7 +302,7 @@ def post_feedback(request, reason: str, client, ctx):
     mock_record.rejection_reason = reason
     mock_record.feedback_status = "pending"
     mock_record.feedback_handler_type = "human"
-    mock_record.eval_gap = False
+    mock_record.check_gap = False
     mock_record.correction_run_id = None
     mock_record.needs_human_review = False
 
@@ -344,7 +344,7 @@ def get_feedback_list(client, request):
     mock_item.rejection_reason = "test"
     mock_item.feedback_status = "pending"
     mock_item.feedback_handler_type = "human"
-    mock_item.eval_gap = False
+    mock_item.check_gap = False
     mock_item.needs_human_review = False
     mock_item.correction_run_id = None
     mock_item.created_at = None

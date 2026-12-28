@@ -235,7 +235,7 @@ async def test_deadline_kill_terminal_fails_when_budget_exhausted():
     with contextlib.suppress(asyncio.CancelledError):
         await exec_task
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
 
@@ -261,7 +261,7 @@ async def test_deadline_kill_terminal_fails_without_timeout_coverage():
     with contextlib.suppress(asyncio.CancelledError):
         await exec_task
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
 
@@ -629,7 +629,7 @@ async def test_deadline_kill_records_firing_before_terminal_fail():
     record.assert_awaited_once()
     assert order == ["record", "fail"]
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
 
@@ -714,7 +714,7 @@ async def test_deadline_kill_hook_failure_fails_closed_to_terminal():
     with contextlib.suppress(asyncio.CancelledError):
         await exec_task
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert box.requested is False
 
 
@@ -754,7 +754,7 @@ async def test_deadline_kill_injected_completion_probe_failure_fails_closed_to_t
 
     probe.assert_awaited_once_with("run-1", "org-1", None)
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert "No node completed in this attempt; re-dispatch skipped per FAR-2050" in fail.await_args.kwargs["error_detail"]
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
@@ -800,7 +800,7 @@ async def test_deadline_kill_real_completion_probe_failure_fails_closed_to_termi
         await exec_task
 
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert "No node completed in this attempt; re-dispatch skipped per FAR-2050" in fail.await_args.kwargs["error_detail"]
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
@@ -1091,7 +1091,7 @@ async def test_zombie_stall_terminal_fails_when_budget_exhausted():
     with contextlib.suppress(asyncio.CancelledError):
         await exec_task
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "executor_stalled"
+    assert fail.await_args.kwargs["error_code"] == "agent.stall"
     assert box.requested is False
 
 
@@ -1121,7 +1121,7 @@ async def test_zombie_stall_terminal_fails_without_stall_coverage():
     with contextlib.suppress(asyncio.CancelledError):
         await exec_task
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "executor_stalled"
+    assert fail.await_args.kwargs["error_code"] == "agent.stall"
     assert box.requested is False
 
 
@@ -1256,7 +1256,7 @@ async def test_deadline_kill_gets_no_failure_carve_out():
     with contextlib.suppress(asyncio.CancelledError):
         await exec_task
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
 
@@ -1376,7 +1376,7 @@ async def test_delivered_then_stalled_run_is_not_redispatched():
     and would repeat the side effect."""
     fail, box, executor, marker_reader = await _drive_zombie_stall({"on": ["stall"], "max_retries": 2}, markers=_DELIVERED_MARKERS)
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "executor_stalled"
+    assert fail.await_args.kwargs["error_code"] == "agent.stall"
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
     marker_reader.assert_awaited_once()
@@ -1401,7 +1401,7 @@ async def test_delivery_probe_failure_vetoes_the_redispatch():
     watchdog path) and the run terminal-fails."""
     fail, box, executor, _marker_reader = await _drive_zombie_stall({"on": ["stall"], "max_retries": 2}, read_error=RuntimeError("markers unreadable"))
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "executor_stalled"
+    assert fail.await_args.kwargs["error_code"] == "agent.stall"
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
 
@@ -1438,14 +1438,14 @@ async def test_delivery_veto_is_opt_in_per_call_site():
     # BOTH real call sites opt in: the same delivered markers veto each kill.
     stall_fail, stall_box, stall_executor, stall_reader = await _drive_zombie_stall({"on": ["stall"], "max_retries": 2}, markers=_DELIVERED_MARKERS)
     stall_fail.assert_awaited_once()
-    assert stall_fail.await_args.kwargs["error_code"] == "executor_stalled"
+    assert stall_fail.await_args.kwargs["error_code"] == "agent.stall"
     assert stall_box.requested is False
     stall_executor._fenced_pending_reset.assert_not_awaited()
     stall_reader.assert_awaited_once()
 
     deadline_fail, deadline_box, deadline_executor, deadline_reader = await _drive_deadline_kill({"on": ["timeout"], "max_retries": 2}, markers=_DELIVERED_MARKERS)
     deadline_fail.assert_awaited_once()
-    assert deadline_fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert deadline_fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert deadline_box.requested is False
     deadline_executor._fenced_pending_reset.assert_not_awaited()
     deadline_reader.assert_awaited_once()
@@ -1461,7 +1461,7 @@ async def test_delivered_run_is_not_redispatched_on_node_deadline():
     re-dispatches the delivered run and never terminal-fails."""
     fail, box, executor, marker_reader = await _drive_deadline_kill({"on": ["timeout"], "max_retries": 2}, markers=_DELIVERED_MARKERS)
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
     marker_reader.assert_awaited_once()
@@ -1489,7 +1489,7 @@ async def test_delivery_probe_failure_vetoes_the_deadline_redispatch(caplog: pyt
     with caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.watchdog_retry"):
         fail, box, executor, _marker_reader = await _drive_deadline_kill({"on": ["timeout"], "max_retries": 2}, read_error=RuntimeError("markers unreadable"))
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert box.requested is False
     executor._fenced_pending_reset.assert_not_awaited()
     assert "watchdog_retry_delivery_probe_failed" in caplog.text
@@ -1671,7 +1671,7 @@ async def test_watchdog_no_coverage_still_terminal_fails_and_returns_failed():
         )
     assert result == {"status": "failed"}
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "executor_stalled"
+    assert fail.await_args.kwargs["error_code"] == "agent.stall"
     executor._fenced_pending_reset.assert_not_awaited()
 
 
@@ -1766,7 +1766,7 @@ async def test_resume_job_disables_watchdog_retry():
     assert result == {"status": "failed"}
     create_hook.assert_not_called()
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["error_code"] == "executor_stalled"
+    assert fail.await_args.kwargs["error_code"] == "agent.stall"
 
 
 def test_watchdog_retry_enabled_for_job():
@@ -2065,7 +2065,7 @@ async def test_sweep_never_dispatched_branch_keeps_its_own_window():
         terminalised_run_ids=[],
         queue_expired_run_ids=[],
     )
-    never = [(s, p) for s, p in zip(statements, params, strict=True) if "error_code = 'never_dispatched'" in s]
+    never = [(s, p) for s, p in zip(statements, params, strict=True) if "error_code = 'harness.dispatch_failed'" in s and "claim_count = 0" in s]
     assert len(never) == 1
     never_sql, never_bound = never[0]
     assert ":nd_window" in never_sql

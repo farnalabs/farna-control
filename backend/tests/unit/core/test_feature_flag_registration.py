@@ -307,6 +307,7 @@ class TestOrgAdminSettableClassification:
         "autonomy_gating",
         "analytics_page",
         "system_maps",
+        "farna_agents",
     }
 
     #: Sensitive or instance-scoped flags that must stay system-admin-only.

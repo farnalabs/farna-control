@@ -210,22 +210,26 @@ async def _insert_account(conn: Any, account_id: uuid.UUID) -> None:
 
 
 async def _insert_pipeline(conn: Any, org_id: uuid.UUID, pipeline_id: uuid.UUID, account_id: uuid.UUID) -> None:
+    from tests.helpers.run_binding import insert_local_profile
+
     await conn.execute(text("SELECT set_config('app.organisation_id', :val, true)"), {"val": str(org_id)})
+    profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
     await conn.execute(
-        text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, :cap, 30, 300, '{}'::json, (:graph)::json)"),
-        {"id": str(pipeline_id), "oid": str(org_id), "name": f"FAR-2705 {pipeline_id.hex[:8]}", "uid": str(account_id), "cap": _PIPELINE_CAPACITY, "graph": json.dumps(_GRAPH)},
+        text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, :cap, 30, 300, '{}'::json, (:graph)::json, :profile)"),
+        {"id": str(pipeline_id), "oid": str(org_id), "name": f"FAR-2705 {pipeline_id.hex[:8]}", "uid": str(account_id), "cap": _PIPELINE_CAPACITY, "graph": json.dumps(_GRAPH), "profile": str(profile_id)},
     )
 
 
 async def _insert_snapshot(conn: Any, org_id: uuid.UUID, pipeline_id: uuid.UUID, snapshot_id: uuid.UUID, account_id: uuid.UUID) -> None:
     await conn.execute(text("SELECT set_config('app.organisation_id', :val, true)"), {"val": str(org_id)})
+    profile_id = (await conn.execute(text("SELECT environment_profile_id FROM pipelines WHERE id = :pid"), {"pid": str(pipeline_id)})).scalar_one()
     await conn.execute(
         text(
             "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, account_id, snapshot_version, graph_json, connector_bindings_json, "
-            "schema_pins_json, prompt_pins_json, model_backend_pins_json, run_context_defaults, config_json) "
-            "VALUES (:id, :pid, :oid, :aid, 1, (:graph)::json, '[]'::json, '[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)"
+            "schema_pins_json, prompt_pins_json, model_backend_pins_json, run_context_defaults, config_json, environment_profile_id) "
+            "VALUES (:id, :pid, :oid, :aid, 1, (:graph)::json, '[]'::json, '[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)"
         ),
-        {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(org_id), "aid": str(account_id), "graph": json.dumps(_GRAPH)},
+        {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(org_id), "aid": str(account_id), "graph": json.dumps(_GRAPH), "profile": str(profile_id)},
     )
 
 
@@ -1555,6 +1559,7 @@ async def test_the_global_sweeps_cannot_reach_the_shared_database(
             await conn.execute(text("DELETE FROM runs WHERE organisation_id = :oid"), {"oid": str(org_id)})
             await conn.execute(text("DELETE FROM pipeline_snapshots WHERE organisation_id = :oid"), {"oid": str(org_id)})
             await conn.execute(text("DELETE FROM pipelines WHERE organisation_id = :oid"), {"oid": str(org_id)})
+            await conn.execute(text("DELETE FROM environment_profiles WHERE organisation_id = :oid"), {"oid": str(org_id)})
             await conn.execute(text("DELETE FROM accounts WHERE id = :aid"), {"aid": str(account_id)})
             await conn.execute(text("DELETE FROM organisations WHERE id = :oid"), {"oid": str(org_id)})
             await conn.commit()

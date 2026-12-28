@@ -397,7 +397,7 @@ async def test_stranded_pending_backstop_writes_its_reason() -> None:
     kwargs = writer.await_args.kwargs
     assert kwargs["run_id"] == run_id
     assert kwargs["organisation_id"] == _ORG
-    assert kwargs["error_code"] == "no_progress"
+    assert kwargs["error_code"] == "run.no_progress"
     assert kwargs["reason"] == "stranded pending run past the age bound"
 
 
@@ -441,7 +441,7 @@ async def test_node_deadline_reaper_writes_its_reason() -> None:
     assert summary["node_deadline_reaped"] == 1
     writer.assert_awaited_once()
     kwargs = writer.await_args.kwargs
-    assert kwargs["error_code"] == "node_deadline_exceeded"
+    assert kwargs["error_code"] == "node.deadline_exceeded"
     assert kwargs["reason"] == "node started, no terminal envelope before its deadline"
 
 
@@ -679,7 +679,7 @@ async def test_terminal_branch_persists_the_reaper_marker() -> None:
     fail.assert_awaited_once()
     terminal_writer.assert_awaited_once()
     kwargs = terminal_writer.await_args.kwargs
-    assert kwargs["error_code"] == "node_deadline_exceeded"
+    assert kwargs["error_code"] == "node.deadline_exceeded"
     assert kwargs["reason"] == ch._TERMINAL_TRIAGE_REASON_NODE_DEADLINE
     assert kwargs["run_id"] == _RUN
     assert kwargs["organisation_id"] == _ORG
@@ -744,7 +744,7 @@ async def test_redispatch_branch_persists_a_non_terminal_marker() -> None:
     terminal_writer.assert_not_awaited()
     redispatch_writer.assert_awaited_once()
     kwargs = redispatch_writer.await_args.kwargs
-    assert kwargs["error_code"] == "node_deadline_exceeded"
+    assert kwargs["error_code"] == "node.deadline_exceeded"
     reason = kwargs["reason"]
     assert reason == ch._TERMINAL_TRIAGE_REASON_NODE_DEADLINE_REDISPATCH
     # The prose must not claim the run ended.

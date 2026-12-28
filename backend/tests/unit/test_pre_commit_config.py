@@ -200,3 +200,27 @@ def test_hook_wrapper_uv_subprocess_argv_is_frozen():
             if argv is not None and "--frozen" not in argv:
                 offenders.append(f"  scripts/{name}: {' '.join(argv)}")
     assert not offenders, "hook wrapper scripts must pass `--frozen` on every uv-run subprocess argv (FAR-2308) so a stale backend/uv.lock is never rewritten mid-gate:\n" + "\n".join(offenders)
+
+
+def test_prepush_checklist_hook_is_configured_in_pre_push_stage():
+    hook = _hook("prepush-checklist")
+    assert hook.get("name") == "prepush confirmation checklist (local opt-in)"
+    assert hook.get("entry") == "uv run --project backend --no-sync --frozen python scripts/prepush_checklist.py"
+    assert hook.get("language") == "system"
+    assert hook.get("pass_filenames") is False
+    assert hook.get("always_run") is True
+    assert hook.get("fail_fast") is True
+    assert hook.get("stages") == ["pre-push"]
+    assert Path(REPO_ROOT, "scripts", "prepush_checklist.py").is_file()
+    assert Path(REPO_ROOT, "scripts", "confirmed_push.py").is_file()
+
+
+def test_prepush_checklist_precedes_every_other_pre_push_hook():
+    hooks = _hooks()
+    prepush_ids = [str(hook.get("id")) for hook in hooks if "pre-push" in (hook.get("stages") or [])]
+    assert "prepush-checklist" in prepush_ids
+    assert "prepush-mypy" in prepush_ids
+    assert prepush_ids[0] == "prepush-checklist"
+    assert prepush_ids.index("prepush-checklist") < prepush_ids.index("prepush-mypy")
+    checklist_hook = _hook("prepush-checklist")
+    assert checklist_hook.get("fail_fast") is True

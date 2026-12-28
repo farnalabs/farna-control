@@ -360,7 +360,7 @@ async def test_shell_connector_new_family_error_not_flattened_to_value_error() -
 
     connector = ShellConnector(
         runtime_provider=None,
-        runtime_provider_hub=_GoneHub(),
+        runtime_provider_resolver=_GoneHub().resolve,
         environment_profile_id=uuid.uuid4(),
     )
     connector._resolve_profile_from_hub = AsyncMock(  # type: ignore[method-assign]
@@ -382,7 +382,7 @@ async def test_shell_connector_config_error_still_flattened_to_value_error() -> 
 
     connector = ShellConnector(
         runtime_provider=None,
-        runtime_provider_hub=_UnconfiguredHub(),
+        runtime_provider_resolver=_UnconfiguredHub().resolve,
         environment_profile_id=uuid.uuid4(),
     )
     connector._resolve_profile_from_hub = AsyncMock(  # type: ignore[method-assign]

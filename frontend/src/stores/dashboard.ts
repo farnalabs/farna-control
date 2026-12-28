@@ -20,9 +20,9 @@ interface TeamMetrics {
     idle: number;
     completed?: number;
   };
-  eval_pass_rate?: {
-    total_evals: number;
-    passed_evals: number;
+  check_pass_rate?: {
+    total_checks: number;
+    passed_checks: number;
     pass_rate: number;
   };
 }
@@ -30,7 +30,7 @@ interface TeamMetrics {
 interface TrendDay {
   date: string;
   run_count: number;
-  eval_pass_rate: number | null;
+  check_pass_rate: number | null;
   token_spend_usd: number;
   avg_time_to_approve_ms: number | null;
   rejection_rate: number | null;
@@ -74,7 +74,7 @@ export interface DashboardPeriod {
       failed: PeriodMetric;
       idle: PeriodMetric;
     };
-    eval_pass_rate: PeriodMetric;
+    check_pass_rate: PeriodMetric;
     spend: PeriodMetric;
     tokens: PeriodMetric;
     success_rate: PeriodMetric;
@@ -92,19 +92,19 @@ export interface DashboardSummary {
     idle: number;
   };
   teams: TeamMetrics[];
-  eval_pass_rate: {
+  check_pass_rate: {
     overall_pass_rate: number;
-    total_evals: number;
-    passed_evals: number;
+    total_checks: number;
+    passed_checks: number;
     per_pipeline: Record<
       string,
-      { total_evals: number; passed_evals: number; pass_rate: number }
+      { total_checks: number; passed_checks: number; pass_rate: number }
     >;
     per_team_pipeline: Record<
       string,
       Record<
         string,
-        { total_evals: number; passed_evals: number; pass_rate: number }
+        { total_checks: number; passed_checks: number; pass_rate: number }
       >
     >;
   } | null;
@@ -133,10 +133,10 @@ function validateDashboardSummary(data: unknown): DashboardSummary | null {
 interface TrendsResponse {
   days: number;
   run_counts: Array<{ date: string; run_count: number }>;
-  eval_pass_rates: Array<{
+  check_pass_rates: Array<{
     date: string;
-    total_evals: number;
-    passed_evals: number;
+    total_checks: number;
+    passed_checks: number;
     pass_rate: number | null;
   }>;
   token_spend: Array<{ date: string; total_spend_usd: number }>;
@@ -156,7 +156,7 @@ interface TrendsResponse {
   correlation: Array<{
     date: string;
     rejection_rate: number;
-    eval_pass_rate: number | null;
+    check_pass_rate: number | null;
   }>;
   feedback_volume: Array<{
     date: string;
@@ -262,7 +262,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
   const error = computed(() => summaryError.value || trendsError.value);
 
   const TRENDS_REQUIRED_KEYS = [
-    "run_counts", "eval_pass_rates", "token_spend",
+    "run_counts", "check_pass_rates", "token_spend",
     "hitl_volume", "rejection_trend", "correlation", "feedback_volume",
   ] as const;
 

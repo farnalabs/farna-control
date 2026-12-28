@@ -388,14 +388,14 @@ def _make_session(snapshot: MagicMock, statements: list[str] | None = None) -> A
     pipeline_result.scalar_one.return_value = pipeline
     snapshot_result = MagicMock()
     snapshot_result.scalar_one.return_value = snapshot
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
+    check_result.scalars.return_value = scalars_mock
     count_result = MagicMock()
     count_result.scalar.return_value = 0
 
-    execute_results = iter([pipeline_result, snapshot_result, eval_result, count_result])
+    execute_results = iter([pipeline_result, snapshot_result, check_result, count_result])
     recorded = statements if statements is not None else []
 
     async def _execute(*_args: Any, **_kwargs: Any) -> Any:

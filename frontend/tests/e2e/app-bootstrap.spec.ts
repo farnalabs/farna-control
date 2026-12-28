@@ -1,8 +1,9 @@
+import type { ConsoleMessage } from '@playwright/test'
 import { test, expect } from './setup/fixtures'
 
 test.describe('App Bootstrap', () => {
   test('page loads without console errors', { tag: '@smoke' }, async ({ page }) => {
-    const logs: any[] = []
+    const logs: ConsoleMessage[] = []
     page.on('console', (msg) => {
       logs.push(msg)
     })

@@ -110,7 +110,7 @@ events into typed notification payloads; and in-app notifications stream over SS
       notification past its `expires_at` – per-event TTLs verified against
       `_EVENT_CONFIG` in `core/notifier/event_mapper.py`: 72h for
       `hitl.awaiting` **and** `run.stalled`, 168h for `run.failed`,
-      24h for `hitl.claim_expired`, 336h for `eval.regression` /
+      24h for `hitl.claim_expired`, 336h for `check.regression` /
       `feedback.pending`, 90d default (`create_notification`) – drops out of the
       dashboard panel, the unread badge
       (`GET /unread-count` and the dashboard's `total_unread`), the inbox

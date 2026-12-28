@@ -582,12 +582,12 @@ def test_diff_summary_counts_by_action() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Helper units: evals-backed row load + upsert (chunk 3b cutover)
+# Helper units: checks-backed row load + upsert (chunk 3b cutover)
 # ---------------------------------------------------------------------------
 
 
-async def test_load_pipeline_guardrail_rows_by_name_reads_evals() -> None:
-    """The org-level guardrail load reads the ``evals`` table and keys live
+async def test_load_pipeline_guardrail_rows_by_name_reads_checks() -> None:
+    """The org-level guardrail load reads the ``checks`` table and keys live
     rows by name, dropping nameless rows."""
     from farna.api.routes.guardrail_config import _load_pipeline_guardrail_rows_by_name
 
@@ -612,7 +612,7 @@ async def test_load_pipeline_guardrail_rows_by_name_reads_evals() -> None:
 
 async def test_apply_guardrail_upserts_updates_existing_config_row() -> None:
     """An existing org-level (node_id IS NULL) row is updated through the
-    shared helper with ``existing_eval_id`` so version stamping is not skipped.
+    shared helper with ``existing_check_id`` so version stamping is not skipped.
 
     The upsert implementation moved to ``core.guardrails.materialise`` (FAR-1593
     — the pipeline-creation seed shares it), so the collaborators are patched
@@ -630,9 +630,9 @@ async def test_apply_guardrail_upserts_updates_existing_config_row() -> None:
     pipeline.id = uuid.uuid4()
 
     with (
-        patch("farna.core.guardrails.materialise.to_eval_config", return_value={"action": "block"}),
+        patch("farna.core.guardrails.materialise.to_check_config", return_value={"action": "block"}),
         patch(
-            "farna.core.guardrails.materialise.create_or_update_eval",
+            "farna.core.guardrails.materialise.create_or_update_check",
             new_callable=AsyncMock,
         ) as mock_upsert,
     ):
@@ -647,5 +647,5 @@ async def test_apply_guardrail_upserts_updates_existing_config_row() -> None:
         )
 
     mock_upsert.assert_awaited_once()
-    assert mock_upsert.call_args.kwargs["write_options"].existing_eval_id == existing.id
-    assert mock_upsert.call_args.kwargs["eval_type"] == "guardrail"
+    assert mock_upsert.call_args.kwargs["write_options"].existing_check_id == existing.id
+    assert mock_upsert.call_args.kwargs["check_type"] == "guardrail"

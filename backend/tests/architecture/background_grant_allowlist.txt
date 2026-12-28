@@ -51,13 +51,13 @@
 # never suppress or re-add an entry to silence the stale-entry test.
 
 acquisition | api/mcp_server.py | request_scoped | MCP tool surface: every session comes from the request-scoped process factory and is scoped to the authenticated principal's org (and user) before the tool body runs.
+acquisition | api/routes/environment_profiles.py | audit_only | The route's _workspace_session_factory() is a None-returning test seam that opens no production session; allowlist resolution runs through background_session (granted), and the only self-acquired session is append_background_audit_event's audit_events append, which ADR 070 section 6 keeps org-scoped.
 acquisition | api/routes/hitl.py | request_scoped | REST/MCP request path: a short session over the request engine, org set from the principal; the human-only denial helper writes only an audit event.
 acquisition | api/routes/run_ws.py | request_scoped | WebSocket route: its own sessionmaker over the shared process engine, org set from the authenticated principal before the run is read.
 acquisition | api/routes/runs.py | request_scoped | The route dependency supplies the session factory and the handler sets the org from the authenticated principal.
 acquisition | api/routes/slack.py | preauth_ingress | Slack event ingress: the org comes from the authenticated signing/bootstrap row, never from a user identity, then is set explicitly per transaction.
 acquisition | api/routes/system_maps.py | request_scoped | Route handlers build the factory from the shared engine and set org plus user from the principal in every read and mutate block.
 acquisition | api/routes/webhooks.py | preauth_ingress | Webhook ingress: the org is resolved from the verified vendor payload plus the trigger row and then set explicitly, with no user identity.
-acquisition | auth/api_key.py | caller_granted | cron_helpers._sweep_run_api_keys supplies the cross-org system session factory and this module scopes each org with set_rls_org.
 acquisition | cli/backfill_model_backend_base_url.py | self_granted | Operator backfill CLI applies org plus execution context inline per organisation, because model_backends is team-scoped.
 acquisition | core/dispatch.py | self_granted | Applies org plus execution context inline on all five of its self-acquired sessions; converting would restructure five lock-timeout-sensitive admission transactions for no authorisation change.
 acquisition | core/pipeline_engine/executor_parts/admission.py | self_granted | Run-executor admission lanes apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
@@ -69,6 +69,7 @@ acquisition | core/pipeline_engine/executor_parts/streaming.py | self_granted | 
 acquisition | core/pipeline_engine/node_hitl.py | self_granted | HITL gate resume and Evidence grounding (moved verbatim out of node_runner) apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
 acquisition | core/pipeline_engine/node_markers.py | self_granted | Node marker writes and idempotency-gate reads (moved verbatim out of node_runner) apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
 acquisition | core/pipeline_engine/node_runner.py | self_granted | Node execution writes and gates apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
+acquisition | core/pipeline_engine/sandbox_agent/provisioning.py | self_granted | Sandbox provisioning/materialisation helpers (moved verbatim out of node_runner) apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.
 acquisition | core/product_analytics/metrics_dump.py | system_bypass | Deliberately org-less cross-org aggregation on the BYPASSRLS system factory, which background_session refuses by construction.
 acquisition | core/run_admission.py | audit_only | Its ONLY self-acquired SESSION is the async_sessionmaker handed to record_run_state_change_audits, which writes audit_events only (an ADR 070 non-goal); its engine.connect() sweeps are NOT covered by this entry - they read/write team-scoped runs org-only and are flagged separately as a raw_org_scope pending_conversion.
 acquisition | core/runner_bindings.py | self_granted | Applies org plus execution context inline before resolving runner bindings.

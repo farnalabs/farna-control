@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
-from tests.integration.conftest import EvalFixture, insert_eval
+from farna.vocab_compat import from_storage_status
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
 
@@ -23,12 +24,15 @@ async def _create_test_pipeline(
     user_id: uuid.UUID,
     graph: dict[str, Any],
 ) -> uuid.UUID:
+    from tests.helpers.run_binding import insert_local_profile
+
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -36,6 +40,7 @@ async def _create_test_pipeline(
                 "name": f"FAR-2054 Test Pipeline {pipeline_id.hex[:8]}",
                 "uid": str(user_id),
                 "graph": json.dumps(graph),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -43,11 +48,11 @@ async def _create_test_pipeline(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, (:graph)::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
-            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(org_id), "graph": json.dumps(graph)},
+            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(org_id), "graph": json.dumps(graph), "profile": str(profile_id)},
         )
     return pipeline_id, snapshot_id
 
@@ -69,15 +74,15 @@ async def _seed_guardrail(
         "field": "body",
         "pattern": r"SECRET_[A-Z0-9]{8}",
     }
-    await insert_eval(
+    await insert_check(
         conn,
-        EvalFixture(
+        CheckFixture(
             id=guardrail_id,
             organisation_id=org_id,
             pipeline_id=pipeline_id,
             node_id=node_id,
             name="no-secrets",
-            eval_type="guardrail",
+            check_type="guardrail",
             account_id=account_id if account_id is not None else org_id,
             config=config,
         ),
@@ -127,7 +132,7 @@ async def _read_run_status(db_engine: AsyncEngine, run_id: uuid.UUID) -> tuple[s
             {"rid": str(run_id)},
         )
         result = row.first()
-        return (result[0], result[1])
+        return (from_storage_status(result[0]), result[1])
 
 
 class TestSeamCoverageNoGuardrailsBound:
@@ -242,10 +247,10 @@ class TestSeamCoverageInputGuardrailBlock:
         assert coverage is not None
         assert all(statement["state"] == "not_applicable" for statement in coverage)
         assert all(statement["reason"] for statement in coverage)
-        # The blocked run should be terminal eval_failed
+        # The blocked run should be terminal check_failed
         status, error_code = await _read_run_status(db_engine, run_id)
-        assert status == "eval_failed"
-        assert error_code == "eval_blocked"
+        assert status == "check_failed"
+        assert error_code == "check.blocked"
 
 
 class TestSeamCoverageOutputGuardrailOnly:

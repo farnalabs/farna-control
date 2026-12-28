@@ -23,7 +23,7 @@
             badge-class="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs"
           />
           <!-- The AI path is decided from what the caller can actually read
-               (their organisation's model backends and model-judge evals).
+               (their organisation's model backends and model-judge checks).
                There is no system-admin-only access probe, so an ordinary org
                admin sees the reason and a route to fix it instead of a
                silently unavailable option. -->
@@ -31,9 +31,9 @@
             {{ $t('views.SystemMapDetailView.ai_needs_model_backend') }}
             <a href="/admin/model-backends" class="font-medium text-primary-text underline" data-testid="system-map-discovery-configure-backend-link">{{ $t('views.SystemMapDetailView.configure_model_backend_link') }}</a>
           </p>
-          <p v-else-if="canUseAi && optionsLoaded && !modelJudgeConfigured" class="mt-2 rounded border bg-muted/40 p-3 text-sm text-muted-foreground" aria-live="polite" data-testid="system-map-discovery-no-eval-judge">
-            {{ $t('views.SystemMapDetailView.ai_needs_eval_judge') }}
-            <a href="/evals/editor" class="font-medium text-primary-text underline" data-testid="system-map-discovery-configure-eval-link">{{ $t('views.SystemMapDetailView.configure_eval_judge_link') }}</a>
+          <p v-else-if="canUseAi && optionsLoaded && !modelJudgeConfigured" class="mt-2 rounded border bg-muted/40 p-3 text-sm text-muted-foreground" aria-live="polite" data-testid="system-map-discovery-no-check-judge">
+            {{ $t('views.SystemMapDetailView.ai_needs_check_judge') }}
+            <a href="/checks/editor" class="font-medium text-primary-text underline" data-testid="system-map-discovery-configure-check-link">{{ $t('views.SystemMapDetailView.configure_check_judge_link') }}</a>
           </p>
         </fieldset>
 
@@ -48,8 +48,8 @@
             </AppSelect>
           </div>
           <div>
-            <label for="discovery-eval" class="block text-sm font-medium">{{ $t('views.SystemMapDetailView.eval_judge_label') }}</label>
-            <AppSelect id="discovery-eval" v-model="evalId" class="mt-1 w-full" :options="evalOptions" option-label="label" option-value="value" :label="$t('views.SystemMapDetailView.eval_judge_label')" :disabled="loading || failed || submitting || !modelJudgeConfigured" data-testid="system-map-discovery-eval">
+            <label for="discovery-check" class="block text-sm font-medium">{{ $t('views.SystemMapDetailView.check_judge_label') }}</label>
+            <AppSelect id="discovery-check" v-model="checkId" class="mt-1 w-full" :options="checkOptions" option-label="label" option-value="value" :label="$t('views.SystemMapDetailView.check_judge_label')" :disabled="loading || failed || submitting || !modelJudgeConfigured" data-testid="system-map-discovery-check">
               <template #option="{ option }">
                 <span :data-value="option.value">{{ option.label }}</span>
               </template>
@@ -81,7 +81,7 @@ import ErrorAlert from '../shared/ErrorAlert.vue'
 import RadioGroup, { type RadioOption } from '../ui/RadioGroup.vue'
 
 type Backend = components['schemas']['ModelBackendResponse']
-type Evaluation = components['schemas']['EvalDefinitionResponse']
+type Evaluation = components['schemas']['CheckDefinitionResponse']
 
 const { t: $t } = useI18n()
 
@@ -90,22 +90,22 @@ const props = withDefaults(defineProps<{ canUseAi?: boolean; submitting?: boolea
   submitting: false,
   submitError: null,
 })
-const emit = defineEmits<{ (event: 'close'): void; (event: 'submit', options?: { modelBackendId?: string; evalDefinitionId?: string; modelBackendName?: string; evalName?: string; evalVersion?: number }): void }>()
+const emit = defineEmits<{ (event: 'close'): void; (event: 'submit', options?: { modelBackendId?: string; checkDefinitionId?: string; modelBackendName?: string; checkName?: string; checkVersion?: number }): void }>()
 const mode = ref<DiscoveryMode>('deterministic')
 const backendId = ref('')
-const evalId = ref('')
+const checkId = ref('')
 const backends = ref<Backend[]>([])
-const evals = ref<Evaluation[]>([])
+const checks = ref<Evaluation[]>([])
 const loading = ref(false)
 const failed = ref(false)
 const failedMessage = ref('')
 // True once a successful options read has completed. A read that returns no
-// usable backend/eval is still a SUCCESSFUL read: the caller is authorised,
+// usable backend/check is still a SUCCESSFUL read: the caller is authorised,
 // their organisation simply has not configured the AI path yet. That is a
 // distinct state from a failed request and from an access refusal.
 const optionsLoaded = ref(false)
 const modelBackendsConfigured = computed(() => backends.value.length > 0)
-const modelJudgeConfigured = computed(() => evals.value.length > 0)
+const modelJudgeConfigured = computed(() => checks.value.length > 0)
 // ``canUseAi`` is the org-aware authoring gate passed in by the detail view
 // (``store.hasAccess``: the org's effective ``system_maps`` flag + operator or
 // admin role + ``system_maps_access``). AI discovery needs no higher role than
@@ -147,16 +147,16 @@ const backendOptions = computed(() => [
     label: `${backend.display_name} (${backend.provider})`,
   })),
 ])
-const evalOptions = computed(() => [
-  { value: '', label: $t('views.SystemMapDetailView.select_eval_judge') },
-  ...evals.value.map((evaluation) => ({
+const checkOptions = computed(() => [
+  { value: '', label: $t('views.SystemMapDetailView.select_check_judge') },
+  ...checks.value.map((evaluation) => ({
     value: evaluation.id,
     label: `${evaluation.name} (v${evaluation.version})`,
   })),
 ])
 
 const canSubmit = computed(
-  () => mode.value === 'deterministic' || (aiDiscoveryAvailable.value && Boolean(backendId.value) && Boolean(evalId.value)),
+  () => mode.value === 'deterministic' || (aiDiscoveryAvailable.value && Boolean(backendId.value) && Boolean(checkId.value)),
 )
 
 let loadToken = 0
@@ -168,18 +168,18 @@ async function loadAiOptions(): Promise<void> {
   failedMessage.value = ''
   optionsLoaded.value = false
   try {
-    // Both reads are viewer-scoped (``model_backend.list`` / ``eval.list``),
+    // Both reads are viewer-scoped (``model_backend.list`` / ``check.list``),
     // so an ordinary org admin can make them. AI discovery genuinely needs an
-    // active org-visible model backend; the model-judge eval is what the panel
+    // active org-visible model backend; the model-judge check is what the panel
     // gates the candidate against. The old system-admin-only
     // ``/api/v1/admin/feature-flags`` probe was removed (FAR-2612): it 403'd
     // every org admin and hid the AI option with no explanation.
-    const [backendResponse, evalResponse] = await Promise.all([
+    const [backendResponse, checkResponse] = await Promise.all([
       api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
-      api.GET('/api/v1/evals', { params: { query: { page: 1, page_size: 100, eval_type: 'model_judge' } } }),
+      api.GET('/api/v1/checks', { params: { query: { page: 1, page_size: 100, check_type: 'model_judge' } } }),
     ])
     if (token !== loadToken) return
-    const responses = [backendResponse, evalResponse]
+    const responses = [backendResponse, checkResponse]
     const denied = responses.some((response) => response.response?.status === 403)
     if (denied) {
       failedMessage.value = $t('views.SystemMapDetailView.ai_options_unavailable_private')
@@ -190,16 +190,16 @@ async function loadAiOptions(): Promise<void> {
       failedMessage.value = $t('views.SystemMapDetailView.ai_options_unavailable_private')
       throw new Error('AI discovery options are unavailable to this caller')
     }
-    if (backendResponse.error || evalResponse.error || !backendResponse.data || !evalResponse.data) throw new Error('AI discovery options unavailable')
+    if (backendResponse.error || checkResponse.error || !backendResponse.data || !checkResponse.data) throw new Error('AI discovery options unavailable')
     backends.value = backendResponse.data.items.filter((backend) => backend.visibility === 'org' && backend.tier !== 'in_dev')
-    evals.value = evalResponse.data.items.filter((evaluation) => evaluation.eval_type === 'model_judge')
+    checks.value = checkResponse.data.items.filter((evaluation) => evaluation.check_type === 'model_judge')
     optionsLoaded.value = true
   } catch {
     if (token !== loadToken) return
     failed.value = true
     if (!failedMessage.value) failedMessage.value = $t('views.SystemMapDetailView.ai_options_unavailable')
     backends.value = []
-    evals.value = []
+    checks.value = []
   } finally {
     if (token === loadToken) loading.value = false
   }
@@ -216,13 +216,13 @@ function submit(): void {
   if (mode.value === 'deterministic') emit('submit')
   else {
     const backend = backends.value.find((item) => item.id === backendId.value)
-    const evaluation = evals.value.find((item) => item.id === evalId.value)
+    const evaluation = checks.value.find((item) => item.id === checkId.value)
     emit('submit', {
       modelBackendId: backendId.value,
-      evalDefinitionId: evalId.value,
+      checkDefinitionId: checkId.value,
       modelBackendName: backend?.display_name,
-      evalName: evaluation?.name,
-      evalVersion: evaluation?.version,
+      checkName: evaluation?.name,
+      checkVersion: evaluation?.version,
     })
   }
 }

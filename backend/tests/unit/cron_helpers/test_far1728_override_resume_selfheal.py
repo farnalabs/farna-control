@@ -1,6 +1,6 @@
 """FAR-1728: the guardrail-override resume flip gets a reconcile self-heal.
 
-FAR-1711 flips a node-started ``eval_blocked`` run to ``running`` (keeping the
+FAR-1711 flips a node-started ``check_blocked`` run to ``running`` (keeping the
 durable ``dispatch_phase='first_node_dispatched'``, setting the DEDICATED
 ``guardrail_override_resume_pending`` marker column (migration 0307) and
 stamping ``heartbeat_at`` one claim-stale window into the past) and
@@ -138,7 +138,7 @@ class _MockSession:
                 ids = self.terminalizer_rows.get("stranded_pending", [])
             elif "node_attempt_count" in s:
                 ids = self.terminalizer_rows.get("no_progress", [])
-            elif "claim_cap_exhausted" in s:
+            elif "capacity.claim" in s:
                 ids = self.terminalizer_rows.get("claim_cap_exhausted", [])
             elif "created_at < now()" in s:
                 ids = self.terminalizer_rows.get("hitl_review_missing", [])

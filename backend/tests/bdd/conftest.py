@@ -51,16 +51,12 @@ def _isolated_audit_session(monkeypatch: pytest.MonkeyPatch) -> Generator[None, 
 
     See ``tests.helpers.audit_session`` for the double and why integration
     tests are deliberately left to exercise the genuine append.
-
-    Installs the double through a scoped ``monkeypatch.context()`` and yields
-    from inside it, so the unpatch of ``_shared_session_factory`` runs as this
-    fixture's teardown - after the test body - rather than during ordinary
-    finalization while in-flight ``fail_closed=True`` destroy routes are still
-    finalizing.
     """
-    with monkeypatch.context() as scoped:
-        install_audit_session_double(scoped)
+    uninstall = install_audit_session_double(monkeypatch)
+    try:
         yield
+    finally:
+        uninstall()
 
 
 #: Marker (applied as a Gherkin tag) opting ONE scenario out of the BDD-scope
@@ -164,7 +160,7 @@ def harden_session_double(session: AsyncMock) -> AsyncMock:
     ``in_transaction`` synchronously, and ``begin_nested()`` must be an async
     context manager. A bare ``AsyncMock`` child returns a never-awaited
     coroutine for each, which Python reports at garbage collection as
-    ``PytestUnraisableExceptionWarning`` (the 2026-10-21 merge-queue outage).
+    ``PytestUnraisableExceptionWarning`` (the 2026-10-21 CI outage).
     Every mock session in the BDD suite starts here; per-scenario ``execute``
     stubs and deny-path overrides (``in_transaction`` returning ``False``)
     layer on top.
@@ -230,6 +226,7 @@ def make_mock_session() -> AsyncMock:
     hitl_result.scalar_one_or_none = MagicMock(return_value=team_mock)
     hitl_result.scalar_one = MagicMock(return_value=0)
     hitl_result.scalar = MagicMock(return_value=0)
+    hitl_result.one = MagicMock(return_value=(0, None))
     hitl_result.scalars = MagicMock(return_value=scalar_mock)
     hitl_result.first = MagicMock(return_value=MagicMock())
     hitl_result.all = MagicMock(return_value=[])
@@ -531,6 +528,7 @@ def none_scalar_result() -> MagicMock:
     result.scalar_one_or_none = MagicMock(return_value=None)
     result.scalar_one = MagicMock(return_value=None)
     result.scalar = MagicMock(return_value=None)
+    result.one = MagicMock(return_value=(0, None))
     result.first = MagicMock(return_value=None)
     result.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
     result.all = MagicMock(return_value=[])
@@ -706,10 +704,10 @@ def _bdd_create_pipeline(name: str, client, request) -> None:
         create_return = None
     else:
         create_side_effect = None
-        create_return = _make_mock_pipeline_full(name=name)
+        create_return = (_make_mock_pipeline_full(name=name), False)
     with (
         patch(
-            "farna.api.routes.pipelines.create_pipeline",
+            "farna.api.routes.pipelines.create_pipeline_idempotent",
             side_effect=create_side_effect,
             return_value=create_return,
         ),
@@ -731,7 +729,7 @@ def _bdd_check_response_status(status: int, request) -> None:
 def _bdd_check_response_name(expected: str, request) -> None:
     """Check that the stored response body carries the expected ``name`` field.
 
-    Shared by the auth api-keys scenarios and the eval-suite CRUD scenarios;
+    Shared by the auth api-keys scenarios and the check-suite CRUD scenarios;
     living here (an ancestor of every BDD module) keeps the step text defined
     exactly once.
     """

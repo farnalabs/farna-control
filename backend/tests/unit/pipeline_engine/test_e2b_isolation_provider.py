@@ -34,7 +34,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from farna.core.pipeline_engine import node_provider_seams
-from farna.core.pipeline_engine import node_runner as node_runner_module
+from farna.core.pipeline_engine import node_sandbox_commands as node_sandbox_commands_module
 from farna.core.pipeline_engine.node_runner import (
     SandboxNodeFailedError,
     SandboxTierRefusedError,
@@ -1160,7 +1160,7 @@ async def test_cancel_during_the_claim_harvest_still_tears_down(
         AsyncMock(return_value=dispatch),
     )
     clear_mock = AsyncMock()
-    monkeypatch.setattr(node_runner_module, "_sandbox_clear_dispatch_marker", clear_mock)
+    monkeypatch.setattr(node_sandbox_commands_module, "_sandbox_clear_dispatch_marker", clear_mock)
 
     fn = make_sandbox_agent_fn(_base_node_def(read_only=False, single_pr_per_run=True))
     sandbox = await _completed_no_output_sandbox("sbx-cancel-harvest")

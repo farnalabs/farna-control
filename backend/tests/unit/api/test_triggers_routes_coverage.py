@@ -596,6 +596,39 @@ def test_create_trigger_cross_team_connector_returns_409(client: tuple[TestClien
     assert "connector_team_mismatch" in resp.json()["detail"]
 
 
+def test_create_trigger_ticket_to_pr_cross_team_connector_returns_409(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    tracker_id = uuid.uuid4()
+    source_id = uuid.uuid4()
+    finder = AsyncMock(return_value=[_cross_team_mismatch(source_id)])
+    ctxs = list(_happy_patches())
+    ctxs.append(patch(f"{_PREFIX}find_connector_team_mismatches", new=finder))
+
+    resp = _with_patches(
+        ctxs,
+        lambda: http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/triggers",
+            json={
+                "name": "ticket-pr",
+                "trigger_type": "webhook",
+                "config_json": {
+                    "ticket_to_pr": {
+                        "repository": "acme/repo",
+                        "tracker_connector_instance_id": str(tracker_id),
+                        "source_host_connector_instance_id": str(source_id),
+                    },
+                },
+            },
+        ),
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert "connector_team_mismatch" in resp.json()["detail"]
+    finder.assert_awaited_once()
+    bindings = finder.await_args.kwargs["connector_bindings"]
+    assert {binding["connector_instance_id"] for binding in bindings} == {str(tracker_id), str(source_id)}
+
+
 def test_update_trigger_cross_team_connector_returns_409(client: tuple[TestClient, AsyncMock]) -> None:
     """The general update path (config_json merge) is gated the same way."""
     http, _session = client
@@ -1690,3 +1723,26 @@ class TestRequireTeamGateInTxn:
 
         assert exc.value.status_code == 403
         assert exc.value.detail == "Not a member"
+
+
+def test_test_trigger_environment_profile_binding_error_returns_422(client: tuple[TestClient, AsyncMock]) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    http, session = client
+    session.execute = AsyncMock(return_value=_trigger_result([_make_trigger(trigger_type="manual")]))
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    create_run = AsyncMock()
+    ctxs = list(_happy_patches())
+    ctxs.append(patch(f"{_PREFIX}create_snapshot_from_live_graph", new=AsyncMock(side_effect=error)))
+    ctxs.append(patch(f"{_PREFIX}create_run", new=create_run))
+    for c in ctxs:
+        c.__enter__()
+    try:
+        resp = http.post(f"/api/v1/triggers/{_TRIGGER_ID}/test", json={})
+    finally:
+        for c in reversed(ctxs):
+            c.__exit__(None, None, None)
+
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+    create_run.assert_not_awaited()

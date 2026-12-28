@@ -16,6 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, ONDELETE_SET_NULL, OrgScoped, SoftDeleteMixin
+from farna.vocab_compat import StorageCheckTokenType
 
 # Every JSON column on this table is jsonb in the DB — 0147 standardised
 # ``tags`` / ``content_json``, and 0205 created ``manifest_pins`` /
@@ -39,6 +40,9 @@ class LibraryPrimitive(SoftDeleteMixin, OrgScoped):
     __table_args__ = (
         CheckConstraint("source IN ('local', 'registry', 'farna_control', 'community')", name="ck_library_primitives_source"),
         CheckConstraint(
+            # R1 expand-only storage vocabulary: migration 0386 leaves the legacy
+            # CHECK in place (``eval``), and vocab_compat translates the logical
+            # Check token (``check``) at the ORM boundary.
             "primitive_type IN ('schema', 'workflow', 'agent', 'integration', 'test_fixture', 'pipeline_template', 'composite', 'lifecycle_map', 'library_collection', 'eval')",
             name="ck_library_primitives_type",
         ),
@@ -106,7 +110,7 @@ class LibraryPrimitive(SoftDeleteMixin, OrgScoped):
     )
 
     source: Mapped[str] = mapped_column(String(20), nullable=False)
-    primitive_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    primitive_type: Mapped[str] = mapped_column(StorageCheckTokenType(20), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     slug: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(2000))

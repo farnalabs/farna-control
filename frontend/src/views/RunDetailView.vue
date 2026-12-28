@@ -46,24 +46,18 @@
               {{ copied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.copy') }}
             </Button>
           </p>
-        <template #right>
-        <div class="text-right text-xs text-muted-foreground">
+        <template #right><div class="text-right text-xs text-muted-foreground">
           <div v-if="run.total_cost_usd != null" class="text-base font-semibold tabular-nums text-foreground">
             {{ $t('views.RunDetailView.total_label') }} {{ formatMoney(Number(formattedCost), currencyCode, 6) }}
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="run-detail-share-summary"
-            class="mt-2 gap-1"
-            @click="copySupportReference"
-          >
+          <router-link :to="`/runs/diff?run_a=${encodeURIComponent(run.run_id)}`" data-testid="run-detail-compare-output" class="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ $t('views.RunDetailView.compare_output') }}</router-link>
+          <router-link v-if="canViewAgentActivity" :to="`/runs/${run.run_id}/activity`" data-testid="run-detail-agent-activity-link" class="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ $t('views.RunDetailView.agent_activity_link') }}</router-link>
+          <Button variant="ghost" size="sm" data-testid="run-detail-share-summary" class="mt-2 gap-1" @click="copySupportReference">
             {{ supportCopied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.support_reference') }}
           </Button>
         </div>
         </template>
       </PageHeader>
-
       <!-- Run-level warnings summary strip: surfaces run-level issues at the
            top of the page so they are visible without scrolling to the
            dedicated detail sections below. -->
@@ -99,7 +93,6 @@
       </Notice>
 
       <ForgeEnforcementNotice :display="forgeEnforcement" />
-
       <!-- Queue position banner (pending + waiting on sandbox capacity) -->
       <Notice
         v-if="run.status === 'pending' && run.capacity?.waiting"
@@ -160,31 +153,32 @@
         {{ hitlMessage.text }}
       </div>
 
-      <!-- Timestamps (FAR-1839). Aligned label column instead of a wrapping
-           inline list: every label starts at the same x and every value
-           starts at the same x, on desktop and on narrow viewports alike.
-           Each row is a real layout box (never display:contents) so the
-           warnings strip's #run-detail-heartbeat-anchor target still has a
-           box to scrollIntoView(). The explicit {{ ' ' }} between label and
-           value keeps the two readable as "Label value" in copied/screen-read
-           text (FAR-624: Vue condenses newline-only separation away). -->
-      <dl v-if="runTimestamps" class="space-y-1 text-xs text-muted-foreground">
-        <div class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.created') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words">{{ runTimestamps.created }}</dd>
-        </div>
-        <div class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.started') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words">{{ runTimestamps.started }}</dd>
-        </div>
-        <div class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.completed') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words">{{ runTimestamps.completed }}</dd>
-        </div>
-        <div data-testid="run-detail-trigger-actor" class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.triggered_by') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words">{{ run.trigger_actor || triggerTypeLabel(run.trigger_type, t) }}</dd>
-        </div>
-        <div data-testid="run-detail-heartbeat" id="run-detail-heartbeat-anchor" class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.last_heartbeat') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words" :class="isHeartbeatStale(heartbeatAge) ? 'font-medium text-warning-text' : ''">{{ heartbeatText }}<span v-if="isHeartbeatStale(heartbeatAge)"> ({{ $t('views.RunDetailView.stale') }})</span></dd>
-        </div>
-      </dl>
+      <!-- Timestamps: aligned metadata rows (FAR-1839); the child owns the layout. -->
+      <RunTimestamps
+        v-if="runTimestamps"
+        :timestamps="runTimestamps"
+        :trigger-actor-text="run.trigger_actor || triggerTypeLabel(run.trigger_type, t)"
+        :heartbeat-text="heartbeatText"
+        :stale="isHeartbeatStale(heartbeatAge)"
+      />
+
+      <RunBindingSnapshotCard v-if="run.binding_snapshot" :snapshot="run.binding_snapshot" class="mb-6 mt-4" data-testid="run-detail-binding-snapshot" />
+
+      <!-- FAR-3410: per-field provenance classes for the run record. -->
+      <BaseCard v-if="fieldProvenance.length > 0" padding="lg" class="mb-6" data-testid="run-detail-field-provenance">
+        <CardHeader heading-level="h2" :title="$t('components.RunFieldProvenance.title')" />
+        <RunFieldProvenance :records="fieldProvenance" />
+      </BaseCard>
+
+      <RunGovernancePosture v-if="governancePosture" :posture="governancePosture" />
+
+      <BaseCard v-if="agentProvenance" padding="lg" class="mb-6" data-testid="run-detail-agent-provenance">
+        <RunAgentProvenance
+          :provenance="agentProvenance"
+          :node-labels="runNodeLabels"
+          :can-view-agent-version="canViewAgentVersion"
+        />
+      </BaseCard>
 
       <!-- Live cost + tokens so far (non-terminal runs only) -->
       <div v-if="liveCostPresent" data-testid="run-detail-live-cost" class="mt-2 mb-4 text-xs text-muted-foreground">
@@ -491,8 +485,9 @@
           </div>
         </div>
       </BaseCard>
-
-      <!-- Guardrail-blocked override (terminal eval_failed / eval_blocked) -->
+      <RunNotProven :items="run.not_proven" />
+      <RunCapabilityDeltas :deltas="run.capability_deltas ?? []" />
+      <!-- Guardrail-blocked override (terminal check_failed / check_blocked) -->
       <Notice
         v-if="isGuardrailBlocked"
         id="run-detail-guardrail-override"
@@ -577,9 +572,10 @@
 
       <!-- FAR-2078: durable per-attempt history (self-contained child). -->
       <RunAttemptHistory :run-id="run.run_id" />
+      <RunDetectionOnlyOutputs :run-id="run.run_id" />
 
       <!-- Per-Node Execution Trace -->
-      <BaseCard padding="lg">
+      <BaseCard id="run-detail-logs" padding="lg">
         <CardHeader heading-level="h2" :title="$t('views.RunDetailView.execution_trace')">
           <template #actions>
             <p class="text-xs text-muted-foreground">{{ $t('views.RunDetailView.per_node_model_cost_caveat') }}</p>
@@ -928,7 +924,7 @@
                 <tr v-for="entry in breakdownEntries" :key="entry.component">
                   <td class="table-cell font-medium">
                     {{ entry.display_name || entry.component }}
-                    <span v-if="entry.error" class="ml-1 inline-flex items-center rounded-full bg-warning/10 px-1.5 py-0.5 text-xs text-warning-text">{{ $t('views.RunDetailView.eval_error_badge') }}</span>
+                    <span v-if="entry.error" class="ml-1 inline-flex items-center rounded-full bg-warning/10 px-1.5 py-0.5 text-xs text-warning-text">{{ $t('views.RunDetailView.check_error_badge') }}</span>
                   </td>
                   <td class="table-cell tabular-nums">
                     <template v-if="!entry.missing_self_report">
@@ -994,7 +990,7 @@
       </BaseCard>
 
       <!-- Prompt Reveal Dialog -->
-      <Dialog v-if="selectedPrompt" :visible="!!selectedPrompt" :modal="true" :dismissable-mask="true" :style="{ width: '48rem' }" @update:visible="closePromptDialog">
+      <Dialog v-if="selectedPrompt" :visible="!!selectedPrompt" :modal="true" :draggable="false" :dismissable-mask="true" :style="{ width: '48rem' }" @update:visible="closePromptDialog">
         <template #header>
           <div>
             <div class="text-lg font-semibold">
@@ -1058,7 +1054,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch, type Ref } from 'vue'
+import { computed, onUnmounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api, type components } from '../lib/api/client'
@@ -1068,6 +1064,7 @@ import { useGithubWorkItems, type RunPrContext, type WorkItemRef } from '../comp
 import { useRunNodeEntries, type NodeEntry, type NodeTokenUsage } from '../composables/useRunNodeEntries'
 import { useForgeEnforcement } from '../composables/useForgeEnforcement'
 import { useRunEventStream } from '../composables/useRunEventStream'
+import { useRunDetailScrollAnchors } from '../composables/useRunDetailScrollAnchors'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
@@ -1086,15 +1083,24 @@ import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
+import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
+import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
+import RunGovernancePosture from '../components/runs/RunGovernancePosture.vue'
+import RunAgentProvenance from '../components/runs/RunAgentProvenance.vue'
+import RunNotProven from '../components/runs/RunNotProven.vue'
+import RunTimestamps from '../components/runs/RunTimestamps.vue'
+import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import { formatApiError } from '../lib/api/formatError'
+import { bucketClass, provenanceClass, stateClass } from '../lib/runDetailClasses'
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'
-import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, runStatusLabel, runStatusDescription, runStatusShortLabel, cancelReasonLabel, queuedCapacityReason, isDispatchedRun, isSupersededRun, type RunCapacity } from '../utils/runUtils'
+import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, runStatusLabel, runStatusDescription, runStatusShortLabel, cancelReasonLabel, queuedCapacityReason, isDispatchedRun, isSupersededRun, isGuardrailBlockedRun, type RunCapacity } from '../utils/runUtils'
 import { shortId, formatRun } from '../utils/format'
 import { prettyPrintLog, stripAnsi, hasAnsiSequences } from '../utils/logTransforms'
 import { formatMoney } from '../lib/money'
@@ -1123,7 +1129,6 @@ type RunResponse = components['schemas']['RunResponse'] & {
   deadline_triage?: DeadlineTriageEntry[] | null
 }
 type RunIOResponse = components['schemas']['RunIOResponse']
-
 interface ChildRunRef {
   run_id: string
   run_number?: number | null
@@ -1232,7 +1237,7 @@ const stripAnsiLogs = ref(false)
 const { isOperator: isOrgOperator } = useCurrentUser()
 
 const isGuardrailBlocked = computed(() =>
-  run.value?.status === 'eval_failed' && run.value?.error_code === 'eval_blocked',
+  isGuardrailBlockedRun(run.value?.status, run.value?.error_code),
 )
 
 const guardrailSummary = computed<Record<string, number>>(() => {
@@ -1255,38 +1260,14 @@ const guardrailBuckets = computed(() => {
 })
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
+const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
+const governancePosture = computed(() => run.value?.governance_posture ?? null)
 
-function stateClass(state: string): string {
-  const classes: Record<string, string> = {
-    enforced: 'bg-success/10 text-success-text',
-    degraded: 'bg-warning/10 text-warning-text',
-    not_applicable: 'bg-muted text-muted-foreground',
-  }
-  return classes[state] || 'bg-muted text-muted-foreground'
-}
-
-function provenanceClass(provenance: string): string {
-  const classes: Record<string, string> = {
-    attested: 'bg-success/10 text-success-text',
-    observed: 'bg-info/10 text-info-text',
-    derived: 'bg-muted text-muted-foreground',
-    reported: 'bg-warning/10 text-warning-text',
-  }
-  return classes[provenance] || 'bg-muted text-muted-foreground'
-}
-
-function bucketClass(key: string): string {
-  const classes: Record<string, string> = {
-    evaluated: 'bg-muted text-muted-foreground',
-    passed: 'bg-success/10 text-success-text',
-    violated: 'bg-destructive/10 text-destructive-text',
-    observed: 'bg-warning/10 text-warning-text',
-    errored: 'bg-destructive/10 text-destructive-text',
-    redacted: 'bg-redaction-marker/10 text-redaction-marker-text',
-    skipped: 'bg-muted text-muted-foreground',
-  }
-  return classes[key] || 'bg-muted text-muted-foreground'
-}
+const agentProvenance = computed(() => run.value?.agent_provenance ?? null)
+const runNodeLabels = computed<Record<string, string>>(() => {
+  const labels = runIO.value?.node_labels
+  return labels && typeof labels === 'object' ? (labels as Record<string, string>) : {}
+})
 
 function openOverrideDialog() {
   overrideInput.value = ''
@@ -1652,7 +1633,7 @@ const statusBadgeClass = computed(() => statusBadgeClassFor(run.value?.status))
 
 const isTerminal = computed(() => run.value != null && isTerminalStatus(run.value.status))
 
-const { canCancelRun, canRerunRun, canRevealPrompt } = useRunSurfacePermissions()
+const { canCancelRun, canRerunRun, canRevealPrompt, canViewAgentActivity, canViewAgentVersion } = useRunSurfacePermissions()
 
 const canCancel = computed(() => canCancelRun.value && run.value != null && !isTerminalStatus(run.value.status))
 
@@ -1868,7 +1849,7 @@ const breakdownEntries = computed(() =>
     .filter((e) => e.total_clamped !== true)
     .filter((e) => {
       const amount = parseBreakdownAmount(e.amount_usd)
-      // Zero-amount rows are omitted — except self-report / eval-error rows
+      // Zero-amount rows are omitted — except self-report / check-error rows
       // that carry a chip or badge (a dead report_key must stay visible).
       if (amount !== 0) return true
       return Boolean(e.error) || e.missing_self_report === true
@@ -2374,36 +2355,7 @@ const runLevelWarnings = computed<RunLevelWarning[]>(() => {
   return warnings
 })
 
-// Whether to auto-scroll to the #warnings anchor (the top warnings strip). Set
-// when arriving from the runs list badge (``?warn=1``) or a deep-link hash
-// (``#warnings``); a scrollBehavior-driven hash navigation is handled by the
-// router, so only the query-intent path needs a programmatic scroll here.
-const shouldScrollToWarnings = computed(
-  () => route.query?.warn !== undefined || (typeof window !== 'undefined' && window.location.hash === '#warnings'),
-)
-let hasScrolledToWarnings = false
-
-watch(
-  runLevelWarnings,
-  async (warnings) => {
-    if (hasScrolledToWarnings) return
-    if (!shouldScrollToWarnings.value || warnings.length === 0) return
-    // The warnings strip (``<div id="warnings">``) may still be settling in the
-    // DOM on the reactive pass that populates ``runLevelWarnings`` (deferred
-    // cost_breakdown load, async GET). Retry across a few ticks so a
-    // momentarily-missing target doesn't make the scroll silently no-op.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await nextTick()
-      const el = document.getElementById('warnings')
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        break
-      }
-    }
-    hasScrolledToWarnings = true
-  },
-  { immediate: true, flush: 'post' },
-)
+useRunDetailScrollAnchors(route, () => run.value?.run_id, () => runLevelWarnings.value)
 
 function scrollToWarning(targetId: string) {
   document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -2562,7 +2514,6 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
   },
   { immediate: true },
 )
-
 onUnmounted(() => {
   stopPolling()
   runEventStream.stop()

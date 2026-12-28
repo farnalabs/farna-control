@@ -5,6 +5,10 @@ describes the mechanism that produces and checks it.
 
 The buyer-facing explanation is at https://farna.dev/control/docs/offline-verifiable-evidence.
 
+Auditors can follow the reader-facing page at https://farna.dev/verifier/ for a
+browser-friendly walkthrough of verifying an exported pack and the distribution
+routes; this document remains the engineering reference.
+
 The design rationale for one canonical verifier with many packaging front-ends is
 ADR 073, One canonical evidence verifier, many packaging front-ends
 (`Repos/devtools/adr/073-evidence-verifier-single-implementation.md` in the private
@@ -80,8 +84,53 @@ outcome as Farna Control recorded it: `run_id`, `run_number`, `organisation_id`,
 `work_intact`, `total_cost_usd`, `total_tokens`, and **`run_classification`** — the
 delivery determination (`value`, `reason`, `delivered_pr_urls`,
 `delivery_confidence` and the provenance fields written at terminalization).
-Raw node outputs and telemetry are deliberately excluded: they are large,
-potentially sensitive, and already represented in the run's audit events.
+It also carries `not_proven` — the first-class list of what the run did not
+cover or verify: every seam-coverage statement resolved from the persisted
+record whose state is not `enforced` (with its recorded reason, including
+synthesized missing or malformed coverage), an explicit unrecorded-coverage
+entry when a legacy row has no seam coverage, and every reported or unavailable
+per-field provenance fact. The list is `[]` only when the composer finds
+nothing uncovered or unverified (in Alpha `runtime_loop` is always reported as
+`not_applicable`, so a stored run normally carries at least that entry); an
+absent field is never treated as an empty list. It also carries
+`governance_posture` — the read-time governance posture composed by the same
+shared composer as the run detail API and MCP run status from this record's
+`agent_provenance` pins and `binding_snapshot`: `requested_target` (unavailable,
+because ADR 055 records no `authorized_targets` run-fact on this release),
+`credential_scope` and `run_scope` (derived from the frozen binding snapshot's
+agent grants and bound connector surfaces), `launched_config_verification`
+(derived snapshot-pin and binding-snapshot consistency checks with a
+`consistent` / `mismatch` / `unverifiable` state), `egress_posture` (the
+FAR-1690 typed posture enum resolved from the frozen environment profile's
+network policy and runtime tier; node-level overrides are not in the binding
+snapshot) and `node_start_conformance_revalidation` (unavailable; node-start
+re-validation writes audit events rather than a run-record outcome). Every
+field is its own provenance record with its class and qualifier, and a
+redacted pack redacts covered values while keeping those metadata fields.
+When the run has a minted
+binding snapshot, the record also carries
+`binding_snapshot` — the frozen per-slot adapter identity, capabilities and
+deltas, model identity with per-field provenance and frozen binding
+configuration, rendered from the immutable `run_binding_snapshots` rows only
+(SNAP-02). Since SNAP-05 it also carries `snapshot_identity` — the owning
+`run_id` and `minted_at` read from those immutable rows plus a derived
+`snapshot_digest` (`sha256:…` over the schema version, identity values and
+ordered slots) — and
+`snapshot_identity_provenance`, the per-field provenance of those identity facts
+(observed for the row-sourced values, derived with
+`binding_snapshot.canonical_digest` for the digest) alongside each slot's
+`model_identity_provenance`. The digest is sealed over the masked rendered
+snapshot bytes (and resealed over the redacted bytes in a `redact=true` pack),
+so no raw credential-bearing value is hashed or emitted; an offline auditor can
+recompute it from the signed `run-record.json`. Sensitive values in that frozen
+binding configuration are rendered through the same config mask as the source
+surfaces (never raw credentials), and the signed artefact carries the same
+snapshot identity and provenance the run record API and receipt render, so the
+two can be compared offline (a `redact=true` pack reseals the digest over the
+redacted snapshot bytes while keeping the identity fields and provenance
+classes). Raw node outputs and telemetry are deliberately
+excluded: they are large, potentially sensitive, and already represented in the
+run's audit events.
 
 Because the record travels as an entry in the signed file list, the offline
 verifier checks it exactly like `audit-events.ndjson`: a mutated record fails the
@@ -366,6 +415,38 @@ capture below shows a tampered record rejected with
 The same check is available programmatically via `verify_evidence_pack`, which
 returns an `OfflineVerificationResult` broken out by check.
 
+### Format versions and forward compatibility
+
+Every pack's signed manifest carries a `pack_version`, and the exported pack
+envelope carries one too. A verifier accepts only a pack whose `pack_version`
+(both the manifest's and, when the envelope declares one, the envelope's) is a
+**string** in the set of formats it was built to check (today, `1`). Anything
+else on a signed pack is reported as `unchecked` with exit code `2`, never
+`verified`:
+
+- a **non-string** value (`2`, `true`, `null`, a list) is a contradiction and is
+  refused, not coerced to its string form;
+- a **newer format** (`"2"`, `"3"`, ...) is refused, not attempted. This is a
+  deliberate forward-compatibility rule: a verifier that does not carry a newer
+  format's rules would otherwise risk reporting a false `verified`. To check a
+  newer pack, use a verifier build that supports that format.
+
+This enforcement first ships in the release after `farna-control` 0.4.10 and in
+the standalone verifier 1.2.0 and later. Published `farna-control` 0.4.10 and
+earlier, and earlier verifier builds, predate it and do not compare a pack's
+version against a supported set.
+
+The classifier runs the unsigned check (`_has_signature_value`) before the
+format version. A pack whose signature block is absent or not an object, or whose
+`value` is not a non-empty string, has no signature value and reads `unsigned`
+(exit `3`) even when its version is unsupported - never `verified`, and not
+`unchecked`. A pack with a present non-empty signature value is not unsigned: an
+unsupported version on it reads `unchecked` (exit `2`), and a tampered body on it
+reads `tampered` (exit `1`). An unrecognised version on a signed pack is not a
+judgement of the pack's integrity (a `tampered` pack); it is refused as `unchecked`
+(exit `2`) because verification could not be completed under the rules this build
+knows.
+
 ## Verifying a pack with a single file (Python + cryptography only)
 
 When installing the full CLI is unnecessary, verification is also available as
@@ -402,16 +483,41 @@ complete because an unexpected error stopped it finishing. A self-check run neve
 `1`, which means a tampered pack; see
 [Checking the verifier itself](#checking-the-verifier-itself---self-check) below.
 
+### The published package (pip or uvx)
+
+The same verifier is published as the `farna-verifier` wheel on PyPI, so it can
+be installed by name instead of downloaded as a script. It requires **Python
+3.12 or newer**, and its only runtime dependency is `cryptography` (50.0.0 or
+later). Pin the release:
+
+```bash
+pip install 'farna-verifier==1.2.0'
+farna-verifier pack.json --public-key verification-key.pem
+```
+
+To run it without installing into the current environment, use `uvx` with the
+same pin:
+
+```bash
+uvx --from farna-verifier==1.2.0 farna-verifier pack.json --public-key verification-key.pem
+```
+
+The package ships `scripts/verify_evidence_pack.py` verbatim as
+`farna_verifier._verify`, so the command shape, output, exit codes and
+`--self-check` are the ones described above. The wheel is published by the same
+`verifier-v<version>` release that carries the native binaries; see
+[Verifying a native verifier binary](#verifying-a-native-verifier-binary-the-verifier-vversion-release)
+for the release assets and their verification.
+
 ### Checking the verifier itself (`--self-check`)
 
 A verifier cannot prove its own integrity: a replaced binary would print its own
 reassurance. So it does not claim one. `--self-check` reports **facts only** — the
-tool version, the evidence-pack format this build is written against (printed as
-`pack format:           1 (targeted, not enforced)`, because nothing enforces a
-pack's format against it yet), the path of the file it is running from, and the
-SHA-256 of that file's bytes (the script file, or `sys.executable` for a bundled
-executable) — plus the exact by-hand command to reproduce the digest, so the file
-can be checked without running this code at all:
+tool version, the evidence-pack formats this build enforces (printed as
+`pack format:           1 (enforced)`, the sorted supported set), the path of the
+file it is running from, and the SHA-256 of that file's bytes (the script file, or
+`sys.executable` for a bundled executable) — plus the exact by-hand command to
+reproduce the digest, so the file can be checked without running this code at all:
 
 ```
 python verify_evidence_pack.py --self-check
@@ -492,6 +598,177 @@ with the signed summary, and the verifier exited `1`.
 
 Verification of the two implementations is itself tested. `backend/tests/fixtures/evidence_packs/` holds frozen packs produced by a shipped exporter with an ephemeral keypair: a verified pack, a tampered pack, and a pack whose signed chain does not declare the evidence verified. A golden test runs both the platform verifier and this standalone script against each one and asserts the recorded verdict and exit code. This is what pins backwards compatibility. The parity guard alone cannot catch a format change that breaks an older pack, because the exporter and both verifiers move together, and these fixtures do not.
 
+## Verifying a native verifier binary (the `verifier-v<version>` release)
+
+Prebuilt one-file verifier executables are published on their own GitHub
+release, separate from the product release, keyed by the verifier's own
+`TOOL_VERSION` (in `scripts/verify_evidence_pack.py`), not by the product
+version: the tag and release are `verifier-v<version>` (for example
+`verifier-v1.2.0`; print the current version with
+`python3 scripts/build_verifier_binary.py --print-version`). The release is
+never Latest. It carries the platform binaries named
+`farna-verifier-<version>-<os>-<arch>` (`farna-verifier-<version>-windows-x64.exe`
+for Windows), plus `SHA256SUMS`, `SHA256SUMS.minisig` and the committed
+`minisign.pub` asset. The product release does not contain these binaries.
+
+Download every asset of that `verifier-v<version>` release into one directory
+and verify it with the readable-script anchor
+([1. The readable script](#1-the-readable-script-integrity-plus-our-signature-offline)):
+
+    bash scripts/verify_release_checksums.sh <release-dir>
+
+The script verifies the detached minisign signature over `SHA256SUMS` under the
+`minisign.pub` in the release directory **before** it trusts the checksum list,
+then checks every listed file against its recorded SHA-256. Because that key
+travels with the release, you must still compare the derived key id against the
+published id and the committed `release/minisign.pub` in this repository, as
+described in
+[Check the key yourself](#check-the-key-yourself-the-step-the-script-cannot-do).
+
+Each binary also carries a GitHub build-provenance attestation produced by
+`verifier-release.yml`. Verify it against that exact workflow, with the same
+caveats as
+[2. Build provenance](#2-build-provenance-which-run-and-commit-built-each-file):
+
+    gh attestation verify <binary> --repo farnalabs/farna-control \
+      --signer-workflow farnalabs/farna-control/.github/workflows/verifier-release.yml
+
+The verifier release is driven from the default branch. `verifier-release.yml`
+has no `push` trigger and accepts only a `workflow_dispatch` from `main`: a tag
+push or a dispatch on a tag ref would run the workflow file as it exists at that
+ref, so an off-main tag commit carrying an edited workflow would run its own
+edited copy. To run a release, open Actions, choose "Verifier release", select
+the `main` branch in the "Use workflow from" picker and supply the required
+`version` input (a bare semver such as `1.2.0`, or `verifier-v1.2.0`); any other
+dispatch ref fails closed. The workflow definition that runs is therefore
+main's reviewed copy. It resolves `refs/tags/verifier-v<version>` on origin to a
+commit SHA using git only (a missing tag fails), reads `TOOL_VERSION` from that
+tag commit's `scripts/verify_evidence_pack.py` with `git show` and parses the
+constant as text without executing anything from the tag, requires it to equal
+the requested version, freshly fetches `origin/main` and requires the SHA to be
+an ancestor of `origin/main` before checking the commit out by its explicit SHA
+and building it. The build and release jobs receive that verified SHA, never
+the mutable tag.
+
+The attestation names the run's main commit, not the tag commit. The
+build-provenance action binds the attestation to the workflow run's commit and
+ref (`github.sha`, the dispatched default-branch commit that ran the reviewed
+workflow definition), while the binaries are built from the verified tag SHA
+the workflow resolved and proved on main. The signer workflow identity is
+`verifier-release.yml` on `refs/heads/main`; pin the dispatching main commit
+with `--source-ref refs/heads/main` and `--source-digest <main commit sha>` if
+you need it.
+
+The verifier release is gated by a lightweight `approve` job bound to the GitHub
+Environment `verifier-release-approval`: restricted to the `main` branch, with
+required reviewers `farnalabs` and `farna-reviewbot` and self-review prevented.
+The `approve` job pauses once for human approval before the build and release
+jobs start. That environment is the single approval gate and carries no secrets.
+
+The signing credentials are environment-scoped, not repository secrets. The
+`verifier-release` environment holds the same nine signing secrets the product
+release workflows use (`MINISIGN_SECRET_KEY`, `AZURE_CLIENT_ID`,
+`AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `MACOS_DEVELOPER_ID_CERTIFICATE_P12`,
+`MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_API_KEY_P8`,
+`MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER_ID`). It is restricted to the `main`
+branch with no required reviewers, so the verifier build and release jobs read
+the secrets without adding a second or third approval prompt. The
+repository-level copies of the signing secrets are deleted. A same-repo pull
+request workflow that edits a workflow file cannot read an environment secret: a
+job receives one only when it declares that environment, and the environment's
+protection rules must pass first. The verifier signing jobs bind
+`verifier-release`, so their Azure OIDC subject is
+`repo:farnalabs@295734645/farna-control@1355129421:environment:verifier-release`,
+which the `farna-signing-ci` app registration matches; its federated credentials
+cover the main branch (kept for reference and rollback) and the
+`environment:release`, `environment:release-automation` and
+`environment:verifier-release` subjects.
+The full environment table is in [release-process.md](release-process.md).
+
+`PYPI_TOKEN` publishes the wheel from the `pypi` environment: restricted to the
+`main` branch, with required reviewers `farnalabs` and `farna-reviewbot` and
+self-review prevented. The publish job declares it and pauses for approval.
+Verify the released binaries with the
+[release artefact verification ladder](#release-artefact-verification-ladder).
+
+A verifier release also publishes the standalone `farna-verifier` wheel to PyPI,
+versioned by the same `TOOL_VERSION`: the wheel is built from
+`packaging/farna-verifier` at the verified commit SHA (never the mutable tag),
+checked with `twine check`, and compared against any already-published version
+by file set and SHA-256 digest. An exact published match skips the upload; a
+strict subset from a partial upload resumes with `skip-existing`; a foreign file
+or digest mismatch is refused. The upload uses the pinned
+`pypa/gh-action-pypi-publish` action and the `pypi` environment secret
+`PYPI_TOKEN` (with
+PEP 740 attestations disabled while that token is the publisher; trusted
+publishing is tracked under FAR-3011), and every path that completes the state
+check, including the skip path, verifies the published file set and SHA-256
+digests from the PyPI JSON API. The publish job uses the `pypi` environment, the
+same environment the product PyPI publish job uses.
+
+Recommended hardening: add a repository tag ruleset (or immutable releases)
+blocking force-push and deletion of `refs/tags/verifier-v*`. That ruleset is the
+closure for a force-moved tag; the two `git ls-remote` tag-SHA rechecks in the
+release job (immediately before publishing and immediately before the
+post-upload proof) are detection of a move, not prevention.
+
+## Verifying a pack with the container image
+
+The same verifier is also published as a digest-pinned container image on
+GitHub Container Registry. `.github/workflows/verifier-container.yml` builds
+it from `packaging/farna-verifier/Dockerfile`: a digest-pinned `python:3.14-slim`
+base that installs the published `farna-verifier` wheel from PyPI, runs as the
+non-root `verifier` user (uid 10001), and has `farna-verifier` as its
+entrypoint. Version 1.2.0 is:
+
+    ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74
+
+Run it with no network attached, mounting the directory that holds the pack and
+the public key:
+
+```bash
+docker run --rm --network none -v "$PWD:/work" \
+  ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74 \
+  /work/pack.json --public-key /work/key.pem
+```
+
+`--network none` gives the container only a loopback interface, so the run is
+offline by construction. Run 51789480026 of `verifier-container.yml` proved the
+published digest under `--network none`: `--help` exited `0`, `--self-check`
+exited `6`, the golden valid pack exited `0` and the tampered pack exited `1`.
+
+The image is a separate artefact on ghcr and does not carry the
+minisign-signed `SHA256SUMS` checksum file that the `verifier-v<version>` file
+release does. Its anchor is the **digest** (the `verifier-v1.2.0` and `1.2.0`
+tags are conveniences; always reference the digest) plus GitHub build
+provenance, verified against that exact workflow:
+
+    gh attestation verify oci://ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74 \
+      --repo farnalabs/farna-control \
+      --signer-workflow farnalabs/farna-control/.github/workflows/verifier-container.yml
+
+## Installing the verifier with Homebrew
+
+On macOS and Linux, Homebrew installs the native verifier binary from the
+`verifier-v<version>` release through the formula in `farnalabs/homebrew-tap`
+(`Formula/farna-verifier.rb`). Formula version `1.2.0` pins the four
+`verifier-v1.2.0` binaries by SHA-256 - `farna-verifier-1.2.0-macos-arm64`,
+`farna-verifier-1.2.0-macos-x64`, `farna-verifier-1.2.0-linux-arm64` and
+`farna-verifier-1.2.0-linux-x86_64` - and installs the matching one as
+`farna-verifier`:
+
+```bash
+brew install farnalabs/tap/farna-verifier
+farna-verifier pack.json --public-key verification-key.pem
+```
+
+The formula's checksums pin the same native binaries whose release assets and
+attestations are described under
+[Verifying a native verifier binary](#verifying-a-native-verifier-binary-the-verifier-vversion-release).
+`brew` was not run when this route was documented: the host used is Windows
+and has no Homebrew, so the install command is taken from the tap and formula
+names and is not locally exercised.
+
 ## Proving it offline
 
 "Offline" is a claim that has to be observed rather than asserted. It is proven
@@ -523,14 +800,16 @@ move it.
 A default install **mints its own signing key on first boot with no manual
 step** (FAR-2903). The native launcher generates an Ed25519 keypair, writes the
 private key to `<data-dir>/evidence-signing-key.pem` with owner-only (`0600`)
-permissions, and points the app at it through the 0600 `config.env`. A container
-install mints through the same function on first boot (FAR-2911): the Compose and
-Helm entrypoints write the key to the mounted evidence directory
-(`/var/lib/farna/evidence`, a named volume or a PVC) and export
-`FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. The key is reused on every
-later boot; it is never logged and never rotated automatically. On a container
-install the publish command reads the minted key from the mounted evidence
-directory. Images built with the container CLI fix set
+permissions, and points the app at it through the 0600 `config.env`. A Compose
+install mints through the same function on first boot (FAR-2911): the entrypoint
+writes the key to the mounted evidence directory (`/var/lib/farna/evidence`, a
+named volume) and exports `FARNA_CONTROL_EVIDENCE_SIGNING_KEY_FILE` to the app. A
+Helm install delivers the same key as a shared Kubernetes Secret mounted
+read-only at the same path (FAR-3133): the chart generates it once (or an
+operator supplies `existingSecret`), and the entrypoint reuses the mounted file.
+The key is reused on every later boot; it is never logged and never rotated
+automatically. On a container install the publish command reads the key from the
+mounted evidence directory. Images built with the container CLI fix set
 `FARNA_CONTROL_EVIDENCE_CLI_KEY_DIR`, so it works directly from a
 `docker compose exec backend` shell:
 
@@ -563,7 +842,13 @@ silently unable to sign.
 - `FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY` - an optional human-readable identity
   stamped into the signed manifest (defaults to `farna-control`).
 
-Key rotation is out of scope for this capability.
+Key rotation is a deliberate operator action, never automatic. On the Helm chart
+the procedure (archive the current public key, install the new key in the Secret
+or `existingSecret`, roll the backend pods, verify a new pack against the new key
+and an old pack against the archived one) is in the chart README, "Evidence
+signing key". It keeps verification working across the overlap because each pack
+embeds the public key that signed it: keep both public keys until every pack
+signed under the old one is outside your retention window.
 
 ## Out of scope (explicitly)
 
@@ -846,7 +1131,10 @@ pack and its published key were then handed to a separate
 `farna-control evidence verify` process with a scrubbed environment (no
 `DATABASE_URL`, no `REDIS_URL`, no signing-key variable, no Farna service
 running). The integration test that produced it is
-`backend/tests/integration/test_evidence_pack_run_record_e2e.py`.
+`backend/tests/integration/test_evidence_pack_run_record_e2e.py`. The capture
+predates the per-field provenance and NOT PROVEN additions; a current export's
+`run-record.json` additionally carries `field_provenance`, `not_proven` and
+`governance_posture`.
 
 ```
 == the signed manifest now covers the run/delivery record ==
@@ -890,7 +1178,7 @@ tampered record fails.
 Run-level packs compose into a **release evidence** manifest: a signed statement
 over an explicit git range (a tag pair or commit range) that aggregates the run
 packs the release covers — each referenced by the SHA-256 of the
-`run-record.json` inside its pack — plus the tickets in the range, the eval
+`run-record.json` inside its pack — plus the tickets in the range, the check
 outcomes, the skipped guardrail seams, every licence-gate waiver with its owner
 and expiry, and a release sign-off recording whether the signer authored a
 change in the window. It is signed with the same Ed25519 key and verified

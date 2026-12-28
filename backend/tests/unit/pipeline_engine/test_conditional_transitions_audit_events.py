@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.eval_engine import EvalBlockedError
+from farna.core.check_engine import CheckBlockedError
 from farna.core.pipeline_engine.executor import PipelineExecutor
 
 # ---------------------------------------------------------------------------
@@ -58,15 +58,15 @@ def _make_session(snapshot: MagicMock) -> AsyncMock:
     snapshot_result = MagicMock()
     snapshot_result.scalar_one.return_value = snapshot
 
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
+    check_result.scalars.return_value = scalars_mock
 
     count_result = MagicMock()
     count_result.scalar.return_value = 0
 
-    execute_results = iter([pipeline_result, snapshot_result, eval_result, count_result])
+    execute_results = iter([pipeline_result, snapshot_result, check_result, count_result])
 
     async def _execute(*_args: Any, **_kwargs: Any) -> Any:
         try:
@@ -143,14 +143,14 @@ def _bypass_capacity(self: Any, **kwargs: Any) -> MagicMock:
 
 @pytest.mark.asyncio
 @patch("farna.core.pipeline_engine.executor.append_audit_event", new_callable=AsyncMock)
-async def test_eval_blocked_records_audit_event(mock_append: AsyncMock):
-    """EvalBlockedError from _stream_graph triggers an audit event."""
+async def test_check_blocked_records_audit_event(mock_append: AsyncMock):
+    """CheckBlockedError from _stream_graph triggers an audit event."""
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _make_compiled_raising(EvalBlockedError("quality", "Low score"))
+    compiled = _make_compiled_raising(CheckBlockedError("quality", "Low score"))
     registry = _make_registry()
 
     with (
@@ -169,20 +169,20 @@ async def test_eval_blocked_records_audit_event(mock_append: AsyncMock):
 
     mock_append.assert_called_once()
     call_kwargs = mock_append.call_args[1]
-    assert call_kwargs["event_type"] == "eval.blocked"
+    assert call_kwargs["event_type"] == "check.blocked"
     assert call_kwargs["resource_type"] == "run"
 
 
 @pytest.mark.asyncio
 @patch("farna.core.pipeline_engine.executor.append_audit_event", new_callable=AsyncMock)
-async def test_resume_eval_blocked_records_audit_event(mock_append: AsyncMock):
-    """EvalBlockedError from _stream_graph during resume triggers an audit event."""
+async def test_resume_check_blocked_records_audit_event(mock_append: AsyncMock):
+    """CheckBlockedError from _stream_graph during resume triggers an audit event."""
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _make_compiled_raising(EvalBlockedError("quality", "Low score"))
+    compiled = _make_compiled_raising(CheckBlockedError("quality", "Low score"))
     registry = _make_registry()
 
     checkpointer_mock = MagicMock()
@@ -210,5 +210,5 @@ async def test_resume_eval_blocked_records_audit_event(mock_append: AsyncMock):
 
     mock_append.assert_called_once()
     call_kwargs = mock_append.call_args[1]
-    assert call_kwargs["event_type"] == "eval.blocked"
+    assert call_kwargs["event_type"] == "check.blocked"
     assert call_kwargs["resource_type"] == "run"

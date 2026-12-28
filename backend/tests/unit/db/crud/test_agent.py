@@ -27,13 +27,27 @@ def mock_session() -> AsyncMock:
 
 def _make_agent(**overrides: Any) -> MagicMock:
     agent = MagicMock()
-    agent.id = _AGENT_ID
+    agent.id = overrides.get("id", _AGENT_ID)
     agent.organisation_id = _ORG_ID
+    agent.account_id = overrides.get("account_id", _ACCOUNT_ID)
     agent.name = overrides.get("name", "planner")
     agent.prompt_template = overrides.get("prompt_template", "original prompt")
     agent.prompt_version_history = overrides.get("history", [])
     agent.updated_at = overrides.get("updated_at", datetime(2026, 1, 1, tzinfo=UTC))
-    agent.eval_id = None
+    agent.model_backend_id = overrides.get("model_backend_id")
+    agent.agent_commands = overrides.get("agent_commands")
+    agent.token_budget = overrides.get("token_budget")
+    agent.parameter_schema_id = overrides.get("parameter_schema_id")
+    agent.input_schema_id = overrides.get("input_schema_id")
+    agent.input_schema_version = overrides.get("input_schema_version")
+    agent.output_schema_id = overrides.get("output_schema_id")
+    agent.output_schema_version = overrides.get("output_schema_version")
+    agent.schema_profile = overrides.get("schema_profile")
+    agent.required_environment_capabilities = overrides.get("required_environment_capabilities", [])
+    agent.slug = overrides.get("slug", "planner")
+    agent.kind = overrides.get("kind", "inline_llm")
+    agent.current_version_id = overrides.get("current_version_id", uuid.uuid4())
+    agent.check_id = None
     agent.__table__ = MagicMock()
     return agent
 
@@ -51,6 +65,7 @@ def _exec_result(scalar_value: Any = None, scalars_list: list[Any] | None = None
 
 class TestCreateAgent:
     async def test_creates_agent_with_org_id_and_defaults(self, mock_session: AsyncMock) -> None:
+        mock_session.execute = AsyncMock(return_value=_exec_result())
         with patch("farna.db.crud.agent.Agent", return_value=_make_agent()) as mock_agent_cls:
             from farna.db.crud.agent import create_agent
 
@@ -66,14 +81,18 @@ class TestCreateAgent:
         assert kwargs["organisation_id"] == _ORG_ID
         assert kwargs["account_id"] == _ACCOUNT_ID
         assert kwargs["prompt_template"] == "hello"
+        assert kwargs["slug"] == "planner"
         assert not kwargs["connector_type_refs"]
         assert not kwargs["retry_policy"]
         assert kwargs["input_schema_version"] == "latest"
-        mock_session.add.assert_called_once()
-        mock_session.flush.assert_awaited_once()
+        added = [call.args[0] for call in mock_session.add.call_args_list]
+        assert added[0] is result
+        assert len(added) == 2
+        assert mock_session.flush.await_count == 3
         assert result is not None
 
     async def test_create_agent_keeps_explicit_lists(self, mock_session: AsyncMock) -> None:
+        mock_session.execute = AsyncMock(return_value=_exec_result())
         with patch("farna.db.crud.agent.Agent", return_value=_make_agent()) as mock_agent_cls:
             from farna.db.crud.agent import create_agent
 
@@ -84,7 +103,7 @@ class TestCreateAgent:
                 account_id=_ACCOUNT_ID,
                 prompt_template="hello",
                 connector_type_refs=[{"type": "github"}],
-                evals=[{"id": 1}],
+                checks=[{"id": 1}],
                 retry_policy={"attempts": 2},
                 template_id="not-a-uuid",
             )
@@ -142,32 +161,84 @@ class TestListAgents:
 class TestUpdateDeleteAgent:
     async def test_update_agent_applies_updates(self, mock_session: AsyncMock) -> None:
         agent = _make_agent(name="planner")
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
         with (
-            patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=agent)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()) as lock_bound,
             patch("farna.db.crud.agent.apply_updates") as apply_updates,
         ):
             from farna.db.crud.agent import update_agent
 
             result = await update_agent(mock_session, _AGENT_ID, {"name": "renamed"})
+        lock_bound.assert_awaited_once_with(mock_session)
         apply_updates.assert_called_once_with(agent, {"name": "renamed"})
         mock_session.flush.assert_awaited_once()
         assert result is agent
+        statement = mock_session.execute.await_args_list[0].args[0]
+        assert statement.get_execution_options().get("populate_existing") is True
 
     async def test_update_agent_returns_none_when_missing(self, mock_session: AsyncMock) -> None:
-        with patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=None)):
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=None))
+        with patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()):
             from farna.db.crud.agent import update_agent
 
             result = await update_agent(mock_session, _AGENT_ID, {"name": "renamed"})
         assert result is None
 
+    async def test_update_agent_content_change_appends_version(self, mock_session: AsyncMock) -> None:
+        agent = _make_agent(name="planner", prompt_template="old")
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
+        with (
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()),
+            patch("farna.db.crud.agent.append_published_version", AsyncMock()) as append,
+        ):
+            from farna.db.crud.agent import update_agent
+
+            result = await update_agent(mock_session, _AGENT_ID, {"prompt_template": "new"})
+        assert result is agent
+        append.assert_awaited_once_with(mock_session, agent, source="authored", actor_account_id=None)
+
+    async def test_update_agent_forwards_actor_to_version_append(self, mock_session: AsyncMock) -> None:
+        agent = _make_agent(name="planner", prompt_template="old")
+        actor_id = uuid.uuid4()
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
+        with (
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()),
+            patch("farna.db.crud.agent.append_published_version", AsyncMock()) as append,
+        ):
+            from farna.db.crud.agent import update_agent
+
+            result = await update_agent(mock_session, _AGENT_ID, {"prompt_template": "new"}, actor_account_id=actor_id)
+        assert result is agent
+        append.assert_awaited_once_with(mock_session, agent, source="authored", actor_account_id=actor_id)
+
+    async def test_update_agent_harness_skips_inline_version_append(self, mock_session: AsyncMock) -> None:
+        agent = _make_agent(name="harness", kind="harness", prompt_template="old")
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
+        with (
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()),
+            patch("farna.db.crud.agent.append_published_version", AsyncMock()) as append,
+        ):
+            from farna.db.crud.agent import update_agent
+
+            result = await update_agent(mock_session, _AGENT_ID, {"prompt_template": "new"})
+        assert result is agent
+        append.assert_not_awaited()
+        mock_session.flush.assert_awaited_once()
+
     async def test_delete_agent_returns_true(self, mock_session: AsyncMock) -> None:
         agent = _make_agent()
-        with patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=agent)):
+        with (
+            patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=agent)),
+            patch("farna.db.crud.agent.delete_all_bindings_for_agent", AsyncMock()) as delete_bindings,
+        ):
             from farna.db.crud.agent import delete_agent
 
             result = await delete_agent(mock_session, _AGENT_ID)
         assert result is True
-        mock_session.delete.assert_awaited_once_with(agent)
+        assert agent.deleted_at is not None
+        delete_bindings.assert_awaited_once_with(mock_session, agent_id=_AGENT_ID)
+        mock_session.delete.assert_not_called()
+        mock_session.flush.assert_awaited_once()
 
     async def test_delete_agent_returns_false_when_missing(self, mock_session: AsyncMock) -> None:
         with patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=None)):
@@ -194,10 +265,10 @@ class TestAddPromptVersion:
         assert latest["notes"] == "tuned"
         assert isinstance(latest["created_at"], str)
         assert result.prompt_template == "new prompt"
-        mock_session.flush.assert_awaited_once()
+        assert mock_session.flush.await_count == 3
         assert datetime.fromisoformat(latest["created_at"]) >= before
 
-    async def test_appends_with_version_label_and_eval_refs(self, mock_session: AsyncMock) -> None:
+    async def test_appends_with_version_label_and_check_refs(self, mock_session: AsyncMock) -> None:
         agent = _make_agent()
         mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
         from farna.db.crud.agent import add_prompt_version
@@ -209,12 +280,12 @@ class TestAddPromptVersion:
             new_template="t2",
             version_label="vX",
             optimized_from="opt-job",
-            eval_result_ids=[er_id],
+            check_result_ids=[er_id],
         )
         latest = result.prompt_version_history[-1]
         assert latest["version"] == "vX"
         assert latest["optimized_from"] == "opt-job"
-        assert latest["eval_result_ids"] == [str(er_id)]
+        assert latest["check_result_ids"] == [str(er_id)]
 
     async def test_returns_none_when_agent_missing(self, mock_session: AsyncMock) -> None:
         mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=None))
@@ -280,7 +351,7 @@ class TestRollbackPromptVersion:
         assert latest["version"] == "v3"
         assert latest["template"] == "new prompt"
         assert "Rolled back from v2 to v1" in latest["notes"]
-        mock_session.flush.assert_awaited_once()
+        assert mock_session.flush.await_count == 3
 
     async def test_rolls_back_from_current_when_no_history(self, mock_session: AsyncMock) -> None:
         agent = _make_agent(history=[{"version": "v1", "template": "old prompt"}])
@@ -342,15 +413,15 @@ class TestRollbackPromptVersion:
         result = await rollback_prompt_version(mock_session, _AGENT_ID, "v1")
         assert result is agent
         assert result.prompt_template == _PINNED_REF
-        mock_session.flush.assert_awaited_once()
+        assert mock_session.flush.await_count == 3
 
 
-class TestGetEvalResultsWithDefs:
+class TestGetCheckResultsWithDefs:
     @staticmethod
-    def _eval_result(er_id: uuid.UUID, eval_id: uuid.UUID, *, passed: bool = True) -> MagicMock:
+    def _check_result(er_id: uuid.UUID, check_id: uuid.UUID, *, passed: bool = True) -> MagicMock:
         er = MagicMock()
         er.id = er_id
-        er.eval_id = eval_id
+        er.check_id = check_id
         er.run_id = uuid.UUID("00000000-0000-0000-0000-00000000000a")
         er.passed = passed
         er.score = 0.9
@@ -358,20 +429,20 @@ class TestGetEvalResultsWithDefs:
         return er
 
     @staticmethod
-    def _eval_def(def_id: uuid.UUID, *, eval_type: str = "rubric") -> MagicMock:
+    def _check_def(def_id: uuid.UUID, *, check_type: str = "rubric") -> MagicMock:
         ed = MagicMock()
         ed.id = def_id
         ed.name = "def"
-        ed.eval_type = eval_type
+        ed.check_type = check_type
         ed.config_json = {"k": 1}
         ed.failure_behaviour = "block"
         return ed
 
     async def test_returns_results_and_definitions(self, mock_session: AsyncMock) -> None:
         er_id = uuid.uuid4()
-        eval_id = uuid.UUID("00000000-0000-0000-0000-00000000000b")
-        er = self._eval_result(er_id, eval_id)
-        ed = self._eval_def(eval_id)
+        check_id = uuid.UUID("00000000-0000-0000-0000-00000000000b")
+        er = self._check_result(er_id, check_id)
+        ed = self._check_def(check_id)
 
         er_result = MagicMock()
         scalars = MagicMock()
@@ -383,28 +454,28 @@ class TestGetEvalResultsWithDefs:
         ed_result.scalars = MagicMock(return_value=ed_scalars)
         mock_session.execute = AsyncMock(side_effect=[er_result, ed_result])
 
-        from farna.db.crud.agent import get_eval_results_with_defs
+        from farna.db.crud.agent import get_check_results_with_defs
 
-        results_list, definitions = await get_eval_results_with_defs(mock_session, [er_id], _ORG_ID)
+        results_list, definitions = await get_check_results_with_defs(mock_session, [er_id], _ORG_ID)
         assert results_list == [
             {
                 "id": str(er_id),
-                "eval_id": str(eval_id),
+                "check_id": str(check_id),
                 "run_id": str(er.run_id),
                 "passed": True,
                 "score": 0.9,
                 "detail": "ok",
             }
         ]
-        assert definitions[str(eval_id)]["eval_type"] == "rubric"
+        assert definitions[str(check_id)]["check_type"] == "rubric"
 
     async def test_filters_guardrail_rows(self, mock_session: AsyncMock) -> None:
         guardrail_id = uuid.UUID("00000000-0000-0000-0000-00000000000c")
         rubric_id = uuid.UUID("00000000-0000-0000-0000-00000000000d")
-        er_g = self._eval_result(uuid.uuid4(), guardrail_id)
-        er_r = self._eval_result(uuid.uuid4(), rubric_id)
-        ed_g = self._eval_def(guardrail_id, eval_type="guardrail")
-        ed_r = self._eval_def(rubric_id)
+        er_g = self._check_result(uuid.uuid4(), guardrail_id)
+        er_r = self._check_result(uuid.uuid4(), rubric_id)
+        ed_g = self._check_def(guardrail_id, check_type="guardrail")
+        ed_r = self._check_def(rubric_id)
 
         er_result = MagicMock()
         scalars = MagicMock()
@@ -416,24 +487,24 @@ class TestGetEvalResultsWithDefs:
         ed_result.scalars = MagicMock(return_value=ed_scalars)
         mock_session.execute = AsyncMock(side_effect=[er_result, ed_result])
 
-        from farna.db.crud.agent import get_eval_results_with_defs
+        from farna.db.crud.agent import get_check_results_with_defs
 
-        results_list, _ = await get_eval_results_with_defs(mock_session, [uuid.uuid4()], _ORG_ID)
+        results_list, _ = await get_check_results_with_defs(mock_session, [uuid.uuid4()], _ORG_ID)
         assert len(results_list) == 1
-        assert results_list[0]["eval_id"] == str(rubric_id)
+        assert results_list[0]["check_id"] == str(rubric_id)
 
-    async def test_eval_result_table_missing_returns_empty(self, mock_session: AsyncMock) -> None:
+    async def test_check_result_table_missing_returns_empty(self, mock_session: AsyncMock) -> None:
         mock_session.execute = AsyncMock(side_effect=ProgrammingError("42P01", None, Exception("missing")))
-        from farna.db.crud.agent import get_eval_results_with_defs
+        from farna.db.crud.agent import get_check_results_with_defs
 
-        results_list, definitions = await get_eval_results_with_defs(mock_session, [uuid.uuid4()], _ORG_ID)
+        results_list, definitions = await get_check_results_with_defs(mock_session, [uuid.uuid4()], _ORG_ID)
         assert results_list == []
         assert definitions == {}
 
-    async def test_eval_def_table_missing_returns_empty(self, mock_session: AsyncMock) -> None:
+    async def test_check_def_table_missing_returns_empty(self, mock_session: AsyncMock) -> None:
         er_result = MagicMock()
         scalars = MagicMock()
-        scalars.all = MagicMock(return_value=[self._eval_result(uuid.uuid4(), uuid.uuid4())])
+        scalars.all = MagicMock(return_value=[self._check_result(uuid.uuid4(), uuid.uuid4())])
         er_result.scalars = MagicMock(return_value=scalars)
         mock_session.execute = AsyncMock(
             side_effect=[
@@ -441,9 +512,9 @@ class TestGetEvalResultsWithDefs:
                 ProgrammingError("42P01", None, Exception("missing")),
             ]
         )
-        from farna.db.crud.agent import get_eval_results_with_defs
+        from farna.db.crud.agent import get_check_results_with_defs
 
-        results_list, definitions = await get_eval_results_with_defs(mock_session, [uuid.uuid4()], _ORG_ID)
+        results_list, definitions = await get_check_results_with_defs(mock_session, [uuid.uuid4()], _ORG_ID)
         assert results_list == []
         assert definitions == {}
 
@@ -455,9 +526,9 @@ class TestGetEvalResultsWithDefs:
         ed_result = _exec_result()
         mock_session.execute = AsyncMock(side_effect=[er_result, ed_result])
 
-        from farna.db.crud.agent import get_eval_results_with_defs
+        from farna.db.crud.agent import get_check_results_with_defs
 
-        results_list, definitions = await get_eval_results_with_defs(mock_session, [uuid.uuid4()], _ORG_ID)
+        results_list, definitions = await get_check_results_with_defs(mock_session, [uuid.uuid4()], _ORG_ID)
         assert results_list == []
         assert definitions == {}
 

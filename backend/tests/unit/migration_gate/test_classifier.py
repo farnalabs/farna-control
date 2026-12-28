@@ -211,3 +211,112 @@ def test_data_only_with_non_dml_statement_is_rejected(tmp_path: Path) -> None:
     path = _write(tmp_path, "non_dml.py", "from alembic import op\n\ndef upgrade():\n    op.execute('CREATE TABLE x (id int)')  # migration-gate: data-only\n")
     violations = gate.classify_file(path)
     assert "not DML" in violations[0].detail
+
+
+# ---------------------------------------------------------------------------
+# Raw SQL DDL classification (runtime-managed DDL, e.g. the checkpointer)
+# ---------------------------------------------------------------------------
+
+
+def test_raw_sql_create_table_then_index_and_add_column_is_additive() -> None:
+    statements = [
+        'CREATE TABLE IF NOT EXISTS public."Widget" (id INTEGER PRIMARY KEY);',
+        "CREATE INDEX IF NOT EXISTS ix_widget_id ON widget (id);",
+        "ALTER TABLE widget ADD COLUMN label TEXT NOT NULL DEFAULT 'x';",
+        "ALTER TABLE widget ADD CONSTRAINT ck_widget CHECK (id > 0);",
+    ]
+    violations = gate.classify_raw_sql(statements)
+    assert not violations
+
+
+def test_raw_sql_non_concurrent_index_on_existing_table_is_rejected() -> None:
+    violations = gate.classify_raw_sql(["CREATE UNIQUE INDEX ix_old ON existing_table (id);"], source="runtime.py", revision="rt")
+    assert violations[0].operation == "create_index"
+    assert "existing_table" in violations[0].detail
+    assert violations[0].path == "runtime.py"
+    assert violations[0].revision == "rt"
+
+
+def test_raw_sql_concurrent_index_and_not_valid_constraint_on_existing_table_are_allowed() -> None:
+    statements = [
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_extra ON existing_table (id);",
+        "ALTER TABLE existing_table ADD CONSTRAINT ck_extra CHECK (id IS NOT NULL) NOT VALID;",
+    ]
+    assert not gate.classify_raw_sql(statements)
+
+
+def test_raw_sql_add_column_edge_cases() -> None:
+    allowed = [
+        "ALTER TABLE existing_table ADD COLUMN IF NOT EXISTS extra TEXT;",
+        "ALTER TABLE existing_table ADD COLUMN extra TEXT DEFAULT 'literal'::text;",
+    ]
+    assert not gate.classify_raw_sql(allowed)
+    unresolvable = gate.classify_raw_sql(["ALTER TABLE existing_table ADD COLUMN extra TEXT DEFAULT some_function();"])
+    assert unresolvable[0].operation == "add_column"
+    assert "cannot be resolved" in unresolvable[0].detail
+
+
+def test_raw_sql_alter_column_and_reloptions_paths() -> None:
+    assert not gate.classify_raw_sql(['ALTER TABLE public."widget" SET (autovacuum_vacuum_cost_limit = 10000);'])
+    widening = gate.classify_raw_sql(["ALTER TABLE checkpoint_blobs ALTER COLUMN blob DROP NOT NULL;"])
+    assert not widening
+    other = gate.classify_raw_sql(["ALTER TABLE existing_table ALTER COLUMN extra SET DEFAULT 'x';"])
+    assert other[0].operation == "alter_column"
+
+
+def test_raw_sql_contractions_are_rejected_for_every_form() -> None:
+    statements = [
+        "DROP TABLE existing_table;",
+        "CREATE OR REPLACE VIEW existing_view AS SELECT 1;",
+        "ALTER TABLE existing_table ADD COLUMN extra TEXT NOT NULL;",
+        "ALTER TABLE existing_table DROP COLUMN extra;",
+    ]
+    operations = [violation.operation for violation in gate.classify_raw_sql(statements)]
+    assert operations == ["sql-contraction", "sql-contraction", "add_column", "sql-contraction"]
+
+
+def test_raw_sql_unresolved_statement_forms_fail_closed() -> None:
+    statements = [
+        "CREATE VIEW surprise AS SELECT 1;",
+        "ALTER INDEX ix_old RENAME TO ix_new;",
+        "SELECT 1;",
+        "ALTER TABLE existing_table ADD CONSTRAINT ck_unknown IMMEDIATELY;",
+    ]
+    operations = [violation.operation for violation in gate.classify_raw_sql(statements)]
+    assert operations == ["unresolved", "sql-contraction", "unresolved", "alter_table"]
+
+
+def test_raw_sql_splits_batched_statements_and_handles_empty_input() -> None:
+    violations = gate.classify_raw_sql(["CREATE TABLE fresh (id int); CREATE INDEX ix_fresh ON fresh (id);", "   "])
+    assert not violations
+    batched_bad = gate.classify_raw_sql(["CREATE TABLE fresh (id int); DROP TABLE fresh;"])
+    assert batched_bad[0].operation == "sql-contraction"
+
+
+def test_raw_sql_non_table_alter_fails_closed_as_unresolved() -> None:
+    violations = gate.classify_raw_sql(["ALTER DATABASE checkpoint_db SET timezone TO 'UTC';"])
+    assert violations[0].operation == "unresolved"
+    assert "not an ALTER TABLE" in violations[0].detail
+
+
+def test_raw_sql_index_without_target_fails_closed() -> None:
+    violations = gate.classify_raw_sql(["CREATE INDEX ix_incomplete;"])
+    assert violations[0].operation == "unresolved"
+
+
+def test_raw_sql_default_expression_stops_before_column_constraint() -> None:
+    statements = [
+        "ALTER TABLE existing_table ADD COLUMN extra TEXT DEFAULT 'literal' UNIQUE;",
+        "ALTER TABLE existing_table ADD COLUMN other TEXT DEFAULT 'literal'::text REFERENCES other_table (id);",
+    ]
+    assert not gate.classify_raw_sql(statements)
+
+
+def test_raw_sql_default_null_and_quoted_constraint_words_are_allowed() -> None:
+    statements = [
+        "ALTER TABLE existing_table ADD COLUMN nullable TEXT DEFAULT NULL;",
+        "ALTER TABLE existing_table ADD COLUMN cast_null TEXT DEFAULT NULL::text;",
+        "ALTER TABLE existing_table ADD COLUMN quoted_null TEXT DEFAULT 'NULL';",
+        "ALTER TABLE existing_table ADD COLUMN quoted_unique TEXT DEFAULT 'UNIQUE';",
+    ]
+    assert not gate.classify_raw_sql(statements)

@@ -13,7 +13,7 @@ import pytest
 
 from farna.api.routes.feedback import (
     _build_node_name_map,
-    _load_eval_suite,
+    _load_check_suite,
     _resolve_pipeline_name,
     _resolve_producing_node_uuid,
     _resolve_publish_context,
@@ -98,7 +98,7 @@ async def test_resolve_publish_context_run_query_carries_org_predicate() -> None
     session = _CapturingSession()
     mgr = MagicMock(spec=FeedbackManager)
     record = MagicMock()
-    record.eval_gap = True
+    record.check_gap = True
     record.feedback_status = "pending"
     record.run_id = _RUN_ID
     mgr.get_feedback_record = AsyncMock(return_value=record)
@@ -118,7 +118,7 @@ async def test_resolve_publish_context_run_query_carries_org_predicate() -> None
 
 
 @pytest.mark.asyncio
-async def test_load_eval_suite_run_query_carries_org_predicate() -> None:
+async def test_load_check_suite_run_query_carries_org_predicate() -> None:
     session = _CapturingSession()
     record = MagicMock()
     record.run_id = _RUN_ID
@@ -127,16 +127,16 @@ async def test_load_eval_suite_run_query_carries_org_predicate() -> None:
     run.pipeline_id = uuid.uuid4()
     empty_scalars = MagicMock()
     empty_scalars.all.return_value = []
-    eval_result = MagicMock()
-    eval_result.scalars.return_value = empty_scalars
+    check_result = MagicMock()
+    check_result.scalars.return_value = empty_scalars
 
     async def side_effect(stmt: Any, *args: Any, **kwargs: Any) -> MagicMock:
         session.statements.append(stmt)
-        return _scalar_result(run) if len(session.statements) == 1 else eval_result
+        return _scalar_result(run) if len(session.statements) == 1 else check_result
 
     session.execute = AsyncMock(side_effect=side_effect)  # type: ignore[method-assign]
 
-    suite = await _load_eval_suite(session, record, _ORG_ID)
+    suite = await _load_check_suite(session, record, _ORG_ID)
 
     assert not suite
     run_sql = _compiled_sql(session.statements[0])
@@ -145,14 +145,14 @@ async def test_load_eval_suite_run_query_carries_org_predicate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_publish_eval_proposal_binding_violation_returns_400() -> None:
+async def test_publish_check_proposal_binding_violation_returns_400() -> None:
     """The publish redirect surfaces a PolicyGate binding violation as 400
     (chunk 3b write-cutover)."""
     from fastapi import HTTPException
 
     from farna.api.routes import feedback as feedback_routes
-    from farna.api.routes.feedback import PublishEvalProposalRequest, publish_eval_proposal
-    from farna.core.eval_engine.policy_gate import PolicyGateBindingViolationError
+    from farna.api.routes.feedback import PublishCheckProposalRequest, publish_check_proposal
+    from farna.core.check_engine.policy_gate import PolicyGateBindingViolationError
 
     session = AsyncMock()
     begin_cm = AsyncMock()
@@ -167,19 +167,19 @@ async def test_publish_eval_proposal_binding_violation_returns_400() -> None:
     principal.account_id = uuid.uuid4()
     principal.org_role = "admin"
     principal.key_grants = frozenset({"gate.create"})
-    req = PublishEvalProposalRequest(name="n", eval_type="regex", config={})
+    req = PublishCheckProposalRequest(name="n", check_type="regex", config={})
 
     with (
         patch.object(feedback_routes, "set_rls_org", new=AsyncMock()),
         patch.object(feedback_routes, "set_rls_user_context", new=AsyncMock()),
         patch.object(feedback_routes, "_resolve_publish_context", new=AsyncMock(return_value=(run, uuid.uuid4()))),
         patch(
-            "farna.core.eval_engine.eval_definition_write.create_or_update_eval",
+            "farna.core.check_engine.check_definition_write.create_or_update_check",
             new=AsyncMock(side_effect=PolicyGateBindingViolationError([{"exclusion": "node_id_mismatch"}])),
         ),
         pytest.raises(HTTPException) as excinfo,
     ):
-        await publish_eval_proposal(_RECORD_ID, req, session, principal)
+        await publish_check_proposal(_RECORD_ID, req, session, principal)
 
     assert excinfo.value.status_code == 400
     assert "PolicyGate binding violation" in excinfo.value.detail

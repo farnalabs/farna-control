@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sys
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +26,7 @@ from farna.core.runtime_provider import (
     build_hub,
 )
 from farna.core.runtime_provider.local import LocalRuntimeProvider
+from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
 
 
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -39,12 +41,15 @@ def _local_profile() -> SimpleNamespace:
 
 
 class TestCapEnvironmentsDispatch:
-    async def test_local_profile_dispatch_creates_execs_and_destroys(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_local_profile_dispatch_creates_execs_and_destroys(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         _clean_env(monkeypatch)
         hub = build_hub()
 
         provider = hub.resolve(_local_profile())
         assert isinstance(provider, LocalRuntimeProvider)
+        # FAR-3279: the local provider executes every command through the OS
+        # sandbox; unit CI has no MXC executor, so inject the fake executor.
+        provider._sandbox = make_fake_sandbox(tmp_path)
 
         spec = WorkspaceSpec(
             environment_profile_id=uuid.uuid4(),

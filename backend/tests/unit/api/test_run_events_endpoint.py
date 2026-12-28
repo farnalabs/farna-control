@@ -6,21 +6,28 @@ window/filter, and an expired cursor is an explicit 410 rather than an empty
 success.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
-from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+from farna.api.dependencies import _get_engine, _get_session_factory, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes.runs import RunNotFoundError
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import TenantPrincipal
-from farna.core.pipeline_engine.event_store import ReplayPage, RunEvent
+from farna.core.pipeline_engine.event_store import ReplayPage, RunEvent, RunEventStore
+from farna.db.models.base import Base
+from farna.db.models.run import Run
+from farna.db.models.run_event import RunEventRecord
 from farna.settings import Settings, get_settings
 
 _VALID_32 = "a" * 32
@@ -195,3 +202,44 @@ def test_get_run_events_404_when_run_not_found(client: TestClient, monkeypatch: 
     resp = client.get(f"/api/v1/runs/{_RUN_ID}/events")
 
     assert resp.status_code == 404
+
+
+async def _seed_route_event(engine: AsyncEngine, run_id: uuid.UUID) -> None:
+    """Create the run_events table and persist one event through the store."""
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=[Run.__table__, RunEventRecord.__table__]))
+    maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+    await RunEventStore(maker).append_batch(
+        [
+            RunEvent(
+                seq=1,
+                event_type="node.stdout_chunk",
+                run_id=run_id,
+                payload={"node_id": "n1", "chunk": "hello"},
+            )
+        ]
+    )
+
+
+def test_get_run_events_returns_200_through_autobegin_false_factory(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression FAR-3445: the DI session factory is ``autobegin=False``."""
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{tmp_path / 'route_events.db'}",
+        poolclass=NullPool,
+    )
+    try:
+        asyncio.run(_seed_route_event(engine, _RUN_ID))
+        factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+        app.dependency_overrides[_get_session_factory] = lambda: factory
+        monkeypatch.setattr("farna.api.routes.runs._do_get_run", AsyncMock(return_value=_make_run()))
+
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}/events")
+
+        assert resp.status_code == 200
+        assert [event["seq"] for event in resp.json()["events"]] == [1]
+    finally:
+        asyncio.run(engine.dispose())

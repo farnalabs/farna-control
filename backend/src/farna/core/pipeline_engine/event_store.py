@@ -33,6 +33,7 @@ from typing import Any
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.run_event import DEFAULT_REPLAY_LIMIT, RunEventRecord
 
 __all__ = ["DEFAULT_REPLAY_LIMIT", "ReplayPage", "RunEvent", "RunEventStore"]
@@ -86,7 +87,9 @@ class RunEventStore:
         The executor seeds a resumed run's broker with this so its allocator
         continues the cursor instead of colliding with the rows already stored.
         """
-        async with self._session_factory() as session:
+        # Explicit transaction: the API DI session factory is ``autobegin=False``
+        # (and so is the executor's), so a query before ``begin()`` raises.
+        async with self._session_factory() as session, session.begin():
             value = await session.scalar(select(func.max(RunEventRecord.seq)).where(RunEventRecord.run_id == run_id))
         return int(value or 0)
 
@@ -99,16 +102,18 @@ class RunEventStore:
         """
         if not events:
             return
-        rows = [
-            {
-                "run_id": event.run_id,
-                "seq": event.seq,
-                "event_type": event.event_type,
-                "payload": event.payload,
-                "event_timestamp": event.timestamp,
-            }
-            for event in events
-        ]
+        rows = []
+        for event in events:
+            scrubbed_payload, _changed = scrub_credentials(event.payload, sentinel=REDACTED_VALUE, scrub_keys=True)
+            rows.append(
+                {
+                    "run_id": event.run_id,
+                    "seq": event.seq,
+                    "event_type": event.event_type,
+                    "payload": scrubbed_payload,
+                    "event_timestamp": event.timestamp,
+                }
+            )
         async with self._session_factory() as session, session.begin():
             await session.execute(insert(RunEventRecord), rows)
 
@@ -137,7 +142,9 @@ class RunEventStore:
         what the ``limit`` applies to); the expiry check always considers the
         run's WHOLE retained stream, so a filtered read cannot mask a gap.
         """
-        async with self._session_factory() as session:
+        # Explicit transaction: the API DI session factory is ``autobegin=False``,
+        # so a read before ``begin()`` raises (HTTP 500 on the events routes).
+        async with self._session_factory() as session, session.begin():
             oldest_seq = await session.scalar(select(func.min(RunEventRecord.seq)).where(RunEventRecord.run_id == run_id))
             # Expiry is judged from the run's WHOLE retained stream, before any
             # filter narrows the rows, so a filtered read cannot mask a gap —

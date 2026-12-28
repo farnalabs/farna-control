@@ -4,8 +4,9 @@
 # The release asset `farna-control-<version>-compose.tar.gz` ships
 # `docker-compose.prod.yml` (and an identical `docker-compose.yml`) that define
 # exactly three services: `postgres`, `redis` and one all-in-one
-# `farna-control` (API + nginx + both SAQ workers, per
-# deploy/supervisor/supervisord.conf). This file is the executor add-on for THAT
+# `farna-control` (API + nginx + two `runs` SAQ workers + the `system` SAQ
+# worker, per deploy/supervisor/supervisord.conf). This file is the executor
+# add-on for THAT
 # stack. It is NOT the repo-checkout overlay `deploy/compose/runner.yml`, which
 # configures `backend`, `saq-runner` and `saq-system` - services the packaged
 # stack does not define - so it must never be merged into the packaged stack.
@@ -28,8 +29,9 @@
 #      socket read-only.
 #
 #   2. `FARNA_CONTROL_DOCKER_HOST` on the all-in-one `farna-control` service
-#      ONLY. That single container runs the API and BOTH SAQ workers
-#      (`saq-runs`, `saq-system`), and supervisord hands them the container env,
+#      ONLY. That single container runs the API and all three SAQ workers
+#      (`saq-runs`, `saq-runs-2`, `saq-system`), and supervisord hands them the
+#      container env,
 #      so one setting covers every run-creation path. It is step 2 of the
 #      endpoint chain (FARNA_CONTROL_DOCKER_HOST -> DOCKER_HOST -> local
 #      socket); the raw socket stays a documented operator override.
@@ -80,7 +82,7 @@ services:
       ALLOW_EXPORT: "0"
       ALLOW_LOGS: "0"
       ALLOW_TOP: "0"
-      ALLOW_CHANGE: "0"
+      ALLOW_CHANGES: "0"
       LOG_LEVEL: "info"
     networks:
       - default

@@ -9,8 +9,7 @@ Two defects shipped in untested branches of this script, which is why this file
 pins every branch rather than only the happy path:
 
 * ``_skip_reason`` only looked at the function's OWN decorators, so a module
-  that skips everything with a module-level ``pytestmark`` (the real instance was
-  ``tests/unit/test_merge_queue_fixer_dedupe_harness.py``) and a class-level
+  that skips everything with a module-level ``pytestmark`` and a class-level
   ``@pytest.mark.skip`` both passed the gate as "proving" tests;
 * nothing exercised the marker parser's fenced/HTML-comment stripping, the path
   confinement, or the frontend spec resolution.
@@ -752,7 +751,8 @@ _GIT_TIMEOUT_SECS = 60
 _COMMENT_PRODUCT = "backend/src/farna/comment_only.py"
 _EXECUTABLE_PRODUCT = "backend/src/farna/executable.py"
 _VUE_PRODUCT = "frontend/src/components/CommentOnly.vue"
-_UNSUPPORTED_PRODUCT = "frontend/src/lib/unsupported.ts"
+_TS_PRODUCT = "frontend/src/lib/comment_only.ts"
+_UNSUPPORTED_PRODUCT = "frontend/src/lib/unsupported.css"
 _ADDED_PRODUCT = "backend/src/farna/added.py"
 
 _COMMENT_BASE = '''\
@@ -811,6 +811,7 @@ const value = 1
 
 _TS_BASE = "export const value = 1 // old note\n"
 _TS_HEAD = "export const value = 1 // new note\n"
+_TS_EXECUTABLE_HEAD = "export const value = 2 // new note\n"
 
 
 def _git_env() -> dict[str, str]:
@@ -880,7 +881,7 @@ def test_a_comment_only_product_diff_passes_and_names_the_reason(tmp_path: Path,
 
 
 def test_a_docstring_only_product_diff_still_requires_a_marker(tmp_path: Path):
-    """A docstring edit is executable - a test can assert on a docstring."""
+    """A docstring edit is executable - it is runtime-observable via ``__doc__``."""
     repo = tmp_path / "repo"
     repo.mkdir()
     base_ref = _commit_base(repo, {_COMMENT_PRODUCT: _DOCSTRING_BASE})
@@ -890,6 +891,13 @@ def test_a_docstring_only_product_diff_still_requires_a_marker(tmp_path: Path):
 
     assert code == 1
     assert _module.product_has_executable_change(repo, base_ref, [_COMMENT_PRODUCT]) is True
+
+
+def test_a_function_docstring_change_is_executable():
+    """Function docstrings are runtime-observable through ``__doc__`` and FastAPI."""
+    base = 'def endpoint():\n    """Old description."""\n    return 1\n'
+    head = 'def endpoint():\n    """New description."""\n    return 1\n'
+    assert _module.executable_change(base, head, ".py") is True
 
 
 def test_a_one_line_executable_change_still_requires_a_marker(tmp_path: Path):
@@ -919,20 +927,290 @@ def test_a_mixed_comment_and_executable_diff_still_requires_a_marker(tmp_path: P
     assert _module.product_has_executable_change(repo, base_ref, changed) is True
 
 
-# --- non-Python product files fail closed: no text-level comment strip --------
+# --- frontend syntax-level comment handling -----------------------------------
 #
-# A text-level strip of HTML/CSS/`.vue` comment markers is unsound: the marker can
-# occur inside a string, attribute value, or template literal, where removing it
-# would swallow a real change confined to that literal. Only Python has a sound
-# comment-agnostic fingerprint (the AST), so every other type stays executable.
+# TypeScript, JavaScript and Vue comments are removed only outside quoted
+# strings, regex literals and Vue attribute values. JSX/TSX (not JSX-aware),
+# stylesheet formats and HTML remain fail-closed.
 
 
-def test_a_vue_comment_only_change_is_treated_as_executable(tmp_path: Path):
-    """A ``.vue`` diff fails closed: an HTML comment marker can live in a literal.
+def test_a_typescript_comment_only_product_diff_passes_without_a_marker(tmp_path: Path):
+    """A TypeScript comment-only edit is removed lexically, outside strings."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_TS_PRODUCT: _TS_BASE})
+    _commit_change(repo, {_TS_PRODUCT: _TS_HEAD})
 
-    ``<!--...-->`` can sit inside a template literal or attribute value, so a
-    text-level strip would swallow a real change confined to that literal. A
-    ``.vue`` change therefore always counts as executable and the marker stays.
+    code = _module.evaluate("No marker here.", [_TS_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 0
+    assert _module.product_has_executable_change(repo, base_ref, [_TS_PRODUCT]) is False
+
+
+def test_a_typescript_executable_change_still_requires_a_marker(tmp_path: Path):
+    """A TypeScript value change is retained by the lexical signature."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    base_ref = _commit_base(repo, {_TS_PRODUCT: _TS_BASE})
+    _commit_change(repo, {_TS_PRODUCT: _TS_EXECUTABLE_HEAD})
+
+    code = _module.evaluate("No marker here.", [_TS_PRODUCT], repo, base_ref=base_ref)
+
+    assert code == 1
+    assert _module.product_has_executable_change(repo, base_ref, [_TS_PRODUCT]) is True
+
+
+def test_a_regex_literal_change_is_not_swallowed_as_a_comment():
+    """Comment markers inside a regex literal stay executable data."""
+    assert _module.executable_change("const re = /[/*]old/\n", "const re = /[/*]new/\n", ".ts") is True
+    assert _module.executable_change("const re = /[//]old/\n", "const re = /[//]new/\n", ".ts") is True
+
+
+def test_a_comment_next_to_a_regex_literal_is_still_stripped():
+    """A real comment beside a regex literal is removed without touching the regex."""
+    base = "const re = /[/*]old/ // old note\n"
+    head = "const re = /[/*]old/ // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_comment_only_change_on_a_line_with_division_is_stripped():
+    """A single division slash must not pair with the following ``//`` comment."""
+    base = "const x = obj.value / total // old note\n"
+    head = "const x = obj.value / total // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_regex_literal_after_division_is_not_swallowed():
+    """``a / /[//]old/`` keeps the regex literal as executable data."""
+    base = "const x = a / /[//]old/\n"
+    head = "const x = a / /[//]new/\n"
+    assert _module.executable_change(base, head, ".ts") is True
+    base = "const x = a / /[/*]old/\n"
+    head = "const x = a / /[/*]new/\n"
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_a_string_containing_a_slash_after_division_is_executable():
+    """``a / "x/ // old"`` keeps the slash inside the string as executable data."""
+    base = 'const s = a / "x/ // old"\n'
+    head = 'const s = a / "x/ // new"\n'
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_a_regex_after_a_control_condition_is_not_swallowed():
+    """A regex statement after ``if (...)`` stays executable data."""
+    base = "if (ok) /[//]old/.test(value)\n"
+    head = "if (ok) /[//]new/.test(value)\n"
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_a_regex_after_for_await_is_not_swallowed():
+    """A regex literal after a ``for await (...)`` header stays executable data."""
+    base = "async function f() {\n  for await (const x of y) /[//]old/.test(x)\n}\n"
+    head = "async function f() {\n  for await (const x of y) /[//]new/.test(x)\n}\n"
+    assert _module.executable_change(base, head, ".js") is True
+    assert _module.executable_change(base, head, ".ts") is True
+    base = "async function f() {\n  for await (const x of y) /[/*]old/.test(x)\n}\n"
+    head = "async function f() {\n  for await (const x of y) /[/*]new/.test(x)\n}\n"
+    assert _module.executable_change(base, head, ".js") is True
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_a_regex_after_export_default_is_not_swallowed():
+    """A regex literal after ``export default`` stays executable data."""
+    base = "export default /[//]old/\n"
+    head = "export default /[//]new/\n"
+    assert _module.executable_change(base, head, ".js") is True
+    base = "export default /[/*]old/\n"
+    head = "export default /[/*]new/\n"
+    assert _module.executable_change(base, head, ".js") is True
+
+
+def test_a_regex_after_a_spread_is_not_swallowed():
+    """A regex literal after spread ``...`` stays executable data."""
+    base = "const xs = [.../[//]old/]\n"
+    head = "const xs = [.../[//]new/]\n"
+    assert _module.executable_change(base, head, ".js") is True
+    base = "const xs = [.../[/*]old/]\n"
+    head = "const xs = [.../[/*]new/]\n"
+    assert _module.executable_change(base, head, ".js") is True
+
+
+def test_a_regex_after_extends_is_not_swallowed():
+    """A regex literal after ``extends`` stays executable data."""
+    base = "class A extends /[//]old/ {}\n"
+    head = "class A extends /[//]new/ {}\n"
+    assert _module.executable_change(base, head, ".js") is True
+    base = "class A extends /[/*]old/ {}\n"
+    head = "class A extends /[/*]new/ {}\n"
+    assert _module.executable_change(base, head, ".js") is True
+
+
+def test_a_regex_after_export_default_in_a_vue_script_is_not_swallowed():
+    """A regex literal inside a Vue ``<script>`` stays executable data."""
+    base = "<script>export default /[//]old/</script>"
+    head = "<script>export default /[//]new/</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<script>export default /[/*]old/</script>"
+    head = "<script>export default /[/*]new/</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_asi_regex_statements_after_line_breaks_are_not_swallowed():
+    """A regex statement after an ASI line break is never mistaken for division.
+
+    ``var``/``let`` declarations, import/export-from declarations and labeled
+    ``break``/``continue`` statements can end at a line break, so the following
+    slash starts a regex literal. The previous token alone cannot distinguish
+    that from division, so the lexer fails closed instead of stripping comment
+    markers inside the regex.
+    """
+    cases = [
+        ("var x\n/[//]old/.test(y)\n", "var x\n/[//]new/.test(y)\n", ".js"),
+        ("let x\n/[/*]old/.test(y)\n", "let x\n/[/*]new/.test(y)\n", ".ts"),
+        ("import x from 'y'\n/[//]old/.test(z)\n", "import x from 'y'\n/[//]new/.test(z)\n", ".js"),
+        ("export { x } from 'y'\n/[/*]old/.test(z)\n", "export { x } from 'y'\n/[/*]new/.test(z)\n", ".ts"),
+        (
+            "outer: for (;;) {\n  break outer\n  /[//]old/\n}\n",
+            "outer: for (;;) {\n  break outer\n  /[//]new/\n}\n",
+            ".js",
+        ),
+        (
+            "outer: for (;;) {\n  continue outer\n  /[/*]old/\n}\n",
+            "outer: for (;;) {\n  continue outer\n  /[/*]new/\n}\n",
+            ".ts",
+        ),
+        ("var x /*\n*/ /[//]old/\n", "var x /*\n*/ /[//]new/\n", ".js"),
+    ]
+    for base, head, suffix in cases:
+        assert _module.executable_change(base, head, suffix) is True, base
+
+
+def test_a_comment_only_change_after_a_var_declaration_is_still_stripped():
+    """ASI fail-closing must not stop ordinary comments from being stripped."""
+    base = "var x // old note\n"
+    head = "var x // new note\n"
+    assert _module.executable_change(base, head, ".js") is False
+
+
+def test_line_comments_terminate_at_cr_and_unicode_line_separators():
+    """A line comment ends at the earliest JavaScript line terminator.
+
+    ``_comment_end`` must stop at CR, U+2028 and U+2029 as well as LF. If it
+    only looks for ``\\n``, a CR-only file or a Unicode line separator lets a
+    ``//`` comment swallow the executable code that follows it, so a real
+    change compares equal after stripping and fails open.
+    """
+    for terminator, suffix in (("\r", ".js"), ("\r", ".ts"), ("\u2028", ".js"), ("\u2029", ".ts")):
+        base = f"const a = 1 // note{terminator}const x = old{terminator}"
+        head = f"const a = 1 // note{terminator}const x = new{terminator}"
+        assert _module.executable_change(base, head, suffix) is True, terminator
+        comment_only_base = f"const a = 1 // old note{terminator}const x = old{terminator}"
+        comment_only_head = f"const a = 1 // new note{terminator}const x = old{terminator}"
+        assert _module.executable_change(comment_only_base, comment_only_head, suffix) is False, terminator
+
+
+def test_line_comments_in_a_vue_script_terminate_at_cr_and_unicode_line_separators():
+    """A Vue ``<script>`` line comment ends at CR, U+2028 or U+2029 too."""
+    for terminator in ("\r", "\u2028", "\u2029"):
+        base = f"<script>const a = 1 // note{terminator}const x = old{terminator}</script>"
+        head = f"<script>const a = 1 // note{terminator}const x = new{terminator}</script>"
+        assert _module.executable_change(base, head, ".vue") is True, terminator
+        comment_only_base = f"<script>const a = 1 // old note{terminator}const x = old{terminator}</script>"
+        comment_only_head = f"<script>const a = 1 // new note{terminator}const x = old{terminator}</script>"
+        assert _module.executable_change(comment_only_base, comment_only_head, ".vue") is False, terminator
+
+
+def test_a_block_comment_does_not_merge_adjacent_tokens():
+    """A block comment separates tokens instead of concatenating them."""
+    base = "function f(){return/*c*/value}\n"
+    head = "function f(){returnvalue}\n"
+    assert _module.executable_change(base, head, ".js") is True
+    base = "if (a) {} else/*c*/if (b) {}\n"
+    head = "if (a) {} elseif (b) {}\n"
+    assert _module.executable_change(base, head, ".js") is True
+
+
+def test_nested_template_literal_changes_are_executable():
+    """``//`` and ``/*`` inside nested template literals stay executable data."""
+    base = "const u = `${useTls ? `https://old.example` : `http://old.example`}`\n"
+    head = "const u = `${useTls ? `https://new.example` : `http://new.example`}`\n"
+    assert _module.executable_change(base, head, ".ts") is True
+    base = "const u = `${ok ? `a//old` : `b/*old*/`}`\n"
+    head = "const u = `${ok ? `a//new` : `b/*new*/`}`\n"
+    assert _module.executable_change(base, head, ".ts") is True
+
+
+def test_a_comment_only_change_in_a_template_expression_is_stripped():
+    """Comments in ``${...}`` are stripped while template text is preserved."""
+    base = "const t = `v=${a + b /* old */}`\n"
+    head = "const t = `v=${a + b /* new */}`\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_comments_inside_nested_braces_in_a_template_expression_are_stripped():
+    """A ``}`` nested inside ``${...}`` must not end the template expression."""
+    base = "const t = `v=${ {a: 1} /* old */ }`\n"
+    head = "const t = `v=${ {a: 1} /* new */ }`\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_template_literal_with_an_escaped_backtick_is_preserved():
+    """An escaped backtick does not end the template literal early."""
+    base = "const t = `a\\`// old` // old note\n"
+    head = "const t = `a\\`// old` // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_comment_only_change_after_postfix_increment_is_stripped():
+    """``++``/``--`` are value-ending, so a following slash stays division."""
+    base = "let i = 0\ni++ // old note\n"
+    head = "let i = 0\ni++ // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_an_ambiguous_slash_after_a_block_fails_closed():
+    """A slash after ``}`` is ambiguous (block vs object) and stays executable."""
+    base = "const x = {a: 1} / b // old note\n"
+    head = "const x = {a: 1} / b // new note\n"
+    assert _module.executable_change(base, head, ".ts") is True
+    assert _module.executable_change("const x = {} / b\n", "const x = {} / c\n", ".ts") is True
+
+
+def test_an_unterminated_template_literal_fails_closed():
+    """An unterminated template literal or expression fails closed."""
+    assert _module.executable_change("const t = `open // old\n", "const t = `open // new\n", ".ts") is True
+    assert _module.executable_change("const t = `${a\n", "const t = `${b\n", ".ts") is True
+
+
+def test_a_comment_only_change_after_an_unmatched_paren_is_stripped():
+    """Malformed source with an unmatched ``)`` still lexes without raising."""
+    base = ") // old note\n"
+    head = ") // new note\n"
+    assert _module.executable_change(base, head, ".ts") is False
+
+
+def test_a_jsx_text_change_is_treated_as_executable():
+    """``.jsx`` and ``.tsx`` fail closed: the JavaScript lexer is not JSX-aware."""
+    base = "export const C = () => <div>price // old</div>\n"
+    head = "export const C = () => <div>price // new</div>\n"
+    assert _module.executable_change(base, head, ".jsx") is True
+    assert _module.executable_change(base, head, ".tsx") is True
+
+
+def test_a_jsx_comment_only_change_is_treated_as_executable():
+    """A comment-looking change inside JSX text cannot be stripped soundly."""
+    base = "export const C = () => <div>price /* old */</div>\n"
+    head = "export const C = () => <div>price /* new */</div>\n"
+    assert _module.executable_change(base, head, ".jsx") is True
+    assert _module.executable_change(base, head, ".tsx") is True
+
+
+def test_a_vue_comment_only_change_passes_without_a_marker(tmp_path: Path):
+    """Vue template comments are recognized without stripping quoted attributes.
+
+    The HTML comment is removed at template level, while the embedded script is
+    scanned lexically. A comment-looking string therefore remains executable.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -941,19 +1219,261 @@ def test_a_vue_comment_only_change_is_treated_as_executable(tmp_path: Path):
 
     code = _module.evaluate("HTML comment only.", [_VUE_PRODUCT], repo, base_ref=base_ref)
 
-    assert code == 1
-    assert _module.product_has_executable_change(repo, base_ref, [_VUE_PRODUCT]) is True
+    assert code == 0
+    assert _module.product_has_executable_change(repo, base_ref, [_VUE_PRODUCT]) is False
+
+
+def test_a_vue_comment_only_change_is_treated_as_executable():
+    """A Vue comment-only diff that cannot be stripped soundly stays executable.
+
+    CSS comments inside ``<style>`` are raw text (not parsed as comments), so a
+    comment-only change there remains executable rather than being swallowed.
+    """
+    base = "<template><style>/* old */ .a { color: red; }</style></template>"
+    head = "<template><style>/* new */ .a { color: red; }</style></template>"
+    assert _module.executable_change(base, head, ".vue") is True
 
 
 def test_a_vue_change_inside_a_template_literal_is_executable():
     """A change inside a comment-looking template literal is a real, executable edit.
 
-    The old text-level strip removed ``<!--v1-->``/``<!--v2-->`` on both sides and
-    misread this executable change as comment-only (a fail-open). ``.vue`` now
-    fails closed, so the change stays executable.
+    The Vue scanner preserves quoted attribute values, so the change remains
+    executable rather than being mistaken for an HTML comment.
     """
     base = '<template><div :title="`<!--v1-->`" /></template>'
     head = '<template><div :title="`<!--v2-->`" /></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_nested_template_literal_in_mustache_stays_executable():
+    """A nested template literal inside ``{{ ... }}`` is JavaScript, not template text.
+
+    The outer backtick used to close at the nested one, so ``<!--old-->`` was
+    stripped as an HTML comment and an executable change compared equal.
+    """
+    base = "<template>{{ `${ok ? `<!--old-->` : `y`}` }}</template>"
+    head = "<template>{{ `${ok ? `<!--new-->` : `y`}` }}</template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_regex_in_mustache_does_not_hide_later_changes():
+    """A regex containing ``<!--`` inside ``{{ ... }}`` must not strip to EOF.
+
+    The template scanner used to see the regex's ``<!--`` as an HTML comment
+    opener and discard the rest of the file, hiding a later executable change.
+    """
+    base = "<template>{{ /<!--/.test(a) }}</template>\n<script setup>\nconst value = 1\n</script>"
+    head = "<template>{{ /<!--/.test(a) }}</template>\n<script setup>\nconst value = 2\n</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_self_closing_script_tag_does_not_scan_the_rest_of_the_sfc():
+    """Template text after ``<script ... />`` is markup, not JavaScript.
+
+    A missing ``</script>`` made the scanner read the rest as JavaScript and
+    strip ``//old`` as a line comment, so an executable template change compared
+    equal.
+    """
+    base = '<template><script src="x" /><p>https://old</p></template>'
+    head = '<template><script src="x" /><p>https://new</p></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_with_an_ambiguous_slash_fails_closed():
+    """A script block the JavaScript lexer cannot scan soundly fails closed."""
+    base = "<script>const x = {a: 1} / b // old</script>"
+    head = "<script>const x = {a: 1} / b // new</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_without_a_closing_tag_still_compares():
+    """A missing ``</script>`` still scans to end of file and strips comments."""
+    base = "<script>const x = 1 // old\n"
+    head = "<script>const x = 1 // new\n"
+    assert _module.executable_change(base, head, ".vue") is False
+
+
+def test_a_vue_self_closing_script_tag_does_not_scan_the_template_as_script():
+    """A self-closing ``<script />`` is an empty block; the template is not JS."""
+    base = '<script src="x" />\n<template><div>https://old</div></template>'
+    head = '<script src="x" />\n<template><div>https://new</div></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_mustache_double_nested_template_literal_change_is_executable():
+    """A doubly nested template literal in a mustache keeps comment markers as data."""
+    base = "<template>{{ `${ok ? `${tag}<!--old-->` : `y`}` }}</template>"
+    head = "<template>{{ `${ok ? `${tag}<!--new-->` : `y`}` }}</template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_mustache_regex_with_an_html_comment_marker_is_executable():
+    """A ``<!--`` inside a mustache regex does not discard the rest of the file."""
+    base = "<template>{{ /<!--/.test(a) }}</template><p>old</p>"
+    head = "<template>{{ /<!--/.test(a) }}</template><p>new</p>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_mustache_comment_only_change_is_stripped():
+    """Comments inside a mustache expression are removed without touching code."""
+    base = "<template>{{ a /* old */ }}</template>"
+    head = "<template>{{ a /* new */ }}</template>"
+    assert _module.executable_change(base, head, ".vue") is False
+
+
+def test_a_vue_tag_whose_name_starts_with_script_is_not_a_script_block():
+    """``<script-editor>`` is a component, not a script block; its text is data."""
+    base = "<template><script-editor>a // old</script-editor></template>"
+    head = "<template><script-editor>a // new</script-editor></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_closing_tag_keeps_its_original_text():
+    """A closing ``</SCRIPT>`` tag is preserved, not rewritten to lowercase."""
+    base = "<script>const x = 1</SCRIPT>"
+    head = "<script>const x = 1</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_open_tag_without_a_close_angle_fails_closed():
+    """A malformed ``<script`` with no ``>`` is preserved and stays executable."""
+    assert _module.executable_change("<script // old", "<script // new", ".vue") is True
+
+
+def test_a_vue_script_open_tag_with_a_quoted_gt_keeps_markup_changes_executable():
+    """A ``>`` inside a quoted attribute does not end the ``<script>`` tag early."""
+    base = '<script title="x>/* old */">const value = 1</script>'
+    head = '<script title="x>/* new */">const value = 1</script>'
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<script title="x>// old">const value = 1</script>'
+    head = '<script title="x>// new">const value = 1</script>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_open_tag_with_a_single_quoted_gt_keeps_markup_changes_executable():
+    """A single-quoted attribute value may contain ``>`` without ending the tag."""
+    base = "<script title='x>/* old */'>const value = 1</script>"
+    head = "<script title='x>/* new */'>const value = 1</script>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_open_tag_with_an_unterminated_quote_fails_closed():
+    """An unclosed attribute quote fails closed even when marker text differs."""
+    base = '<script title="x>// old'
+    head = '<script title="x>// new'
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<script title="x>/* old */'
+    head = '<script title="x>/* new */'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_closing_tag_with_a_quoted_gt_keeps_markup_changes_executable():
+    """A ``>`` inside a quoted attribute does not end the closing tag early."""
+    base = '<script>const value = 1</script title="x>/* old */">'
+    head = '<script>const value = 1</script title="x>/* new */">'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_script_closing_tag_with_an_unterminated_quote_stays_executable():
+    """An unclosed quote on the closing tag keeps differing code executable."""
+    base = '<script>const value = 1</script title="x>'
+    head = '<script>const value = 2</script title="x>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_textarea_rcdata_content_change_is_executable():
+    """Comment-like and script-like text inside ``<textarea>`` is rendered text."""
+    base = "<template><textarea><!-- old --></textarea></template>"
+    head = "<template><textarea><!-- new --></textarea></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><textarea><script>// old</script></textarea></template>"
+    head = "<template><textarea><script>// new</script></textarea></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_title_rcdata_content_change_is_executable():
+    """Comment-like and script-like text inside ``<title>`` is rendered text."""
+    base = "<template><title><!-- old --></title></template>"
+    head = "<template><title><!-- new --></title></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><title><script>// old</script></title></template>"
+    head = "<template><title><script>// new</script></title></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_vue_rcdata_elements_are_case_insensitive_and_skip_near_names():
+    """``<TEXTAREA>`` matches (its close tag is found), while
+    ``<textarea-editor>`` is ordinary markup whose HTML comments are stripped."""
+    base = "<template><TEXTAREA>text</TEXTAREA><!-- old --></template>"
+    head = "<template><TEXTAREA>text</TEXTAREA><!-- new --></template>"
+    assert _module.executable_change(base, head, ".vue") is False
+    base = "<template><TEXTAREA><!-- old --></TEXTAREA></template>"
+    head = "<template><TEXTAREA><!-- new --></TEXTAREA></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><textarea></textarea-editor><!-- old --></textarea></template>"
+    head = "<template><textarea></textarea-editor><!-- new --></textarea></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><textarea-editor><!-- old --></textarea-editor></template>"
+    head = "<template><textarea-editor><!-- new --></textarea-editor></template>"
+    assert _module.executable_change(base, head, ".vue") is False
+
+
+def test_a_vue_style_block_content_is_preserved_verbatim():
+    """CDO/CDC wrappers and CSS comments inside ``<style>`` are raw text.
+
+    A ``<!--`` in CSS must not be treated as an HTML comment and stripped from
+    both sides, which would hide a real CSS change (fail-open).
+    """
+    base = "<template><style><!-- .a { color: red; } --></style></template>"
+    head = "<template><style><!-- .a { color: blue; } --></style></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><style>/* <!-- */ .a { color: red; }</style></template>"
+    head = "<template><style>/* <!-- */ .a { color: blue; }</style></template>"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_style_block_that_cannot_be_scanned_fails_closed():
+    """An unterminated ``<style>`` block fails closed rather than guessing."""
+    base = "<template><style><!-- old -->"
+    head = "<template><style><!-- new -->"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_a_vue_non_ascii_before_a_tag_close_does_not_skew_tag_detection():
+    """A character whose lowercase expands (``İ``) must not shift a closing tag.
+
+    ``_find_tag_close`` compared lowercase indices against the original string,
+    so ``</script>`` after ``İ`` was missed and the executable ``const b`` change
+    was swallowed as part of a line comment.
+    """
+    base = "<template><p>İstanbul</p></template>\n<script setup>\nconst a = 1 // old</script>const b = 1"
+    head = "<template><p>İstanbul</p></template>\n<script setup>\nconst a = 1 // new</script>const b = 2"
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_vue_rcdata_tag_ends_are_quote_aware():
+    """A quoted ``>`` in an opening or closing RCDATA tag does not end it early."""
+    base = '<template><textarea title="x><!-- old -->">text</textarea></template>'
+    head = '<template><textarea title="x><!-- new -->">text</textarea></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<template><title><!-- old --></title title="x><!-- old -->"></template>'
+    head = '<template><title><!-- new --></title title="x><!-- new -->"></template>'
+    assert _module.executable_change(base, head, ".vue") is True
+
+
+def test_vue_rcdata_with_an_unterminated_tag_fails_closed():
+    """A missing or unclosed RCDATA tag end fails closed rather than guessing."""
+    base = "<template><textarea><!-- old -->"
+    head = "<template><textarea><!-- new -->"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = "<template><title>// old"
+    head = "<template><title>// new"
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<template><textarea title="unterminated><!-- old -->'
+    head = '<template><textarea title="unterminated><!-- new -->'
+    assert _module.executable_change(base, head, ".vue") is True
+    base = '<template><title><!-- old --></title title="x>'
+    head = '<template><title><!-- new --></title title="x>'
     assert _module.executable_change(base, head, ".vue") is True
 
 
@@ -969,7 +1489,7 @@ def test_a_css_change_inside_a_content_string_is_executable():
 
 
 def test_an_html_comment_only_change_is_treated_as_executable():
-    """``.html`` fails closed too: a comment-only change still requires the marker."""
+    """Unsupported ``.html`` stays fail-closed: the marker remains required."""
     base = "<p>old</p><!-- old note -->"
     head = "<p>old</p><!-- new note -->"
     assert _module.executable_change(base, head, ".html") is True

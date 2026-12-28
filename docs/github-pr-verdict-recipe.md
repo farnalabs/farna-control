@@ -127,15 +127,15 @@ and the branch-protection rule** must both name the base branch.
 The publishable verdict comes from the gate node. The product's blocking gates
 cannot be the publishable verdict in this shape, and the reason is structural:
 
-- An eval or guardrail gate with `block` semantics raises `EvalBlockedError` /
-  `GuardrailBlockedError` and terminalizes the run as `eval_failed`. No
+- A check or guardrail gate with `block` semantics raises `CheckBlockedError` /
+  `GuardrailBlockedError` and terminalizes the run as `check_failed`. No
   downstream node runs, so a "publish failure" node on the same graph never
-  executes. Eval `failure_behaviour` is also internal-only since FAR-1103: the
+  executes. Check `failure_behaviour` is also internal-only since FAR-1103: the
   REST surface neither accepts it on write nor returns it on read, and the MCP
   surface does not return it either. The one write path that still accepts it is
-  the MCP `create_eval_definition` / `update_eval_definition` tools, which persist
-  it through the shared eval write helper.
-- `warn` and `observe` gates record a result and continue, but eval and guardrail
+  the MCP `create_check_definition` / `update_check_definition` tools, which persist
+  it through the shared check write helper.
+- `warn` and `observe` gates record a result and continue, but check and guardrail
   results are not exposed in pipeline state, so a conditional edge cannot branch
   on them.
 
@@ -165,9 +165,9 @@ run status or the dispatch outcome; cancellation alone propagates.
 
 ## Hard-stop verdicts: the engine publishes
 
-A `block` eval or guardrail gate raises `EvalBlockedError` /
-`GuardrailBlockedError` and terminalizes the run as `eval_failed` with
-`error_code=eval_blocked`. The graph ends there, so no downstream node, the
+A `block` check or guardrail gate raises `CheckBlockedError` /
+`GuardrailBlockedError` and terminalizes the run as `check_failed` with
+`error_code=check_blocked`. The graph ends there, so no downstream node, the
 "publish failure" node above included, can run. Since FAR-2888 the engine
 publishes the verdict itself once the terminal status has committed. For a gate
 that ends the graph, that is the single post-commit finalization tail (the one
@@ -177,7 +177,7 @@ publishes from the entry point immediately after its own terminalizing
 transaction commits, never before it:
 
 ```text
-run commits eval_failed / eval_blocked
+run commits check_failed / check_blocked
         |
         v
 read the run's FROZEN pipeline snapshot
@@ -237,8 +237,8 @@ The contract, in full:
   reason, and never raises out of the tail or changes the committed status. A
   malformed config, or one the frozen graph no longer satisfies, is logged and
   skipped, never published half-way. Cancellation alone propagates.
-- **Only `eval_blocked`.** The publish fires for `eval_failed` /
-  `eval_blocked` only. Other terminal states (a HITL rejection, a `failed` run)
+- **Only `check_blocked`.** The publish fires for `check_failed` /
+  `check_blocked` only. Other terminal states (a HITL rejection, a `failed` run)
   do not publish, so the check stays absent for them.
 
 `farna-control apply` does not manage `run_context_defaults`, so the opt-in is
@@ -553,7 +553,7 @@ unexplained advisory. The mapping is pinned for every reason value by
   retry cannot duplicate a real side effect.
 - **A terminal block publishes `failure` when opted in, and is absent otherwise.**
   With `run_context_defaults.terminal_verdict` set (see "Hard-stop verdicts:
-  the engine publishes"), a `block` gate's `eval_failed` run publishes a red
+  the engine publishes"), a `block` gate's `check_failed` run publishes a red
   `farna-control/verdict` naming the gate, from the engine's shared
   finalization tail, with the run's own input (repo, sha) as the status target.
   Without the opt-in, no status is reported for that commit. Branch protection

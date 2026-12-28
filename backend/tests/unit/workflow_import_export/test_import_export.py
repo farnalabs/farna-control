@@ -866,7 +866,7 @@ def _pipeline_fakes() -> dict[str, Any]:
         prompt_template="pt",
         model_backend_id=mb_id,
         connector_type_refs=[{"connector_type_id": "github"}],
-        evals=[{"name": "e"}],
+        checks=[{"name": "e"}],
         retry_policy={"on": ["failure"], "max_retries": 1},
         token_budget=100,
         template_id=None,
@@ -913,6 +913,35 @@ def _export_session(fakes: dict[str, Any]) -> AsyncMock:
     return session
 
 
+def test_agent_export_dict_includes_pinned_version_and_snippets() -> None:
+    agent = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Harness agent",
+        description="desc",
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        prompt_template="prompt",
+        model_backend_id=None,
+        connector_type_refs=[],
+        checks=[],
+        retry_policy={},
+        token_budget=None,
+    )
+    version = SimpleNamespace(id=uuid.uuid4(), kind="harness", version_no=3, source="library")
+    ref = SimpleNamespace(snippet_version_id=uuid.uuid4(), mode="include", target_key="review", ordinal=0)
+    exported = mod._agent_export_dict(
+        agent,
+        (version, [ref], [{"id": "snippet", "slug": "review", "kind": "role", "version": 2, "body": "Review\\n", "body_sha256": "a" * 64, "config_json": {}}]),
+    )
+    assert exported["kind"] == "harness"
+    assert exported["agent_version"] == 3
+    assert exported["agent_version_source"] == "library"
+    assert exported["snippet_refs"][0]["target_key"] == "review"
+    assert exported["snippets"][0]["version"] == 2
+
+
 async def test_export_pipeline_bundle_not_found() -> None:
     session = AsyncMock()
     result = MagicMock()
@@ -947,9 +976,11 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "prompt_template": "pt",
             "model_backend_id": str(fakes["backend"].id),
             "connector_type_refs": [{"connector_type_id": "github"}],
-            "evals": [{"name": "e"}],
+            "checks": [{"name": "e"}],
             "retry_policy": {"on": ["failure"], "max_retries": 1},
             "token_budget": 100,
+            "kind": "inline_llm",
+            "is_executable": True,
         }
     ]
     assert bundle["schemas"] == [
@@ -974,6 +1005,16 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "on_failure_target": fakes["edge"].on_failure_target,
         }
     ]
+
+
+async def test_export_pipeline_bundle_carries_config_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    fakes = _pipeline_fakes()
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}
+    fakes["pipeline"].config_json = policy
+    monkeypatch.setattr(mod, "_get_latest_published_version", AsyncMock(return_value=fakes["sv"]))
+    data = await export_pipeline_bundle(_export_session(fakes), fakes["pipeline"].id)
+    bundle = extract_bundle_json_from_zip(data)
+    assert bundle["pipeline"]["config_json"] == policy
 
 
 async def test_export_pipeline_bundle_skips_invalid_agent_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1069,7 +1110,7 @@ async def test_export_pipeline_bundle_agent_without_refs(monkeypatch: pytest.Mon
         prompt_template="",
         model_backend_id=None,
         connector_type_refs=[],
-        evals=[],
+        checks=[],
         retry_policy={},
         token_budget=None,
     )
@@ -1101,9 +1142,11 @@ async def test_export_pipeline_bundle_agent_without_refs(monkeypatch: pytest.Mon
             "prompt_template": "",
             "model_backend_id": None,
             "connector_type_refs": [],
-            "evals": [],
+            "checks": [],
             "retry_policy": {},
             "token_budget": None,
+            "kind": "inline_llm",
+            "is_executable": True,
         }
     ]
     assert not bundle["schemas"]
@@ -1502,7 +1545,7 @@ async def test_export_pipeline_bundle_v2_agent_without_refs(monkeypatch: pytest.
         agent_commands=[None],
         model_backend_id=None,
         connector_type_refs=[],
-        evals=[],
+        checks=[],
         retry_policy={},
         token_budget=None,
     )
@@ -1656,6 +1699,12 @@ def _no_existing_schema_result() -> MagicMock:
     return result
 
 
+def _empty_rows_result() -> MagicMock:
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    return result
+
+
 async def test_materialize_rejects_unsupported_format_version() -> None:
     bundle = _make_bundle(format_version="99")
     with pytest.raises(ValueError, match="Unsupported bundle format version"):
@@ -1725,11 +1774,25 @@ async def test_materialize_syncs_node_agent_commands_into_bound_agent_row(
 
     audit = AsyncMock()
     monkeypatch.setattr(mod, "append_audit_event", audit)
+    append_version = AsyncMock()
+    monkeypatch.setattr("farna.core.agent_command_sync.append_published_version", append_version)
 
-    await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+    agent_fetch = MagicMock()
+    agent_fetch.scalar_one_or_none.return_value = created_agent
+    empty_rows = MagicMock()
+    empty_rows.all.return_value = []
+    empty_rows.scalars.return_value = []
+    fake_session = _FakeSession(_empty_rows_result(), agent_row_result, agent_fetch, empty_rows, empty_rows)
+    await materialize_import(
+        fake_session,
+        _ORG_ID,
+        _ACCOUNT_ID,
+        bundle,
+    )
 
     assert created["agent"].await_args.kwargs["agent_commands"] == [bundle_command]
     assert created_agent.agent_commands == [node_command]
+    append_version.assert_awaited_once_with(fake_session, created_agent, source="authored")
     # FAR-2008: import is the untrusted-input writer, so the sync that rewrites
     # a created Agent row leaves a durable audit event naming the changed row.
     audit.assert_awaited_once()
@@ -1815,7 +1878,7 @@ async def test_materialize_rejects_a_script_node_whose_bound_agent_commands_conf
 
     # WRITE path: the import must reach the SAME verdict before persisting.
     with pytest.raises(ValueError, match="mutually exclusive") as write_exc:
-        await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+        await materialize_import(_FakeSession(_empty_rows_result(), agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
     # FAR-3203: the bundle node carried only ``script_command``; the conflicting
     # ``agent_commands`` came from the bound Agent, so the refusal names the row
     # the author has to fix.
@@ -1856,7 +1919,7 @@ async def test_materialize_never_syncs_a_pre_existing_agent_the_bundle_does_not_
         agents=[],
     )
 
-    await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+    await materialize_import(_FakeSession(_empty_rows_result()), _ORG_ID, _ACCOUNT_ID, bundle)
 
     created["agent"].assert_not_awaited()
     sync_mock.assert_awaited_once()
@@ -1939,7 +2002,7 @@ async def test_materialize_strips_malformed_node_agent_commands_before_the_sync(
         ],
     )
 
-    result = await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+    result = await materialize_import(_FakeSession(_empty_rows_result(), agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
 
     imported_nodes = created["pipeline"].return_value.graph_nodes_json
     assert len(imported_nodes) == 1
@@ -2029,6 +2092,7 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     export_agent_id = uuid.uuid4()
     export_mb_id = uuid.uuid4()
     edge_id = uuid.uuid4()
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}
     bundle = _make_bundle(
         pipeline={
             "name": "Imported",
@@ -2037,6 +2101,7 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
             "retry_policy": {"on": ["failure"], "max_retries": 2},
             "node_timeout_seconds": 900,
             "run_context_defaults": {"foo": "bar"},
+            "config_json": policy,
             "queue_timeout_seconds": 3600,
         },
         agents=[
@@ -2071,7 +2136,7 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
             }
         ],
     )
-    result = await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    result = await materialize_import(_FakeSession(_empty_rows_result(), _no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
 
     assert not result["warnings"]
     assert result["pipeline_id"] == str(created["pipeline"].return_value.id)
@@ -2083,6 +2148,7 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     assert created["pipeline"].await_args.kwargs["name"] == "Imported"
     assert created["pipeline"].await_args.kwargs["node_timeout_seconds"] == 900
     assert created["pipeline"].await_args.kwargs["queue_timeout_seconds"] == 3600
+    assert created["pipeline"].await_args.kwargs["config_json"] == policy
     assert created["pipeline"].await_args.kwargs["owner_team_id"] is None
     assert created["pipeline"].await_args.kwargs["visibility"] == "org"
     assert created["prim"].await_args.kwargs["slug"] == "imported"
@@ -2094,6 +2160,31 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
         }
     ]
     assert created["pipeline"].return_value.retry_policy == {"on": ["failure"], "max_retries": 2}
+
+
+async def test_materialize_rejects_invalid_config_json_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    created = _patch_crud(monkeypatch)
+    schema_id = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"config_json": {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review", "push"]}}},
+        schemas=[
+            {
+                "id": schema_id,
+                "name": "Schema A",
+                "description": "sd",
+                "abstract_name": "abs",
+                "latest_version": "1.0",
+                "definition_json": {"type": "object"},
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="credential_scope_exceeded"):
+        await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    created["schema"].assert_not_awaited()
+    created["sv"].assert_not_awaited()
+    created["agent"].assert_not_awaited()
+    created["pipeline"].assert_not_awaited()
+    created["prim"].assert_not_awaited()
 
 
 async def test_materialize_absent_queue_timeout_imports_as_null(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2153,7 +2244,7 @@ async def test_materialize_does_not_warn_on_manual_node_with_schema(monkeypatch:
 async def test_materialize_strips_declared_policy_gate_with_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-1666: a bundle cannot carry gate rows, so a declared block is stripped.
 
-    The bundle exports no ``policy_gates`` section and evals are not imported,
+    The bundle exports no ``policy_gates`` section and checks are not imported,
     so a declared ``policy_gate`` would persist INERT. The import path removes
     it (the shared strip helper) and discloses the drop in the import warnings.
     """
@@ -2163,7 +2254,7 @@ async def test_materialize_strips_declared_policy_gate_with_warning(monkeypatch:
         "node_type": "agent",
         "label": "Gated",
         "position": {"x": 0, "y": 0},
-        "policy_gate": {"eval_id": str(uuid.uuid4()), "action": "block"},
+        "policy_gate": {"check_id": str(uuid.uuid4()), "action": "block"},
     }
     bundle = _make_bundle()
     bundle["pipeline"]["graph_nodes_json"] = [gate_node]
@@ -2211,7 +2302,7 @@ async def test_materialize_rewires_connector_binding_overrides(monkeypatch: pyte
         edges=[],
     )
     await materialize_import(
-        _FakeSession(_no_existing_schema_result()),
+        _FakeSession(_empty_rows_result(), _no_existing_schema_result()),
         _ORG_ID,
         _ACCOUNT_ID,
         bundle,
@@ -3110,3 +3201,327 @@ async def test_materialize_import_keeps_pipeline_and_agent_when_binding_replace_
     assert created["pipeline"].await_count == 1
     assert result["agent_count"] == 1
     assert any("runner bindings were not imported" in warning for warning in result["warnings"])
+
+
+async def test_materialize_agents_wires_versioned_transfer(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_crud(monkeypatch)
+    materialize_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(mod, "materialize_agent_version", materialize_mock)
+    export_agent_id = uuid.uuid4()
+    bundle = _make_bundle(
+        pipeline={"name": "Imported", "graph_nodes_json": [], "retry_policy": {}},
+        agents=[
+            {
+                "id": str(export_agent_id),
+                "name": "Harness Agent",
+                "prompt_template": "pt",
+                "kind": "harness",
+                "agent_version": 2,
+                "agent_version_status": "draft",
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "schema_profile": "verbatim",
+                "required_environment_capabilities": ["harness:opencodev1"],
+            }
+        ],
+    )
+    await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+    materialize_mock.assert_awaited_once()
+    kwargs = materialize_mock.await_args.kwargs
+    assert kwargs["ad"]["agent_version"] == 2
+    assert kwargs["resolved_agent_fields"]["kind"] == "harness"
+    assert kwargs["resolved_agent_fields"]["schema_profile"] == "verbatim"
+    assert kwargs["resolved_agent_fields"]["required_environment_capabilities"] == ["harness:opencodev1"]
+
+
+def test_materialize_agent_args_warn_on_malformed_profile_and_capabilities() -> None:
+    ctx = mod._ImportContext(session=_FakeSession(), org_id=_ORG_ID, created_by=_ACCOUNT_ID, warnings=[])
+    args = mod._base_agent_args(
+        ctx,
+        "Bad Meta",
+        {"schema_profile": "bad", "required_environment_capabilities": "bad"},
+    )
+    assert args["schema_profile"] is None
+    assert args["required_environment_capabilities"] is None
+    assert any("malformed schema_profile" in warning for warning in ctx.warnings)
+    assert any("malformed required_environment_capabilities" in warning for warning in ctx.warnings)
+
+
+async def test_build_agents_list_merges_exported_version_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = SimpleNamespace(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        name="Versioned",
+        description="d",
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        prompt_template="pt",
+        model_backend_id=None,
+        connector_type_refs=[],
+        checks=[],
+        retry_policy={},
+        token_budget=None,
+        current_version_id=uuid.uuid4(),
+        kind="harness",
+        slug="versioned",
+        agent_commands=["opencode run"],
+    )
+    agents_result = MagicMock()
+    agents_result.scalars.return_value = [agent]
+    bindings_result = MagicMock()
+    bindings_result.scalars.return_value = []
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=[agents_result, bindings_result, MagicMock(scalar_one_or_none=MagicMock(return_value=None))])
+    bindings_result.scalars.return_value = []
+    version_data = (SimpleNamespace(id=agent.current_version_id, kind="harness", version_no=1, source="library", status="published"), [], [])
+    monkeypatch.setattr(mod, "_current_agent_version", AsyncMock(return_value=version_data))
+    monkeypatch.setattr(mod, "_export_agent_version_fields", AsyncMock(return_value={"agent_version": 1, "harness": "opencodev1"}))
+    monkeypatch.setattr(mod, "_agent_runner_bindings", AsyncMock(return_value=([], set())))
+    agents = await mod._build_agents_list(session, {agent.id}, set(), set())
+    assert agents[0]["kind"] == "harness"
+    assert agents[0]["harness"] == "opencodev1"
+
+
+def test_agent_export_dict_includes_legacy_metadata_when_present() -> None:
+    agent = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Legacy",
+        description="d",
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        prompt_template="pt",
+        model_backend_id=None,
+        connector_type_refs=[],
+        checks=[],
+        retry_policy={},
+        token_budget=None,
+        kind="inline_llm",
+        slug="legacy-agent",
+        schema_profile="verbatim",
+        required_environment_capabilities=["harness:opencodev1"],
+        agent_commands=["opencode run"],
+    )
+    exported = mod._agent_export_dict(agent)
+    assert exported["slug"] == "legacy-agent"
+    assert exported["schema_profile"] == "verbatim"
+    assert exported["required_environment_capabilities"] == ["harness:opencodev1"]
+    assert exported["agent_commands"] == ["opencode run"]
+
+
+async def test_build_v2_agents_list_merges_version_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Versioned V2",
+        description="d",
+        input_schema_id=None,
+        output_schema_id=None,
+        prompt_template="pt",
+        template_id=None,
+        agent_commands=None,
+        connector_type_refs=[],
+        checks=[],
+        retry_policy={},
+        token_budget=None,
+        kind="harness",
+        current_version_id=uuid.uuid4(),
+    )
+    result = MagicMock()
+    result.scalars.return_value = [agent]
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    version_data = (SimpleNamespace(id=agent.current_version_id, kind="harness", version_no=1, source="library", status="published"), [], [])
+    monkeypatch.setattr(mod, "_current_agent_version", AsyncMock(return_value=version_data))
+    monkeypatch.setattr(mod, "_export_agent_version_fields", AsyncMock(return_value={"harness": "opencodev1", "agent_version": 1}))
+    agents = await mod._build_v2_agents_list(session, {agent.id}, set())
+    assert agents[0]["harness"] == "opencodev1"
+    assert agents[0]["agent_version"] == 1
+
+
+async def test_materialize_agent_version_fallback_resolved_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(mod, "materialize_agent_version", mock)
+    ctx = mod._ImportContext(session=_FakeSession(), org_id=_ORG_ID, created_by=_ACCOUNT_ID, warnings=[])
+    agent = SimpleNamespace(
+        name="Agent",
+        harness=None,
+        prompt_template="agent prompt",
+        agent_commands=None,
+        token_budget=None,
+        parameter_schema_id=None,
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        schema_profile="verbatim",
+        required_environment_capabilities=None,
+        model_backend_id=None,
+    )
+    ad = {"name": "Agent", "harness": "opencodev1", "prompt_template": "ad prompt"}
+    await mod._materialize_agent_version(ctx, agent, ad, None)
+    kwargs = mock.await_args.kwargs
+    assert kwargs["resolved_agent_fields"]["harness"] == "opencodev1"
+    assert kwargs["resolved_agent_fields"]["schema_profile"] == "verbatim"
+
+
+async def test_materialize_agents_rejects_unsupported_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_crud(monkeypatch)
+    bundle = _make_bundle(
+        pipeline={"name": "Imported", "graph_nodes_json": [], "retry_policy": {}},
+        agents=[{"id": str(uuid.uuid4()), "name": "Bad Kind", "prompt_template": "pt", "kind": "bad"}],
+    )
+    with pytest.raises(ValueError, match="unsupported kind"):
+        await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
+async def test_materialize_agents_wraps_prompt_git_content_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_crud(monkeypatch)
+    from farna.core.pipeline_engine.git_content import GitContentRefError
+
+    monkeypatch.setattr(mod, "validate_agent_git_content_values", MagicMock(side_effect=GitContentRefError("bad prompt")))
+    bundle = _make_bundle(
+        pipeline={"name": "Imported", "graph_nodes_json": [], "retry_policy": {}},
+        agents=[{"id": str(uuid.uuid4()), "name": "Bad Prompt", "prompt_template": "bad"}],
+    )
+    with pytest.raises(GitContentRefError, match="prompt_template git content ref"):
+        await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
+async def test_current_agent_version_returns_none_without_current_version() -> None:
+    agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=_ORG_ID, current_version_id=None)
+    assert await mod._current_agent_version(AsyncMock(), agent) is None
+
+
+async def test_current_agent_version_returns_none_when_not_published() -> None:
+    agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=_ORG_ID, current_version_id=uuid.uuid4())
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    assert await mod._current_agent_version(session, agent) is None
+
+
+async def test_current_agent_version_loads_refs_and_snippets() -> None:
+    agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=_ORG_ID, current_version_id=uuid.uuid4())
+    version = SimpleNamespace(id=agent.current_version_id)
+    snippet_version_id = uuid.uuid4()
+    ref = SimpleNamespace(snippet_version_id=snippet_version_id, mode="include")
+    snippet_version = SimpleNamespace(id=snippet_version_id, version_no=2, body="B\n", body_sha256="a" * 64, config_json={})
+    snippet = SimpleNamespace(id=uuid.uuid4(), slug="role", kind="role")
+    version_result = MagicMock()
+    version_result.scalar_one_or_none.return_value = version
+    refs_result = MagicMock()
+    refs_result.scalars.return_value = [ref]
+    snippets_result = MagicMock()
+    snippets_result.all.return_value = [(snippet_version, snippet)]
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=[version_result, refs_result, snippets_result])
+    got_version, got_refs, got_snippets = await mod._current_agent_version(session, agent)
+    assert got_version is version
+    assert got_refs == [ref]
+    assert got_snippets == [
+        {
+            "id": str(snippet.id),
+            "snippet_version_id": str(snippet_version.id),
+            "slug": "role",
+            "kind": "role",
+            "version": 2,
+            "body": "B\n",
+            "body_sha256": "a" * 64,
+            "config_json": {},
+        }
+    ]
+
+
+async def test_materialize_import_denies_versioned_agent_secret_refs_without_secret_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.auth.permissions import PermissionDenied
+
+    _patch_crud(monkeypatch)
+    bundle = _make_bundle(
+        pipeline={"name": "Secret Import", "graph_nodes_json": [], "retry_policy": {}},
+        agents=[
+            {
+                "id": str(uuid.uuid4()),
+                "name": "Secret Agent",
+                "prompt_template": "pt",
+                "kind": "harness",
+                "agent_version": 1,
+                "agent_version_status": "draft",
+                "secret_refs": [{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY"}],
+            }
+        ],
+    )
+    with pytest.raises(PermissionDenied, match=r"secret\.use"):
+        await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
+def test_agent_export_dicts_carry_is_executable() -> None:
+    agent = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Blueprint",
+        description="desc",
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        prompt_template="Base role.",
+        model_backend_id=None,
+        connector_type_refs=[],
+        checks=[],
+        retry_policy={},
+        token_budget=None,
+        kind="inline_llm",
+        template_id=None,
+        agent_commands=None,
+        is_executable=False,
+    )
+    assert mod._agent_export_dict(agent)["is_executable"] is False
+    assert mod._v2_agent_entry(agent)["is_executable"] is False
+
+
+async def test_materialize_rejects_graph_node_bound_to_non_executable_bundle_agent() -> None:
+    export_agent_id = uuid.uuid4()
+    bundle = _make_bundle(
+        pipeline={
+            "name": "Imported",
+            "description": "d",
+            "graph_nodes_json": [
+                {
+                    "id": str(uuid.uuid4()),
+                    "node_type": "agent",
+                    "agent_id": str(export_agent_id),
+                }
+            ],
+            "retry_policy": {},
+            "node_timeout_seconds": 900,
+            "run_context_defaults": {},
+        },
+        agents=[
+            {
+                "id": str(export_agent_id),
+                "name": "Blueprint Agent",
+                "prompt_template": "Base role.",
+                "kind": "inline_llm",
+                "is_executable": False,
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="non-executable blueprint agent"):
+        await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
+def test_reject_non_executable_bundle_agent_bindings_covers_node_shapes() -> None:
+    agents: list[dict[str, Any]] = [
+        {"id": "bp", "name": "Blueprint", "is_executable": False},
+        {"id": "ex", "name": "Executable", "is_executable": True},
+    ]
+    mod._reject_non_executable_bundle_agent_bindings(
+        ["not-a-node", {"id": "no-agent"}, {"id": "exec-bound", "agent_id": "ex"}],
+        agents,
+    )
+    with pytest.raises(ValueError, match="Blueprint") as exc_info:
+        mod._reject_non_executable_bundle_agent_bindings([{"id": "bp-bound", "agent_id": "bp"}], agents)
+    assert "bp-bound" in str(exc_info.value)

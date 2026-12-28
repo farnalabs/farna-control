@@ -67,17 +67,16 @@ vi.mock('../stores/planStore', () => ({
 }))
 
 import AdminAuditView from '../views/AdminAuditView.vue'
-import AdminFeatureFlagsView from '../views/AdminFeatureFlagsView.vue'
+import AdminFeaturesView from '../views/AdminFeaturesView.vue'
 import AdminSpendLimitsView from '../views/AdminSpendLimitsView.vue'
 import AdminUsersView from '../views/AdminUsersView.vue'
 import DashboardView from '../views/DashboardView.vue'
-import EvalEditorView from '../views/EvalEditorView.vue'
+import CheckEditorView from '../views/CheckEditorView.vue'
 import FeedbackInboxView from '../views/FeedbackInboxView.vue'
 import LibraryPipelineWizard from '../views/LibraryPipelineWizard.vue'
 import LibraryView from '../views/LibraryView.vue'
 import LoginView from '../views/LoginView.vue'
 import MyProfileView from '../views/MyProfileView.vue'
-import OnboardingWizard from '../views/OnboardingWizard.vue'
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import RunDetailView from '../views/RunDetailView.vue'
 import SchemaInferenceView from '../views/SchemaInferenceView.vue'
@@ -91,17 +90,16 @@ import VariantCompareView from '../views/VariantCompareView.vue'
 
 const viewModules: Record<string, Component> = {
   AdminAuditView,
-  AdminFeatureFlagsView,
+  AdminFeaturesView,
   AdminSpendLimitsView,
   AdminUsersView,
   DashboardView,
-  EvalEditorView,
+  CheckEditorView,
   FeedbackInboxView,
   LibraryPipelineWizard,
   LibraryView,
   LoginView,
   MyProfileView,
-  OnboardingWizard,
   PipelineEditorView,
   RunDetailView,
   SchemaInferenceView,

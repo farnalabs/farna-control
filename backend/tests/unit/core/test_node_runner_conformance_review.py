@@ -26,6 +26,7 @@ import pytest
 
 import farna.core.pipeline_engine.node_runner as nr
 from farna.core.guardrails.conformance import ConformanceRecheckResult
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 
 _ORG_ID = uuid.uuid4()
 _PIPE_ID = uuid.uuid4()
@@ -74,7 +75,7 @@ def _set_ctx(
         claimed_guardrails,
         claims_load_failed,
     )
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: ctx)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
 
 
 def _patch_check_node_start(monkeypatch: pytest.MonkeyPatch, result: ConformanceRecheckResult | None) -> AsyncMock:
@@ -89,13 +90,13 @@ def _patch_check_node_start(monkeypatch: pytest.MonkeyPatch, result: Conformance
 
 def _patch_audit(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     audit = AsyncMock()
-    monkeypatch.setattr(nr, "_append_conformance_audit", audit)
+    monkeypatch.setattr(sandbox_entrypoint, "_append_conformance_audit", audit)
     return audit
 
 
 def _patch_interrupt(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     interrupt = MagicMock()
-    monkeypatch.setattr(nr, "interrupt", interrupt)
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
     return interrupt
 
 
@@ -106,7 +107,7 @@ def _patch_interrupt(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 async def test_gate_no_ctx_fast_path(monkeypatch: pytest.MonkeyPatch):
     """No run-scoped conformance ctx -> continue without touching anything."""
-    monkeypatch.setattr(nr, "get_conformance_ctx", lambda: None)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: None)
     check = _patch_check_node_start(monkeypatch, None)
     audit = _patch_audit(monkeypatch)
     interrupt = _patch_interrupt(monkeypatch)
@@ -173,7 +174,7 @@ async def test_gate_resume_approved_stamped_with_node_id_clears_marker(monkeypat
 async def test_gate_resume_rejected_fails_closed(monkeypatch: pytest.MonkeyPatch):
     """Rejecting THIS node's conformance block FAILS CLOSED: the node must not
     execute with the capability the guardrail protected, so the run is denied
-    (``GuardrailBlockedError`` -> terminal ``eval_failed``), never resumed."""
+    (``GuardrailBlockedError`` -> terminal ``check_failed``), never resumed."""
     import farna.core.guardrails as gr
 
     _set_ctx(monkeypatch)
@@ -326,7 +327,7 @@ async def test_gate_resume_second_foreign_replay_reinterrupts_keeps_waiting(monk
             _GraphInterruptError(),  # 2nd interrupt: the graph pauses again
         ]
     )
-    monkeypatch.setattr(nr, "interrupt", interrupt)
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
     state = {
         "_conformance_blocked_node": _NODE_ID,
         "_conformance_blocked_gate": "guardrail_conformance_g_block",
@@ -714,3 +715,21 @@ async def test_append_conformance_audit_never_raises(monkeypatch: pytest.MonkeyP
         state="absent",
         event_type="guardrail.conformance_blocked_midrun",
     )
+
+
+async def test_gate_forwards_run_id_to_check_node_start(monkeypatch: pytest.MonkeyPatch):
+    """The run-scoped id reaches check_node_start so it can use the frozen snapshot."""
+    ctx = (_fake_factory(), _ORG_ID, None, _PIPE_ID, ["claim-a"], False, _RUN_ID)
+    monkeypatch.setattr(sandbox_entrypoint, "get_conformance_ctx", lambda: ctx)
+    check = _patch_check_node_start(
+        monkeypatch,
+        ConformanceRecheckResult(blocked=False, review_id=None, detail="", state="present", warned=False, claimed=True),
+    )
+    _patch_audit(monkeypatch)
+    _patch_interrupt(monkeypatch)
+
+    blocked = await nr._run_conformance_gate({}, node_id=_NODE_ID)
+
+    assert blocked is False
+    check.assert_awaited_once()
+    assert check.await_args.kwargs["run_id"] == _RUN_ID

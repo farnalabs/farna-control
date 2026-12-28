@@ -52,7 +52,6 @@ afterEach(() => {
 import AppLayout from '../../components/AppLayout.vue'
 import AuthCallbackView from '../../views/AuthCallbackView.vue'
 import { usePlanStore } from '../../stores/planStore'
-import { useOnboardingStore } from '../../composables/useOnboarding'
 import { useAssistantStore } from '../../composables/useAssistantStore'
 import { api, getAccessToken, setAccessToken } from '../../lib/api/client'
 
@@ -161,72 +160,12 @@ describe('AppLayout', () => {
           stubs: { LogoMark: true },
         },
       })
-      // The onboarding banner renders in normal flow and reserves its own
-      // height, so its active/dismissed state does not change <main>'s padding
-      // class at all. Dismiss it here purely for determinism.
-      const onboarding = useOnboardingStore()
-      onboarding.dismissed = true
       await nextTick()
       await nextTick()
       const main = wrapper.find('main')
       expect(main.classes()).not.toContain('pt-14')
       expect(wrapper.find('[aria-label="Expand sidebar"]').exists()).toBe(true)
       expect(wrapper.find('[aria-controls="mobile-sidebar"]').exists()).toBe(false)
-    })
-
-    it('keeps the rail layout when the onboarding banner is active', async () => {
-      // Regression pin: the onboarding banner is in normal flow, so it reserves
-      // its own height and <main> must NOT add a banner offset. The padding here
-      // is identical to the banner-inactive case ("pt-14" on mobile) — any
-      // banner term would double-count the gap.
-      mockMatchMedia(false)
-      const wrapper = mount(AppLayout, {
-        global: {
-          plugins: [createPinia(), router],
-          stubs: { LogoMark: true },
-        },
-      })
-      const store = useOnboardingStore()
-      store.ready = true
-      store.isFirstRun = true
-      store.dismissed = false
-      await nextTick()
-      await nextTick()
-      // Pin the premise: the banner must actually be RENDERED for the
-      // no-offset assertions below to mean anything. The trigger button lives
-      // inside OnboardingBanner's `v-if="store.isActive"` root, so it only
-      // exists when the banner is active (same locator the active-banner and
-      // inactive-banner tests in this file use).
-      expect(wrapper.find('[data-testid="onboarding-banner-trigger"]').exists()).toBe(true)
-      const main = wrapper.find('main')
-      expect(main.classes()).not.toContain('pt-14')
-      expect(main.classes()).not.toContain('pt-[calc(3.5rem+8.25rem)]')
-      expect(main.classes()).not.toContain('pt-[8.25rem]')
-      expect(main.classes()).not.toContain('md:pt-20')
-    })
-
-    it('adds no padding when the rail (flag ON) replaces the fixed header, even with the banner active', async () => {
-      // The rail is in-flow, so there is no fixed header to clear and the
-      // in-flow banner needs no offset — the padding matches the
-      // banner-inactive rail case (empty). Banner state does not vary padding.
-      mockMatchMedia(false)
-      const wrapper = mount(AppLayout, {
-        global: {
-          plugins: [createPinia(), router],
-          stubs: { LogoMark: true },
-        },
-      })
-      const onboarding = useOnboardingStore()
-      onboarding.ready = true
-      onboarding.isFirstRun = true
-      onboarding.dismissed = false
-      await nextTick()
-      await nextTick()
-      const main = wrapper.find('main')
-      expect(main.classes()).not.toContain('pt-14')
-      expect(main.classes()).not.toContain('pt-[8.25rem]')
-      expect(main.classes()).not.toContain('pt-[calc(3.5rem+8.25rem)]')
-      expect(main.classes()).not.toContain('md:pt-20')
     })
   })
 
@@ -262,7 +201,7 @@ describe('AppLayout', () => {
     })
   })
 
-  it('keeps the onboarding banner wrapper in normal flow (not an absolute overlay)', async () => {
+  it('keeps the shell chrome wrapper in normal flow (not an absolute overlay)', async () => {
     const wrapper = mount(AppLayout, {
       global: {
         plugins: [createPinia(), router],
@@ -349,38 +288,16 @@ describe('AppLayout', () => {
     })
   })
 
-  it('does not render onboarding banner content when the store is inactive', async () => {
+  it('mounts the first-run wizard host and keeps the modal closed when readiness is unresolved', async () => {
     const wrapper = mount(AppLayout, {
       global: {
         plugins: [createPinia(), router],
         stubs: { LogoMark: true },
       },
     })
-    const store = useOnboardingStore()
-    store.dismissed = true
     await nextTick()
     await nextTick()
-    expect(wrapper.find('.onboarding-banner').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="onboarding-banner-trigger"]').exists()).toBe(false)
-  })
-
-  it('renders onboarding banner in normal flow when the store is active', async () => {
-    const wrapper = mount(AppLayout, {
-      global: {
-        plugins: [createPinia(), router],
-        stubs: { LogoMark: true },
-      },
-    })
-    const store = useOnboardingStore()
-    store.ready = true
-    store.isFirstRun = true
-    store.dismissed = false
-    await nextTick()
-    await nextTick()
-    expect(wrapper.find('[data-testid="onboarding-banner-trigger"]').exists()).toBe(true)
-    const bannerWrapper = wrapper.find('main > div.relative.z-10')
-    expect(bannerWrapper.classes()).toContain('relative')
-    expect(bannerWrapper.classes()).not.toContain('absolute')
+    expect(wrapper.find('[data-testid="first-run-wizard-dialog"]').exists()).toBe(false)
   })
 
   describe('full-width main content (Assistant panel is an overlay, not a layout column)', () => {

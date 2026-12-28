@@ -11,6 +11,7 @@ plus their failure paths. Uses the same mocked ``AsyncSandbox.create`` style
 as test_sandbox_agent_bindings.py.
 """
 
+import logging
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -22,6 +23,7 @@ from farna.core.pipeline_engine.node_runner import (
     SandboxNodeFailedError,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.sandbox_agent import dispatch as sandbox_dispatch
 from farna.core.pipeline_engine.workspace_input_orchestration import (
     DriftResult,
     ProvisioningError,
@@ -351,3 +353,38 @@ async def test_killswitch_enabled_allows_workspace_inputs() -> None:
     # Enabled gate: no disabled error, resolution proceeds to completion.
     assert result["telemetry"]["status"] == "completed"
     resolve_mock.assert_awaited_once()
+
+
+async def test_workspace_input_audit_write_failure_is_best_effort(caplog: pytest.LogCaptureFixture) -> None:
+    """FAR-801: a failed resolved-inputs audit write is logged, never fatal."""
+
+    class _BoomSessionFactory:
+        def __call__(self) -> object:
+            raise RuntimeError("audit db down")
+
+    client = MagicMock()
+    client.aclose = AsyncMock()
+    with (
+        patch(
+            "farna.core.pipeline_engine.workspace_input_orchestration.resolve_managed_inputs_host_side",
+            new=AsyncMock(return_value=_resolved_inputs()),
+        ),
+        patch("farna.core.ssrf.pinned_async_client_sync", new=MagicMock(return_value=client)),
+        caplog.at_level(logging.ERROR, logger="farna.core.pipeline_engine.node_runner"),
+    ):
+        resolved = await sandbox_dispatch._sandbox_resolve_managed_workspace_inputs(
+            [
+                {
+                    "url": "https://github.com/o/r.git",
+                    "dest": "/home/user/repo",
+                    "ref": {"kind": "branch", "value": "main"},
+                }
+            ],
+            session_factory=_BoomSessionFactory(),
+            org_id=_ORG_ID,
+            run_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            node_id="node-1",
+        )
+
+    assert len(resolved) == 1
+    assert "workspace_input.audit_record_failed" in caplog.text

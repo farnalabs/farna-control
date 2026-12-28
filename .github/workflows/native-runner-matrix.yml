@@ -1,0 +1,251 @@
+name: "Native: runner matrix proof (local MXC + Docker under one org cap)"
+
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "20 4 * * 0"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/native-runner-matrix.yml"
+      - ".github/workflows/bundle-release.yml"
+      - ".github/workflows/mxc-build.yml"
+      - "scripts/mxc_bundle_smoke.py"
+      - "scripts/mxc_bundle_stage.py"
+      - "scripts/mxc_request.py"
+      - "scripts/mxc_gates.py"
+      - "scripts/bundle-versions.env"
+      - "scripts/uv_sync_with_retry.sh"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+      - "backend/tests/conftest.py"
+      - "scripts/linux/native-runner-matrix.sh"
+      - "scripts/linux/native-firstrun-smoke.sh"
+      - "scripts/native-stack-assertions.sh"
+      - "scripts/install.sh"
+      - ".github/scripts/native_runner_matrix_dispatch_guard.py"
+      - "backend/tests/native/**"
+      - "backend/tests/docker/_two_worker_harness.py"
+      - "backend/src/farna/core/runtime_provider/local.py"
+      - "backend/src/farna/core/runtime_provider/__init__.py"
+      - "backend/src/farna/core/runtime_provider/process_sandbox.py"
+      - "backend/src/farna/core/runtime_provider/docker.py"
+      - "backend/src/farna/core/runtime_provider/docker_endpoint.py"
+      - "backend/src/farna/core/runtime_provider/mxc_request.py"
+      - "backend/src/farna/core/runtime_config/store.py"
+      - "backend/src/farna/core/runtime_config/key_bridge.py"
+      - "backend/src/farna/settings.py"
+      - "backend/src/farna/api/routes/environment_profiles.py"
+      - "backend/src/farna/api/routes/admin.py"
+      - "backend/src/farna/api/routes/auth.py"
+      - "backend/src/farna/api/routes/pipelines.py"
+      - "backend/src/farna/api/routes/runs.py"
+      - "backend/src/farna/api/routes/runners.py"
+      - "backend/src/farna/core/bundled_runner/runner_dispatch.py"
+      - "backend/src/farna/core/bundled_runner/runner_reconciler.py"
+      - "backend/src/farna/core/bundled_runner/workspace_network.py"
+      - "backend/src/farna/core/workspace_labels.py"
+      - "backend/src/farna/core/runner_capacity.py"
+      - "backend/src/farna/core/saq_worker.py"
+      - "backend/src/farna/core/saq_supervised.py"
+      - "backend/src/farna/core/cron_helpers.py"
+      - "backend/src/farna/core/credential_issuer.py"
+      - "backend/src/farna/db/crud/run.py"
+      - "backend/src/farna/db/seed.py"
+      - "backend/src/farna/db/url_utils.py"
+      - "backend/src/farna/core/pipeline_engine/executor_parts/admission.py"
+      - "backend/src/farna/core/pipeline_engine/executor.py"
+      - "backend/src/farna/core/dispatch.py"
+      - "backend/src/farna/cli/main.py"
+      - "backend/src/farna/launcher/entry.py"
+      - "backend/src/farna/launcher/supervisor.py"
+      - "backend/src/farna/launcher/config_source.py"
+      - "backend/src/farna/launcher/env_contract.py"
+      - "backend/src/farna/composition_root/selection.py"
+      - "backend/src/farna/core/runtime_provider/hub.py"
+      - "backend/src/farna/core/bundled_runner/profile.py"
+      - "backend/src/farna/core/bundled_runner/health_probe.py"
+      - "backend/src/farna/core/pipeline_engine/node_runner.py"
+      - "backend/src/farna/core/pipeline_engine/node_provider_seams.py"
+      - "backend/src/farna/db/bundled_runner_template.py"
+      - "deploy/mxc/PIN.json"
+      - "deploy/docker/runner-opencode.Dockerfile"
+
+concurrency:
+  group: native-runner-matrix-${{ github.event_name }}-${{ github.ref || 'schedule' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch-guard:
+    name: Reject a non-main workflow_dispatch (FAR-3494)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (the guard script lives in the repo)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: refs/heads/main
+
+      - name: Require the dispatch ref to be refs/heads/main
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+        run: python3 .github/scripts/native_runner_matrix_dispatch_guard.py
+
+  runner-image:
+    name: Resolve the published Bundled Runner image digest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      image_ref: ${{ steps.resolve.outputs.image_ref }}
+    steps:
+      - name: Resolve ghcr.io/farnalabs/farna-control/runner-opencode@sha256:<digest>
+        id: resolve
+        env:
+          RUNNER_REPOSITORY: farnalabs/farna-control/runner-opencode
+        run: |
+          set -euo pipefail
+          token="$(curl -fsSL --proto '=https' --proto-redir '=https' "https://ghcr.io/token?scope=repository:${RUNNER_REPOSITORY}:pull" | jq -r '.token // empty')"
+          if [ -z "${token}" ]; then
+            echo "::error::could not obtain a GHCR pull token for ${RUNNER_REPOSITORY}"
+            exit 1
+          fi
+          digest="$(curl -fsSL --proto '=https' --proto-redir '=https' -D - -o /dev/null \
+            -H "Authorization: Bearer ${token}" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/${RUNNER_REPOSITORY}/manifests/latest" \
+            | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2; exit }')"
+          case "${digest}" in
+            sha256:*) ;;
+            *) echo "::error::GHCR returned no usable digest for ${RUNNER_REPOSITORY}:latest (got '${digest}')"; exit 1 ;;
+          esac
+          if ! printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::GHCR manifest digest is malformed: ${digest}"
+            exit 1
+          fi
+          echo "image_ref=ghcr.io/${RUNNER_REPOSITORY}@${digest}" >> "$GITHUB_OUTPUT"
+          echo "resolved ghcr.io/${RUNNER_REPOSITORY}@${digest}"
+
+  bundle:
+    name: Build the bundle to prove
+    needs: [runner-image]
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      actions: read
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/bundle-release.yml
+    with:
+      version: "0.0.0"
+      rc_tag: "v0.0.0-native-runner-matrix"
+      ref: ${{ github.sha }}
+      runner_image_ref: ${{ needs.runner-image.outputs.image_ref }}
+      require_runner_image_pin: true
+      publish_release: false
+    secrets:
+      BUNDLE_MANIFEST_SIGNING_KEY: ${{ secrets.BUNDLE_MANIFEST_SIGNING_KEY }}
+      GH_TOKEN: ${{ github.token }}
+
+  native-runner-matrix:
+    name: Native runner matrix (local MXC profiles + Docker, one org cap)
+    needs: [runner-image, bundle]
+    if: ${{ !cancelled() && needs.runner-image.result == 'success' && needs.bundle.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (the matrix suite + smoke driver live in the repo)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv (pinned Python 3.12)
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Download the freshly built bundle + signed manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bundle-artefacts-amd64
+          path: bundle-artefacts
+
+      - name: Install the matrix prerequisites (bubblewrap, jq)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends bubblewrap jq
+          bwrap --version
+          jq --version
+
+      - name: Pre-pull the published Bundled Runner image
+        env:
+          RUNNER_IMAGE_REF: ${{ needs.runner-image.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          docker pull "${RUNNER_IMAGE_REF}"
+
+      - name: Record pre-existing labelled containers
+        run: |
+          set -euo pipefail
+          docker ps -aq --filter "label=farna-control.run.id" > "${RUNNER_TEMP}/native-matrix-baseline.txt"
+
+      - name: Sync backend deps (matrix suite)
+        working-directory: backend
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR
+
+      - name: Run the native runner matrix against the installed bundle
+        env:
+          NATIVE_MATRIX_REQUIRE_DOCKER: "1"
+        run: |
+          set -euo pipefail
+          tarball="$(find bundle-artefacts -maxdepth 1 -name 'farna-control-*-linux-amd64.tar.gz' -print -quit)"
+          if [ -z "${tarball}" ]; then
+            echo "::error::no bundle tarball in the downloaded bundle-artefacts-amd64 artifact"
+            exit 1
+          fi
+          bash scripts/linux/native-runner-matrix.sh "${tarball}"
+
+      - name: Container inventory (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          baseline_file="${RUNNER_TEMP}/native-matrix-baseline.txt"
+          baseline=""
+          if [ -f "${baseline_file}" ]; then
+            baseline="$(cat "${baseline_file}")"
+          fi
+          ids="$(docker ps -aq --filter "label=farna-control.run.id")" || {
+            echo "::error::could not list containers carrying the farna-control.run.id label"
+            exit 1
+          }
+          leftovers=""
+          for id in ${ids}; do
+            case $'\n'"${baseline}"$'\n' in
+              *$'\n'"${id}"$'\n'*) continue ;;
+              *) ;;
+            esac
+            leftovers="${leftovers}${leftovers:+ }${id}"
+          done
+          if [ -n "${leftovers}" ]; then
+            docker ps -a --filter "label=farna-control.run.id" || true
+            echo "::error::workspace containers carrying the farna-control.run.id label survived the matrix: ${leftovers}"
+            exit 1
+          fi
+          echo "no leftover containers carrying the farna-control.run.id label"

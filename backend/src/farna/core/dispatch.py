@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 # ``farna.core.retry_budget``. Only the enqueue-side adapter helper is needed
 # here; every other consumer imports from the leaf directly, so this module
 # deliberately does not re-export names it does not use.
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.core.retry_budget import clamp_saq_retries
 from farna.db.models.run import Run
 from farna.db.sqlstates import is_row_lock_timeout
@@ -57,7 +58,7 @@ SAQ_RUN_TTL = 300
 # ``cron_helpers._enqueue_fire_job_async``'s ``repairable``). It is NOT applied
 # to a scheduled-report fire (``next_send_at`` is advanced before the enqueue
 # with no rollback and no missed-report scan) or to a suite-run execution job
-# (nothing reconciles a stranded ``pending`` SuiteRun): those hashes stay
+# (nothing reconciles a stranded ``pending`` CheckSuiteRun): those hashes stay
 # unbounded while queued — the deployment's ``maxmemory`` bound and the capacity
 # alert are the backstop — precisely so they are never silently dropped.
 #
@@ -717,7 +718,7 @@ async def _publish_ingestion_terminal_verdict(run: Run, org_id: uuid.UUID) -> No
     """Publish the hard-stop verdict for a run terminalised before dispatch (FAR-2950).
 
     A block-action guardrail at the ingestion edge creates the run
-    ``eval_failed`` / ``eval_blocked`` and it is NEVER dispatched, so it never
+    ``check_failed`` / ``check_blocked`` and it is NEVER dispatched, so it never
     reaches the executor's terminal tail and the pipeline's configured
     ``run_context_defaults.terminal_verdict`` publisher would never fire.
 
@@ -751,15 +752,62 @@ async def _publish_ingestion_terminal_verdict(run: Run, org_id: uuid.UUID) -> No
 async def _handle_terminal_run_at_dispatch(run: Run, org_id: uuid.UUID, rid: uuid.UUID) -> None:
     """Refuse a terminal run at dispatch and publish an ingestion hard stop if due.
 
-    FAR-2950: an ingestion-edge block (``eval_failed`` / ``eval_blocked``) is
+    FAR-2950: an ingestion-edge block (``check_failed`` / ``check_blocked``) is
     never dispatched, so it never reaches the executor's terminal tail and the
     pipeline's configured ``run_context_defaults.terminal_verdict`` publisher
     would never fire. Publish it here instead; every other terminal run already
     reached that tail, so it is not published again.
     """
-    if run.status == "eval_failed" and run.error_code == "eval_blocked":
+    if run.status == "check_failed" and is_check_blocked_code(run.error_code):
         await _publish_ingestion_terminal_verdict(run, org_id)
     _log.info("dispatch_run: run %s already terminal (%s) — not dispatched", rid, run.status)
+
+
+async def _held_by_deploy_drain(session: AsyncSession, run: Run | None, rid: uuid.UUID) -> bool:
+    """Whether the active deploy drain holds this admission-deferred run.
+
+    FAR-3135: a fire-originated run during a drain is persisted PENDING with
+    ``admission_deferred_at`` rather than refused. Hold it — no enqueue, no
+    dispatched_at — until the drain releases; ``dispatcher_reconcile`` re-drives
+    the pending leg and the first pass after release clears the marker and
+    enqueues. DEBUG only: this is a deliberate hold, not a failure, and the
+    deferred population is visible on GET /api/v1/deployment.
+    """
+    if run is None or getattr(run, "admission_deferred_at", None) is None:
+        return False
+    if not await _deployment_drain_released(session):
+        _log.debug("dispatch_run: run %s admission-deferred by the active deploy drain (no enqueue)", rid)
+        return True
+    await _clear_admission_deferral(session, rid)
+    return False
+
+
+async def _deployment_drain_released(session: AsyncSession) -> bool:
+    """True when the deploy drain is NOT active.
+
+    The admission-deferred marker is cleared only once the drain has released.
+    An unreadable flag PROPAGATES (fail closed): the run stays deferred and the
+    next ``dispatcher_reconcile`` tick retries, never dispatching into a
+    possibly-active drain.
+    """
+    from farna.db.crud.run import DEPLOYMENT_DRAIN_CONFIG_KEY
+    from farna.db.models.system_config import SystemConfig
+
+    result = await session.execute(select(SystemConfig.value).where(SystemConfig.key == DEPLOYMENT_DRAIN_CONFIG_KEY))
+    value = result.scalar_one_or_none()
+    return not (isinstance(value, dict) and value.get("active") is True)
+
+
+async def _clear_admission_deferral(session: AsyncSession, run_id: uuid.UUID) -> None:
+    """Clear the deploy-drain deferral marker so this dispatch proceeds.
+
+    Written in the same transaction as the dispatch admission checks, so the
+    marker clears only when the run is genuinely being dispatched, and once
+    cleared the run is an ordinary ``pending`` run on the reconcile route.
+    """
+    from sqlalchemy import update
+
+    await session.execute(update(Run).where(Run.id == run_id, Run.admission_deferred_at.is_not(None)).values(admission_deferred_at=None).execution_options(synchronize_session=False))
 
 
 async def dispatch_run(
@@ -779,7 +827,10 @@ async def dispatch_run(
       * ``('enqueued', job_id)``     — job is on the SAQ queue.
       * ``('deduped', job_id)``      — a SAQ job with the same key already exists.
       * ``('deferred', None)``       — not dispatched, run left ``pending``.
-        Either the run's pipeline is at
+        Either an ACTIVE deploy drain admitted this run as a deferred fire
+        (``runs.admission_deferred_at`` is set; the marker is cleared
+        and the run dispatched on the first pass after the drain releases),
+        the run's pipeline is at
         ``max_concurrent_runs``, the org is at
         ``run_concurrency_limit``, or — FAR-1584 — the bounded ``runs``
         row-lock timeout fired while stamping ``dispatched_at`` (or the
@@ -848,12 +899,14 @@ async def dispatch_run(
             if run is not None and run.status in TERMINAL_STATUSES:
                 # A terminal run must NEVER be enqueued for execution — the
                 # executor would resurrect it to ``running``. Guardrail-blocked
-                # runs reach eval_failed at creation (FAR-208 item 2) and are
+                # runs reach check_failed at creation (FAR-208 item 2) and are
                 # refused here; this also hardens resumes against terminal runs.
                 # The helper also publishes the FAR-2950 ingestion hard-stop
                 # verdict — after the caller has committed the run and snapshot.
                 await _handle_terminal_run_at_dispatch(run, oid, rid)
                 return ("terminal_skipped", None)
+            if await _held_by_deploy_drain(session, run, rid):
+                return ("deferred", None)
             if await _capacity_deferred(session, rid):
                 _log.info("dispatch_run: run %s capacity-deferred (no enqueue)", rid)
                 return ("deferred", None)

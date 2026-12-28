@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import re
 
-from farna.core.pipeline_engine.error_codes import map_legacy_code
+from farna.core.pipeline_engine.error_codes import ERROR_CODE_REGISTRY, map_legacy_code
 
 # ---------------------------------------------------------------------------
 # Signature patterns → canonical error codes
@@ -143,15 +143,15 @@ _SIGNATURE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (_RATE_LIMIT_PATTERN, "model.rate_limited"),
 ]
 
-#: Provider-REFUSAL codes that can never succeed on a retry. Used by BOTH retry
-#: paths (the executor's run-level transient retry and the node-level runtime
-#: retry) and by the executor's ``failure`` retry-policy matcher — one
-#: definition, no drift between the three consumers.
-#:
-#: Includes ``model.insufficient_funds``: a JSONL ``"statusCode":402`` event is
-#: classified as that (more specific) code rather than ``provider.billing``, and
-#: it is exactly as permanent — a 402 refusal must still be excluded from every
-#: retry path and still raise the ``provider_failure`` alert.
+#: ALERTING subset (FAR-2006). These are the provider-refusal codes that page the
+#: DEDICATED ``EVENT_PROVIDER_FAILURE`` alert and are excluded from the generic
+#: ``EVENT_RUN_FAILED`` alert (the executor's notification tail, ``streaming`` /
+#: ``finalize``, reach them through the executor namespace as ``_ref`` string
+#: consumers). This is an ALERTING decision, separate from retry: it is
+#: CONSUMED BY ALERTING ONLY — no retry selector reads it. ``model_disabled`` is
+#: deliberately not here: it keeps its existing generic-alert routing (changing
+#: that is a separate alerting concern, not this retry-selector fix). It is a
+#: SUBSET of :data:`RETRY_REFUSED_PROVIDER_CODES` by construction (see below).
 NON_RETRYABLE_PROVIDER_CODES: frozenset[str] = frozenset(
     {
         "provider.authentication",
@@ -159,6 +159,30 @@ NON_RETRYABLE_PROVIDER_CODES: frozenset[str] = frozenset(
         "model.insufficient_funds",
     }
 )
+
+#: The SINGLE retry-refusal set that BOTH retry selectors consult — the
+#: executor's run-level ``failure`` retry-policy matcher
+#: (``retry_policy._failure_event_matches``) and the node-level inline retry
+#: selector (``runtime_retry.failure_event`` via
+#: :func:`non_retryable_provider_code`). Consulting one set is what stops the
+#: two from diverging: previously ``model_disabled`` was honoured on the
+#: run-level path but retried on the node-level path.
+#:
+#: Derived from the classifier's OWN signature table (:data:`_SIGNATURE_PATTERNS`)
+#: and the registry's per-code retryability, UNIONed with the alerting subset so
+#: the alert set is retry-refused by construction — a code the node-level
+#: classifier can emit and the registry marks non-retryable is refused on BOTH
+#: paths. This excludes retryable provider codes (rate-limit / timeout /
+#: connection, which can genuinely recover) and every non-provider class
+#: (``agent.stall`` / ``agent.failed`` are registry-non-retryable yet
+#: deliberately retryable when an operator's policy asks for it — they are not
+#: classifier-emitted provider refusals, so they are correctly absent here).
+#:
+#: Includes ``model.insufficient_funds`` (a JSONL ``"statusCode":402`` event is
+#: classified as that more specific code rather than ``provider.billing``, and it
+#: is equally permanent) and ``model_disabled`` (a disabled model does not switch
+#: back on inside one node attempt, so an inline retry only burns a dispatch).
+RETRY_REFUSED_PROVIDER_CODES: frozenset[str] = frozenset(code for _pattern, code in _SIGNATURE_PATTERNS if not ERROR_CODE_REGISTRY[code].retryable) | NON_RETRYABLE_PROVIDER_CODES
 
 
 def classify_provider_error(text: str | None) -> str | None:
@@ -186,10 +210,15 @@ def non_retryable_provider_code(text: str | None) -> str | None:
 
     A 401/402 provider refusal is permanent — re-dispatching the run or
     re-executing the node can never succeed, it only burns a slot and ~10
-    minutes per attempt (FAR-2006). Returns the canonical dotted code
-    (``provider.authentication`` / ``provider.billing``) or ``None`` when the
-    text carries no such signature (callers keep their existing retry
-    behaviour).
+    minutes per attempt (FAR-2006). A disabled model is equally permanent inside
+    one node attempt. Returns the canonical dotted code
+    (``provider.authentication`` / ``provider.billing`` / ``model_disabled`` /
+    ``model.insufficient_funds``) or ``None`` when the text carries no such
+    signature (callers keep their existing retry behaviour).
+
+    Checks membership of :data:`RETRY_REFUSED_PROVIDER_CODES` — the SAME set the
+    run-level ``failure`` retry-policy matcher consults — so the node-level and
+    run-level selectors cannot diverge.
 
     The value is canonicalized through :func:`map_legacy_code` so a legacy
     spelling can never be mistaken for a retryable code.
@@ -198,4 +227,4 @@ def non_retryable_provider_code(text: str | None) -> str | None:
     if code is None:
         return None
     canonical = map_legacy_code(code)
-    return canonical if canonical in NON_RETRYABLE_PROVIDER_CODES else None
+    return canonical if canonical in RETRY_REFUSED_PROVIDER_CODES else None

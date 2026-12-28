@@ -5,7 +5,7 @@ surface — every page, sidebar group and sidebar order, plus the breadcrumb /
 parent / permission metadata that the frontend router, the ``/api/v1/manifest``
 endpoint and Assistant's documentation indexer all read from it. Drift between the
 map and the real frontend router silently does two opposite things: a page
-that exists (e.g. onboarding, system-admin pages) is invisible to the product
+that exists (e.g. a shipped view, system-admin pages) is invisible to the product
 map, and a page the map advertises can be a dead redirect that no longer
 renders.
 
@@ -75,95 +75,62 @@ NON_PRODUCT_ROUTES = frozenset({"login", "org-login", "auth-callback", "not-foun
 #: least six spaces (top-level records sit at six, NESTED children — e.g. the
 #: Runners page's route-per-tab children, FAR-591 — sit deeper); everything
 #: after the routes array (``scrollBehavior``, guards) is non-route and must
-#: not be parsed. A route is a page when its block carries a ``component:``
-#: and a pure alias when it only carries a ``redirect:``.
-_PATH_INDENT = r"^\s{6,}path: "
-_ROUTE_BLOCK_START = re.compile(_PATH_INDENT + r"'[^']*'", re.MULTILINE)
-_ROUTE_NAME = re.compile(r"^\s{6,}name: '([^']+)'", re.MULTILINE)
-_HAS_COMPONENT = re.compile(r"^\s{6,}component:", re.MULTILINE)
-_IS_REDIRECT = re.compile(r"^\s{6,}redirect:", re.MULTILINE)
+#: not be parsed. Route objects may be written one key per line or inline on a
+#: single line (``{ path: ..., name: ..., component: ... }``), so a member key
+#: starts either at line start or after a comma on the same line. A route is a
+#: page when its block carries a ``component:`` and a pure alias when it only
+#: carries a ``redirect:``.
+_ROUTE_MEMBER_PREFIX = r"(?:^\s*(?:\{[ \t]*)?|,[ \t]*)"
+_ROUTE_BLOCK_START = re.compile(r"^\s*(?:\{[ \t]*)?path: '[^']*'", re.MULTILINE)
+_ROUTE_NAME = re.compile(_ROUTE_MEMBER_PREFIX + r"name: '([^']+)'", re.MULTILINE)
+_HAS_COMPONENT = re.compile(_ROUTE_MEMBER_PREFIX + r"component:", re.MULTILINE)
+_IS_REDIRECT = re.compile(_ROUTE_MEMBER_PREFIX + r"redirect:", re.MULTILINE)
+_SPREAD_IMPORT = re.compile(r"import\s*\{\s*(\w+)\s*\}\s*from\s*'(\./[^']+)'")
+_ROUTE_SPREAD = re.compile(r"^[ \t]*\.\.\.(\w+),?[ \t]*$", re.MULTILINE)
 
-#: Static ``data-testid`` literals contributing to each element inventory are
-#: qualified with the exact attribute form they must appear as in the sources.
-#: A ``data-testid`` is *static* in three template forms:
-#:
-#: - a plain attribute ``data-testid="lit"`` (matched with a ``(?<!:)``
-#:   guard so the ``:data-testid="expr"`` dynamic-binding form is excluded —
-#:   a bare-identifier expression like ``:data-testid="dataTestId"`` would
-#:   otherwise be misread as a literal testid);
-#: - a bound single-quoted string ``:data-testid="'lit'"``;
-#: - a bound template literal ``:data-testid="`lit`"`` (no interpolation).
-#:
-#: Any other binding evaluates to a dynamic value and is not an element.
-_TESTID_LITERAL = re.compile(
-    r"(?<!:)data-testid=\"([a-zA-Z0-9_-]+)\""
-    r"|:data-testid=\"'([a-zA-Z0-9_-]+)'\""
-    r"|:data-testid=\"`([a-zA-Z0-9_-]+)`\""
-)
+#: Shared static testid scanner — the SAME module ``scripts/pr_ready.py``
+#: imports, so the product-map gate and the pre-PR checker cannot drift.
+_testid_shared_loader = SourceFileLoader("testid_scanner_shared", str(REPO_ROOT / "scripts" / "testid_scanner.py"))
+_testid_shared = module_from_spec(spec_from_loader("testid_scanner_shared", _testid_shared_loader))
+_testid_shared_loader.exec_module(_testid_shared)
 
-#: A testid is not only ever the ``data-testid`` attribute: shared components
-#: accept it as a PROP and forward it to the rendered control, e.g.
-#: ``<Pagination prev-testid="runs-list-prev-page" />`` or
-#: ``<DataTable row-testid="admin-errors-row" />``. That value ships as a real
-#: testid but carries no ``data-testid`` spelling, so the literal scan above is
-#: blind to it and a documented element fails ``test_element_testids_exist_in_frontend``
-#: even though the surface exists. Collect any attribute name ending in
-#: ``testid`` or ``test-id`` as well — including the BARE spellings ``testid``
-#: and ``test-id`` (e.g. ``<Thing test-id="thing-x" />``, used in-tree by
-#: ``HitlNode.vue`` / ``RouterNode.vue`` / ``AdminAssistantView.vue``). Three
-#: static shapes count:
-#:
-#: - a plain attribute value ``x-testid="lit"`` / ``test-id="lit"`` /
-#:   ``testid="lit"`` (either quote style);
-#: - a bound string literal ``:x-testid="'lit'"`` / ``:test-id="'lit'"`` /
-#:   ``:testid="'lit'"`` (or ``'"lit"'`` / ``"`lit`"``);
-#: - a simple ternary whose BOTH branches are string literals, e.g.
-#:   ``:row-testid="open ? 'row-open' : 'row-closed'"``.
-#:
-#: A computed binding (an identifier, concatenation, interpolated template
-#: literal, or a ternary with a dynamic branch) evaluates to a value the scanner
-#: cannot know, so it is never collected - the guard stays conservative.
-_TESTID_ATTR_NAME = r"(?:[A-Za-z][\w-]*(?:testid|test-id)|testid|test-id)"
-_TESTID_ATTR_STATIC = re.compile(rf"""(?<![\w.:@-]){_TESTID_ATTR_NAME}\s*=\s*(?:"([a-zA-Z0-9_-]+)"|'([a-zA-Z0-9_-]+)')""")
-_TESTID_ATTR_BOUND = re.compile(rf"""(?<![\w.:@-])(?:v-bind:|:){_TESTID_ATTR_NAME}\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-_TESTID_STRING_LITERAL = re.compile(r"""^(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)$""")
-_TESTID_TERNARY = re.compile(
-    r"""^[^?:]+\?\s*(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)"""
-    r"""\s*:\s*(?:'([a-zA-Z0-9_-]+)'|"([a-zA-Z0-9_-]+)"|`([a-zA-Z0-9_-]+)`)$"""
-)
-
-#: The repo's element-coverage guard above and Playwright's ``getByTestId``
-#: both key on the exact attribute ``data-testid`` (``_TESTID_LITERAL``
-#: deliberately matches only that spelling). A ``data-test-id`` typo renders a
-#: DIFFERENT attribute: the browser keeps it, this suite's literal scan skips
-#: it, and Playwright's ``getByTestId`` cannot find it — so the control ships
-#: but stays invisible to the product map and to the e2e suite. The 2026-10-05
-#: walk found the whole ``EvalEditorView`` policy-gate surface (operator
-#: toggle, confirmation dialogs, action radios, error/retry, dirty-confirm) plus
-#: three ``PageHeader`` titles written as ``data-test-id``.
-_DATA_TEST_ID_TYPO = re.compile(r"data-test-id\s*=")
+_TESTID_LITERAL = _testid_shared.TESTID_LITERAL
+_static_testids_in_expression = _testid_shared.static_testids_in_expression
+_static_testids_in_text = _testid_shared.static_testids_in_text
+_DATA_TEST_ID_TYPO = _testid_shared.DATA_TEST_ID_TYPO
 
 
-def _routes_text() -> str:
+def _route_texts() -> list[str]:
+    """Router route source plus every route array module spread into it."""
     text = ROUTER_PATH.read_text(encoding="utf-8")
-    return text.split("scrollBehavior", 1)[0]
+    texts = [text.split("scrollBehavior", 1)[0]]
+    spread_names = set(_ROUTE_SPREAD.findall(text))
+    for identifier, relative in _SPREAD_IMPORT.findall(text):
+        if identifier not in spread_names:
+            continue
+        module_path = (ROUTER_PATH.parent / relative).with_suffix(".ts")
+        if not module_path.is_file():
+            raise AssertionError(f"router spreads imported route array {identifier!r} from missing module {relative!r}")
+        module_text = module_path.read_text(encoding="utf-8")
+        texts.append("\n".join(f"    {line}" for line in module_text.splitlines()))
+    return texts
 
 
 def _named_routes() -> dict[str, dict[str, bool]]:
     """Map each router route name to whether it renders and/or redirects."""
-    text = _routes_text()
-    starts = list(_ROUTE_BLOCK_START.finditer(text))
     named: dict[str, dict[str, bool]] = {}
-    for index, match in enumerate(starts):
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        block = text[match.start() : end]
-        name_match = _ROUTE_NAME.search(block)
-        if name_match is None:
-            continue
-        named[name_match.group(1)] = {
-            "renders": _HAS_COMPONENT.search(block) is not None,
-            "redirects": _IS_REDIRECT.search(block) is not None,
-        }
+    for text in _route_texts():
+        starts = list(_ROUTE_BLOCK_START.finditer(text))
+        for index, match in enumerate(starts):
+            end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+            block = text[match.start() : end]
+            name_match = _ROUTE_NAME.search(block)
+            if name_match is None:
+                continue
+            named[name_match.group(1)] = {
+                "renders": _HAS_COMPONENT.search(block) is not None,
+                "redirects": _IS_REDIRECT.search(block) is not None,
+            }
     return named
 
 
@@ -263,41 +230,6 @@ def _load_elements() -> dict[str, list[dict]]:
     return elements
 
 
-def _static_testids_in_expression(expression: str) -> set[str]:
-    """The literal testid(s) a bound attribute expression statically names.
-
-    Returns the empty set for anything computed (an identifier, a concatenation,
-    an interpolated template literal, a ternary with a dynamic branch), so a
-    dynamic value is never mistaken for a shipped literal.
-    """
-    stripped = expression.strip()
-    literal = _TESTID_STRING_LITERAL.match(stripped)
-    if literal is not None:
-        return {group for group in literal.groups() if group}
-    ternary = _TESTID_TERNARY.match(stripped)
-    if ternary is not None:
-        return {group for group in ternary.groups() if group}
-    return set()
-
-
-def _static_testids_in_text(text: str) -> set[str]:
-    """Every statically-known testid literal in one source file's text.
-
-    Unions the exact ``data-testid`` literal forms with the testid-valued
-    component-prop forms (see ``_TESTID_ATTR_STATIC`` / ``_TESTID_ATTR_BOUND``),
-    so a testid forwarded through a prop is recognised as shipped.
-    """
-    found: set[str] = set()
-    for match in _TESTID_LITERAL.finditer(text):
-        found.update(group for group in match.groups() if group)
-    for match in _TESTID_ATTR_STATIC.finditer(text):
-        found.update(group for group in match.groups() if group)
-    for match in _TESTID_ATTR_BOUND.finditer(text):
-        expression = match.group(1) if match.group(1) is not None else match.group(2)
-        found.update(_static_testids_in_expression(expression))
-    return found
-
-
 def _static_testids_in_frontend() -> frozenset[str]:
     """Every static testid literal shipped anywhere in the frontend."""
     src = set()
@@ -386,7 +318,7 @@ def test_no_data_test_id_typo_in_frontend():
     is silently invisible to the product map and to the e2e suite — the guard
     that is supposed to catch an unregistered testid never sees it. Fail closed
     on the typo so a shipped control cannot regress into the blind spot (the
-    2026-10-05 walk normalised the ``EvalEditorView`` policy-gate surface and
+    2026-10-05 walk normalised the ``CheckEditorView`` policy-gate surface and
     three ``PageHeader`` titles back to ``data-testid``).
     """
     src = REPO_ROOT / "frontend" / "src"
@@ -494,7 +426,7 @@ def test_mapped_route_elements_cover_owning_view_testids():
     than by a route renders on every authenticated route. Its testids are
     registered ONCE, on the route where the surface is actionable — the licence
     renewal notice (``components/licence/LicenceRenewalNotice.vue``, FAR-2075)
-    on ``/settings/license``, the onboarding banner and spotlight overlay on
+    on ``/settings/license``, the first-run wizard modal and spotlight overlay on
     ``/`` — exactly as the shell itself is not listed as an owning view of
     every route. The assertions below remain unchanged: a registered element
     must still render on the route it is registered for.
@@ -511,8 +443,18 @@ OWNED_PAGES = {
     "/": (
         "frontend/src/views/DashboardView.vue",
         "frontend/src/components/shared/PageHeader.vue",
-        "frontend/src/components/onboarding/OnboardingBanner.vue",
         "frontend/src/components/onboarding/SpotlightOverlay.vue",
+        "frontend/src/components/onboarding/FirstRunWizardModal.vue",
+        "frontend/src/components/onboarding/FirstRunWizardGoalStep.vue",
+        "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
+        "frontend/src/components/onboarding/OnboardingModelStep.vue",
+        "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
+        "frontend/src/components/onboarding/OnboardingOutcomeResult.vue",
+        "frontend/src/components/onboarding/OnboardingChangeFacts.vue",
+        "frontend/src/components/onboarding/OnboardingNextSteps.vue",
+        "frontend/src/components/runs/RunFieldProvenance.vue",
+        "frontend/src/components/onboarding/RunnerPrerequisiteGate.vue",
+        "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/DashboardNotificationsPanel.vue",
         "frontend/src/components/dashboard/DashboardSystemOverview.vue",
     ),
@@ -524,6 +466,7 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
+    "/workspace-rules": "frontend/src/views/WorkspaceRulesView.vue",
     "/system-maps": (
         "frontend/src/views/SystemMapsView.vue",
         "frontend/src/components/shared/PageHeader.vue",
@@ -619,11 +562,17 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/admin/system/orgs": "frontend/src/views/AdminSystemOrgsView.vue",
-    "/admin/feature-flags": (
-        "frontend/src/views/AdminFeatureFlagsView.vue",
-        "frontend/src/components/shared/FilterBar.vue",
+    "/admin/system/orgs": (
+        "frontend/src/views/AdminSystemOrgsView.vue",
+        "frontend/src/components/shared/PageHeader.vue",
+        "frontend/src/components/admin/orgs/OrgCreateDialog.vue",
+        "frontend/src/components/admin/orgs/OrgRenameDialog.vue",
+        "frontend/src/components/admin/orgs/OrgDeleteDialog.vue",
+        "frontend/src/components/admin/orgs/OrgMembersPanel.vue",
+        "frontend/src/components/admin/orgs/OrgAddMemberDialog.vue",
     ),
+    "/admin/features": ("frontend/src/views/AdminFeaturesView.vue",),
+    "/settings/features": ("frontend/src/views/PersonalFeaturesView.vue",),
     "/admin/housekeeping": (
         "frontend/src/views/AdminHousekeepingView.vue",
         "frontend/src/components/DbCapacityBanner.vue",
@@ -653,8 +602,14 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/admin/runners/profiles/new": "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
-    "/admin/runners/profiles/:id/edit": "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+    "/admin/runners/profiles/new": (
+        "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+        "frontend/src/components/runners/WorkspaceFolderSelector.vue",
+    ),
+    "/admin/runners/profiles/:id/edit": (
+        "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+        "frontend/src/components/runners/WorkspaceFolderSelector.vue",
+    ),
     "/admin/run-retention": (
         "frontend/src/views/AdminRunRetentionView.vue",
         "frontend/src/components/DbCapacityBanner.vue",
@@ -701,9 +656,14 @@ OWNED_PAGES = {
         "frontend/src/components/library/TierBackendMappingFields.vue",
     ),
     "/library/:id/create-pipeline": "frontend/src/views/LibraryPipelineWizard.vue",
-    "/composites/:id/editor": "frontend/src/views/pipeline/CompositeEditorView.vue",
+    "/composites/:id/editor": (
+        "frontend/src/views/pipeline/CompositeEditorView.vue",
+        "frontend/src/components/pipeline/NodeRunnerSection.vue",
+    ),
     "/pipelines/:id/editor": (
         "frontend/src/views/PipelineEditorView.vue",
+        "frontend/src/components/pipeline/PipelineEnvironmentProfileControl.vue",
+        "frontend/src/components/pipeline/NodeRunnerSection.vue",
         "frontend/src/components/pipeline/PipelineSnapshotTimeline.vue",
         "frontend/src/components/pipeline/PipelineNodeBadges.vue",
         "frontend/src/components/pipeline/SandboxCommandsEditor.vue",
@@ -715,9 +675,21 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    "/agents/:id/version": "frontend/src/views/AgentVersionView.vue",
+    "/runs/:id/activity": (
+        "frontend/src/views/RunAgentActivityView.vue",
+        "frontend/src/components/runs/AgentActivityRecord.vue",
+    ),
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",
+        "frontend/src/components/runs/RunCapabilityDeltas.vue",
+        "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
+        "frontend/src/components/runs/RunTimestamps.vue",
+        "frontend/src/components/runs/RunFieldProvenance.vue",
+        "frontend/src/components/runs/RunAgentProvenance.vue",
+        "frontend/src/components/runs/RunNotProven.vue",
+        "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",
         "frontend/src/components/shared/JsonViewer.vue",
         "frontend/src/components/shared/ErrorAlert.vue",
@@ -798,7 +770,7 @@ OWNED_PAGES = {
     # not only here. It is registered once, on the licence route, because that
     # is where the administrator acts on the warning and where Assistant's
     # index should point — the same convention as `/` listing the
-    # shell-rendered OnboardingBanner and SpotlightOverlay above. Deliberately
+    # shell-rendered FirstRunWizardModal and SpotlightOverlay above. Deliberately
     # NOT repeated on every route: the element inventory describes what a route
     # shows, and duplicating one shell surface across every route would
     # misdescribe it as route-owned.
@@ -860,18 +832,18 @@ OWNED_PAGES = {
         "frontend/src/components/pipelines/FolderListError.vue",
     ),
     "/analytics": "frontend/src/views/AnalyticsView.vue",
-    "/evals": (
-        "frontend/src/views/EvalsListView.vue",
+    "/checks": (
+        "frontend/src/views/ChecksListView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/evals/editor": (
-        "frontend/src/views/EvalEditorView.vue",
+    "/checks/editor": (
+        "frontend/src/views/CheckEditorView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/evals/proposals": (
-        "frontend/src/views/EvalProposalsQueueView.vue",
+    "/checks/proposals": (
+        "frontend/src/views/CheckProposalsQueueView.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
@@ -885,22 +857,49 @@ OWNED_PAGES = {
         "frontend/src/components/shared/FilterBar.vue",
     ),
     "/notifications": "frontend/src/views/NotificationsPage.vue",
-    "/onboarding": (
-        "frontend/src/views/OnboardingWizard.vue",
-        # FAR-2885: the first-run fast path owns its own evidence surface
-        # (run record, gate, audit line, eval result, walkthrough link), so its
-        # static testids are part of the /onboarding page surface.
-        "frontend/src/components/onboarding/FirstRunFastPath.vue",
-        # FAR-2973: the install-time tier -> backend mapping step.
-        "frontend/src/components/library/TierBackendMappingFields.vue",
-    ),
     "/pipelines/copy": (
         "frontend/src/views/CopyPipelineWizard.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    "/agents": (
+        "frontend/src/views/agents/AgentsListView.vue",
+        "frontend/src/components/agents/AgentsPageHeader.vue",
+    ),
+    "/agents/snippets": (
+        "frontend/src/views/agents/AgentSnippetsView.vue",
+        "frontend/src/components/agents/AgentsPageHeader.vue",
+    ),
+    "/agents/catalogue": "frontend/src/views/AgentCatalogueView.vue",
+    "/agents/:id": (
+        "frontend/src/views/agents/AgentDetailView.vue",
+        "frontend/src/components/agents/AgentInheritanceSummary.vue",
+        "frontend/src/components/agents/AgentResolvedPreview.vue",
+    ),
+    "/agents/:id/versions": (
+        "frontend/src/views/agents/AgentVersionsView.vue",
+        "frontend/src/components/agents/AgentVersionCompare.vue",
+    ),
     # FAR-2901: one form view serves the agent create and edit routes.
-    "/agents/new": "frontend/src/views/AgentEditorView.vue",
-    "/agents/:id/edit": "frontend/src/views/AgentEditorView.vue",
+    "/agents/new": (
+        "frontend/src/views/AgentEditorView.vue",
+        "frontend/src/components/agents/AgentInheritanceSummary.vue",
+        "frontend/src/components/agents/AgentResolvedPreview.vue",
+        "frontend/src/components/agents/AgentSnippetEditor.vue",
+        "frontend/src/components/agents/AgentFileEditor.vue",
+        "frontend/src/components/agents/AgentMcpEditor.vue",
+        "frontend/src/components/agents/AgentSecretEditor.vue",
+        "frontend/src/components/agents/AgentPermissionsEditor.vue",
+    ),
+    "/agents/:id/edit": (
+        "frontend/src/views/AgentEditorView.vue",
+        "frontend/src/components/agents/AgentInheritanceSummary.vue",
+        "frontend/src/components/agents/AgentResolvedPreview.vue",
+        "frontend/src/components/agents/AgentSnippetEditor.vue",
+        "frontend/src/components/agents/AgentFileEditor.vue",
+        "frontend/src/components/agents/AgentMcpEditor.vue",
+        "frontend/src/components/agents/AgentSecretEditor.vue",
+        "frontend/src/components/agents/AgentPermissionsEditor.vue",
+    ),
     "/runs/diff": (
         "frontend/src/views/AgentOutputDiffView.vue",
         "frontend/src/components/shared/JsonViewer.vue",

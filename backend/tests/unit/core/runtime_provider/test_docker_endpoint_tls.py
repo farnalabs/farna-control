@@ -302,7 +302,9 @@ class TestDockerProviderTlsValidation:
         p = DockerRuntimeProvider(docker_host="tcp://remote-host:2375")
         assert p._docker_host == "tcp://remote-host:2375"
 
-    def test_constructor_accepts_none_endpoint(self) -> None:
+    def test_constructor_accepts_none_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_DOCKER_HOST", raising=False)
+        monkeypatch.delenv("DOCKER_HOST", raising=False)
         from farna.core.runtime_provider.docker import DockerRuntimeProvider
 
         p = DockerRuntimeProvider(docker_host=None)

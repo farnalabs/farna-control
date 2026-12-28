@@ -69,11 +69,16 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+import sqlalchemy
+from cryptography.fernet import Fernet
 from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
+from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
+from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
+from farna.settings import get_settings
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -83,6 +88,12 @@ from farna.core.evidence_pack import EvidenceSigningError
 pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _VALID_32 = "a" * 32
+_SAMPLE_MODEL_BACKEND_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+
+
+def _write_org_backend_id(org_id: uuid.UUID) -> uuid.UUID:
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"contract-write-org-backend/{org_id}")
+
 
 #: Sentinel returned by ``_ts_operation_response_type`` when a route's success
 #: response is emitted inline (``{ [key: string]: unknown; }``) rather than as a
@@ -157,7 +168,31 @@ _MINIMAL_GRAPH_NODES = [
 SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     {"path": "/api/v1/me", "method": "get", "operation_id": "me_api_v1_me_get"},
     {"path": "/api/v1/auth/me", "method": "get", "operation_id": "me_api_v1_auth_me_get"},
+    {
+        # FAR-3135 added the deferred-admission population to ``deployment_info``.
+        # The endpoint is public and answers 200 on a fresh deployment.
+        "path": "/api/v1/deployment",
+        "method": "get",
+        "operation_id": "deployment_info_api_v1_deployment_get",
+    },
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
+    {
+        # The caller's own sidebar feature-visibility preferences: a fresh
+        # account has none, so the live read is the empty map.
+        "path": "/api/v1/me/feature-visibility",
+        "method": "get",
+        "operation_id": "get_feature_visibility_api_v1_me_feature_visibility_get",
+    },
+    {
+        # The write sample sets one preference on the fresh write_org account
+        # and echoes the stored map.
+        "path": "/api/v1/me/feature-visibility/{flag_name}",
+        "request_path": "/api/v1/me/feature-visibility/webhook_notification_log",
+        "method": "put",
+        "operation_id": "update_feature_visibility_api_v1_me_feature_visibility__flag_name__put",
+        "request_json": {"value": "hide"},
+        "expected_status": 200,
+    },
     {
         # FAR-3283 added ``get_first_run_readiness``. A fresh org answers 200
         # with an honest not-ready readiness body, so the live case needs no
@@ -165,6 +200,24 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/onboarding/first-run",
         "method": "get",
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
+    },
+    {
+        # FAR-3284 made dismissal a per-account record. The write sample's
+        # fresh org takes the dismissal and returns ``dismissed: true``.
+        "path": "/api/v1/onboarding/dismiss",
+        "method": "post",
+        "operation_id": "dismiss_onboarding_api_v1_onboarding_dismiss_post",
+        "no_request_body": True,
+    },
+    {
+        "path": "/api/v1/onboarding/repository-probe",
+        "method": "post",
+        "operation_id": "probe_repository_endpoint_api_v1_onboarding_repository_probe_post",
+        "request_json": {
+            "stack_id": "python-uv-pytest",
+            "repository_path": "/nonexistent-repository-probe-path-00000000",
+        },
+        "expected_status": 200,
     },
     {
         "path": "/api/v1/admin/audit/evidence-pack",
@@ -182,6 +235,53 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
     {
+        "path": "/api/v1/admin/audit/verify",
+        "method": "get",
+        "operation_id": "verify_chain_endpoint_api_v1_admin_audit_verify_get",
+    },
+    {
+        "path": "/api/v1/admin/orgs",
+        "method": "get",
+        "operation_id": "admin_list_orgs_api_v1_admin_orgs_get",
+        "system_admin": True,
+    },
+    {
+        "path": "/api/v1/agents/catalogue",
+        "method": "get",
+        "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
+    },
+    {
+        "path": "/api/v1/agents",
+        "method": "get",
+        "operation_id": "list_agents_endpoint_api_v1_agents_get",
+        "params": {"catalogue_only": "true"},
+    },
+    {
+        "path": "/api/v1/agents/catalogue/{identifier}/copy",
+        "request_path": "/api/v1/agents/catalogue/persona-pull-request-reviewer/copy",
+        "method": "post",
+        "operation_id": "copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post",
+        "expected_status": 201,
+        "no_request_body": True,
+    },
+    {
+        # FLOOR-03: the detection-only outputs read returns reported provenance
+        # labels and detection-only wording; the seed records one hook output so
+        # the live response carries a real item.
+        "path": "/api/v1/runs/{run_id}/detection-only-outputs",
+        "method": "get",
+        "operation_id": "list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get",
+        "seed": "detection_only_run",
+    },
+    {
+        # RULES-01/02/03: the read-only Workspace rules surface answers 200 with
+        # reported provenance and detection-only wording (source_missing on a
+        # fresh org).
+        "path": "/api/v1/workspace-rules",
+        "method": "get",
+        "operation_id": "get_workspace_rules_api_v1_workspace_rules_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
         "method": "post",
@@ -194,7 +294,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
         "method": "post",
         "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
-        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "request_json": {
+            "name": "Contract Roundtrip Pipeline",
+            "description": "Created from the library template",
+            "model_backend_id": str(_SAMPLE_MODEL_BACKEND_ID),
+        },
         "expected_status": 201,
     },
     {
@@ -267,6 +371,27 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "get",
         "operation_id": "get_air_gap_readiness_api_v1_admin_air_gap_readiness_get",
     },
+    {
+        "path": "/api/v1/runs/{run_id}",
+        "method": "get",
+        "operation_id": "get_run_status_api_v1_runs__run_id__get",
+        "seed": "run",
+    },
+    {
+        # FAR-3057 canonicalises the attempt's stored error_code at the read
+        # boundary. Seed a real run with one attempt carrying a legacy raw
+        # spelling so the live response proves the canonicalisation.
+        "path": "/api/v1/runs/{run_id}/attempts",
+        "method": "get",
+        "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
+        "seed": "run_attempt",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/agent-activity",
+        "method": "get",
+        "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
+        "seed": "agent_activity_run",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -328,6 +453,18 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
+        "path": "/api/v1/pipelines/{pipeline_id}/triggers",
+        "method": "post",
+        "operation_id": "create_trigger_api_v1_pipelines__pipeline_id__triggers_post",
+        "seed": "observability_alert_create",
+        "request_json": {
+            "name": "contract-observability-alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": "00000000-0000-0000-0000-0000000000c1"},
+        },
+        "expected_status": 201,
+    },
+    {
         # FAR-2924 added the scheduled activity-report export. It is a live
         # write against the fresh ``write_org`` (like the environment-profile
         # create sample) and returns ``ActivityReportScheduleResponse``.
@@ -340,6 +477,19 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
             "recipients": ["ops@example.com"],
         },
         "expected_status": 201,
+    },
+    {
+        # FAR-3496 changed ``login`` to apply the durable per-account lockout
+        # before password verification. Seed the fresh write-org account with a
+        # real password hash, then call the actual pre-auth route with its
+        # email/password JSON body. The route declares an inline ``unknown``
+        # success body, so the token shape is asserted semantically below.
+        "path": "/api/v1/auth/login",
+        "method": "post",
+        "operation_id": "login_api_v1_auth_login_post",
+        "seed": "login_session",
+        "request_json": {"email": "placeholder@example.com", "password": _REFRESH_SESSION_PASSWORD},
+        "expected_status": 200,
     },
     {
         # FAR-3094 changed ``refresh`` (the rotated access token now carries the
@@ -392,6 +542,37 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "request_json": {"token": "contract-roundtrip-unusable-invite-token"},
         "expected_status": 200,
     },
+    {
+        # FAR-3546 added the runner workspace allowlist management API. The
+        # path-free capability read and the admin-gated list are live against
+        # the shared org; their responses are validated against both contracts.
+        "path": "/api/v1/runners/workspaces",
+        "method": "get",
+        "operation_id": "list_runner_workspace_folders_route_api_v1_runners_workspaces_get",
+    },
+    {
+        "path": "/api/v1/runners/workspaces/capability",
+        "method": "get",
+        "operation_id": "get_runner_workspace_capability_api_v1_runners_workspaces_capability_get",
+    },
+    {
+        # The add route runs against the fresh write_org; the canonical host
+        # directory exists on the runner and is only recorded in the throwaway
+        # org's allowlist (no file is written or deleted).
+        "path": "/api/v1/runners/workspaces",
+        "method": "post",
+        "operation_id": "add_runner_workspace_folder_route_api_v1_runners_workspaces_post",
+        "request_json": {"path": str(_REPO_ROOT), "name": "Contract Roundtrip Workspace", "read_only": False},
+        "expected_status": 201,
+    },
+    {
+        # The remove route needs a real allowlisted folder id in the fresh
+        # write_org; the live harness seeds one through the real add route
+        # (and removes only that entry, never the folder).
+        "path": "/api/v1/runners/workspaces/{folder_id}",
+        "method": "delete",
+        "operation_id": "remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete",
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -406,6 +587,60 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3527 made ``get_agent_endpoint`` return the current-version
+        # metadata (version no/status/digest/parent/harness and used_by_count).
+        # The read needs an existing agent row, which the fixed-sample harness
+        # cannot seed without a per-route fixture, so the wire shape is pinned
+        # deterministically against ``AgentResponse``.
+        "path": "/api/v1/agents/{agent_id}",
+        "method": "get",
+        "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
+    },
+    {
+        "path": "/api/v1/onboarding/starter-pipeline",
+        "method": "post",
+        "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
+    },
+    {
+        # FAR-3497 added ``pipeline_count`` to the model backend read responses.
+        # The list route is only live-callable against an org with a seeded
+        # backend and the detail route needs a real backend id, so pin both
+        # wire shapes deterministically against ``ModelBackendResponse``.
+        "path": "/api/v1/model-backends",
+        "method": "get",
+        "operation_id": "list_model_backends_endpoint_api_v1_model_backends_get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}",
+        "method": "get",
+        "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}/health-check",
+        "method": "post",
+        "operation_id": "recheck_model_backend_health_endpoint_api_v1_model_backends__backend_id__health_check_post",
+    },
+    {
+        # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
+        # added its first-readiness boot-timing emit. A live call needs a
+        # healthy Redis/worker/cron environment and answers 503 when any of them
+        # is unavailable, which a DB-only fixed-sample harness cannot guarantee,
+        # so the wire shape is pinned deterministically against
+        # ``ReadinessResponse``.
+        "path": "/healthz/ready",
+        "method": "get",
+        "operation_id": "readiness_healthz_ready_get",
+    },
+    {
+        # FAR-3288 changed ``seed_examples`` (the legacy progress update was
+        # retired). A live call needs a configured model backend, which the
+        # fixed-sample harness does not seed, so the wire shape is pinned
+        # deterministically against ``SeedExamplesResponse``.
+        "path": "/api/v1/onboarding/seed-examples",
+        "method": "post",
+        "operation_id": "seed_examples_api_v1_onboarding_seed_examples_post",
+    },
+    {
         # FAR-3072 changed ``issue_license`` (the email now carries the derived
         # public key and renewal wording). A live call needs a system-admin
         # principal and a matching signing keypair, so the wire shape is pinned
@@ -413,6 +648,24 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/license/issue",
         "method": "post",
         "operation_id": "issue_license_api_v1_admin_license_issue_post",
+    },
+    {
+        "path": "/api/v1/api-keys/{key_id}",
+        "method": "put",
+        "operation_id": "update_api_key_endpoint_api_v1_api_keys__key_id__put",
+    },
+    {
+        "path": "/api/v1/api-keys/{key_id}",
+        "method": "delete",
+        "operation_id": "revoke_api_key_endpoint_api_v1_api_keys__key_id__delete",
+    },
+    {
+        # FAR-3418 added the privileged rotation permission to the status route.
+        # A live call requires the system-admin permission setup, so pin its
+        # response wire shape deterministically.
+        "path": "/api/v1/admin/rotation/status",
+        "method": "get",
+        "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
     },
     {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
@@ -482,6 +735,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "test_trigger_api_v1_triggers__trigger_id__test_post",
     },
     {
+        "path": "/api/v1/triggers/{trigger_id}/slack",
+        "method": "post",
+        "operation_id": "receive_slack_event_api_v1_triggers__trigger_id__slack_post",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}",
+        "method": "post",
+        "operation_id": "replay_webhook_api_v1_triggers__trigger_id__webhook_replay__event_id__post",
+    },
+    {
         # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
         # on mutually exclusive revision_id/at). The live case needs a
         # published system map with a revision, which a fixed-sample harness
@@ -524,12 +787,17 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
     },
+    # ``/api/v1/runs/{run_id}`` is a LIVE sample (``SAMPLED_ROUTES``) after
+    # merging main, so it must not also appear here - the two sample sets are
+    # disjoint (``test_the_two_sample_sets_are_not_conflated``). Its wire shape
+    # (``capability_deltas`` + FAR-3413's ``binding_snapshot``) is pinned by the
+    # shared ``SAMPLE_PAYLOADS`` entry, which is validated for both sample sets.
     {
-        # ADR 070 §4 changed this route (the eval results are a run child
+        # ADR 070 §4 changed this route (the check results are a run child
         # reached by the run id).
-        "path": "/api/v1/runs/{run_id}/evals",
+        "path": "/api/v1/runs/{run_id}/checks",
         "method": "get",
-        "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
+        "operation_id": "list_run_checks_api_v1_runs__run_id__checks_get",
     },
     {
         # The credential-scrubbing fix changed ``get_run_logs`` (the retained
@@ -553,6 +821,13 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_run_events_api_v1_runs__run_id__events_get",
     },
     {
+        # Workspace lifecycle events require a seeded run and audit-event rows,
+        # so pin the response wire shape deterministically.
+        "path": "/api/v1/runs/{run_id}/workspace-events",
+        "method": "get",
+        "operation_id": "get_run_workspace_events_api_v1_runs__run_id__workspace_events_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/adapt",
         "method": "post",
         "operation_id": "copy_to_adapt_endpoint_api_v1_libraries__primitive_id__adapt_post",
@@ -561,6 +836,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/registry/primitives/{slug}/download",
         "method": "post",
         "operation_id": "download_registry_primitive_endpoint_api_v1_registry_primitives__slug__download_post",
+    },
+    {
+        # The payload-mismatch fix changed ``publish_primitive_v2`` to sign and
+        # checksum the versioned canonical payload. A live call writes to the
+        # process-global in-memory registry and needs a valid Ed25519 signature,
+        # so pin its response wire shape deterministically against
+        # ``PublishResponseV2``.
+        "path": "/api/v1/registry/publish",
+        "method": "post",
+        "operation_id": "publish_primitive_v2_api_v1_registry_publish_post",
+    },
+    {
+        # The same fix changed ``verify_registry_primitive_v2`` to rebuild the
+        # versioned canonical payload for both the PEM and hex key paths. A live
+        # call needs an authenticated principal (``registry.pull``), so pin the
+        # response wire shape deterministically against ``VerifyResponseV2``.
+        "path": "/api/v1/registry/verify/{slug}",
+        "method": "get",
+        "operation_id": "verify_registry_primitive_v2_api_v1_registry_verify__slug__get",
     },
     {
         # FAR-2960 added the tracker event intake route. A live call needs a
@@ -582,6 +876,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
     },
     {
+        # FAR-3531 changed ``confirm_import_endpoint`` (secret-use actor and
+        # PermissionDenied arm). A live call needs a real bundle plus seeded
+        # org state to confirm, so its response wire shape is pinned
+        # deterministically here.
+        "path": "/api/v1/libraries/import/confirm",
+        "method": "post",
+        "operation_id": "confirm_import_endpoint_api_v1_libraries_import_confirm_post",
+    },
+    {
         # FAR-2938 added the triage fallback-rate read. A live call needs a
         # seeded run carrying a terminal ``triage`` record, which a fixed-sample
         # harness cannot seed without a per-route fixture, so the response wire
@@ -592,13 +895,13 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     },
     {
         # FAR-366 changed ``update_policy_gate`` (the PUT extracted into small
-        # helpers). A live call needs a seeded eval plus its live gate and an
+        # helpers). A live call needs a seeded check plus its live gate and an
         # advisory-lock-capable session, which a fixed-sample harness cannot
         # seed without a per-route fixture, so the response wire shape is pinned
         # deterministically against ``PolicyGateResponse``.
-        "path": "/api/v1/evals/{eval_id}/policy-gate",
+        "path": "/api/v1/checks/{check_id}/policy-gate",
         "method": "put",
-        "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
+        "operation_id": "update_policy_gate_api_v1_checks__check_id__policy_gate_put",
     },
     {
         # FAR-2924 added the provenance-graded activity report read. Its handler
@@ -623,6 +926,64 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
         "method": "get",
         "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
+    },
+    {
+        # FAR-3512 re-validated the environment-profile binding on pipeline and
+        # composite writes. These routes need seeded rows, so their wire shapes
+        # are pinned deterministically against the named response models.
+        "path": "/api/v1/pipelines/{pipeline_id}",
+        "method": "patch",
+        "operation_id": "update_pipeline_endpoint_api_v1_pipelines__pipeline_id__patch",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/graph",
+        "method": "put",
+        "operation_id": "replace_pipeline_graph_endpoint_api_v1_pipelines__pipeline_id__graph_put",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}",
+        "method": "patch",
+        "operation_id": "patch_pipeline_graph_node_endpoint_api_v1_pipelines__pipeline_id__graph_nodes__node_id__patch",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/save-as-composite",
+        "method": "post",
+        "operation_id": "save_as_composite_endpoint_api_v1_pipelines__pipeline_id__save_as_composite_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots",
+        "method": "post",
+        "operation_id": "save_edit_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback",
+        "method": "post",
+        "operation_id": "rollback_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots__snapshot_id__rollback_post",
+    },
+    {
+        "path": "/api/v1/composite-templates",
+        "method": "post",
+        "operation_id": "create_composite_template_endpoint_api_v1_composite_templates_post",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/editor",
+        "method": "put",
+        "operation_id": "save_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_put",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/publish",
+        "method": "post",
+        "operation_id": "publish_composite_endpoint_api_v1_composite_templates__template_id__publish_post",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/restore",
+        "method": "post",
+        "operation_id": "restore_composite_template_endpoint_api_v1_composite_templates__template_id__restore_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/restore",
+        "method": "post",
+        "operation_id": "restore_pipeline_endpoint_api_v1_pipelines__pipeline_id__restore_post",
     },
     {
         # The reveal handler changed (the audit trail plus the ADR 070 §5 team
@@ -720,6 +1081,49 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "set_user_context_source_api_v1_me_assistant_context_sources__source_key__put",
     },
     {
+        # FAR-3443 added the system model backend binding to the assistant
+        # configuration. A live call needs a system-admin principal and seeded
+        # org config, so the success wire shape is pinned deterministically
+        # against ``AssistantConfigResponse``.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "get",
+        "operation_id": "get_assistant_config_api_v1_admin_assistant_config_get",
+    },
+    {
+        # Same FAR-3443 binding on the admin config write route.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "put",
+        "operation_id": "update_assistant_config_api_v1_admin_assistant_config_put",
+    },
+    {
+        # FAR-3443 added the system-wide assistant capability tier policy.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "get",
+        "operation_id": "get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get",
+    },
+    {
+        # Same FAR-3443 policy on the write route.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "put",
+        "operation_id": "set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put",
+    },
+    {
+        # FAR-3443 added the client-facing effective capability read.
+        "path": "/api/v1/me/assistant/capabilities",
+        "method": "get",
+        "operation_id": "get_assistant_capabilities_api_v1_me_assistant_capabilities_get",
+    },
+    {
+        # FAR-3443 resolved the capability tier inside ``stream_chat`` and
+        # FAR-3440 removed the UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag. A live call needs a seeded
+        # owned session and the fake stream model, so the response is pinned
+        # deterministically here.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
+    {
         # FAR-3038 added the first-run setup status read. It is DB-backed (the
         # answer depends on whether a human account exists), so a live call is
         # not deterministic in a shared integration database. Its success wire
@@ -773,6 +1177,12 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "status": "201",
     },
     {
+        "path": "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}",
+        "method": "post",
+        "operation_id": "add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post",
+        "status": "201",
+    },
+    {
         # FAR-3152 changed ``submit_manual_output`` (the run-scoped
         # ``hitl.gate_decided`` evidence). A live call needs a seeded run paused
         # at a claimed manual node plus a working resume executor, which a
@@ -798,19 +1208,19 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_dashboard_summary_api_v1_admin_dashboard_summary_get",
     },
     {
-        "path": "/api/v1/admin/evals/dashboard",
+        "path": "/api/v1/admin/checks/dashboard",
         "method": "get",
-        "operation_id": "eval_dashboard_api_v1_admin_evals_dashboard_get",
+        "operation_id": "check_dashboard_api_v1_admin_checks_dashboard_get",
     },
     {
-        "path": "/api/v1/admin/evals/okr-progress/{suite_id}",
+        "path": "/api/v1/admin/checks/okr-progress/{suite_id}",
         "method": "get",
-        "operation_id": "okr_progress_api_v1_admin_evals_okr_progress__suite_id__get",
+        "operation_id": "okr_progress_api_v1_admin_checks_okr_progress__suite_id__get",
     },
     {
-        "path": "/api/v1/admin/evals/regressions",
+        "path": "/api/v1/admin/checks/regressions",
         "method": "get",
-        "operation_id": "eval_regressions_api_v1_admin_evals_regressions_get",
+        "operation_id": "check_regressions_api_v1_admin_checks_regressions_get",
     },
     {
         "path": "/api/v1/admin/hitl/overdue",
@@ -936,6 +1346,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/users/{user_id}",
         "method": "put",
         "operation_id": "admin_update_user_api_v1_admin_users__user_id__put",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}/system-admin",
+        "method": "put",
+        "operation_id": "admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put",
     },
     {
         # FAR-3137 added the opt-in version-notification admin surface. Every
@@ -1083,7 +1498,281 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
+    # The check rename sweep (FAR-3306/FAR-3307) changed these handlers
+    # (renamed modules, identifiers and route paths), so the ratchet requires a
+    # deterministic round-trip case for each. They are contract-only samples:
+    # the wire shapes are pinned against ``SAMPLE_PAYLOADS`` and the generated
+    # frontend type.
+    {"path": "/api/v1/agents/{agent_id}/prompts", "method": "get", "operation_id": "list_prompt_versions_api_v1_agents__agent_id__prompts_get"},
+    {"path": "/api/v1/agents/{agent_id}/prompts/{version}", "method": "get", "operation_id": "get_prompt_version_endpoint_api_v1_agents__agent_id__prompts__version__get"},
+    {"path": "/api/v1/check-coverage-gap", "method": "get", "operation_id": "check_coverage_gap_api_v1_check_coverage_gap_get"},
+    {"path": "/api/v1/check-datasets", "method": "get", "operation_id": "list_check_datasets_api_v1_check_datasets_get"},
+    {"path": "/api/v1/check-datasets/{dataset_id}", "method": "get", "operation_id": "get_check_dataset_api_v1_check_datasets__dataset_id__get"},
+    {"path": "/api/v1/check-suites", "method": "get", "operation_id": "list_check_suites_api_v1_check_suites_get"},
+    {"path": "/api/v1/check-suites/{suite_id}", "method": "get", "operation_id": "get_check_suite_api_v1_check_suites__suite_id__get"},
+    {"path": "/api/v1/checks", "method": "get", "operation_id": "list_check_definitions_api_v1_checks_get"},
+    {"path": "/api/v1/checks/coverage", "method": "get", "operation_id": "check_coverage_api_v1_checks_coverage_get"},
+    {"path": "/api/v1/checks/findings/{finding_id}", "method": "get", "operation_id": "get_finding_api_v1_checks_findings__finding_id__get"},
+    {"path": "/api/v1/checks/leaderboard", "method": "get", "operation_id": "check_leaderboard_api_v1_checks_leaderboard_get"},
+    {"path": "/api/v1/checks/{check_id}", "method": "get", "operation_id": "get_check_definition_api_v1_checks__check_id__get"},
+    {"path": "/api/v1/checks/{check_id}/acceptance-rate", "method": "get", "operation_id": "get_acceptance_rate_api_v1_checks__check_id__acceptance_rate_get"},
+    {"path": "/api/v1/checks/{check_id}/mute-policy", "method": "get", "operation_id": "get_mute_policy_api_v1_checks__check_id__mute_policy_get"},
+    {"path": "/api/v1/checks/{check_id}/policy-gate", "method": "get", "operation_id": "get_policy_gate_api_v1_checks__check_id__policy_gate_get"},
+    {"path": "/api/v1/checks/{check_id}/timeseries", "method": "get", "operation_id": "check_timeseries_api_v1_checks__check_id__timeseries_get"},
+    {"path": "/api/v1/compliance/evidence-index", "method": "get", "operation_id": "get_evidence_index_endpoint_api_v1_compliance_evidence_index_get"},
+    {"path": "/api/v1/dashboard/summary", "method": "get", "operation_id": "dashboard_summary_api_v1_dashboard_summary_get"},
+    {"path": "/api/v1/dashboard/trends", "method": "get", "operation_id": "dashboard_trends_api_v1_dashboard_trends_get"},
+    {"path": "/api/v1/feedback/proposals", "method": "get", "operation_id": "list_check_proposals_api_v1_feedback_proposals_get"},
+    {"path": "/api/v1/guardrails/config", "method": "get", "operation_id": "get_guardrail_config_api_v1_guardrails_config_get"},
+    {"path": "/api/v1/guardrails/config/drift", "method": "get", "operation_id": "get_guardrail_drift_api_v1_guardrails_config_drift_get"},
+    {"path": "/api/v1/variant-groups/batches/{batch_id}/compare", "method": "get", "operation_id": "batch_compare_api_v1_variant_groups_batches__batch_id__compare_get"},
+    {"path": "/api/v1/agents/{agent_id}", "method": "patch", "operation_id": "update_agent_endpoint_api_v1_agents__agent_id__patch"},
+    {"path": "/api/v1/check-datasets/{dataset_id}", "method": "patch", "operation_id": "update_check_dataset_api_v1_check_datasets__dataset_id__patch"},
+    {"path": "/api/v1/check-suites/{suite_id}", "method": "patch", "operation_id": "update_check_suite_api_v1_check_suites__suite_id__patch"},
+    {"path": "/api/v1/checks/{check_id}/mute-policy", "method": "patch", "operation_id": "update_mute_policy_api_v1_checks__check_id__mute_policy_patch"},
+    {"path": "/api/v1/checks/{check_id}/policy-gate/toggle", "method": "patch", "operation_id": "toggle_policy_gate_api_v1_checks__check_id__policy_gate_toggle_patch"},
+    {"path": "/api/v1/agents/{agent_id}/prompts/{version}/apply", "method": "post", "operation_id": "apply_optimized_prompt_api_v1_agents__agent_id__prompts__version__apply_post"},
+    {"path": "/api/v1/agents/{agent_id}/prompts/rollback/{version}", "method": "put", "operation_id": "rollback_prompt_api_v1_agents__agent_id__prompts_rollback__version__put"},
+    {"path": "/api/v1/agents/{agent_id}/prompts/{version}/optimize", "method": "post", "operation_id": "optimize_prompt_api_v1_agents__agent_id__prompts__version__optimize_post"},
+    {"path": "/api/v1/check-datasets", "method": "post", "operation_id": "create_check_dataset_api_v1_check_datasets_post"},
+    {"path": "/api/v1/check-suites", "method": "post", "operation_id": "create_check_suite_api_v1_check_suites_post"},
+    {"path": "/api/v1/checks", "method": "post", "operation_id": "create_check_definition_api_v1_checks_post"},
+    {"path": "/api/v1/checks/compare", "method": "post", "operation_id": "compare_checks_api_v1_checks_compare_post"},
+    {"path": "/api/v1/checks/findings/{finding_id}/resolve", "method": "post", "operation_id": "resolve_finding_api_v1_checks_findings__finding_id__resolve_post"},
+    {"path": "/api/v1/checks/from-run", "method": "post", "operation_id": "create_check_from_run_api_v1_checks_from_run_post"},
+    {"path": "/api/v1/checks/{check_id}/mute-policy/unmute", "method": "post", "operation_id": "unmute_definition_endpoint_api_v1_checks__check_id__mute_policy_unmute_post"},
+    {"path": "/api/v1/checks/{check_id}/policy-gate", "method": "post", "operation_id": "create_policy_gate_api_v1_checks__check_id__policy_gate_post"},
+    {"path": "/api/v1/feedback/proposals/{record_id}/publish", "method": "post", "operation_id": "publish_check_proposal_api_v1_feedback_proposals__record_id__publish_post"},
+    {"path": "/api/v1/feedback/{record_id}/detect-gap", "method": "post", "operation_id": "detect_check_gap_api_v1_feedback__record_id__detect_gap_post"},
+    {"path": "/api/v1/guardrails/config/apply", "method": "post", "operation_id": "apply_guardrail_config_api_v1_guardrails_config_apply_post"},
+    {"path": "/api/v1/guardrails/config/drift/check", "method": "post", "operation_id": "post_guardrail_drift_check_api_v1_guardrails_config_drift_check_post"},
+    {"path": "/api/v1/guardrails/config/import", "method": "post", "operation_id": "import_guardrail_config_api_v1_guardrails_config_import_post"},
+    {"path": "/api/v1/guardrails/config/propose", "method": "post", "operation_id": "propose_guardrail_config_api_v1_guardrails_config_propose_post"},
+    {"path": "/api/v1/guardrails/config/reject", "method": "post", "operation_id": "reject_guardrail_config_api_v1_guardrails_config_reject_post"},
+    {"path": "/api/v1/pipelines/{pipeline_id}/quality-report", "method": "post", "operation_id": "trigger_quality_report_api_v1_pipelines__pipeline_id__quality_report_post"},
+    {"path": "/api/v1/runs/{run_id}/guardrail-override", "method": "post", "operation_id": "guardrail_override_run_api_v1_runs__run_id__guardrail_override_post"},
+    {"path": "/api/v1/system-maps/discover", "method": "post", "operation_id": "discover_system_map_api_v1_system_maps_discover_post"},
+    {"path": "/api/v1/system-maps/{map_id}/revisions", "method": "post", "operation_id": "create_system_map_revision_endpoint_api_v1_system_maps__map_id__revisions_post"},
+    {"path": "/api/v1/variant-groups", "method": "post", "operation_id": "create_group_api_v1_variant_groups_post"},
+    {"path": "/api/v1/checks/suites/{suite_id}/alerting", "method": "put", "operation_id": "update_suite_alerting_api_v1_checks_suites__suite_id__alerting_put"},
+    {"path": "/api/v1/checks/{check_id}", "method": "put", "operation_id": "update_check_definition_api_v1_checks__check_id__put"},
+    {"path": "/api/v1/variant-groups/{group_id}", "method": "put", "operation_id": "update_group_api_v1_variant_groups__group_id__put"},
+    {
+        # FAR-3440 changed ``stream_chat`` (removed UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag). The route streams SSE through
+        # a free-form ``unknown`` 200 response, so a live call is not a JSON
+        # sample; pin its contract deterministically instead.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "get",
+        "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
+    },
+    {
+        # RULES-02: historical reads resolve the compiled rule digest from a
+        # seeded run snapshot, so pin the deterministic wire shape.
+        "path": "/api/v1/runs/{run_id}/workspace-rules",
+        "method": "get",
+        "operation_id": "get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}",
+        "method": "patch",
+        "operation_id": "admin_rename_org_api_v1_admin_orgs__org_id__patch",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members",
+        "method": "get",
+        "operation_id": "admin_list_org_members_api_v1_admin_orgs__org_id__members_get",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "method": "put",
+        "operation_id": "admin_update_org_member_api_v1_admin_orgs__org_id__members__account_id__put",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore",
+        "method": "post",
+        "operation_id": "admin_restore_org_member_api_v1_admin_orgs__org_id__members__account_id__restore_post",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions",
+        "method": "get",
+        "operation_id": "list_agent_versions_endpoint_api_v1_agents__agent_id__versions_get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions",
+        "method": "post",
+        "operation_id": "create_agent_version_endpoint_api_v1_agents__agent_id__versions_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}",
+        "method": "get",
+        "operation_id": "get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}",
+        "method": "patch",
+        "operation_id": "update_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__patch",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/publish",
+        "method": "post",
+        "operation_id": "publish_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__publish_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/archive",
+        "method": "post",
+        "operation_id": "archive_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__archive_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/preview",
+        "method": "get",
+        "operation_id": "preview_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__preview_get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/export",
+        "method": "get",
+        "operation_id": "export_agent_version_endpoint_api_v1_agents__agent_id__export_get",
+    },
+    {
+        # Deterministic-only: the handler returns raw bundle bytes with an inline
+        # free-form JSON response and a live call needs a seeded agent-bundle
+        # grant.
+        "path": "/api/v1/agent-versions/{version_id}/bundle",
+        "method": "get",
+        "operation_id": "get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get",
+    },
+    {
+        "path": "/api/v1/snippet-folders",
+        "method": "get",
+        "operation_id": "list_snippet_folders_endpoint_api_v1_snippet_folders_get",
+    },
+    {
+        "path": "/api/v1/snippet-folders",
+        "method": "post",
+        "operation_id": "create_snippet_folder_endpoint_api_v1_snippet_folders_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "get",
+        "operation_id": "get_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__get",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "patch",
+        "operation_id": "update_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__patch",
+    },
+    {
+        "path": "/api/v1/snippets",
+        "method": "get",
+        "operation_id": "list_snippets_endpoint_api_v1_snippets_get",
+    },
+    {
+        "path": "/api/v1/snippets",
+        "method": "post",
+        "operation_id": "create_snippet_endpoint_api_v1_snippets_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "method": "get",
+        "operation_id": "get_snippet_endpoint_api_v1_snippets__snippet_id__get",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "method": "patch",
+        "operation_id": "update_snippet_endpoint_api_v1_snippets__snippet_id__patch",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/tags",
+        "method": "put",
+        "operation_id": "set_snippet_tags_endpoint_api_v1_snippets__snippet_id__tags_put",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions",
+        "method": "get",
+        "operation_id": "list_snippet_versions_endpoint_api_v1_snippets__snippet_id__versions_get",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions",
+        "method": "post",
+        "operation_id": "create_snippet_version_endpoint_api_v1_snippets__snippet_id__versions_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions/{version}",
+        "method": "get",
+        "operation_id": "get_snippet_version_endpoint_api_v1_snippets__snippet_id__versions__version__get",
+    },
+    {
+        "path": "/api/v1/tags",
+        "method": "get",
+        "operation_id": "list_tags_endpoint_api_v1_tags_get",
+    },
+    {
+        "path": "/api/v1/tags",
+        "method": "post",
+        "operation_id": "create_tag_endpoint_api_v1_tags_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
 )
+
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
 #: with a non-2xx status and declare only that status. There is no response
@@ -1115,6 +1804,12 @@ REFUSAL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "request_org_deletion_api_v1_admin_org_deletion_request_post",
         "refusal_status": "403",
     },
+    {
+        "path": "/scim/v2/.search",
+        "method": "post",
+        "operation_id": "search_resources_scim_v2__search_post",
+        "refusal_status": "501",
+    },
 )
 
 #: Every route id the ratchet considers covered, live or contract-only.
@@ -1130,7 +1825,8 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI and generated-frontend-type checks validate the full wire shape.
 _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "running_version": "1.0.0",
-    "enabled": False,
+    "egress_allowed": False,
+    "auto_check_enabled": False,
     "feed_url": "",
     "interval_seconds": 86400,
     "last_check_at": None,
@@ -1139,11 +1835,21 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "latest_version": None,
     "update_available": None,
     "state": "disabled",
-    "message": "Update check disabled, latest unknown",
+    "message": ("Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown"),
     "advisories": [],
 }
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
+    # the sample carries every required ``ReadinessResponse`` key.
+    "/healthz/ready": {
+        "status": "ok",
+        "version": "1.0.0",
+        "uptime_seconds": 1.5,
+        "checks": {
+            "database": {"status": "ok", "latency_ms": 1.2, "detail": "connected"},
+        },
+    },
     "/api/v1/admin/update-check": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/config": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/run": _UPDATE_CHECK_STATUS_SAMPLE,
@@ -1158,9 +1864,31 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "features": ["team"],
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
+    # FAR-3418 added the privileged rotation permission to ``rotation_status``;
+    # its 200 body is ``RotationStatusResponse``. Pinned deterministically here.
+    "/api/v1/admin/rotation/status": {
+        "rotation_in_progress": False,
+        "last_rotation_result": None,
+    },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
     "/api/v1/deployment/drain": {"active": False},
+    # FAR-3135 ``deployment_info`` returns an inline free-form object carrying
+    # the deferred-admission population alongside the build metadata.
+    "/api/v1/deployment": {
+        "version": "1.0.0",
+        "uptime_seconds": 0,
+        "started_at": "2026-01-02T03:04:05+00:00",
+        "python_version": "3.12.0",
+        "environment": "development",
+        "git_sha": "",
+        "git_commit_timestamp": "",
+        "build_timestamp": "",
+        "active_sandbox_runs": 0,
+        "deferred_admission_runs": 0,
+        "deferred_admission_oldest_at": None,
+        "deployment_drain": False,
+    },
     # FAR-3038 first-run setup: the status read's two booleans, and the 201
     # body first-admin creation returns (both deterministic-only samples).
     "/api/v1/setup/status": {"requires_setup": True, "setup_allowed": True},
@@ -1173,6 +1901,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # every required wire key; a created pipeline has no graph yet and the two
     # node conversions return the graph they just rewrote, so empty lists are
     # the honest minimal ``PipelineGraphResponse``.
+    "/api/v1/triggers/{trigger_id}/slack": {"run_id": "00000000-0000-0000-0000-000000000030", "status": "accepted"},
+    "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}": {"run_id": "00000000-0000-0000-0000-000000000030", "status": "accepted"},
     "/api/v1/pipelines": {
         "id": "00000000-0000-0000-0000-000000000030",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -1220,6 +1950,117 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "max_autonomy_level": None,
         "run_context_defaults": None,
     },
+    "/api/v1/pipelines/{pipeline_id}": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/graph": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/save-as-composite": {
+        "id": "00000000-0000-0000-0000-000000000031",
+    },
+    "/api/v1/pipelines/{pipeline_id}/snapshots": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 1,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "edit",
+        "created_kind": "edit",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+    },
+    "/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 2,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "rollback",
+        "created_kind": "rollback",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+    },
+    "/api/v1/composite-templates": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Composite",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/composite-templates/{template_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Composite",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/composite-templates/{template_id}/publish": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "version": "1.0.0",
+        "published": True,
+    },
+    "/api/v1/composite-templates/{template_id}/editor": {"nodes": [], "edges": []},
     # FAR-3283 ``get_first_run_readiness`` returns every required
     # ``FirstRunReadiness`` key: a fresh org with no Docker engine reads an
     # honest ``not_ready`` runner answer and no completed step.
@@ -1238,6 +2079,27 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dismissed": False,
         "should_show": True,
     },
+    # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
+    "/api/v1/onboarding/dismiss": {"dismissed": True},
+    "/api/v1/onboarding/repository-probe": {
+        "outcome": "decline",
+        "stack_id": "python-uv-pytest",
+        "stack_name": "Python with uv and pytest",
+        "reason_code": "repository_not_found",
+        "reason": "The repository path does not exist or is not a directory.",
+        "commands": [],
+        "evidence": [],
+    },
+    "/api/v1/onboarding/starter-pipeline": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000024",
+        "name": "SDLC Starter Pipeline",
+    },
+    # FAR-3288 ``seed_examples`` returns the three created primitive ids.
+    "/api/v1/onboarding/seed-examples": {
+        "agent_id": "00000000-0000-0000-0000-000000000021",
+        "schema_id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000023",
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -1248,6 +2110,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "is_system_admin": False,
         "must_change_password": False,
     },
+    "/api/v1/me/feature-visibility": {"preferences": {}},
+    "/api/v1/me/feature-visibility/{flag_name}": {"preferences": {"webhook_notification_log": "hide"}},
     "/api/v1/auth/me": {
         "id": "00000000-0000-0000-0000-000000000003",
         "email": "someone@example.com",
@@ -1256,6 +2120,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "active": True,
         "created_at": "2026-01-02T03:04:05Z",
         "is_system_admin": False,
+        "must_change_password": False,
+    },
+    # FAR-3496: the login route declares an inline ``unknown`` 200 body; the
+    # minted browser token pair is the whole success payload.
+    "/api/v1/auth/login": {
+        "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
+        "token_type": "bearer",
+        "requires_bootstrap": False,
         "must_change_password": False,
     },
     # The refresh route declares an inline ``unknown`` 200 body; the rotated
@@ -1301,6 +2173,20 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "algorithm": "ed25519",
         "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n",
         "key_id": "a" * 16,
+    },
+    "/api/v1/admin/audit/verify": {
+        "valid": True,
+        "total_events": 0,
+        "checked_events": 0,
+        "continuity": {
+            "status": "unverified",
+            "reason": "no audit events have been recorded for this organisation yet",
+            "last_verified_at": None,
+            "last_event_at": None,
+            "continuous_since": None,
+            "gap": None,
+            "expected_activity": {"active_runs": 0, "gap_threshold_minutes": 60},
+        },
     },
     "/api/v1/pipelines/from-template/{template_id}": {
         "pipeline_id": "00000000-0000-0000-0000-000000000004",
@@ -1431,6 +2317,30 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
     },
+    "/api/v1/pipelines/{pipeline_id}/triggers": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "name": "obs-alerts",
+        "trigger_type": "observability_alert",
+        "active": True,
+        "max_concurrent_runs": 1,
+        "daily_spend_limit": None,
+        "config_json": {},
+        "cron_expression": None,
+        "cron_timezone": None,
+        "last_fired_at": None,
+        "next_fire_at": None,
+        "in_flight": 0,
+        "streak_status": {
+            "enabled": False,
+            "streak": 0,
+            "threshold": 0,
+            "state": "unconfigured",
+            "deactivated_reason": None,
+            "last_outcomes": [],
+        },
+        "input_template": None,
+    },
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
@@ -1540,6 +2450,36 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "verified": True,
         "integrity_ok": True,
     },
+    "/api/v1/registry/publish": {
+        "slug": "example/example-primitive",
+        "version": "1.0",
+        "checksum_sha256": "a" * 64,
+        "ed25519_signature_hex": "b" * 128,
+        "signing_key_fingerprint": "c" * 16,
+        "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n-----END PUBLIC KEY-----",
+        "trust_anchor_verified": False,
+        "verified": True,
+    },
+    "/api/v1/registry/verify/{slug}": {
+        "slug": "example/example-primitive",
+        "verified": True,
+        "signing_key_fingerprint": "c" * 16,
+        "publisher_status": "community",
+        "trust_tier": "green",
+        "publisher_name": "Example Publisher",
+        "trust_anchor_verified": False,
+    },
+    "/api/v1/api-keys/{key_id}": {
+        "id": "00000000-0000-0000-0000-000000000021",
+        "name": "Contract Roundtrip API Key",
+        "role": "operator",
+        "team_id": None,
+        "expires_at": None,
+    },
+    "delete /api/v1/api-keys/{key_id}": {
+        "id": "00000000-0000-0000-0000-000000000021",
+        "revoked": True,
+    },
     "/api/v1/environment-profiles": {
         "id": "00000000-0000-0000-0000-000000000020",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -1636,7 +2576,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "rejection_reason": "Recorded by the contract round-trip",
         "feedback_status": "pending",
         "feedback_handler_type": "human",
-        "eval_gap": None,
+        "check_gap": None,
         "correction_run_id": None,
     },
     "/api/v1/variant-groups/{group_id}/run": {
@@ -1654,10 +2594,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "count": 1,
         "batch_id": "00000000-0000-0000-0000-000000000032",
-        "has_evals": False,
+        "has_checks": False,
     },
-    # Populated nested rows, so both checkers reach the run and eval shapes (a
-    # freshly re-fired live batch has no eval results yet).
+    # Populated nested rows, so both checkers reach the run and check shapes (a
+    # freshly re-fired live batch has no check results yet).
     "/api/v1/variant-batches/{batch_id}/re-fire": {
         "batch_id": "00000000-0000-0000-0000-000000000032",
         "name": "baseline comparison",
@@ -1677,9 +2617,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "total_cost_usd": 0.25,
                 "total_tokens": 42,
                 "node_token_usage": {_RUN_START_NODE_ID: {"total_tokens": 42}},
-                "eval_results": [
+                "check_results": [
                     {
-                        "eval_id": "00000000-0000-0000-0000-000000000035",
+                        "check_id": "00000000-0000-0000-0000-000000000035",
                         "node_id": None,
                         "passed": True,
                         "score": 1.0,
@@ -1723,13 +2663,250 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2026-01-02T03:04:05Z",
         "action": None,
     },
-    "/api/v1/runs/{run_id}/evals": {
+    "/api/v1/runs/{run_id}": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "status": "complete",
+        "pipeline_id": "00000000-0000-0000-0000-000000000010",
+        "run_number": 1,
+        "pipeline_name": "contract-roundtrip",
+        "langgraph_thread_id": "contract-roundtrip-thread",
+        "snapshot_id": "00000000-0000-0000-0000-000000000011",
+        "snapshot_version": 1,
+        "error_detail": None,
+        "error_code": None,
+        "cancel_reason": None,
+        "cancelled_by": None,
+        "known_fixes": [],
+        "total_cost_usd": "0.000000",
+        "token_consumption": None,
+        "trace_id": None,
+        "trace_url": None,
+        "node_token_usage": None,
+        "cost_breakdown": [],
+        "warnings": [],
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "created_at": "2026-01-02T03:04:05Z",
+        "started_at": "2026-01-02T03:04:06Z",
+        "completed_at": "2026-01-02T03:05:05Z",
+        "run_classification": {"value": "no_delivery", "reason": "no_work"},
+        "gate_fired": False,
+        "blocked_partial_summary": None,
+        "guardrail_summary": None,
+        "seam_coverage": [],
+        "legacy_agent_verdict": None,
+        "trigger_type": "manual",
+        "execution_origin": None,
+        "provenance": None,
+        "field_provenance": None,
+        "agent_provenance": {
+            "schema_version": 1,
+            "pins": [
+                {
+                    "node_id": "00000000-0000-0000-0000-000000000020",
+                    "agent_id": "00000000-0000-0000-0000-0000000000a2",
+                    "agent_name": "PR Reviewer",
+                    "agent_version_id": "00000000-0000-0000-0000-0000000000a1",
+                    "agent_version_no": 3,
+                    "parent_version_id": "00000000-0000-0000-0000-0000000000a3",
+                    "kind": "harness",
+                    "harness": "opencodev1",
+                    "model_class": "builder",
+                    "model_id": "router/builder",
+                    "bootstrap_version_requirement": "farna-bootstrapper>=0.5.1",
+                    "bootstrap_target": "opencodev1",
+                    "resolved_digest": "a" * 64,
+                    "bundle_digest": "b" * 64,
+                    "capabilities": ["harness:opencodev1"],
+                    "snippets": [
+                        {
+                            "field": "role",
+                            "target_key": "role.review",
+                            "snippet_id": "snip-1",
+                            "snippet_version_id": "sv-1",
+                            "kind": "role",
+                            "slug": "reviewer",
+                            "body_sha256": "d" * 64,
+                            "origin": "version",
+                            "version_id": "00000000-0000-0000-0000-0000000000a1",
+                        }
+                    ],
+                    "files": [
+                        {
+                            "path": "skills/review/SKILL.md",
+                            "sha256": "e" * 64,
+                            "origin": "version",
+                            "version_id": "00000000-0000-0000-0000-0000000000a1",
+                        }
+                    ],
+                    "mcp_servers": [
+                        {
+                            "mcp_server_id": "mcp-1",
+                            "tools_hash": "f" * 64,
+                            "allowed_tools": ["read"],
+                            "transport": "stdio",
+                            "origin": "version",
+                            "version_id": "00000000-0000-0000-0000-0000000000a1",
+                        }
+                    ],
+                    "node_addendum_hash": "9" * 64,
+                    "environment_profile_id": "00000000-0000-0000-0000-0000000000a4",
+                    "environment_profile_scope_source": "node",
+                    "environment_profile_runtime_digest": "c" * 64,
+                    "provenance_class": "derived",
+                }
+            ],
+            "observed": {
+                "provenance_class": "observed",
+                "run_status": "failed",
+                "error_code": "bootstrap.digest_mismatch",
+                "bootstrap_outcome": "failed",
+                "bootstrap_failure": {"code": "bootstrap.digest_mismatch", "stage": "bootstrap"},
+                "exit_codes": [{"node_id": "00000000-0000-0000-0000-000000000020", "exit_code": 78}],
+            },
+            "reported": {
+                "provenance_class": "reported",
+                "author": "agent",
+                "outputs": [
+                    {
+                        "node_id": "00000000-0000-0000-0000-000000000020",
+                        "status": "complete",
+                        "summary": "Opened pull request",
+                        "pr_url": "https://github.com/farnalabs/farna-control/pull/1",
+                    }
+                ],
+            },
+        },
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "declared degraded mode",
+                "effect": "work-item listing is unavailable",
+                "reference": "binding_snapshot.tracker:linear",
+            },
+        ],
+        "binding_snapshot": {
+            "schema_version": "1",
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "contract_version": "1.0",
+                    "adapter_identifier": "model_endpoint/custom",
+                    "adapter_version": "1",
+                    "adapter_digest": "sha256:" + "a" * 64,
+                    "manifest_digest": "sha256:" + "b" * 64,
+                    "resolved_capabilities": ["completion.invoke"],
+                    "capability_deltas": [],
+                    "model_requested_classes": ["builder"],
+                    "model_requested_identities": ["snapshot-model"],
+                    "model_served_identities": [],
+                    "model_identity_origins": ["node_model_class"],
+                    "model_identity_provenance": {
+                        "model_requested_classes": {
+                            "provenance_class": "derived",
+                            "method": "run_snapshot.graph_json.nodes.model_class",
+                        },
+                    },
+                    "binding_config": {
+                        "model_backends": [
+                            {"model_backend_id": "backend-1", "model_id": "snapshot-model"},
+                        ],
+                    },
+                },
+            ],
+        },
+        "trigger_actor": "contract-roundtrip",
+        "trigger_id": None,
+        "heartbeat_at": None,
+        "dispatcher": None,
+        "dispatched_at": None,
+        "dispatch_phase": None,
+        "claim_count": None,
+        "enqueue_failed_at": None,
+        "work_item_refs": [],
+        "child_runs": [],
+        "capacity": None,
+        "input_payload": None,
+        "workspace_inputs": None,
+        "deadline_triage": None,
+    },
+    "/api/v1/runs/{run_id}/attempts": {
+        "items": [
+            {
+                "attempt_index": 0,
+                "started_at": "2026-01-02T03:04:05Z",
+                "ended_at": "2026-01-02T03:05:05Z",
+                "terminal_reason": "stall",
+                "model_used": "contract-model",
+                "error_code": "agent.stall",
+            }
+        ],
+        "total": 1,
+    },
+    "/api/v1/runs/{run_id}/agent-activity": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "capture_scope": "metadata_and_configuration",
+        "scope_note": AGENT_ACTIVITY_SCOPE_NOTE,
+        "capture_degraded": False,
+        "degraded_capture_count": 0,
+        "degraded_capture_classes": [],
+        "capability_deltas_unavailable": False,
+        "configuration_snapshots": [
+            {
+                "capture_class": "configuration_snapshot",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "observed",
+                "fields": {
+                    "snapshot_id": "00000000-0000-0000-0000-0000000000b1",
+                    "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+                    "provenance": "observed",
+                    "configuration": {"trigger_type": "manual"},
+                },
+            }
+        ],
+        "governance_events": [],
+        "tool_calls": [],
+        "model_calls": [],
+        "approvals": [
+            {
+                "capture_class": "approval",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "attested",
+                "fields": {"approval_id": "approval-1", "decision": "approved", "provenance": "attested"},
+            }
+        ],
+        "policy_decisions": [],
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "The tracker binding is bound by issue reference and does not list work items.",
+                "effect": "Ticket read, link and write remain available.",
+                "reference": "binding_snapshot.tracker:linear",
+            }
+        ],
+    },
+    "/api/v1/runs/{run_id}/checks": {
         "items": [
             {
                 "id": "00000000-0000-0000-0000-000000000040",
                 "run_id": "00000000-0000-0000-0000-000000000004",
                 "node_id": None,
-                "eval_id": "00000000-0000-0000-0000-000000000041",
+                "check_id": "00000000-0000-0000-0000-000000000041",
                 "outcome": "pass",
                 "passed": True,
                 "score": 0.9,
@@ -1788,6 +2965,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             },
         ],
     },
+    "/api/v1/runs/{run_id}/workspace-events": [
+        {
+            "event": "created",
+            "detail": "workspace ready",
+            "timestamp": "2026-01-02T03:04:05Z",
+        },
+    ],
     # The changed upload handler returns the analysis of the extracted bundle.
     # ``pipeline_name`` and ``bundle_json`` are the required wire keys the
     # generated frontend type marks non-optional; the rest default to empty.
@@ -1800,6 +2984,18 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "resolved_model_backends": [],
         "name_conflicts": [],
         "available_teams": [],
+    },
+    "/api/v1/libraries/import/confirm": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Imported pipeline",
+        "primitive_id": "00000000-0000-0000-0000-000000000005",
+        "agent_count": 0,
+        "edge_count": 0,
+        "schema_count": 0,
+        "agents": {},
+        "schemas": {},
+        "warnings": [],
+        "connector_bindings": [],
     },
     "/api/v1/connectors/types": {
         "items": [{"id": "github", "display_name": "Github"}],
@@ -1818,9 +3014,143 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "base_url_providers": ["openai"],
     },
+    "/api/v1/connectors/{connector_id}/code-source": {
+        "provider": "github",
+        "capabilities": ["list_repositories", "list_branches", "read_file"],
+        "terminology": {
+            "repository": "repository",
+            "pull_request": "pull request",
+            "review": "review",
+        },
+    },
+    "/api/v1/connectors/{connector_id}/code-source/repositories": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 10,
+                "name": "owner/repo",
+                "url": "https://github.com/owner/repo",
+                "default_branch": "main",
+                "commit_sha": None,
+                "protected": None,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/branches": {
+        "provider": "github",
+        "items": [
+            {
+                "id": None,
+                "name": "main",
+                "url": None,
+                "default_branch": None,
+                "commit_sha": "abc123",
+                "protected": False,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/pull-requests": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 12,
+                "name": None,
+                "url": "https://github.com/owner/repo/pull/12",
+                "default_branch": None,
+                "commit_sha": None,
+                "protected": None,
+                "number": 12,
+                "title": "Fix",
+                "state": "open",
+                "source_branch": "feature",
+                "target_branch": "main",
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/operations": {
+        "operation": "get_repository",
+        "result": {
+            "id": 10,
+            "name": "owner/repo",
+            "url": "https://github.com/owner/repo",
+            "default_branch": "main",
+        },
+    },
+    "/api/v1/model-backends": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "contract-backend",
+                "display_name": "Contract Backend",
+                "provider": "openai",
+                "model_id": "gpt-4",
+                "has_credentials": True,
+                "status": "active",
+                "base_url": None,
+                "default_params": {},
+                "visibility": "org",
+                "owner_team_id": None,
+                "tier": "native",
+                "fallback_backend_ids": None,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": "2025-01-01T00:00:00Z",
+                "validation_level": None,
+                "pipeline_count": 2,
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/model-backends/{backend_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-backend",
+        "display_name": "Contract Backend",
+        "provider": "openai",
+        "model_id": "gpt-4",
+        "has_credentials": True,
+        "status": "active",
+        "base_url": None,
+        "default_params": {},
+        "visibility": "org",
+        "owner_team_id": None,
+        "tier": "native",
+        "fallback_backend_ids": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z",
+        "validation_level": None,
+        "pipeline_count": 3,
+    },
+    "/api/v1/model-backends/{backend_id}/health-check": {
+        "status": "healthy",
+        "detail": None,
+        "reason_code": None,
+        "checked_at": "2026-01-02T03:04:05Z",
+    },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
         "engine_configured": True,
+        "execution_engine_configured": True,
         "probe_interval_seconds": 30,
         "staleness_threshold_seconds": 120,
         "machines": [],
@@ -1830,6 +3160,70 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_default": True,
             "preflight": {"state": "ok"},
         },
+    },
+    "/api/v1/runners/workspaces": {
+        "folders": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "name": "Default workspace",
+                "path": "/home/runner/.farna-control/workspace",
+                "read_only": False,
+                "is_default": True,
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "capability": {
+            "allowlist_enforced": True,
+            "local_runner_available": False,
+            "local_runner_state": "executor_missing",
+            "default_workspace_exists": True,
+            "local_supports_read_only": False,
+            "docker_supports_read_only": True,
+            "docker_engine_configured": False,
+            "workspace_selection_field": "config_json.workspace_folder_id",
+            "folders": [
+                {
+                    "id": "00000000-0000-0000-0000-0000000000e1",
+                    "name": "Default workspace",
+                    "read_only": False,
+                    "is_default": True,
+                }
+            ],
+        },
+    },
+    "post /api/v1/runners/workspaces": {
+        "id": "00000000-0000-0000-0000-0000000000e2",
+        "name": "Contract Roundtrip Workspace",
+        "path": "/home/runner/work/farna-control/farna-control",
+        "read_only": False,
+        "is_default": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/runners/workspaces/capability": {
+        "allowlist_enforced": True,
+        "local_runner_available": False,
+        "local_runner_state": "executor_missing",
+        "default_workspace_exists": True,
+        "local_supports_read_only": False,
+        "docker_supports_read_only": True,
+        "docker_engine_configured": False,
+        "workspace_selection_field": "config_json.workspace_folder_id",
+        "folders": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "name": "Default workspace",
+                "read_only": False,
+                "is_default": True,
+            }
+        ],
+    },
+    "/api/v1/runners/workspaces/{folder_id}": {
+        "id": "00000000-0000-0000-0000-0000000000e2",
+        "name": "Contract Roundtrip Workspace",
+        "path": "/home/runner/work/farna-control/farna-control",
+        "read_only": False,
+        "is_default": False,
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/admin/air-gap/readiness": {
         "enabled": False,
@@ -1843,9 +3237,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "run_id": "00000000-0000-0000-0000-0000000000a5",
         "status": "accepted",
     },
-    "/api/v1/evals/{eval_id}/policy-gate": {
+    "/api/v1/checks/{check_id}/policy-gate": {
         "id": "00000000-0000-0000-0000-0000000000c1",
-        "eval_id": "00000000-0000-0000-0000-0000000000c2",
+        "check_id": "00000000-0000-0000-0000-0000000000c2",
         "action": "warn",
         "evaluation_mode": "automatic",
         "version": 2,
@@ -2073,6 +3467,64 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_overridden": True,
         }
     ],
+    # FAR-3443 assistant capability and model backend configuration samples.
+    "/api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "put /api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "/api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "put /api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "/api/v1/me/assistant/capabilities": {
+        "tier": "disabled",
+        "enabled": False,
+        "capabilities": [],
+        "ui_read": False,
+        "edits": False,
+    },
+    "/api/v1/assistant/sessions/{session_id}/stream": {
+        "event": "done",
+        "data": {"message_id": "00000000-0000-0000-0000-0000000000f1"},
+    },
     # The FERNET_KEY canonicalisation fix changed ``rotate_key``; its 202 body
     # is ``RotateKeyResponse``. A live call would start a real cross-org
     # re-encryption, so the wire shape is pinned deterministically here.
@@ -2090,6 +3542,62 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "features": ["sso"],
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
+    },
+    "/api/v1/admin/orgs": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Org",
+                "slug": "contract-org",
+                "plan_id": "team",
+                "status": "active",
+                "created_at": "2026-01-01T00:00:00Z",
+                "member_count": 2,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/admin/orgs/{org_id}": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Org Renamed",
+        "slug": "contract-org-renamed",
+        "plan_id": None,
+        "status": "active",
+        "created_at": "2026-01-01T00:00:00Z",
+        "member_count": 2,
+    },
+    "/api/v1/admin/orgs/{org_id}/members": {
+        "items": [
+            {
+                "account_id": "00000000-0000-0000-0000-000000000002",
+                "email": "member@example.com",
+                "display_name": "Contract Member",
+                "role": "runner",
+                "is_active": True,
+                "deactivated_at": None,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}": {
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "email": "member@example.com",
+        "display_name": "Contract Member",
+        "role": "operator",
+        "is_active": True,
+        "deactivated_at": None,
+    },
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore": {
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "email": "member@example.com",
+        "display_name": "Contract Member",
+        "role": "runner",
+        "is_active": True,
+        "deactivated_at": None,
     },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields
@@ -2109,7 +3617,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "prompt_version_history": [],
         "model_backend_id": "00000000-0000-0000-0000-000000000054",
         "connector_type_refs": [],
-        "evals": None,
+        "checks": None,
         "retry_policy": {},
         "token_budget": None,
         "max_input_length": None,
@@ -2118,18 +3626,132 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": "00000000-0000-0000-0000-000000000055",
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
+    },
+    "/api/v1/agents/catalogue": {
+        "items": [
+            {
+                "identifier": "persona-pull-request-reviewer",
+                "name": "Pull Request Reviewer",
+                "kind": "persona",
+                "version": "1.0.0",
+                "digest": "sha256:" + "a" * 64,
+                "provenance_class": "observed",
+                "description": "Reviews a pull request.",
+                "prompt_template": "You review a pull request diff.",
+                "agent_commands": None,
+                "required_environment_capabilities": [],
+                "connector_type_refs": [],
+                "compatible_stack_tuples": ["python-uv-pytest"],
+                "compatible_stack_names": ["Python with uv and pytest"],
+                "required_capabilities": ["workspace.exec", "workspace.file.read", "pull_request.read"],
+                "deprecated": False,
+                "deprecation_notice": None,
+                "replaced_by_version": None,
+                "available_versions": [
+                    {
+                        "version": "1.0.0",
+                        "digest": "sha256:" + "a" * 64,
+                        "description": "Reviews a pull request.",
+                        "required_environment_capabilities": [],
+                        "compatible_stack_tuples": ["python-uv-pytest"],
+                        "compatible_stack_names": ["Python with uv and pytest"],
+                        "deprecated": False,
+                        "deprecation_notice": None,
+                        "replaced_by_version": None,
+                    }
+                ],
+            }
+        ],
+        "total": 1,
+    },
+    "/api/v1/agents/catalogue/{identifier}/copy": {
+        "id": "00000000-0000-0000-0000-000000000051",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Pull Request Reviewer",
+        "description": "Reviews a pull request.",
+        "is_executable": True,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "prompt_template": "You review a pull request diff.",
+        "prompt_version_history": [],
+        "model_backend_id": None,
+        "connector_type_refs": [],
+        "checks": None,
+        "retry_policy": {},
+        "token_budget": None,
+        "max_input_length": None,
+        "library_id": None,
+        "prompt_always_visible": False,
+        "required_environment_capabilities": [],
+        "template_id": None,
+        "agent_commands": None,
+        "kind": "inline_llm",
+        "catalogue_source": {
+            "identifier": "persona-pull-request-reviewer",
+            "version": "1.0.0",
+            "digest": "sha256:" + "a" * 64,
+            "provenance_class": "observed",
+        },
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
+    },
+    "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000052",
+        "node_id": "00000000-0000-0000-0000-000000000053",
+        "node_type": "agent",
+        "agent": {
+            "id": "00000000-0000-0000-0000-000000000051",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Specification Implementer",
+            "description": "Implements a written specification.",
+            "is_executable": True,
+            "input_schema_id": None,
+            "input_schema_version": None,
+            "output_schema_id": None,
+            "output_schema_version": None,
+            "prompt_template": "You implement a written specification.",
+            "prompt_version_history": [],
+            "model_backend_id": None,
+            "connector_type_refs": [],
+            "checks": None,
+            "retry_policy": {},
+            "token_budget": None,
+            "max_input_length": None,
+            "library_id": None,
+            "prompt_always_visible": False,
+            "required_environment_capabilities": [],
+            "template_id": None,
+            "agent_commands": None,
+            "kind": "inline_llm",
+            "catalogue_source": {
+                "identifier": "persona-specification-implementer",
+                "version": "1.0.0",
+                "digest": "sha256:" + "b" * 64,
+                "provenance_class": "observed",
+            },
+            "created_by": "00000000-0000-0000-0000-000000000002",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+            "diverged_from_source": False,
+        },
     },
     # FAR-3177 admin route round-trip payloads (required keys + types,
     # validated against both the OpenAPI schema and the generated frontend
     # type). Multi-method paths also get a qualified "<method> <path>" key.
     "/api/v1/admin/billing/overview": {"plan_tier": "", "total_users": 0, "total_teams": 0, "total_pipelines": 0, "total_runs_this_month": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/dashboard/summary": {},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/hitl/overdue": {"claims": []},  # FAR-3177 admin round-trip
     "/api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},  # FAR-3177 admin round-trip
     "get /api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},
@@ -2154,12 +3776,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": ""},
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
     # FAR-3177 service-account lifecycle round-trip payloads (required keys +
     # types, validated against both the OpenAPI schema and the generated
     # frontend type). The list read shares its path with the create POST, so
@@ -2282,6 +3905,92 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "override": True,
         "position": "available",
     },
+    "/api/v1/runs/{run_id}/detection-only-outputs": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "detection_only": True,
+        "label": "detection-only",
+        "provenance_class": "reported",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+        "outputs": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000b1",
+                "run_id": "00000000-0000-0000-0000-0000000000a1",
+                "source_kind": "in_harness_hook",
+                "source_name": "pre-commit",
+                "output": {"violations": 1},
+                "summary": "Hook reported one finding.",
+                "author": "harness-runner",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+                "recorded_at": "2026-12-19T12:00:00Z",
+            }
+        ],
+    },
+    "/api/v1/workspace-rules": {
+        "stack_tuple": "python-uv-pytest",
+        "repository_source": {
+            "url": "https://github.com/farnalabs/farna-control",
+            "ref": "main",
+            "files": [{"path": ".farna/resources/rules/house.md", "content": "House rule."}],
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_artefact": {
+            "stack_tuple": "python-uv-pytest",
+            "source_digest": "sha256:" + "a" * 64,
+            "digest": "sha256:" + "b" * 64,
+            "source_digests": [{"path": ".farna/resources/rules/house.md", "digest": "sha256:" + "c" * 64}],
+            "documents": [{"target_path": "AGENTS.md"}],
+            "read_only": True,
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_at": "2026-12-24T12:00:00Z",
+        "drift": {
+            "state": "in_sync",
+            "label": "In sync",
+            "source_digest": "sha256:" + "a" * 64,
+            "compiled_digest": "sha256:" + "b" * 64,
+            "detail": "repository rule source and compiled rule artefact are in sync",
+        },
+        "projected_files": [
+            {
+                "path": "AGENTS.md",
+                "content": "House rule.",
+                "content_digest": "sha256:" + "d" * 64,
+                "author": "python-workspace-rules",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+            }
+        ],
+        "detection_only_outputs": [],
+        "provenance": {
+            "provenance_class": "reported",
+            "author": "python-workspace-rules",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
+    "/api/v1/runs/{run_id}/workspace-rules": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "slot": "rules_projection",
+        "compiled_artefact_digest": "sha256:" + "b" * 64,
+        "snapshot_available": True,
+        "resolved_from": "run_snapshot",
+        "digest_provenance": "derived",
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
     "/api/v1/plan": {
         "license": {"tier": "community"},
         "dev_mode": False,
@@ -2304,6 +4013,521 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
+    # Deterministic response samples for the check rename sweep
+    # (FAR-3306/FAR-3307). Every required wire key the OpenAPI schema and the
+    # generated frontend type mark non-optional is present.
+    "/api/v1/agents/{agent_id}/prompts": [],
+    "/api/v1/agents/{agent_id}/prompts/{version}": {
+        "version": "1",
+        "template": "contract-roundtrip",
+        "created_at": "2026-01-02T03:04:05Z",
+        "notes": "contract-roundtrip",
+    },
+    "/api/v1/check-coverage-gap": {},
+    "/api/v1/check-datasets": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "get /api/v1/check-datasets": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "/api/v1/check-datasets/{dataset_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "version": 0,
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "visibility": "contract-roundtrip",
+    },
+    "/api/v1/check-suites": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "get /api/v1/check-suites": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "/api/v1/check-suites/{suite_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "version": 0,
+        "visibility": "contract-roundtrip",
+    },
+    "get /api/v1/checks": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "/api/v1/checks/coverage": {},
+    "/api/v1/checks/findings/{finding_id}": {},
+    "/api/v1/checks/leaderboard": {},
+    "/api/v1/checks/{check_id}": {},
+    "/api/v1/checks/{check_id}/acceptance-rate": {"check_id": "00000000-0000-0000-0000-0000000000a1", "acceptance_rate": 0, "total_resolved": 0},
+    "/api/v1/checks/{check_id}/mute-policy": {
+        "check_id": "00000000-0000-0000-0000-0000000000a1",
+        "should_mute": False,
+        "acceptance_rate": 0,
+        "total_outcomes": 0,
+        "reason": "contract-roundtrip",
+        "is_muted": False,
+    },
+    "get /api/v1/checks/{check_id}/mute-policy": {
+        "check_id": "00000000-0000-0000-0000-0000000000a1",
+        "should_mute": False,
+        "acceptance_rate": 0,
+        "total_outcomes": 0,
+        "reason": "contract-roundtrip",
+        "is_muted": False,
+    },
+    "/api/v1/checks/{check_id}/timeseries": {},
+    "/api/v1/compliance/evidence-index": {
+        "pack_version": "1",
+        "pack_content_hash": "contract-roundtrip-hash",
+        "pack_published_at": "2026-01-02T03:04:05Z",
+        "generated_at": "2026-01-02T03:04:05Z",
+        "period_from": None,
+        "period_to": None,
+        "product_version": "contract-roundtrip",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "framework_ids": [],
+        "coverage": {},
+        "complete": False,
+        "missing_artifact_types": [],
+        "artifacts": [],
+    },
+    "/api/v1/dashboard/summary": {},
+    "/api/v1/dashboard/trends": {},
+    "/api/v1/feedback/proposals": {},
+    "/api/v1/guardrails/config": {"config_yaml": "version: 1\n", "status": "contract-roundtrip"},
+    "/api/v1/guardrails/config/drift": {"status": "contract-roundtrip"},
+    "/api/v1/variant-groups/batches/{batch_id}/compare": {"batch_id": "00000000-0000-0000-0000-0000000000a1", "has_checks": False},
+    "/api/v1/agents/{agent_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "is_executable": False,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "prompt_template": "contract-roundtrip",
+        "prompt_version_history": [],
+        "model_backend_id": None,
+        "connector_type_refs": [],
+        "checks": None,
+        "retry_policy": {},
+        "token_budget": None,
+        "max_input_length": None,
+        "library_id": None,
+        "prompt_always_visible": False,
+        "required_environment_capabilities": [],
+        "template_id": None,
+        "agent_commands": None,
+        "kind": "inline_llm",
+        "created_by": "contract-roundtrip",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
+    },
+    "patch /api/v1/checks/{check_id}/mute-policy": {"check_id": "00000000-0000-0000-0000-0000000000a1", "is_muted": False},
+    "/api/v1/checks/{check_id}/policy-gate/toggle": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "check_id": "00000000-0000-0000-0000-0000000000a1",
+        "action": "contract-roundtrip",
+        "version": 0,
+        "enabled": False,
+        "evaluation_mode": "contract-roundtrip",
+    },
+    "/api/v1/agents/{agent_id}/prompts/{version}/apply": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "is_executable": False,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "prompt_template": "contract-roundtrip",
+        "prompt_version_history": [],
+        "model_backend_id": None,
+        "connector_type_refs": [],
+        "checks": None,
+        "retry_policy": {},
+        "token_budget": None,
+        "max_input_length": None,
+        "library_id": None,
+        "prompt_always_visible": False,
+        "required_environment_capabilities": [],
+        "template_id": None,
+        "agent_commands": None,
+        "kind": "inline_llm",
+        "created_by": "contract-roundtrip",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
+    },
+    "/api/v1/agents/{agent_id}/prompts/rollback/{version}": {
+        "agent": {
+            "id": "00000000-0000-0000-0000-0000000000a1",
+            "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+            "name": "contract-roundtrip",
+            "description": None,
+            "is_executable": False,
+            "input_schema_id": None,
+            "input_schema_version": None,
+            "output_schema_id": None,
+            "output_schema_version": None,
+            "prompt_template": "contract-roundtrip",
+            "prompt_version_history": [],
+            "model_backend_id": None,
+            "connector_type_refs": [],
+            "checks": None,
+            "retry_policy": {},
+            "token_budget": None,
+            "max_input_length": None,
+            "library_id": None,
+            "prompt_always_visible": False,
+            "required_environment_capabilities": [],
+            "template_id": None,
+            "agent_commands": None,
+            "kind": "inline_llm",
+            "created_by": "contract-roundtrip",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+            "diverged_from_source": False,
+        },
+        "message": "contract-roundtrip",
+    },
+    "/api/v1/agents/{agent_id}/prompts/{version}/optimize": {
+        "suggested_prompt": "contract-roundtrip",
+        "rationale": "contract-roundtrip",
+        "analysis": "contract-roundtrip",
+        "version": "1",
+    },
+    "post /api/v1/check-datasets": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "version": 0,
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "visibility": "contract-roundtrip",
+    },
+    "post /api/v1/check-suites": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "version": 0,
+        "visibility": "contract-roundtrip",
+    },
+    "/api/v1/checks": {},
+    "/api/v1/checks/compare": {},
+    "/api/v1/checks/findings/{finding_id}/resolve": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "finding_id": "00000000-0000-0000-0000-0000000000a1",
+        "finding_source": "contract-roundtrip",
+        "check_id": "00000000-0000-0000-0000-0000000000a1",
+        "resolution": "contract-roundtrip",
+    },
+    "/api/v1/checks/from-run": {},
+    "/api/v1/checks/{check_id}/mute-policy/unmute": {"check_id": "00000000-0000-0000-0000-0000000000a1", "is_muted": False},
+    "/api/v1/feedback/proposals/{record_id}/publish": {},
+    "/api/v1/feedback/{record_id}/detect-gap": {},
+    "/api/v1/guardrails/config/apply": {
+        "applied": False,
+        "hash": "contract-roundtrip-hash",
+        "applied_at": "2026-01-02T03:04:05Z",
+        "status": "contract-roundtrip",
+    },
+    "/api/v1/guardrails/config/drift/check": {"status": "contract-roundtrip"},
+    "/api/v1/guardrails/config/import": {
+        "imported": False,
+        "hash": "contract-roundtrip-hash",
+        "applied_at": "2026-01-02T03:04:05Z",
+        "status": "contract-roundtrip",
+    },
+    "/api/v1/guardrails/config/propose": {"proposed": False, "hash": "contract-roundtrip-hash", "diff": [], "status": "contract-roundtrip"},
+    "/api/v1/guardrails/config/reject": {"rejected": False, "status": "contract-roundtrip"},
+    "/api/v1/pipelines/{pipeline_id}/quality-report": {"period": {}, "summary": {}, "week_over_week": {}, "trend": [], "check_breakdown": {}, "deliveries": []},
+    "/api/v1/runs/{run_id}/guardrail-override": {"run_id": "00000000-0000-0000-0000-0000000000a1", "status": "contract-roundtrip", "action": "contract-roundtrip"},
+    "/api/v1/system-maps/discover": {
+        "sources_inspected": [],
+        "node_count": 0,
+        "edge_count": 0,
+        "inferred_nodes": [],
+        "inferred_edges": [],
+        "skipped": [],
+        "warnings": [],
+        "draft_map_id": "00000000-0000-0000-0000-0000000000a1",
+        "draft_revision_id": "00000000-0000-0000-0000-0000000000a1",
+        "draft_revision_number": 0,
+        "published": False,
+    },
+    "/api/v1/system-maps/{map_id}/revisions": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "system_map_id": "00000000-0000-0000-0000-0000000000a1",
+        "revision_number": 0,
+        "status": "contract-roundtrip",
+        "content_json": {},
+        "published_at": None,
+        "deleted_at": None,
+        "deleted_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/variant-groups": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "variants": [],
+        "selection_strategy": "contract-roundtrip",
+        "run_count": 0,
+        "max_concurrent_runs": 0,
+        "degraded_checks": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/checks/suites/{suite_id}/alerting": {
+        "suite_id": "00000000-0000-0000-0000-0000000000a1",
+        "baseline_window": None,
+        "minimum_delta": None,
+        "cooldown": None,
+    },
+    "/api/v1/variant-groups/{group_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "variants": [],
+        "selection_strategy": "contract-roundtrip",
+        "run_count": 0,
+        "max_concurrent_runs": 0,
+        "degraded_checks": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/agents": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000051",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Agent",
+                "description": None,
+                "is_executable": True,
+                "input_schema_id": "00000000-0000-0000-0000-000000000052",
+                "input_schema_version": "latest",
+                "output_schema_id": "00000000-0000-0000-0000-000000000053",
+                "output_schema_version": "latest",
+                "prompt_template": "You are a contract round-trip agent.",
+                "prompt_version_history": [],
+                "model_backend_id": "00000000-0000-0000-0000-000000000054",
+                "connector_type_refs": [],
+                "checks": None,
+                "retry_policy": {},
+                "token_budget": None,
+                "max_input_length": None,
+                "library_id": None,
+                "prompt_always_visible": False,
+                "required_environment_capabilities": [],
+                "template_id": None,
+                "agent_commands": None,
+                "kind": "inline_llm",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "diverged_from_source": False,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/agents/{agent_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/agents/{agent_id}/versions": {"items": [], "total": 0, "has_more": False},
+    "/api/v1/agents/{agent_id}/versions/{version_id}": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/publish": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "published",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/archive": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "archived",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/preview": {
+        "resolved_json": {},
+        "resolved_digest": "a" * 64,
+        "bundle_digest": "b" * 64,
+        "provenance": {},
+    },
+    "/api/v1/agents/{agent_id}/export": {
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "agent_version_id": "00000000-0000-0000-0000-000000000061",
+        "version_no": 1,
+        "format": "farna",
+        "bundle_digest": "b" * 64,
+        "files": [],
+        "provenance": {
+            "source": "authored",
+            "agent_version": {"id": "00000000-0000-0000-0000-000000000061", "version": 1},
+            "snippets": [{"id": "00000000-0000-0000-0000-000000000072", "version": 1}],
+        },
+        "snippets": [
+            {
+                "id": "00000000-0000-0000-0000-000000000072",
+                "slug": "review-guidance",
+                "kind": "guidance",
+                "version": 1,
+                "body": "Review changes carefully.\n",
+                "body_sha256": "c" * 64,
+                "config_json": {},
+            }
+        ],
+    },
+    "/api/v1/agent-versions/{version_id}/bundle": {
+        "schemaVersion": 1,
+        "agentId": "00000000-0000-0000-0000-000000000051",
+        "agentVersionId": "00000000-0000-0000-0000-000000000061",
+        "harness": "opencodev1",
+        "personaId": "builder",
+        "modelId": "gpt-4o-mini",
+        "files": [{"path": "personas/builder.yaml", "content": "name: builder\n"}],
+    },
+    "/api/v1/snippet-folders": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Review guidance",
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippet-folders": [
+        {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Review guidance",
+            "parent_id": None,
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
+    "/api/v1/snippet-folders/{folder_id}": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Review guidance",
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets": {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "folder_id": None,
+        "name": "House style",
+        "slug": "house-style",
+        "kind": "role",
+        "tags": [],
+        "latest_version": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippets": {
+        "items": [],
+        "total": 0,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "/api/v1/snippets/{snippet_id}": {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "folder_id": None,
+        "name": "House style",
+        "slug": "house-style",
+        "kind": "role",
+        "tags": [],
+        "latest_version": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets/{snippet_id}/tags": {
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "tags": [],
+    },
+    "/api/v1/snippets/{snippet_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippets/{snippet_id}/versions": {
+        "items": [],
+        "total": 0,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "post /api/v1/snippets/{snippet_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets/{snippet_id}/versions/{version}": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/tags": {
+        "id": "00000000-0000-0000-0000-000000000091",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "python",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/tags": [
+        {
+            "id": "00000000-0000-0000-0000-000000000091",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "python",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
 }
 
 
@@ -2349,7 +4573,7 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
                 "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
                 "'{}'::json, 'enabled', 'org', 'native')",
             ),
-            {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
+            {"id": str(_write_org_backend_id(org_id)), "oid": str(org_id), "uid": str(account_id)},
         )
     return org_id, account_id
 
@@ -2385,13 +4609,16 @@ async def rerun_source_run(
     org_id, account_id = write_org
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -2399,6 +4626,7 @@ async def rerun_source_run(
                 "name": f"contract-rerun-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
 
@@ -2873,6 +5101,10 @@ MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
         "delete /scim/v2/Users/{user_id}",
         "get /scim/v2/Groups",
         "get /scim/v2/Groups/{group_id}",
+        "get /scim/v2/ResourceTypes",
+        "get /scim/v2/ResourceTypes/{resource_type_id}",
+        "get /scim/v2/Schemas",
+        "get /scim/v2/Schemas/{schema_id}",
         "get /scim/v2/ServiceProviderConfig",
         "get /scim/v2/Users",
         "get /scim/v2/Users/{user_id}",
@@ -3805,6 +6037,39 @@ async def _seed_tier_backend_mapping_install(
     return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
 
 
+async def _seed_minimal_pipeline(
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    *,
+    name_prefix: str,
+) -> uuid.UUID:
+    """Seed a runnable pipeline carrying the minimal manual node."""
+    pipeline_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
+        await conn.execute(
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
+                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
+                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+            ),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": f"{name_prefix}-{pipeline_id.hex[:8]}",
+                "uid": str(account_id),
+                "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
+            },
+        )
+    return pipeline_id
+
+
 async def _seed_webhook_trigger(
     url: str,
     db_engine: Any,
@@ -3817,25 +6082,9 @@ async def _seed_webhook_trigger(
     needs; the trigger stores the sample's HMAC secret so the signed delivery
     authenticates. Returns the sample URL with ``{trigger_id}`` filled in.
     """
-    pipeline_id = uuid.uuid4()
+    pipeline_id = await _seed_minimal_pipeline(db_engine, org_id, account_id, name_prefix="contract-webhook")
     trigger_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
-        await conn.execute(
-            text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
-            ),
-            {
-                "id": str(pipeline_id),
-                "oid": str(org_id),
-                "name": f"contract-webhook-{pipeline_id.hex[:8]}",
-                "uid": str(account_id),
-                "graph": json.dumps(_MINIMAL_GRAPH_NODES),
-            },
-        )
         await conn.execute(
             text(
                 "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind) VALUES (:id, :oid, :pid, :name, 'webhook', true, 1, (:config)::jsonb, :uid, 'run')",
@@ -3850,6 +6099,42 @@ async def _seed_webhook_trigger(
             },
         )
     return url.replace("{trigger_id}", str(trigger_id))
+
+
+async def _seed_observability_alert_create(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> tuple[str, str]:
+    """Seed a runnable pipeline + Sentry connector for the live trigger-create sample.
+
+    Returns the URL with ``{pipeline_id}`` filled and the connector's id string
+    (injected into the sample's ``config_json.connector_instance_id``).
+    """
+    pipeline_id = await _seed_minimal_pipeline(db_engine, org_id, account_id, name_prefix="contract-obs-alert")
+    connector_id = uuid.uuid4()
+    credentials = {
+        "token": "contract-sentry-token",
+        "webhook_signing_secret": "contract-sentry-client-secret",
+    }
+    ciphertext = Fernet(get_settings().fernet_key.encode()).encrypt(json.dumps(credentials).encode("utf-8"))
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status, visibility) VALUES (:id, :oid, :name, :ctype, :aid, :cred, (:config)::json, '[]'::json, 'active', 'org')",
+            ),
+            {
+                "id": str(connector_id),
+                "oid": str(org_id),
+                "name": f"contract-obs-sentry-{connector_id.hex[:8]}",
+                "ctype": "sentry",
+                "aid": str(account_id),
+                "cred": ciphertext,
+                "config": json.dumps({"organization": "contract", "base_url": "https://sentry.io"}),
+            },
+        )
+    return url.replace("{pipeline_id}", str(pipeline_id)), str(connector_id)
 
 
 async def _seed_run_start(
@@ -3870,13 +6155,16 @@ async def _seed_run_start(
     pipeline_id = uuid.uuid4()
     name = f"contract-run-start-{pipeline_id.hex[:8]}"
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -3884,13 +6172,72 @@ async def _seed_run_start(
                 "name": name,
                 "uid": str(account_id),
                 "graph": json.dumps([{"id": _RUN_START_NODE_ID, "node_type": "manual", "position": {"x": 0, "y": 0}}]),
+                "profile": str(profile_id),
             },
         )
 
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed == "run":
+    if seed in {"run", "detection_only_run", "run_attempt", "agent_activity_run"}:
+        if seed == "detection_only_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.detection_only import record_hook_output_for_run
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                record_hook_output_for_run(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    hook_name="pre-commit",
+                    output={"violations": 1},
+                    author="harness-runner",
+                    summary="Hook reported one finding.",
+                )
+        if seed == "agent_activity_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.observation_capture import capture_record
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="configuration_snapshot",
+                    payload={
+                        "snapshot_id": str(uuid.uuid4()),
+                        "pipeline_id": str(pipeline_id),
+                        "contract_version": "1",
+                        "provenance": "observed",
+                        "configuration": {"trigger_type": "manual"},
+                    },
+                )
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="approval",
+                    payload={
+                        "approval_id": "approval-1",
+                        "decision": "approved",
+                        "provenance": "attested",
+                    },
+                )
+        if seed == "run_attempt":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.run_attempts import close_attempt, start_attempt
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                await start_attempt(session, uuid.UUID(run_id), model_used="contract-model")
+                await close_attempt(
+                    session,
+                    uuid.UUID(run_id),
+                    terminal_reason="stall",
+                    error_code="executor_stalled",
+                )
         return url.replace("{run_id}", run_id)
     if seed == "failed_run":
         async with db_engine.connect() as conn, conn.begin():
@@ -3921,17 +6268,8 @@ async def _seed_run_start(
     return url.replace("{batch_id}", fired.json()["batch_id"])
 
 
-async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id: uuid.UUID) -> None:
-    """Log in through the real API to mint a genuine refresh cookie.
-
-    The refresh route reads its only credential from the httpOnly cookie a
-    password login issues, so the live case cannot forge it. The ``write_org``
-    account is seeded with a literal ``'hash'`` placeholder that cannot
-    authenticate, so stamp a real bcrypt hash first, then log in and set the
-    issued cookie on the client (the recommended path; per-request ``cookies=``
-    is deprecated) for the refresh call to carry.
-    """
-    from farna.api.routes.auth import REFRESH_COOKIE
+async def _seed_login_account(db_engine: Any, account_id: uuid.UUID) -> str:
+    """Give the fresh write-org account a real password for the login sample."""
     from farna.auth.passwords import hash_password
 
     async with db_engine.connect() as conn, conn.begin():
@@ -3940,6 +6278,22 @@ async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id:
             text("UPDATE accounts SET password_hash = :hash WHERE id = :id"),
             {"hash": hash_password(_REFRESH_SESSION_PASSWORD), "id": str(account_id)},
         )
+    return str(email)
+
+
+async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id: uuid.UUID) -> None:
+    """Log in through the real API to mint a genuine refresh cookie.
+
+    The refresh route reads its only credential from the httpOnly cookie a real
+    password login issues, so the live case cannot forge it. The ``write_org``
+    account is seeded with a literal ``'hash'`` placeholder that cannot
+    authenticate, so stamp a real bcrypt hash first, then log in and set the
+    issued cookie on the client (the recommended path; per-request ``cookies=``
+    is deprecated) for the refresh call to carry.
+    """
+    from farna.api.routes.auth import REFRESH_COOKIE
+
+    email = await _seed_login_account(db_engine, account_id)
     login = await client.post("/api/v1/auth/login", json={"email": email, "password": _REFRESH_SESSION_PASSWORD})
     assert login.status_code == 200, f"seed POST /api/v1/auth/login -> {login.status_code}: {login.text}"
     refresh_token = login.cookies.get(REFRESH_COOKIE)
@@ -3990,6 +6344,21 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    if "{folder_id}" in url:
+        # The delete route targets one allowlisted workspace folder. Seed it
+        # through the real add route in the same fresh org (recording the
+        # existing repo root as a folder); the delete only removes that
+        # allowlist entry and never touches the directory.
+        seeded_folder = await integration_client.post(
+            "/api/v1/runners/workspaces",
+            json={"path": str(_REPO_ROOT), "name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_folder.status_code == 201, f"seed POST /api/v1/runners/workspaces -> {seeded_folder.status_code}: {seeded_folder.text}"
+        url = url.replace("{folder_id}", seeded_folder.json()["id"])
+    request_json = sample.get("request_json")
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
+        request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
     if sample.get("seed") == "tier_backend_mapping":
         # Seed a published risk-tiered collection install whose stored mapping is
         # PARTIAL (light bound only), so the response's readiness verdict must
@@ -3997,10 +6366,21 @@ async def test_live_response_matches_openapi_and_generated_type(
         url = await _seed_tier_backend_mapping_install(url, db_engine, org_id, account_id)
     elif sample.get("seed") == "webhook_trigger":
         url = await _seed_webhook_trigger(url, db_engine, org_id, account_id)
+    elif sample.get("seed") == "observability_alert_create":
+        url, connector_instance_id = await _seed_observability_alert_create(url, db_engine, org_id, account_id)
+        request_json = {
+            **(request_json or {}),
+            "config_json": {"connector_instance_id": connector_instance_id},
+        }
     elif sample.get("seed") == "refresh_session":
         # The refresh credential is the httpOnly cookie a real password login
         # mints; log in through the same API so the client carries that cookie.
         await _seed_refresh_session(integration_client, db_engine, account_id)
+    elif sample.get("seed") == "login_session":
+        # The login route authenticates against the stored bcrypt hash; the
+        # fresh write_org account has a non-loggable placeholder, so stamp a
+        # real password and target that account's actual email in the body.
+        request_json = {**(request_json or {}), "email": await _seed_login_account(db_engine, account_id)}
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     params = sample.get("params")
@@ -4034,7 +6414,7 @@ async def test_live_response_matches_openapi_and_generated_type(
     else:
         # A sample that declares no request body (``no_request_body``) or carries
         # no ``request_json`` sends no body; everything else sends its payload.
-        request_kwargs = {} if sample.get("no_request_body") or sample.get("request_json") is None else {"json": sample["request_json"]}
+        request_kwargs = {} if sample.get("no_request_body") or request_json is None else {"json": request_json}
         response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
     expected_status = sample.get("expected_status", 200)
     assert response.status_code == expected_status, f"{sample['method'].upper()} {url} -> {response.status_code}: {response.text}"
@@ -4057,6 +6437,9 @@ async def test_live_response_matches_openapi_and_generated_type(
         props = _ts_interface_props(text, type_name)
         assert props, f"{type_name} has no top-level properties in the generated frontend type"
         frontend_expr = f'components["schemas"]["{type_name}"]'
+        openapi_node = _openapi_response_schema(app_schema, sample["path"], sample["method"], str(expected_status))
+        if openapi_node.get("type") == "array":
+            frontend_expr += "[]"
     frontend_problems = frontend_wire_mismatches(text, frontend_expr, body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
 
@@ -4068,12 +6451,45 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
 
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline":
+        agent_ids = [entity["entity_id"] for entity in body["installed_entities"] if entity["entity_type"] == "agent"]
+        assert agent_ids, "onboarding install returned no agent entities"
+        async with db_engine.connect() as conn:
+            for agent_id in agent_ids:
+                bound_backend = (await conn.execute(sqlalchemy.text("SELECT model_backend_id FROM agents WHERE id = :id"), {"id": agent_id})).scalar_one()
+                assert str(bound_backend) == str(_write_org_backend_id(org_id))
+
     if sample["path"] == "/api/v1/admin/audit/evidence-pack":
         # A real run now backs the sample, so the pack must carry that run's
         # signed delivery record as an extra file (FAR-2814) - a SEMANTIC claim
         # the wire/OpenAPI checks cannot assert.
         assert body["manifest"]["run_record_file"] == "run-record.json"
         assert "run-record.json" in body["files"]
+
+    if sample["path"] == "/api/v1/admin/audit/verify":
+        assert isinstance(body.get("continuity"), dict), body
+        assert body["continuity"]["status"] in {"verified", "lapse_detected", "broken_chain", "unverified"}, body
+        assert "expected_activity" in body["continuity"], body
+
+    if sample["path"] == "/api/v1/auth/login":
+        # The login success body is inline ``unknown`` (the handler returns a
+        # JSONResponse), so the generic wire checks accept anything. The minted
+        # browser token pair and httpOnly refresh cookie ARE the round-trip
+        # (FAR-3496 wrapped the handler in the durable per-account lockout):
+        # assert the access token decodes for the account that logged in and
+        # the httpOnly refresh cookie is still issued.
+        from farna.api.routes.auth import REFRESH_COOKIE
+
+        access_token = body.get("access_token")
+        assert isinstance(access_token, str), f"login body carries no access_token: {body!r}"
+        assert access_token.count(".") == 2, f"access_token is not a JWT: {access_token!r}"
+        assert body.get("token_type") == "bearer", body
+        assert body.get("requires_bootstrap") is False, body
+        assert body.get("must_change_password") is False, body
+        principal = decode_principal(access_token, _VALID_32)
+        assert principal.account_id == account_id, f"login token is for {principal.account_id}, not {account_id}"
+        assert principal.is_system_admin is False, "the sample account is not a system admin"
+        assert response.cookies.get(REFRESH_COOKIE), "login did not set the refresh cookie"
 
     if sample["path"] == "/api/v1/auth/refresh":
         # The route's success body is inline ``unknown`` in the contract, so the
@@ -4088,6 +6504,42 @@ async def test_live_response_matches_openapi_and_generated_type(
         principal = decode_principal(access_token, _VALID_32)
         assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
         assert principal.is_system_admin is False, "the sample account is not a system admin"
+
+    if sample["path"] == "/api/v1/runs/{run_id}/attempts":
+        # FAR-3057 SEMANTIC round-trip: the seeded legacy raw spelling
+        # (``executor_stalled``) is presented as its canonical dotted code.
+        assert body["total"] == 1
+        assert len(body["items"]) == 1
+        assert body["items"][0]["attempt_index"] == 0
+        assert body["items"][0]["terminal_reason"] == "stall"
+        assert body["items"][0]["error_code"] == "agent.stall"
+
+    if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
+        # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only
+        # with reported provenance and attaches no prevention claim.
+        assert body["label"] == "detection-only"
+        assert body["provenance_class"] == "reported"
+        assert body["detection_only"] is True
+        assert body["outputs"]
+        item = body["outputs"][0]
+        assert item["label"] == "detection-only"
+        assert item["provenance_class"] == "reported"
+        assert item["detection_only"] is True
+        assert item["author"] == "harness-runner"
+        assert item["source_kind"] == "in_harness_hook"
+        assert not find_prevention_claims(json.dumps(body))
+
+    if sample["path"] == "/api/v1/runs/{run_id}/agent-activity":
+        assert body["capture_scope"] == "metadata_and_configuration"
+        assert body["capture_degraded"] is False
+        assert body["capability_deltas_unavailable"] is False
+        assert body["degraded_capture_count"] == 0
+        assert body["configuration_snapshots"]
+        assert body["configuration_snapshots"][0]["provenance"] == "observed"
+        assert body["approvals"]
+        assert body["approvals"][0]["fields"]["decision"] == "approved"
+        assert "raw_reasoning" not in json.dumps(body)
+        assert "See every internals" not in json.dumps(body)
 
 
 async def test_live_valid_invite_token_reports_the_invited_identity(
@@ -4241,6 +6693,97 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "admin_revoke_invitation_api_v1_admin_users_invitations__invitation_id__delete",
         "response_shape": "empty",
         "seed": "admin_invitation",
+    },
+    # The check rename sweep (FAR-3306/FAR-3307) changed these DELETE
+    # handlers; each answers 204 with no body, so they are shaped ``empty``
+    # cases and the live case seeds the row through the same real API first.
+    {
+        "path": "/api/v1/check-datasets/{dataset_id}",
+        "request_path": "/api/v1/check-datasets/{dataset_id}",
+        "method": "delete",
+        "operation_id": "delete_check_dataset_api_v1_check_datasets__dataset_id__delete",
+        "response_shape": "empty",
+        "seed": "check_dataset",
+    },
+    {
+        "path": "/api/v1/check-suites/{suite_id}",
+        "request_path": "/api/v1/check-suites/{suite_id}",
+        "method": "delete",
+        "operation_id": "delete_check_suite_api_v1_check_suites__suite_id__delete",
+        "response_shape": "empty",
+        "seed": "check_suite",
+    },
+    {
+        "path": "/api/v1/checks/{check_id}",
+        "request_path": "/api/v1/checks/{check_id}",
+        "method": "delete",
+        "operation_id": "delete_check_definition_api_v1_checks__check_id__delete",
+        "response_shape": "empty",
+        "seed": "check_definition",
+    },
+    {
+        "path": "/api/v1/checks/{check_id}/policy-gate",
+        "request_path": "/api/v1/checks/{check_id}/policy-gate",
+        "method": "delete",
+        "operation_id": "delete_policy_gate_api_v1_checks__check_id__policy_gate_delete",
+        "response_shape": "empty",
+        "seed": "check_policy_gate",
+    },
+    {
+        # FAR-3462 removed the retired per-node reference scan from this
+        # delete handler; it answers 204 with no body, so it is a shaped
+        # ``empty`` case. The live case seeds the row through the same real
+        # API first (``seed``).
+        "path": "/api/v1/node-categories/{category_id}",
+        "request_path": "/api/v1/node-categories/{category_id}",
+        "method": "delete",
+        "operation_id": "delete_node_category_endpoint_api_v1_node_categories__category_id__delete",
+        "response_shape": "empty",
+        "seed": "node_category",
+    },
+    {
+        # FAR-3512 extended the reference scan to graph nodes, composite
+        # templates and snapshot pins; the handler still answers 204 with no
+        # body, so it is a shaped ``empty`` case seeded through the same API.
+        "path": "/api/v1/environment-profiles/{profile_id}",
+        "request_path": "/api/v1/environment-profiles/{profile_id}",
+        "method": "delete",
+        "operation_id": "delete_profile_api_v1_environment_profiles__profile_id__delete",
+        "response_shape": "empty",
+        "seed": "environment_profile",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "request_path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "method": "delete",
+        "operation_id": "admin_delete_org_member_api_v1_admin_orgs__org_id__members__account_id__delete",
+        "response_shape": "empty",
+        "seed": "org_member",
+        "system_admin": True,
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "request_path": "/api/v1/snippets/{snippet_id}",
+        "method": "delete",
+        "operation_id": "delete_snippet_endpoint_api_v1_snippets__snippet_id__delete",
+        "response_shape": "empty",
+        "seed": "snippet",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "request_path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "delete",
+        "operation_id": "delete_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__delete",
+        "response_shape": "empty",
+        "seed": "snippet_folder",
+    },
+    {
+        "path": "/api/v1/tags/{tag_id}",
+        "request_path": "/api/v1/tags/{tag_id}",
+        "method": "delete",
+        "operation_id": "delete_tag_endpoint_api_v1_tags__tag_id__delete",
+        "response_shape": "empty",
+        "seed": "tag",
     },
 )
 
@@ -4688,7 +7231,7 @@ async def test_live_shaped_response_matches_its_contract(
     from farna.api.main import app
 
     org_id, account_id = write_org
-    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id, is_system_admin=bool(sample.get('system_admin')))}"}
     url = sample.get("request_path", sample["path"])
     if sample.get("seed") == "user_skill":
         # A 204 delete needs the row it deletes. Create it through the same real
@@ -4724,6 +7267,100 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/admin/users/invite -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{invitation_id}", seeded.json()["id"])
+    elif sample.get("seed") == "check_dataset":
+        seeded = await integration_client.post(
+            "/api/v1/check-datasets",
+            json={"name": f"contract-dataset-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/check-datasets -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{dataset_id}", seeded.json()["id"])
+    elif sample.get("seed") == "check_suite":
+        seeded = await integration_client.post(
+            "/api/v1/check-suites",
+            json={"name": f"contract-suite-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/check-suites -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{suite_id}", seeded.json()["id"])
+    elif sample.get("seed") in {"check_definition", "check_policy_gate"}:
+        seeded_pipeline = await integration_client.post(
+            "/api/v1/pipelines",
+            json={"name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"
+        check_body = {
+            "pipeline_id": seeded_pipeline.json()["id"],
+            "name": f"contract-check-{uuid.uuid4().hex[:8]}",
+            "check_type": "regex",
+            "config_json": {"pattern": ".", "field": "content"},
+        }
+        if sample.get("seed") == "check_policy_gate":
+            # A node-scoped check lands with a live PolicyGate, which is what
+            # the delete sample removes.
+            check_body["node_id"] = str(uuid.uuid4())
+        seeded_check = await integration_client.post(
+            "/api/v1/checks",
+            json=check_body,
+            headers=headers,
+        )
+        assert seeded_check.status_code == 201, f"seed POST /api/v1/checks -> {seeded_check.status_code}: {seeded_check.text}"
+        check_id = seeded_check.json()["id"]
+        url = url.replace("{check_id}", check_id)
+    elif sample.get("seed") == "node_category":
+        seeded = await integration_client.post(
+            "/api/v1/node-categories",
+            json={"name": f"contract-node-category-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/node-categories -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{category_id}", seeded.json()["id"])
+    elif sample.get("seed") == "environment_profile":
+        seeded = await integration_client.post(
+            "/api/v1/environment-profiles",
+            json={"name": f"contract-profile-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{profile_id}", seeded.json()["id"])
+    elif sample.get("seed") == "org_member":
+        seeded = await integration_client.post(
+            f"/api/v1/admin/orgs/{org_id}/users",
+            json={
+                "email": f"contract-member-{uuid.uuid4().hex[:8]}@example.com",
+                "display_name": "Contract Member",
+                "password": f"Contract-{uuid.uuid4().hex}!Aa1",
+                "org_role": "runner",
+            },
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/orgs/{{org_id}}/users -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{org_id}", str(org_id)).replace("{account_id}", seeded.json()["id"])
+    elif sample.get("seed") == "snippet":
+        seeded = await integration_client.post(
+            "/api/v1/snippets",
+            json={"name": f"contract-snippet-{uuid.uuid4().hex[:8]}", "slug": f"contract-snippet-{uuid.uuid4().hex[:8]}", "kind": "role"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/snippets -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{snippet_id}", seeded.json()["id"])
+    elif sample.get("seed") == "snippet_folder":
+        seeded = await integration_client.post(
+            "/api/v1/snippet-folders",
+            json={"name": f"contract-folder-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/snippet-folders -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{folder_id}", seeded.json()["id"])
+    elif sample.get("seed") == "tag":
+        seeded = await integration_client.post(
+            "/api/v1/tags",
+            json={"name": f"contract-tag-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{tag_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

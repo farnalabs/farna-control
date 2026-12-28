@@ -50,7 +50,7 @@ async def test_paginate_accepts_valid_datetime_cursor() -> None:
 
 
 async def test_paginate_string_cursor_is_not_validated_as_datetime() -> None:
-    """Non-datetime sort columns (e.g. eval definitions ordered by name) keep working."""
+    """Non-datetime sort columns (e.g. check definitions ordered by name) keep working."""
     session = _make_session()
     paginator = CursorPaginator(sort_field="name", sort_dir="asc")
     cursor = CursorPaginator.encode_cursor("some-name-value", uuid.uuid4())

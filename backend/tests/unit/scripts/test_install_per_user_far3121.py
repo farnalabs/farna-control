@@ -8,7 +8,7 @@ the runtime credentials to every account on the box.
 These checks pin the two halves of that decision so the admin/ProgramData layout
 cannot creep back:
 
-* ``deploy/windows/modulo.iss`` must request ``lowest`` privileges, install into
+* The Windows installer script must request ``lowest`` privileges, install into
   ``%LOCALAPPDATA%`` and use only per-user folders (no ``commonappdata`` /
   ``autopf`` / ``commondesktop``).
 * ``farna.launcher.platform.default_data_dir`` on Windows must resolve under
@@ -23,9 +23,11 @@ from pathlib import Path
 import pytest
 
 import farna.launcher.platform as platform_module
+from farna.launcher.state import DEFAULT_API_PORT
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _INSTALLER = _REPO_ROOT / "deploy" / "windows" / "modulo.iss"
+_INSTALLER_INFO = _REPO_ROOT / "deploy" / "windows" / "INSTALLER-INFO.txt"
 
 #: Inno Setup constants that make an install machine-wide (all users).
 _MACHINE_WIDE_TOKENS = ("commonappdata", "autopf", "commondesktop")
@@ -35,8 +37,7 @@ def _kv_section_entries(source: str, section: str) -> list[dict[str, str]]:
     """Return the ``Key: Value; Key: Value`` entries declared in ``[section]``.
 
     Comment lines (leading ``;``) and blank lines are skipped, so a
-    comment-only section parses as an empty list - which is the correct reading
-    of a ``[UninstallDelete]`` block that deliberately declares no entries.
+    comment-only section parses as an empty list.
     This is distinct from the raw-line ``_section_entries`` helper in
     ``test_windows_installer_service.py``: it folds each ``Key: Value;`` entry
     into a dict keyed by the lowercased key.
@@ -128,6 +129,80 @@ def test_uninstall_never_names_the_data_directory(installer_source: str) -> None
         name = entry.get("name", "").rstrip("\\")
         assert name != data_path, f"an [UninstallDelete] entry names the runtime data directory {data_path}"
         assert not name.startswith(data_path + "\\"), f"an [UninstallDelete] entry deletes inside the runtime data directory {data_path}: {name}"
+
+
+def test_uninstall_removes_generated_program_trees_and_lock_file(installer_source: str) -> None:
+    # FAR-3452: the runtime generates untracked files inside the installed
+    # program trees (.pyc bytecode caches under backend\ and runtime\, plus the
+    # launcher's data.lock at the app root), so Inno Setup's normal uninstall
+    # leaves the directories non-empty (error 145) unless [UninstallDelete]
+    # removes those children explicitly. The data directory under {app}\data is
+    # a sibling child of {app} and is never named, so it survives.
+    entries = _kv_section_entries(installer_source, "UninstallDelete")
+    by_type: dict[str, set[str]] = {}
+    for entry in entries:
+        entry_type = entry.get("type", "").lower()
+        by_type.setdefault(entry_type, set()).add(entry.get("name", ""))
+
+    expected_trees = {
+        "{app}\\backend",
+        "{app}\\runtime",
+        "{app}\\frontend-dist",
+        "{app}\\lib",
+        "{app}\\share",
+        "{app}\\bin",
+    }
+    assert by_type.get("filesandordirs", set()) == expected_trees
+    assert by_type.get("files", set()) == {"{app}\\data.lock"}
+    for name in by_type.get("filesandordirs", set()):
+        assert name != "{app}"
+        assert name != "{app}\\data"
+
+
+def test_installer_shortcuts_start_the_launcher(installer_source: str) -> None:
+    # Clicking the shortcut must pass the `start` argument; with no arguments
+    # the CLI prints help and exits, so the installed app never starts.
+    entries = {entry.get("name"): entry for entry in _kv_section_entries(installer_source, "Icons")}
+    start_menu = entries.get("{group}\\Farna Control")
+    desktop = entries.get("{userdesktop}\\Farna Control")
+    assert start_menu is not None
+    assert desktop is not None
+    assert start_menu.get("parameters") == "start"
+    assert desktop.get("parameters") == "start"
+
+
+def test_installer_default_url_matches_the_launcher_api_port(installer_source: str) -> None:
+    # The finished page and the post-install entry point must use the port the
+    # launcher actually serves on. This couples the installer's compile-time
+    # default to DEFAULT_API_PORT so changing one without the other fails.
+    expected_url = f"http://127.0.0.1:{DEFAULT_API_PORT}"
+    define = f'#define FARNA_CONTROL_URL "{expected_url}"'
+    assert define in installer_source
+    match = re.search(r'(?m)^\s*#define FARNA_CONTROL_URL "([^"]+)"\s*$', installer_source)
+    assert match is not None
+    assert match.group(1) == expected_url
+    assert "127.0.0.1:8000" not in installer_source
+
+
+def test_post_install_entry_starts_the_launcher_not_the_url(installer_source: str) -> None:
+    # On a fresh install the app is not running yet, so the post-install action
+    # must start the launcher rather than opening a dead URL in the browser.
+    runs = _kv_section_entries(installer_source, "Run")
+    post_install = [entry for entry in runs if "postinstall" in entry.get("flags", "").split()]
+    assert len(post_install) == 1
+    entry = post_install[0]
+    assert entry.get("filename") == "{app}\\bin\\modulo.exe"
+    assert entry.get("parameters") == "start"
+    for run in runs:
+        assert "FARNA_CONTROL_URL" not in run.get("filename", "")
+
+
+def test_info_file_default_url_matches_the_launcher_api_port() -> None:
+    assert _INSTALLER_INFO.is_file()
+    info = _INSTALLER_INFO.read_text(encoding="utf-8")
+    assert "127.0.0.1:18000" in info
+    assert f"127.0.0.1:{DEFAULT_API_PORT}" in info
+    assert "127.0.0.1:8000" not in info
 
 
 def test_windows_data_dir_is_under_localappdata(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

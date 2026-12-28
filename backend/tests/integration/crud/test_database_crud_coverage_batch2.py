@@ -8,13 +8,13 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from farna.db.crud.check_run import get_checks_for_runs, get_run_checks
 from farna.db.crud.connector_instance import (
     clear_degraded_markers,
     create_connector_instance,
     list_connector_instances,
     mark_instances_degraded,
 )
-from farna.db.crud.eval_run import get_evals_for_runs, get_run_evals
 from farna.db.crud.org_membership import (
     get_membership_by_account_and_org,
     list_memberships_for_account,
@@ -100,7 +100,7 @@ async def test_connector_instance_crud_cursor_and_marker_paths(
     assert any(item.id == first.id for item in refreshed.items)
 
 
-async def test_eval_run_crud_excludes_guardrail_and_error_rows(
+async def test_check_run_crud_excludes_guardrail_and_error_rows(
     db_engine: AsyncEngine,
     rls_session: AsyncSession,
     test_org: uuid.UUID,
@@ -112,43 +112,43 @@ async def test_eval_run_crud_excludes_guardrail_and_error_rows(
     guardrail_id = uuid.uuid4()
     error_id = uuid.uuid4()
     async with db_engine.begin() as conn:
-        for eval_id, eval_type, name in (
+        for check_id, check_type, name in (
             (normal_id, "model_judge", "normal"),
             (guardrail_id, "guardrail", "guardrail"),
             (error_id, "regex", "error"),
         ):
             await conn.execute(
-                text("INSERT INTO evals (id, organisation_id, pipeline_id, name, eval_type, config_json, account_id) VALUES (:eid, :oid, :pid, :name, :eval_type, '{}'::jsonb, :aid)"),
+                text("INSERT INTO checks (id, organisation_id, pipeline_id, name, check_type, config_json, account_id) VALUES (:eid, :oid, :pid, :name, :check_type, '{}'::jsonb, :aid)"),
                 {
-                    "eid": str(eval_id),
+                    "eid": str(check_id),
                     "oid": str(test_org),
                     "pid": str(test_pipeline),
                     "name": name,
-                    "eval_type": eval_type,
+                    "check_type": check_type,
                     "aid": str(test_user),
                 },
             )
-        for eval_id, outcome, passed in (
+        for check_id, outcome, passed in (
             (normal_id, "pass", True),
             (guardrail_id, "pass", True),
             (error_id, "error", False),
         ):
             await conn.execute(
-                text("INSERT INTO eval_results (id, organisation_id, run_id, eval_id, passed, outcome) VALUES (:rid, :oid, :run, :eid, :passed, :outcome)"),
+                text("INSERT INTO check_results (id, organisation_id, run_id, check_id, passed, outcome) VALUES (:rid, :oid, :run, :eid, :passed, :outcome)"),
                 {
                     "rid": str(uuid.uuid4()),
                     "oid": str(test_org),
                     "run": str(run_id),
-                    "eid": str(eval_id),
+                    "eid": str(check_id),
                     "passed": passed,
                     "outcome": outcome,
                 },
             )
 
-    results = await get_run_evals(rls_session, run_id)
-    assert [result.eval_id for result in results] == [normal_id]
-    batch_results = await get_evals_for_runs(rls_session, org_id=test_org, run_ids=[run_id])
-    assert [result.eval_id for result in batch_results] == [normal_id]
+    results = await get_run_checks(rls_session, run_id)
+    assert [result.check_id for result in results] == [normal_id]
+    batch_results = await get_checks_for_runs(rls_session, org_id=test_org, run_ids=[run_id])
+    assert [result.check_id for result in batch_results] == [normal_id]
 
 
 async def test_template_crud_filters_type_category_search_and_preview(

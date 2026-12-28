@@ -50,6 +50,7 @@ import time
 import uuid
 from types import SimpleNamespace
 from typing import Any, Self
+from unittest.mock import AsyncMock, patch
 
 import aiodocker
 import pytest
@@ -177,6 +178,10 @@ class _EntrypointNeutralisedProvider(DockerRuntimeProvider):
         workspace_labels: dict[str, str],
         *,
         allow_root_user: bool = False,
+        egress_broker_enabled: bool = False,
+        host_workspace_path: str = "",
+        host_workspace_read_only: bool = False,
+        host_workspace_daemon_mapped: bool = False,
     ) -> dict[str, Any]:
         config = DockerRuntimeProvider._build_container_config(
             image,
@@ -185,6 +190,10 @@ class _EntrypointNeutralisedProvider(DockerRuntimeProvider):
             network_mode,
             workspace_labels,
             allow_root_user=allow_root_user,
+            egress_broker_enabled=egress_broker_enabled,
+            host_workspace_path=host_workspace_path,
+            host_workspace_read_only=host_workspace_read_only,
+            host_workspace_daemon_mapped=host_workspace_daemon_mapped,
         )
         config["Entrypoint"] = ["/usr/bin/tini", "--"]
         return config
@@ -442,7 +451,7 @@ async def test_live_sandbox_agent_script_mode_runs_under_deny_all(runner_image: 
         "context_files": {"/home/user/main.js": _NODE_LIVE_SCRIPT},
         "timeout_seconds": 120,
     }
-    config = _build_sandbox_node_config(node_def, session_factory=None, single_sandbox_node=False)
+    config = _build_sandbox_node_config(node_def, session_factory=None)
     state = {
         "run_context": {"input": {"task": "air-gap-acceptance"}},
         "_run_id": str(run_id),
@@ -451,7 +460,13 @@ async def test_live_sandbox_agent_script_mode_runs_under_deny_all(runner_image: 
     }
     leftovers: list[str] = []
     try:
-        result = await asyncio.wait_for(run_bundled_runner_node(state, config, route), timeout=180)
+        # This live runtime harness runs without a control-plane database
+        # (session_factory=None), so the policy gate must be stubbed to reach
+        # the container. The production enforcement read path against a real
+        # RLS/FORCE policy_decisions table is covered by
+        # tests/integration/test_policy_decision_control_plane.py.
+        with patch("farna.core.bundled_runner.policy_gate.enforce_runner_dispatch_policy", new=AsyncMock()):
+            result = await asyncio.wait_for(run_bundled_runner_node(state, config, route), timeout=180)
         assert result["telemetry"]["status"] == "completed"
         assert result["telemetry"]["exit_code"] == 0
         output = result["output"]

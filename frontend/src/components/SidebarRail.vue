@@ -36,6 +36,16 @@
       </div>
     </router-link>
 
+    <router-link
+      to="/settings/features"
+      class="flex min-h-6 min-w-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+      :class="size === 'touch' ? 'h-11 w-11' : 'h-10 w-10'"
+      :aria-label="$t('components.AppLayout.features')"
+      data-testid="sidebar-rail-features-link"
+    >
+      <Settings2 class="h-[18px] w-[18px]" aria-hidden="true" />
+    </router-link>
+
     <NotificationBell :size="size === 'touch' ? 'touch' : undefined" />
 
     <button
@@ -86,7 +96,7 @@ import LogoMark from "./LogoMark.vue";
 import NotificationBell from "./NotificationBell.vue";
 import SidebarFooter from "./SidebarFooter.vue";
 import SidebarNav from "./SidebarNav.vue";
-import { ChevronRight, Moon, Search, Sun } from "@lucide/vue";
+import { ChevronRight, Moon, Search, Settings2, Sun } from "@lucide/vue";
 
 withDefaults(
   defineProps<{

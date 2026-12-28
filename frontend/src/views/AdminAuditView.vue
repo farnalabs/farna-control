@@ -55,8 +55,64 @@
       :aria-labelledby="isSystemAdmin ? 'admin-audit-tab-org' : undefined"
       class="space-y-4"
     >
-    <Notice v-if="chainResult" :variant="chainResult.valid ? 'success' : 'danger'" :icon="false" padding="none" live="polite" class="px-4 py-3 text-sm" data-testid="admin-audit-chain-result">
-      <strong>{{ chainResult.valid ? $t('views.AdminAuditView.chain_valid') : $t('views.AdminAuditView.chain_broken') }}</strong>
+    <BaseCard padding="md" data-testid="admin-audit-chain-health">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-semibold">{{ $t('views.AdminAuditView.chain_health_title') }}</h3>
+        <span
+          v-if="chainHealth"
+          class="text-sm font-medium"
+          data-testid="admin-audit-chain-health-status"
+          aria-live="polite"
+        >
+          {{ $t(statusLabelKey(chainHealth.status)) }}
+        </span>
+      </div>
+      <p
+        v-if="chainHealthLoading"
+        class="mt-2 text-sm text-muted-foreground"
+        data-testid="admin-audit-chain-health-loading"
+        aria-live="polite"
+      >
+        {{ $t('views.AdminAuditView.chain_health_loading') }}
+      </p>
+      <ErrorAlert
+        v-else-if="chainHealthError"
+        class="mt-3"
+        :message="chainHealthError"
+        :on-retry="loadChainHealth"
+        data-testid="admin-audit-chain-health-error"
+      />
+      <dl v-else-if="chainHealth" class="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+        <div>
+          <dt class="text-muted-foreground">{{ $t('views.AdminAuditView.chain_health_last_verified') }}</dt>
+          <dd data-testid="admin-audit-chain-health-last-verified">
+            {{ chainHealth.last_verified_at ? formatTimestamp(chainHealth.last_verified_at) : $t('views.AdminAuditView.chain_health_not_available') }}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-muted-foreground">{{ $t('views.AdminAuditView.chain_health_last_event') }}</dt>
+          <dd data-testid="admin-audit-chain-health-last-event">{{ formatTimestamp(chainHealth.last_event_at) }}</dd>
+        </div>
+        <div>
+          <dt class="text-muted-foreground">{{ $t('views.AdminAuditView.chain_health_continuous_since') }}</dt>
+          <dd data-testid="admin-audit-chain-health-continuous-since">
+            {{ chainHealth.continuous_since ? formatTimestamp(chainHealth.continuous_since) : $t('views.AdminAuditView.chain_health_not_available') }}
+          </dd>
+        </div>
+        <div>
+          <dt class="text-muted-foreground">{{ $t('views.AdminAuditView.chain_health_detected_gap') }}</dt>
+          <dd data-testid="admin-audit-chain-health-gap">
+            {{ chainGapLabel(chainHealth) }}
+          </dd>
+        </div>
+      </dl>
+      <p v-else class="mt-2 text-sm text-muted-foreground">
+        {{ $t('views.AdminAuditView.chain_health_not_available') }}
+      </p>
+    </BaseCard>
+
+    <Notice v-if="chainResult" :variant="chainResult.valid ? 'success' : (chainResult.inconclusive ? 'warning' : 'danger')" :icon="false" padding="none" live="polite" class="px-4 py-3 text-sm" data-testid="admin-audit-chain-result">
+      <strong>{{ chainResult.valid ? $t('views.AdminAuditView.chain_valid') : (chainResult.inconclusive ? $t('views.AdminAuditView.chain_inconclusive') : $t('views.AdminAuditView.chain_broken')) }}</strong>
       <span v-if="chainResult.checked_events" class="ml-2">— {{ $t('views.AdminAuditView.events_verified', { count: chainResult.checked_events }) }}</span>
       <span v-if="chainResult.error" class="ml-2">— {{ chainResult.error }}</span>
     </Notice>
@@ -533,7 +589,7 @@ import CardHeader from '../components/ui/CardHeader.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { useDataFetch } from '../composables/useDataFetch'
@@ -603,6 +659,25 @@ interface SystemAuditPage {
 // `backend/src/modulo/core/audit_logger/__init__.py::_make_verify_result`.
 // The endpoint publishes an untyped `{[key: string]: unknown}` response, so
 // this interface is the only place the real wire contract is written down.
+interface ChainContinuityGap {
+  started_at: string | null
+  ended_at: string | null
+  reason: string
+}
+
+interface ChainContinuity {
+  status: string
+  reason: string | null
+  last_verified_at: string | null
+  last_event_at: string | null
+  continuous_since: string | null
+  gap: ChainContinuityGap | null
+  expected_activity?: {
+    active_runs: number
+    gap_threshold_minutes: number
+  }
+}
+
 interface ChainVerification {
   valid: boolean
   total_events: number
@@ -613,6 +688,61 @@ interface ChainVerification {
   chain_head_match: boolean | null
   chain_count_mismatch: boolean | null
   detail: string | null
+  inconclusive?: boolean
+  continuity?: ChainContinuity | null
+}
+
+const chainHealth = ref<ChainContinuity | null>(null)
+const chainHealthLoading = ref(false)
+const chainHealthError = ref<string | null>(null)
+
+function chainGapLabel(continuity: ChainContinuity): string {
+  if (continuity.gap) return continuity.gap.reason
+  if (continuity.status === 'verified') return t('views.AdminAuditView.chain_health_no_gap')
+  if (continuity.reason) return continuity.reason
+  return t('views.AdminAuditView.chain_health_not_available')
+}
+
+const CHAIN_STATUS_KEYS: Record<string, string> = {
+  verified: 'views.AdminAuditView.chain_health_status_verified',
+  lapse_detected: 'views.AdminAuditView.chain_health_status_lapse_detected',
+  broken_chain: 'views.AdminAuditView.chain_health_status_broken_chain',
+  unverified: 'views.AdminAuditView.chain_health_status_unverified',
+}
+
+function statusLabelKey(status: string): string {
+  return CHAIN_STATUS_KEYS[status] ?? 'views.AdminAuditView.chain_health_status_unknown'
+}
+
+function isChainContinuity(value: unknown): value is ChainContinuity {
+  return typeof value === 'object' && value !== null && typeof (value as { status?: unknown }).status === 'string'
+}
+
+function chainHealthErrorMessage(detail: string): string {
+  return `${t('views.AdminAuditView.chain_health_error')} ${detail}`
+}
+
+async function loadChainHealth() {
+  chainHealthLoading.value = true
+  chainHealthError.value = null
+  chainHealth.value = null
+  try {
+    const res = await api.GET('/api/v1/admin/audit/verify')
+    if (res.error) {
+      chainHealthError.value = chainHealthErrorMessage(formatError(res.error))
+      return
+    }
+    const data = res.data as unknown as ChainVerification | undefined
+    if (isChainContinuity(data?.continuity)) {
+      chainHealth.value = data.continuity
+    } else {
+      chainHealthError.value = chainHealthErrorMessage(t('views.AdminAuditView.chain_health_not_available'))
+    }
+  } catch (e: unknown) {
+    chainHealthError.value = chainHealthErrorMessage(formatApiError(e))
+  } finally {
+    chainHealthLoading.value = false
+  }
 }
 
 // The summary heuristic only needs these three fields, so both audit sources
@@ -695,7 +825,7 @@ interface ExportFailure {
 }
 const exportFailure = ref<ExportFailure | null>(null)
 const verifying = ref(false)
-const chainResult = ref<{ valid: boolean; checked_events?: number; error?: string } | null>(null)
+const chainResult = ref<{ valid: boolean; inconclusive?: boolean; checked_events?: number; error?: string } | null>(null)
 
 function formatActor(event: AuditEvent): string {
   // Prefer the semantic actor label the backend composed at emit time
@@ -1012,15 +1142,24 @@ async function verifyChain() {
     const err = res.error
     if (err) {
       chainResult.value = { valid: false, error: formatError(err) }
+      chainHealth.value = null
+      chainHealthError.value = chainHealthErrorMessage(formatError(err))
     } else if (data) {
       chainResult.value = {
         valid: data.valid !== false,
+        inconclusive: data.inconclusive === true,
         checked_events: data.checked_events,
         error: data.detail || undefined,
+      }
+      if (isChainContinuity(data.continuity)) {
+        chainHealth.value = data.continuity
+        chainHealthError.value = null
       }
     }
   } catch (e: unknown) {
     chainResult.value = { valid: false, error: formatApiError(e) }
+    chainHealth.value = null
+    chainHealthError.value = chainHealthErrorMessage(formatApiError(e))
   } finally {
     verifying.value = false
   }
@@ -1047,6 +1186,10 @@ async function exportJsonl() {
     exportingJsonl.value = false
   }
 }
+
+onMounted(() => {
+  void loadChainHealth()
+})
 
 planStore.fetchPlan()
 </script>

@@ -125,7 +125,7 @@ describe('AnalyzeRunButton visibility', () => {
     expect(wrapper.find('[data-testid="run-detail-analyze"]').exists()).toBe(false)
   })
 
-  it.each(['failed', 'eval_failed', 'stalled', 'budget_exceeded'] as const)(
+  it.each(['failed', 'check_failed', 'stalled', 'budget_exceeded'] as const)(
     'renders for the %s failure state when the assistant is enabled',
     async (status) => {
       enableAssistant()

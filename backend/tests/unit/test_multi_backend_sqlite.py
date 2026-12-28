@@ -136,7 +136,7 @@ class TestSqliteMultiBackend:
         SQLite has no ``DISTINCT ON`` — asserting newest-per-key wins."""
         from sqlalchemy import text
 
-        from farna.core.eval_engine.evidence_layer import fetch
+        from farna.core.check_engine.evidence_layer import fetch
         from farna.db.models.evidence import Evidence
 
         org_id = uuid.uuid4()

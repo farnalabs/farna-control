@@ -22,9 +22,10 @@ gate. It answers three questions from one place:
    loopback TCP, Windows named pipe, or a local Docker context) that the native
    LAUNCHER may establish by setting ``FARNA_CONTROL_DOCKER_HOST`` at boot.
 3. :func:`docker_provider_would_register` / :func:`docker_endpoint_unusable_reason`
-   — whether that configured endpoint is one the hub can actually register
-   (TLS-valid), which is what the Runners status probe must report so status and
-   dispatch never disagree.
+   — whether that configured endpoint passes the FAR-1038 TLS gate. This is
+   the endpoint half of Docker registration only; :func:`configured_runner_providers`
+   adds the provider-module importability check and is what the Runners status
+   probe and first-run readiness report, so status and dispatch never disagree.
 
 CONSENT SEMANTICS — why the launcher setting the variable is an operator-level
 opt-in, not a silent capability grant:
@@ -87,13 +88,17 @@ def resolve_docker_host(env: Mapping[str, str] | None = None) -> str | None:
 
     This is THE env resolution every Docker consumer shares:
     ``FARNA_CONTROL_DOCKER_HOST`` first (the value the native launcher
-    establishes, or an operator override), then ``DOCKER_HOST``. ``None`` means
-    "nothing explicit" — aiodocker would fall back to a context or a local
-    socket, which is exactly the second-class path this module replaces for a
-    native install.
+    establishes, or an operator override), then ``DOCKER_HOST``. Blank values
+    are treated as unset. ``None`` means "nothing explicit" — aiodocker would
+    fall back to a context or a local socket, which is exactly the second-class
+    path this module replaces for a native install.
     """
     source = os.environ if env is None else env
-    return source.get(ESTABLISHED_ENV_VAR) or source.get("DOCKER_HOST") or None
+    for name in DOCKER_ENDPOINT_ENV_VARS:
+        value = (source.get(name) or "").strip()
+        if value:
+            return value
+    return None
 
 
 def local_docker_socket_paths(home: Path | None = None) -> tuple[Path, ...]:
@@ -161,6 +166,76 @@ def _is_auto_establishable_local_endpoint(host: str) -> bool:
     if scheme == "tcp" and parsed.hostname:
         return is_loopback_hostname(parsed.hostname)
     return False
+
+
+_USERINFO_TERMINATORS = frozenset("/?#:@")
+
+
+def _is_userinfo_char(ch: str) -> bool:
+    """True when *ch* may appear inside a userinfo half (user or password)."""
+    return ch not in _USERINFO_TERMINATORS and not ch.isspace()
+
+
+def _userinfo_end(text: str, start: int) -> int | None:
+    """Return the index just past a ``user:password@`` block beginning at *start*.
+
+    The block is exactly ``user`` ``:`` ``password`` ``@`` where each half is
+    non-empty and free of userinfo terminators — meaning a block with an
+    embedded ``:`` (a password containing ``:``) does not match, and neither
+    does a bare ``:`` pair with an empty half. Returns ``None`` when no such
+    block begins at *start*.
+
+    Single forward scan: *start* .. the ``@`` is walked once, never re-read.
+    """
+    length = len(text)
+    cursor = start
+    while cursor < length and _is_userinfo_char(text[cursor]):
+        cursor += 1
+    if cursor == start or cursor >= length or text[cursor] != ":":
+        return None
+    password_start = cursor + 1
+    cursor = password_start
+    while cursor < length and _is_userinfo_char(text[cursor]):
+        cursor += 1
+    if cursor == password_start or cursor >= length or text[cursor] != "@":
+        return None
+    return cursor + 1
+
+
+def scrub_url_credentials(text: str) -> str:
+    """Replace any ``user:password@`` userinfo in URL occurrences with ``***@``.
+
+    Docker URLs may embed registry/proxy credentials
+    (``tcp://user:pass@host:2375``); aiohttp/aiodocker error strings include
+    the URL verbatim, so every persisted ``probe_error``, log line and
+    remediation message derived from an engine exception must pass through
+    here first.
+
+    Implemented as a single forward scan over the string (no regular
+    expression), so it cannot exhibit super-linear backtracking (S8786). A
+    candidate block is only considered immediately after a ``//``; the scan
+    then consumes the two userinfo halves once and requires the ``@``.
+    """
+    out: list[str] = []
+    cursor = 0
+    search = 0
+    length = len(text)
+    while search < length - 1:
+        slash = text.find("//", search)
+        if slash == -1:
+            break
+        end = _userinfo_end(text, slash + 2)
+        if end is None:
+            # No block here; advance one char so an overlapping ``//`` later in
+            # the string is still considered (regex scan semantics).
+            search = slash + 1
+            continue
+        out.append(text[cursor : slash + 2])
+        out.append("***@")
+        cursor = end
+        search = end
+    out.append(text[cursor:])
+    return "".join(out)
 
 
 @dataclass(frozen=True)
@@ -420,6 +495,9 @@ def docker_endpoint_unusable_reason(env: Mapping[str, str] | None = None) -> str
     ``None`` means either "usable" or "not configured at all". The returned text
     is the FAR-1038 TLS remediation (it names ``DOCKER_TLS_VERIFY`` /
     ``DOCKER_CERT_PATH``), suitable for a boot log or a typed error message.
+    Any URL userinfo (``tcp://user:secret@host:2375``) is scrubbed to ``***@``
+    before returning, so every caller (seed remediation, hub warning, typed
+    error message) gets credential-safe text.
     """
     host = resolve_docker_host(env)
     if host is None:
@@ -427,15 +505,19 @@ def docker_endpoint_unusable_reason(env: Mapping[str, str] | None = None) -> str
     try:
         validate_docker_endpoint_tls(host)
     except ValueError as exc:
-        return str(exc)
+        return scrub_url_credentials(str(exc))
     return None
 
 
 def docker_provider_would_register(env: Mapping[str, str] | None = None) -> bool:
-    """Whether ``build_hub`` will register the Docker provider for this process.
+    """Whether the Docker endpoint/TLS gate passes for this process.
 
-    The status probe must answer the SAME question the hub answers, or the UI
-    shows a healthy engine that cannot dispatch (FAR-3070). That is exactly:
-    an explicit env endpoint is set AND it passes the FAR-1038 TLS gate.
+    This is one half of the registration decision, not the whole of it: an
+    explicit env endpoint is set AND it passes the FAR-1038 TLS gate. The hub
+    also requires the concrete Docker provider module to import, which
+    :func:`farna.core.runtime_provider.configured_runner_providers` checks on
+    top of this predicate. Status probes and readiness must read the shared
+    gate (``configured_runner_providers()``), not this predicate alone, or they
+    report a Docker engine the hub will not register (FAR-3070).
     """
     return resolve_docker_host(env) is not None and docker_endpoint_unusable_reason(env) is None

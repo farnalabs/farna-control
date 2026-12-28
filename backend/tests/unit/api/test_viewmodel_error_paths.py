@@ -71,7 +71,7 @@ def _make_mock_plan_context() -> MagicMock:
     ctx = MagicMock()
     flag = MagicMock()
     flag.name = "eval_system"
-    flag.description = "Built-in eval runner for LLM output quality gates"
+    flag.description = "Built-in check runner for LLM output quality gates"
     flag.tier = "community"
     flag.currently_active = True
     ctx.list_enabled_features = MagicMock(return_value=[flag])

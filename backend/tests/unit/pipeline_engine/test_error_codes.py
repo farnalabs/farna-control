@@ -14,14 +14,19 @@ from farna.core.pipeline_engine.error_codes import (
     ERROR_CODE_REGISTRY,
     KNOWN_FIXES,
     LEGACY_ALIASES,
+    canonicalize_error_code_for_write,
+    canonicalize_error_for_write,
     class_for,
     error_code_map_conflicts,
+    exception_error_code,
     expand_code_variants,
+    is_check_blocked_code,
     is_retryable,
     known_error_codes,
     map_legacy_code,
     match_known_fixes,
     present_error,
+    resolve_known_error_code,
     sanitize_error_text,
 )
 
@@ -99,12 +104,14 @@ def test_map_legacy_code_legacy_aliases():
     assert map_legacy_code("runaway") == "node.runaway"
     assert map_legacy_code("runaway.tokens_exceeded") == "node.runaway"
     assert map_legacy_code("node_cancelled") == "node.cancelled"
-    assert map_legacy_code("eval_blocked") == "eval.blocked"
-    # Chunk 5c (FAR-1105) retired the suite-aggregate blocking mechanism, so
-    # ``eval_suite_blocked`` is no longer WRITTEN — but runs persisted before
-    # the retirement still carry the raw spelling in ``runs.error_code``, and
-    # this alias is how those historical rows canonicalize to ``eval.blocked``.
-    assert map_legacy_code("eval_suite_blocked") == "eval.blocked"
+    # check-rename (ADR 075): the legacy snake-case spellings ``eval_blocked`` /
+    # ``eval_suite_blocked`` are KEPT as inbound aliases because historical
+    # ``runs.error_code`` rows carry them (append-only, never rewritten); they
+    # canonicalize to the new dotted ``check.blocked``. The current raw spelling
+    # ``check_blocked`` must canonicalize the same way.
+    assert map_legacy_code("check_blocked") == "check.blocked"
+    assert map_legacy_code("eval_blocked") == "check.blocked"
+    assert map_legacy_code("eval_suite_blocked") == "check.blocked"
     assert map_legacy_code("configuration_error") == "config.error"
     assert map_legacy_code("OperationalError") == "harness.db.connection_lost"
     assert map_legacy_code("TypeError") == "harness.state_serialization"
@@ -119,6 +126,16 @@ def test_map_legacy_code_dotted_passthrough():
     assert map_legacy_code("agent.failed") == "agent.failed"
     assert map_legacy_code("node.timeout") == "node.timeout"
     assert map_legacy_code("harness.unknown") == "harness.unknown"
+
+
+def test_check_blocked_variants_and_guard_accept_current_and_legacy_spellings():
+    assert {"check.blocked", "check_blocked", "eval_blocked", "eval_suite_blocked"} <= expand_code_variants("check.blocked")
+    assert is_check_blocked_code("check_blocked") is True
+    assert is_check_blocked_code("eval_blocked") is True
+    assert is_check_blocked_code("eval_suite_blocked") is True
+    assert is_check_blocked_code("check.blocked") is True
+    assert is_check_blocked_code("check_failed") is False
+    assert is_check_blocked_code(None) is False
 
 
 def test_hitl_review_terminalizer_codes_map_to_their_own_hitl_entries():
@@ -207,7 +224,7 @@ def test_class_for_known_and_legacy_codes():
     assert class_for("node.timeout") == "node"
     assert class_for("output_rejected") == "contract"
     assert class_for("connector.invalid_key") == "connector"
-    assert class_for("eval_blocked") == "eval"
+    assert class_for("eval_blocked") == "check"
     assert class_for("configuration_error") == "config"
 
 
@@ -304,14 +321,17 @@ def test_known_error_codes_complement_is_the_unknown_fallback_set():
     # The analytics "Unknown error" slice shows every raw code whose
     # map_legacy_code falls back to harness.unknown — precisely the codes NOT
     # in known_error_codes(). Known spellings (dotted, legacy, raw class names)
-    # resolve to a known canonical; unmapped spellings resolve to harness.unknown.
+    # resolve to a known canonical; unmapped lowercase spellings resolve to
+    # harness.unknown and unmapped raw exception class shapes resolve to the
+    # same harness.executor_failed fallback the write boundary uses.
     known = known_error_codes()
     for code in ("task_failure", "executor_stalled", "agent.failed", "RateLimitError", "harness.unknown"):
         assert code in known
         assert map_legacy_code(code) != "harness.unknown" or code == "harness.unknown"
     for code in ("ValueError", "ConnectionRefusedError", "SomeMysteryError"):
         assert code not in known
-        assert map_legacy_code(code) == "harness.unknown"
+        assert map_legacy_code(code) == "harness.executor_failed"
+    assert map_legacy_code("some_mystery_code") == "harness.unknown"
 
 
 def test_known_error_codes_unknown_slice_excludes_harness_unknown_literal():
@@ -343,8 +363,8 @@ def test_sanitize_is_noop_for_clean_strings():
 def test_sanitize_redacts_secret_patterns():
     assert "<redacted>" in sanitize_error_text("Bearer tok1234567890")
     assert "Bearer" not in sanitize_error_text("Bearer tok1234567890")
-    assert "<redacted>" in sanitize_error_text("key sk-abcdefghijkl1234 here")
-    assert "sk-abcdefghijkl1234" not in sanitize_error_text("key sk-abcdefghijkl1234 here")
+    assert "<redacted>" in sanitize_error_text("key sk-abcdefghijkl1234567890 here")
+    assert "sk-abcdefghijkl1234567890" not in sanitize_error_text("key sk-abcdefghijkl1234567890 here")
     assert "<redacted>" in sanitize_error_text("ghp_abcdefghijklmnopqrstuvwxyz12")
     assert "ghp_abcdefghijklmnopqrstuvwxyz12" not in sanitize_error_text("ghp_abcdefghijklmnopqrstuvwxyz12")
     assert "<redacted>" in sanitize_error_text("AKIAABCDEFGHIJKLMNOP")
@@ -371,14 +391,142 @@ def test_sanitize_redacts_hyphenated_sk_key_shapes():
 
 def test_sanitize_sk_pattern_keeps_short_innocuous_strings():
     """The hyphenated body class does not widen the match surface onto short
-    innocuous strings — the 8-char minimum still applies to the whole body."""
+    innocuous strings — the canonical 20-char minimum still applies to the
+    whole body."""
     assert sanitize_error_text("sk-1.5-turbo mode") == "sk-1.5-turbo mode"
     assert sanitize_error_text("sk-or v1 short") == "sk-or v1 short"
+    assert sanitize_error_text("sk-abcdefghijkl1234") == "sk-abcdefghijkl1234"
+
+
+def test_sanitize_redacts_anthropic_underscore_key_tail():
+    """The canonical Anthropic ``sk-ant-`` shape consumes an underscore body in
+    full — no ``_SECRETTAIL`` suffix survives the redaction."""
+    secret = "sk-ant-api03-" + ("a" * 30) + "_SECRETTAIL"
+    sanitized = sanitize_error_text(f"key {secret} here")
+    assert "<redacted>" in sanitized
+    assert "_SECRETTAIL" not in sanitized
+    assert "sk-ant-api03" not in sanitized
+
+
+def test_sanitize_redacts_basic_auth_and_keeps_benign_basic_prose():
+    """The sanitizer now derives from the canonical list, so Basic-auth
+    credentials are masked while benign ``Basic <word>`` prose is preserved."""
+    sanitized = sanitize_error_text("Authorization: Basic Zm9vOmJhcg==")
+    assert "<redacted>" in sanitized
+    assert "Zm9vOmJhcg==" not in sanitized
+    assert sanitize_error_text("HTTP Basic Authentication required") == "HTTP Basic Authentication required"
+    assert sanitize_error_text("Basic Settings") == "Basic Settings"
+
+
+def test_sanitize_long_benign_url_and_email_text_is_not_over_redacted():
+    """A long text with a plain URL, prose and an email must not collapse to a
+    mask before the email domain (contiguous credential token only)."""
+    text = "https://example.com " + ("prose " * 900) + "user@example.com"
+    assert sanitize_error_text(text, limit=None) == text
+
+
+def test_sanitize_does_not_over_redact_hyphenated_prose():
+    """The token-start boundary keeps ordinary hyphenated words whose letters
+    contain ``sk-`` (task-orchestration, risk-assessment, Ask-the-...) intact."""
+    for text in (
+        "The task-orchestration-pipeline handles retries.",
+        "Run the risk-assessment-and-mitigation plan.",
+        "Ask-the-orchestrator-to-continue with the rollout.",
+    ):
+        assert sanitize_error_text(text) == text
+
+
+def test_sanitize_still_redacts_real_sk_and_rk_shapes_at_token_start():
+    for key in (
+        "sk-abcdefghijkl1234567890",
+        "sk-proj-abcdefghij1234567890",
+        "sk-or-v1-abcdefghij1234567890",
+        "sk_live_abcdefghij1234567890",
+        "rk_live_abcdefghij1234567890",
+    ):
+        sanitized = sanitize_error_text(f"key {key} here")
+        assert "<redacted>" in sanitized, key
+        assert key not in sanitized, key
+
+
+def test_sanitize_still_redacts_secrets_after_identifier_separators_and_prefixed_labels():
+    cases = (
+        ("prefix_sk-proj-abcdefghij1234567890", "sk-proj-abcdefghij1234567890"),
+        ("MY_N8N_API_KEY=" + ("H" * 24), "H" * 24),
+        ("APP_SENTRY_AUTH_TOKEN=" + ("J" * 34), "J" * 34),
+        ("MY_DD-API-KEY: " + ("a1" * 16), "a1" * 16),
+    )
+    for text, secret in cases:
+        sanitized = sanitize_error_text(text)
+        assert "<redacted>" in sanitized, text
+        assert secret not in sanitized, text
+
+
+def test_sanitize_redacts_filler_adjacent_secrets():
+    """FAR-3421: a token immediately preceded by an alphanumeric filler char
+    must still be redacted — the token-start boundary applies only to the
+    hyphenated ``sk-`` family, never to non-hyphenating prefixes."""
+    cases = (
+        ("x" * 10 + "github_pat_" + ("A" * 60), "github_pat_" + ("A" * 60)),
+        ("x" * 10 + "AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+        ("x" * 10 + "AIza" + ("B" * 35), "AIza" + ("B" * 35)),
+        ("x" * 10 + "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature"),
+        ("x" * 10 + "glpat-" + ("c" * 20), "glpat-" + ("c" * 20)),
+        ("x" * 10 + "lin_api_" + ("d" * 24), "lin_api_" + ("d" * 24)),
+        ("x" * 10 + "npm_" + ("e" * 24), "npm_" + ("e" * 24)),
+        ("x" * 10 + "secret_" + ("f" * 20), "secret_" + ("f" * 20)),
+        ("x" * 10 + "xapp-" + ("g" * 14), "xapp-" + ("g" * 14)),
+        ("x" * 10 + "xoxb-1234567890-abcdefghij", "xoxb-1234567890-abcdefghij"),
+        ("x" * 10 + "sk_live_" + ("a" * 24), "sk_live_" + ("a" * 24)),
+        ("x" * 10 + "rk_live_" + ("a" * 24), "rk_live_" + ("a" * 24)),
+        ("x" * 10 + "u+" + ("1" * 24), "u+" + ("1" * 24)),
+    )
+    for text, secret in cases:
+        sanitized = sanitize_error_text(text)
+        assert "<redacted>" in sanitized, secret
+        assert secret not in sanitized, secret
+
+
+def test_sanitize_redacts_filler_adjacent_github_pat_on_uncapped_error_detail_path():
+    """The durable error-detail write path passes ``limit=None`` so a token
+    starting after 4990 filler chars is still seen and redacted in full."""
+    secret = "github_pat_" + ("A" * 60)
+    sanitized = sanitize_error_text(("x" * 4990) + secret, limit=None)
+    assert "<redacted>" in sanitized
+    assert secret not in sanitized
+
+
+def test_sanitize_default_cap_truncates_before_matching_filler_adjacent_token():
+    """The default cap runs BEFORE the regexes (ReDoS bound), so a token that
+    begins at offset 4990 is clipped to its 10-char prefix by truncation — the
+    full secret never survives and the partial prefix does not match."""
+    secret = "github_pat_" + ("A" * 60)
+    sanitized = sanitize_error_text(("x" * 4990) + secret)
+    assert sanitized == ("x" * 4990) + "github_pat"
+    assert "<redacted>" not in sanitized
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "risk_live_assessment failed",
+        "desk_live_configuration missing",
+        "risk_live_dashboardsettings",
+        "AttributeError: monkeyJson.value.items missing",
+        "failed while reading apiKeyJson.field.name",
+        "surveyJson.data.items unavailable",
+    ],
+)
+def test_sanitize_does_not_over_redact_clean_identifiers(text: str):
+    """Unbounded masking for non-``sk-`` prefixes must still leave ordinary
+    snake_case and camelCase dotted identifiers intact."""
+    assert sanitize_error_text(text) == text
 
 
 def test_sanitize_redacts_slack_rotateable_token_shape():
     """The ``xox`` Slack pattern is aligned with the canonical shared list in
-    ``farna.core.secret_patterns`` (``xox[baprs]-``) — the ``r`` (rotateable)
+    ``farna.credential_redaction`` (re-exported by ``farna.core.secret_patterns``)
+    (``xox[baprs]-``) — the ``r`` (rotateable)
     shape had drifted out of the sanitizer's char class."""
     sanitized = sanitize_error_text("token xoxr-abcdefghij1234 here")
     assert "<redacted>" in sanitized
@@ -404,6 +552,75 @@ def test_sanitize_redacts_n8n_and_sentry_token_shapes():
         assert "<redacted>" in sanitized, text
         assert secret not in sanitized, text
     assert sanitize_error_text("n8n key short") == "n8n key short"
+
+
+def test_sanitize_redacts_full_private_key_block_body():
+    """FAR-3421: a full PEM private key must not leave its body or END footer.
+
+    The header-only pattern masked ``-----BEGIN ...PRIVATE KEY-----`` and left
+    the base64 body and END marker in place; the HITL briefing/condition paths
+    delegated value masking to this sanitizer (``mask_values=False``), so the
+    key body became durable. The canonical full-block pattern must run first
+    and remove the whole block for every real armor label.
+    """
+    body = "MIIBWVB" * 16
+    for label in (
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "DSA PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+    ):
+        block = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+        sanitized = sanitize_error_text(f"key: {block} tail")
+        assert body not in sanitized, label
+        assert "PRIVATE KEY" not in sanitized, label
+        assert "BLOCK-----" not in sanitized, label
+        assert "<redacted>" in sanitized, label
+
+
+def test_sanitize_redacts_truncated_and_over_cap_private_key_blocks():
+    """FAR-3421: a key with no END marker, or one cut by the input cap, must
+    not leave its body behind either — a bare BEGIN masks through end of text."""
+    body = "MIIBWVB" * 16
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        truncated = f"-----BEGIN {label}-----\n{body}"
+        assert body not in sanitize_error_text(truncated), label
+
+    long_body = "MIIBWVB" * 1000
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        long_block = f"-----BEGIN {label}-----\n{long_body}\n-----END {label}-----"
+        sanitized = sanitize_error_text(f"prefix {long_block}")
+        assert "MIIBWVB" not in sanitized, label
+        assert f"-----END {label}-----" not in sanitized, label
+
+
+def test_sanitize_malformed_private_key_end_preserves_trailing_prose():
+    """FAR-3421: an END label missing its trailing dashes still ends the mask
+    instead of swallowing unrelated text after the key."""
+    body = "MIIBWVB" * 16
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}"
+        sanitized = sanitize_error_text(f"before\n{pem}\nafter")
+        assert body not in sanitized, label
+        assert "before" in sanitized, label
+        assert "after" in sanitized, label
+
+
+def test_sanitize_masks_canonical_value_formats():
+    """FAR-3421: the sanitizer's value patterns stay aligned with the canonical
+    scrubber (rk_live, password-only connection strings, short JWTs)."""
+    secrets = (
+        "rk_live_" + "A" * 24,
+        "redis://:s3cretpass@redis.internal:6379/0",
+        "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig",
+    )
+    for secret in secrets:
+        sanitized = sanitize_error_text(f"value {secret} tail")
+        assert secret not in sanitized, secret
+        assert "<redacted>" in sanitized, secret
 
 
 def test_sanitize_is_idempotent():
@@ -466,8 +683,8 @@ def test_present_error_truncates_codepoint_safely_with_ellipsis():
 
 
 def test_present_error_sanitizes_before_truncate():
-    _code, detail = present_error("task_failure", "sk-abcdefghijkl1234 " + "y" * 300, 200)
-    assert "sk-abcdefghijkl1234" not in detail
+    _code, detail = present_error("task_failure", "sk-abcdefghijkl1234567890 " + "y" * 300, 200)
+    assert "sk-abcdefghijkl1234567890" not in detail
     assert "<redacted>" in detail
     assert detail.endswith("…")
 
@@ -786,6 +1003,33 @@ def test_air_gap_substrate_refused_exception_class_name_maps_to_dispatch_unbound
     assert AirGapSubstrateRefusedError.__name__ in LEGACY_ALIASES
 
 
+def test_workspace_folder_refused_exception_class_name_maps_to_dispatch_unbound() -> None:
+    raw_name = "WorkspaceFolderRefusedError"
+    assert map_legacy_code(raw_name) == "sandbox.dispatch_unbound"
+    assert map_legacy_code(raw_name) != "harness.unknown"
+    assert LEGACY_ALIASES[raw_name] == "sandbox.dispatch_unbound"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+
+
+def test_sandbox_capability_refused_exception_class_name_maps_to_dispatch_unbound():
+    """``SandboxCapabilityRefusedError`` (a ``SandboxDispatchUnboundError``
+    subclass raised before dispatch when a required execution-environment
+    capability is absent) publishes its own class name via
+    ``type(exc).__name__``. It resolves to ``sandbox.dispatch_unbound`` and is
+    pinned to the real exception class so a rename cannot silently drop the
+    refusal into ``harness.unknown``."""
+    raw_name = "SandboxCapabilityRefusedError"
+    assert map_legacy_code(raw_name) == "sandbox.dispatch_unbound"
+    assert LEGACY_ALIASES[raw_name] == "sandbox.dispatch_unbound"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+    from farna.core.bundled_runner.runner_dispatch import SandboxCapabilityRefusedError
+
+    assert SandboxCapabilityRefusedError.__name__ == raw_name
+    assert SandboxCapabilityRefusedError.__name__ in LEGACY_ALIASES
+
+
 def test_dispatch_unbound_code_is_registered_terminal_and_config_classed():
     """Registry integrity for ``sandbox.dispatch_unbound``: a deterministic
     profile/binding refusal like its sibling ``sandbox.tier_refused`` — config
@@ -875,12 +1119,12 @@ def _clean_unmapped_signal():
 
 @pytest.mark.usefixtures("_clean_unmapped_signal")
 def test_unmapped_fallback_signal_carries_the_class_name(caplog):
-    """The harness.unknown fallback choke point emits the distinct, queryable
-    ``harness.unknown.fallback`` event carrying the unmapped code � analytics
+    """The fallback choke point emits the distinct, queryable
+    ``harness.unknown.fallback`` event carrying the unmapped code — analytics
     canonicalizes unknown classes away, so the log event is the only place the
     raw name survives."""
     with caplog.at_level("WARNING"):
-        assert map_legacy_code("SomeUnmappedCapacityError") == "harness.unknown"
+        assert map_legacy_code("SomeUnmappedCapacityError") == "harness.executor_failed"
     records = [r for r in caplog.records if r.getMessage() == "harness.unknown.fallback"]
     assert len(records) == 1
     assert getattr(records[0], "unmapped_code", None) == "SomeUnmappedCapacityError"
@@ -892,11 +1136,11 @@ def test_unmapped_fallback_signal_emits_once_per_distinct_code(caplog):
     FIRST occurrence of each distinct unmapped code per process and never
     floods on repeats."""
     with caplog.at_level("WARNING"):
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
         first_events = [r for r in caplog.records if r.getMessage().startswith("harness.unknown.fallback")]
         assert len(first_events) == 1
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
         assert len([r for r in caplog.records if r.getMessage().startswith("harness.unknown.fallback")]) == 1
 
 
@@ -1052,7 +1296,7 @@ def test_every_judge_error_code_is_registered():
     "Unknown error", so every JudgeErrorCode value must have an entry (the
     ``provider.*`` values already do and are asserted too).
     """
-    from farna.core.eval_engine.typed_judge import JudgeErrorCode
+    from farna.core.check_engine.typed_judge import JudgeErrorCode
 
     missing = [code.value for code in JudgeErrorCode if code.value not in ERROR_CODE_REGISTRY]
     assert not missing, missing
@@ -1116,3 +1360,103 @@ def test_router_no_match_registry_entry_and_aliases():
     # canonical code must not break this assertion (review feedback).
     assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= expand_code_variants("router.no_match")
     assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= known_error_codes()
+
+
+def test_docker_error_class_name_maps_to_sandbox_spawn_not_unknown():
+    """A raw Docker runtime exception resolves to a specific dotted code."""
+    assert map_legacy_code("DockerError") == "sandbox.spawn"
+    assert map_legacy_code("DockerError") != "harness.unknown"
+    assert class_for("DockerError") == "sandbox"
+    assert "DockerError" in expand_code_variants("sandbox.spawn")
+    assert not error_code_map_conflicts()
+
+
+def test_exception_error_code_canonicalizes_known_and_unknown_classes():
+    """The write-boundary helper never returns a raw exception class name."""
+
+    class DockerError(Exception):
+        pass
+
+    class _UnknownFailureError(Exception):
+        pass
+
+    assert exception_error_code(DockerError("boom")) == "sandbox.spawn"
+    assert exception_error_code(_UnknownFailureError("boom")) == "harness.executor_failed"
+    assert LEGACY_ALIASES["SandboxNodeFailedError"] == "sandbox.no_output_json"
+    assert class_for("SandboxNodeFailedError") == "sandbox"
+
+
+def test_canonicalize_error_for_write_keeps_raw_class_as_detail():
+    """A raw class name becomes the canonical code and survives in detail."""
+    code, detail = canonicalize_error_for_write("DockerError", "container create failed")
+    assert code == "sandbox.spawn"
+    assert detail == "DockerError: container create failed"
+
+    code_existing, detail_existing = canonicalize_error_for_write("ValueError", "ValueError: bad input")
+    assert code_existing == "harness.executor_failed"
+    assert detail_existing == "ValueError: bad input"
+
+    code_legacy, detail_legacy = canonicalize_error_for_write("executor_stalled", "went silent")
+    assert code_legacy == "agent.stall"
+    assert detail_legacy == "went silent"
+
+
+def test_canonicalize_error_code_for_write_passes_plain_unknown_literals():
+    assert canonicalize_error_code_for_write(None) is None
+    assert canonicalize_error_code_for_write("  ") == "  "
+    assert canonicalize_error_code_for_write("harness.executor_failed") == "harness.executor_failed"
+    assert canonicalize_error_code_for_write("some_legacy_literal") == "some_legacy_literal"
+    assert canonicalize_error_code_for_write("sandbox.spawn") == "sandbox.spawn"
+    assert canonicalize_error_code_for_write("E_TIMEOUT") == "E_TIMEOUT"
+    assert canonicalize_error_code_for_write("some-mystery-code") == "some-mystery-code"
+
+
+def test_canonicalize_error_for_write_covers_no_code_clean_and_blank_inputs():
+    assert canonicalize_error_for_write(None, "detail") == (None, "detail")
+    assert canonicalize_error_for_write("  ", "detail") == ("  ", "detail")
+    assert canonicalize_error_for_write("sandbox.spawn", "DockerError: detail") == ("sandbox.spawn", "DockerError: detail")
+
+
+def test_exception_error_code_covers_attribute_and_mro_paths():
+    class AttrAliasError(Exception):
+        error_code = "executor_stalled"
+
+    class AttrRegistryError(Exception):
+        error_code = "sandbox.spawn"
+
+    class AttrUnknownError(Exception):
+        error_code = "not_a_known_code"
+
+    script_alias = type("ScriptBudgetKilledError", (Exception,), {})
+    registry_named = type("agent.failed", (Exception,), {})
+    assert exception_error_code(AttrAliasError("x")) == "agent.stall"
+    assert exception_error_code(AttrRegistryError("x")) == "sandbox.spawn"
+    assert exception_error_code(AttrUnknownError("x")) == "harness.executor_failed"
+    assert exception_error_code(script_alias("x")) == "script.budget_killed"
+    assert exception_error_code(registry_named("x")) == "agent.failed"
+
+
+def test_resolve_known_error_code_does_not_collapse_unknown_spellings():
+    assert resolve_known_error_code("executor_stalled") == "agent.stall"
+    assert resolve_known_error_code("SandboxNodeFailedError") == "sandbox.no_output_json"
+    assert resolve_known_error_code("SomeMysteryError") == "SomeMysteryError"
+    assert not resolve_known_error_code("  ")
+    assert resolve_known_error_code(None) is None
+
+
+def test_egress_token_mint_denied_exception_class_name_maps_to_broker_token_denied():
+    """KEYS-04: ``EgressTokenMintDeniedError`` publishes its class name via
+    ``type(exc).__name__`` on the terminal failure path. It must resolve to
+    ``egress.broker_token_denied`` — never ``harness.unknown`` — and the alias
+    stays pinned to the real exception class."""
+    from farna.core.egress_broker import EgressTokenMintDeniedError
+
+    raw_name = "EgressTokenMintDeniedError"
+    assert EgressTokenMintDeniedError.__name__ == raw_name
+    assert EgressTokenMintDeniedError.error_code == "egress.broker_token_denied"
+    assert map_legacy_code(raw_name) == "egress.broker_token_denied"
+    assert map_legacy_code(raw_name) != "harness.unknown"
+    assert LEGACY_ALIASES[raw_name] == "egress.broker_token_denied"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+    assert is_retryable("egress.broker_token_denied") is False

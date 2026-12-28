@@ -56,6 +56,7 @@ function makeStatus(profileOverrides: Record<string, unknown> = {}): RunnersStat
     probe_interval_seconds: 60,
     staleness_threshold_seconds: 120,
     engine_configured: true,
+    execution_engine_configured: true,
     machines: [
       {
         machine_id: 'machine-1',

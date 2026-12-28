@@ -112,15 +112,18 @@ async def _seed_user(db_engine: AsyncEngine, org_id: uuid.UUID, email: str) -> u
 
 
 async def _seed_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uuid.UUID, name: str) -> uuid.UUID:
+    from tests.helpers.run_binding import insert_local_profile
+
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -128,6 +131,7 @@ async def _seed_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uui
                 "name": name,
                 "uid": str(user_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
     return pipeline_id
@@ -136,6 +140,7 @@ async def _seed_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uui
 async def _seed_snapshot(db_engine: AsyncEngine, org_id: uuid.UUID, pipeline_id: uuid.UUID) -> uuid.UUID:
     snapshot_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = (await conn.execute(text("SELECT environment_profile_id FROM pipelines WHERE id = :pid"), {"pid": str(pipeline_id)})).scalar_one()
         version_row = await conn.execute(
             text("SELECT COALESCE(MAX(snapshot_version), 0) FROM pipeline_snapshots WHERE pipeline_id = :pid"),
             {"pid": str(pipeline_id)},
@@ -146,9 +151,9 @@ async def _seed_snapshot(db_engine: AsyncEngine, org_id: uuid.UUID, pipeline_id:
                 "INSERT INTO pipeline_snapshots (id, organisation_id, pipeline_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "composite_bindings_json, run_context_defaults) "
+                "composite_bindings_json, run_context_defaults, environment_profile_id) "
                 "VALUES (:id, :oid, :pid, :ver, (:graph)::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '[]'::json, '{}'::json)"
+                "'[]'::json, '[]'::json, '[]'::json, '[]'::json, '{}'::json, :profile)"
             ),
             {
                 "id": str(snapshot_id),
@@ -156,6 +161,7 @@ async def _seed_snapshot(db_engine: AsyncEngine, org_id: uuid.UUID, pipeline_id:
                 "pid": str(pipeline_id),
                 "ver": snapshot_version,
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
     return snapshot_id

@@ -148,6 +148,7 @@ export const TRIGGER_TYPES = [
   "agent_signal",
   "ongoing",
   "correction",
+  "observability_alert",
 ] as const;
 
 export const RUN_STATUSES = [
@@ -159,7 +160,7 @@ export const RUN_STATUSES = [
   "complete",
   "failed",
   "cancelled",
-  "eval_failed",
+  "check_failed",
   "stalled",
   "budget_exceeded",
   "cost_ceiling_exceeded",

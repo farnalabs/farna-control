@@ -48,6 +48,16 @@ def _reset_suppressed_log_limiter(monkeypatch: pytest.MonkeyPatch) -> Iterator[N
     monkeypatch.setattr(wl, "_last_suppressed_log_at", None)
 
 
+@pytest.fixture(autouse=True)
+def _clear_cached_socket_hostname() -> Iterator[None]:
+    """Clear the cached socket hostname so patched-hostname tests stay isolated (FAR-3509)."""
+    import farna.settings as settings_mod
+
+    settings_mod._cached_socket_hostname.cache_clear()
+    yield
+    settings_mod._cached_socket_hostname.cache_clear()
+
+
 def _make_settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
         "database_url": "postgresql+asyncpg://localhost/test",

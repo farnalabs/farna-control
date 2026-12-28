@@ -39,6 +39,8 @@ def _make_membership(**overrides: Any) -> MagicMock:
     membership.organisation_id = overrides.get("organisation_id", _ORG_ID)
     membership.role = overrides.get("role", "runner")
     membership.deactivated_at = overrides.get("deactivated_at")
+    membership.scim_deleted_at = overrides.get("scim_deleted_at")
+    membership.scim_external_id = overrides.get("scim_external_id")
     return membership
 
 
@@ -48,6 +50,7 @@ def _make_team(**overrides: Any) -> MagicMock:
     team.organisation_id = _ORG_ID
     team.name = overrides.get("name", "It Team")
     team.deleted_at = None
+    team.scim_external_id = overrides.get("scim_external_id")
     return team
 
 
@@ -62,6 +65,12 @@ def _listing_result(items: list[Any]) -> MagicMock:
     scalars = MagicMock()
     scalars.all = MagicMock(return_value=items)
     result.scalars = MagicMock(return_value=scalars)
+    return result
+
+
+def _row_listing_result(rows: list[tuple[Any, Any]]) -> MagicMock:
+    result = MagicMock()
+    result.all = MagicMock(return_value=rows)
     return result
 
 
@@ -206,13 +215,14 @@ class TestScimGetUser:
             patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=account)),
             patch(
                 "farna.db.crud.scim.get_membership_by_account_and_org",
-                AsyncMock(return_value=MagicMock()),
+                AsyncMock(return_value=_make_membership(scim_external_id="idp-get")),
             ),
         ):
             from farna.db.crud.scim import scim_get_user
 
             result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
         assert result is account
+        assert account.scim_external_id == "idp-get"
 
     async def test_returns_none_when_account_missing(self, mock_session: AsyncMock) -> None:
         with patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=None)):
@@ -231,32 +241,127 @@ class TestScimGetUser:
             result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
         assert result is None
 
+    async def test_scim_deleted_membership_is_absent_by_default(self, mock_session: AsyncMock) -> None:
+        """FAR-3549: a SCIM-deleted membership is not an external SCIM resource."""
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=_make_account())),
+            patch(
+                "farna.db.crud.scim.get_membership_by_account_and_org",
+                AsyncMock(return_value=_make_membership(deactivated_at=object(), scim_deleted_at=object())),
+            ),
+        ):
+            from farna.db.crud.scim import scim_get_user
 
-def _membership_result(membership: MagicMock | None) -> MagicMock:
+            result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
+        assert result is None
+
+    async def test_deactivated_membership_is_visible_by_default(self, mock_session: AsyncMock) -> None:
+        """FAR-3549: active=false stays a readable resource; only DELETE hides."""
+        account = _make_account()
+        membership = _make_membership(deactivated_at=object(), scim_external_id="idp-deactivated")
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+        ):
+            from farna.db.crud.scim import scim_get_user
+
+            result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
+        assert result is account
+        assert account.scim_external_id == "idp-deactivated"
+        assert account.scim_membership_deactivated is True
+        assert account.scim_membership_scim_deleted is False
+
+    async def test_include_deleted_finds_the_scim_deleted_membership(self, mock_session: AsyncMock) -> None:
+        """FAR-3549: DELETE resolves a SCIM-deleted row for an idempotent repeat."""
+        account = _make_account()
+        membership = _make_membership(scim_deleted_at=object(), scim_external_id="idp-deleted")
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+        ):
+            from farna.db.crud.scim import scim_get_user
+
+            result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID, include_deleted=True)
+        assert result is account
+        assert account.scim_external_id == "idp-deleted"
+        assert account.scim_membership_scim_deleted is True
+
+    async def test_live_only_excludes_a_deactivated_membership(self, mock_session: AsyncMock) -> None:
+        """FAR-3549: group member resolution needs a live membership."""
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=_make_account())),
+            patch(
+                "farna.db.crud.scim.get_membership_by_account_and_org",
+                AsyncMock(return_value=_make_membership(deactivated_at=object())),
+            ),
+        ):
+            from farna.db.crud.scim import scim_get_user
+
+            result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID, live_only=True)
+        assert result is None
+
+    async def test_live_membership_marks_the_resource_not_deactivated(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=_make_membership())),
+        ):
+            from farna.db.crud.scim import scim_get_user
+
+            result = await scim_get_user(mock_session, _ORG_ID, _ACCOUNT_ID)
+        assert result is account
+        assert account.scim_membership_deactivated is False
+        assert account.scim_membership_scim_deleted is False
+
+
+def _active_result(
+    account_active: bool = True,
+    deactivated_at: object | None = None,
+) -> MagicMock:
     result = MagicMock()
-    result.scalar_one_or_none.return_value = membership
+    result.first.return_value = (account_active, deactivated_at)
+    return result
+
+
+def _no_active_result() -> MagicMock:
+    result = MagicMock()
+    result.first.return_value = None
     return result
 
 
 class TestScimUserActive:
-    """FAR-3229: the effective ``active`` is the membership tombstone, not the ban."""
+    """FAR-3549: active = global account flag AND live membership (not deleted)."""
 
     async def test_live_membership_is_active(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.scim import scim_user_active
 
-        mock_session.execute = AsyncMock(return_value=_membership_result(_make_membership()))
+        mock_session.execute = AsyncMock(return_value=_active_result())
         assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is True
 
     async def test_tombstoned_membership_is_inactive(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.scim import scim_user_active
 
-        mock_session.execute = AsyncMock(return_value=_membership_result(_make_membership(deactivated_at=object())))
+        mock_session.execute = AsyncMock(return_value=_active_result(deactivated_at=object()))
+        assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
+
+    async def test_scim_deleted_membership_is_inactive(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_user_active
+
+        mock_session.execute = AsyncMock(return_value=_active_result(deactivated_at=object()))
+        assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
+        (stmt,) = mock_session.execute.call_args.args
+        assert "org_memberships.scim_deleted_at" not in str(stmt)
+
+    async def test_global_ban_makes_a_live_membership_inactive(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_user_active
+
+        mock_session.execute = AsyncMock(return_value=_active_result(account_active=False))
         assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
 
     async def test_missing_membership_is_inactive(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.scim import scim_user_active
 
-        mock_session.execute = AsyncMock(return_value=_membership_result(None))
+        mock_session.execute = AsyncMock(return_value=_no_active_result())
         assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
 
     async def test_reads_with_populate_existing(self, mock_session: AsyncMock) -> None:
@@ -269,7 +374,7 @@ class TestScimUserActive:
         """
         from farna.db.crud.scim import scim_user_active
 
-        mock_session.execute = AsyncMock(return_value=_membership_result(_make_membership()))
+        mock_session.execute = AsyncMock(return_value=_active_result())
         assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is True
         (stmt,) = mock_session.execute.call_args.args
         assert stmt.get_execution_options()["populate_existing"] is True
@@ -390,9 +495,15 @@ class TestScimDeactivateDelete:
                 caller_account_id=_ACCOUNT_ID,
             )
         get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID)
-        executed_stmt, params = mock_session.execute.call_args.args
+        # KEYS-05: the IdP deprovisioning seam revokes the account's live keys
+        # with the account_decommissioned reason before the definer tombstone.
+        key_revoke_stmt = mock_session.execute.call_args_list[0].args[0]
+        assert "org_api_keys" in str(key_revoke_stmt)
+        executed_stmt, params = mock_session.execute.call_args_list[1].args
         assert params == {"caller": _ACCOUNT_ID, "target": _ACCOUNT_ID}
         assert str(executed_stmt) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
+        update_stmt = mock_session.execute.call_args_list[2].args[0]
+        assert "scim_deleted_at" in str(update_stmt)
         mock_session.refresh.assert_awaited_once_with(account)
         assert result is account
 
@@ -405,31 +516,73 @@ class TestScimDeactivateDelete:
         mock_session.execute.assert_not_awaited()
 
     async def test_delete_user_tombstones_and_returns_true(self, mock_session: AsyncMock) -> None:
-        with patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=_make_account())):
+        with patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=_make_account())) as get_user:
             from farna.db.crud.scim import scim_delete_user_by_id
 
             result = await scim_delete_user_by_id(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
         assert result is True
-        mock_session.execute.assert_awaited_once()
+        get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID, include_deleted=True)
+        assert mock_session.execute.await_count == 3
+        key_revoke_call, deactivate_call, delete_marker_call = mock_session.execute.await_args_list
+        assert "org_api_keys" in str(key_revoke_call.args[0])
+        assert str(deactivate_call.args[0]) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
+        assert "scim_deleted_at" in str(delete_marker_call.args[0])
 
 
 class TestScimListUsers:
     async def test_lists_users_with_org_scope_and_pagination(self, mock_session: AsyncMock) -> None:
         accounts = [_make_account(), _make_account(email="b@example.com")]
-        mock_session.execute = AsyncMock(side_effect=[_count_result(2), _listing_result(accounts)])
+        memberships = [_make_membership(scim_external_id="ext-a"), _make_membership(scim_external_id=None)]
+        mock_session.execute = AsyncMock(side_effect=[_count_result(2), _row_listing_result([(accounts[0], memberships[0]), (accounts[1], memberships[1])])])
         from farna.db.crud.scim import scim_list_users
 
         items, total = await scim_list_users(mock_session, _ORG_ID, start_index=11, count=10)
         assert items == accounts
         assert total == 2
+        assert accounts[0].scim_external_id == "ext-a"
+        assert accounts[1].scim_external_id is None
 
-    async def test_filter_applies_search(self, mock_session: AsyncMock) -> None:
-        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _listing_result([])])
+    async def test_filter_expression_applied_to_count_and_page(self, mock_session: AsyncMock) -> None:
+        """FAR-3219: a parsed filter predicate narrows BOTH the count and the page."""
+        accounts = [_make_account(email="alice@example.com")]
+        membership = _make_membership(scim_external_id="ext-alice")
+        mock_session.execute = AsyncMock(side_effect=[_count_result(1), _row_listing_result([(accounts[0], membership)])])
+        from farna.db.crud.scim import scim_list_users
+        from farna.db.models.account import Account
+
+        items, total = await scim_list_users(
+            mock_session,
+            _ORG_ID,
+            filter_expression=Account.email == "alice@example.com",
+        )
+        assert items == accounts
+        assert total == 1
+        count_stmt, page_stmt = (call.args[0] for call in mock_session.execute.call_args_list)
+        assert "accounts.email" in str(count_stmt)
+        assert "accounts.email" in str(page_stmt)
+
+    async def test_exclusions_apply_to_both_count_and_page(self, mock_session: AsyncMock) -> None:
+        """FAR-3228/FAR-3549: SCIM-delete/service/break-glass exclusions are in the SQL predicate.
+
+        Both the count query and the page query must carry the same visible-set
+        exclusions BEFORE OFFSET/LIMIT, so totals are exact and paging cannot be
+        underfilled by post-paging filtering. A membership is SCIM-deleted only
+        when both lifecycle markers are set.
+        """
+        mock_session.execute = AsyncMock(side_effect=[_count_result(0), _row_listing_result([])])
         from farna.db.crud.scim import scim_list_users
 
-        items, total = await scim_list_users(mock_session, _ORG_ID, filter_str="ali")
-        assert items == []
-        assert total == 0
+        await scim_list_users(mock_session, _ORG_ID, start_index=1, count=2)
+        count_stmt, page_stmt = (call.args[0] for call in mock_session.execute.call_args_list)
+        for stmt in (count_stmt, page_stmt):
+            sql = str(stmt)
+            assert "org_memberships.scim_deleted_at IS NULL" in sql
+            assert "org_memberships.deactivated_at IS NULL" in sql
+            assert "accounts.kind" in sql
+            assert "accounts.is_break_glass" in sql
+        page_sql = str(page_stmt)
+        assert "ORDER BY accounts.created_at, accounts.id" in page_sql
+        assert "LIMIT" in page_sql
 
     async def test_programming_error_propagates(self, mock_session: AsyncMock, caplog: pytest.LogCaptureFixture) -> None:
         """FAR-3244: a missing migration must NOT look like an empty collection."""
@@ -507,16 +660,35 @@ class TestScimGroupOperations:
 
             result = await scim_update_group(mock_session, team, name="Renamed")
         update_team.assert_awaited_once_with(mock_session, team.id, {"name": "Renamed"})
+        mock_session.refresh.assert_awaited_once_with(renamed)
         assert result is renamed
+
+    async def test_update_group_missing_returns_none_without_refresh(self, mock_session: AsyncMock) -> None:
+        team = _make_team()
+        with patch("farna.db.crud.scim.update_team", AsyncMock(return_value=None)):
+            from farna.db.crud.scim import scim_update_group
+
+            result = await scim_update_group(mock_session, team, external_id="grp-ext")
+        assert result is None
+        mock_session.refresh.assert_not_awaited()
 
     async def test_list_groups(self, mock_session: AsyncMock) -> None:
         teams = [_make_team(), _make_team(name="B Team")]
         mock_session.execute = AsyncMock(side_effect=[_count_result(2), _listing_result(teams)])
         from farna.db.crud.scim import scim_list_groups
+        from farna.db.models.team import Team
 
-        items, total = await scim_list_groups(mock_session, _ORG_ID, filter_str="team", count=5)
+        items, total = await scim_list_groups(
+            mock_session,
+            _ORG_ID,
+            filter_expression=Team.name == "B Team",
+            count=5,
+        )
         assert items == teams
         assert total == 2
+        count_stmt, page_stmt = (call.args[0] for call in mock_session.execute.call_args_list)
+        assert "teams.name" in str(count_stmt)
+        assert "teams.name" in str(page_stmt)
 
     async def test_list_groups_programming_error(self, mock_session: AsyncMock, caplog: pytest.LogCaptureFixture) -> None:
         """FAR-3244: a missing migration propagates (routes map it to 501)."""
@@ -934,3 +1106,191 @@ class TestScimAgainstARealSession:
         with pytest.raises(IntegrityError):
             await add_team_member(real_session, org_id=org_id, team_id=team_id, account_id=other_member_id, role="member")
         await real_session.rollback()
+
+
+class TestScimExternalIdCrud:
+    """FAR-3226: externalId lookup, bulk projection and persistence helpers."""
+
+    async def test_create_user_persists_new_membership_external_id(self, mock_session: AsyncMock) -> None:
+        new_account = _make_account()
+        membership = _make_membership()
+        with (
+            patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=None)),
+            patch("farna.db.crud.scim.create_membership", AsyncMock(return_value=membership)),
+            patch("farna.db.crud.scim.Account", return_value=new_account),
+        ):
+            from farna.db.crud.scim import scim_create_user
+
+            await scim_create_user(
+                mock_session,
+                org_id=_ORG_ID,
+                email="new@example.com",
+                display_name="New User",
+                external_id="idp-new",
+            )
+        assert membership.scim_external_id == "idp-new"
+
+    async def test_create_user_updates_existing_membership_external_id(self, mock_session: AsyncMock) -> None:
+        existing = _make_account()
+        membership = _make_membership()
+        with (
+            patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=existing)),
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+        ):
+            from farna.db.crud.scim import scim_create_user
+
+            await scim_create_user(
+                mock_session,
+                org_id=_ORG_ID,
+                email="scim-user@example.com",
+                display_name="SCIM User",
+                external_id="idp-updated",
+            )
+        assert membership.scim_external_id == "idp-updated"
+
+    async def test_revive_tombstoned_user_updates_identity_and_preserves_role(self, mock_session: AsyncMock) -> None:
+        account = _make_account(email="old@example.com", display_name="Old Name", password_hash="old-hash")
+        membership = _make_membership(
+            role="operator",
+            deactivated_at=object(),
+            scim_deleted_at=object(),
+            scim_external_id="idp-revive",
+        )
+        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)):
+            from farna.db.crud.scim import scim_revive_user
+
+            result = await scim_revive_user(
+                mock_session,
+                account,
+                org_id=_ORG_ID,
+                email="new@example.com",
+                display_name="New Name",
+                active=True,
+                external_id="idp-revive",
+            )
+        assert result is account
+        assert account.email == "new@example.com"
+        assert account.display_name == "New Name"
+        assert account.password_hash is None
+        assert account.active is True
+        assert membership.deactivated_at is None
+        assert membership.scim_deleted_at is None
+        assert membership.role == "operator"
+        assert membership.scim_external_id == "idp-revive"
+        mock_session.flush.assert_awaited_once()
+        mock_session.refresh.assert_awaited_once_with(account)
+
+    async def test_revive_inactive_user_keeps_membership_tombstoned(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        membership = _make_membership(
+            deactivated_at=object(),
+            scim_deleted_at=object(),
+            scim_external_id="idp-revive",
+        )
+        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)):
+            from farna.db.crud.scim import scim_revive_user
+
+            await scim_revive_user(
+                mock_session,
+                account,
+                org_id=_ORG_ID,
+                email="new@example.com",
+                display_name="New Name",
+                active=False,
+                external_id="idp-revive",
+            )
+        assert membership.deactivated_at is not None
+        assert membership.scim_deleted_at is None
+
+    async def test_revive_without_membership_fails_loud(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_revive_user
+
+        account = _make_account()
+        with (
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=None)),
+            pytest.raises(ValueError, match="has no membership"),
+        ):
+            await scim_revive_user(
+                mock_session,
+                account,
+                org_id=_ORG_ID,
+                email="new@example.com",
+                display_name="New Name",
+                external_id="idp-revive",
+            )
+
+    async def test_get_user_by_external_id_returns_matching_account(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        membership = _make_membership(scim_external_id="idp-lookup")
+        result = MagicMock()
+        result.first.return_value = (account, membership)
+        mock_session.execute = AsyncMock(return_value=result)
+        from farna.db.crud.scim import scim_get_user_by_external_id
+
+        found = await scim_get_user_by_external_id(mock_session, _ORG_ID, "idp-lookup")
+        assert found is account
+        assert account.scim_membership_scim_deleted is False
+
+    async def test_get_user_by_external_id_returns_none_when_absent(self, mock_session: AsyncMock) -> None:
+        result = MagicMock()
+        result.first.return_value = None
+        mock_session.execute = AsyncMock(return_value=result)
+        from farna.db.crud.scim import scim_get_user_by_external_id
+
+        found = await scim_get_user_by_external_id(mock_session, _ORG_ID, "missing-external-id")
+        assert found is None
+
+    def test_membership_is_scim_deleted_only_with_both_markers(self) -> None:
+        from farna.db.crud.scim import scim_membership_is_deleted
+
+        assert scim_membership_is_deleted(_make_membership(deactivated_at=object(), scim_deleted_at=object())) is True
+        assert scim_membership_is_deleted(_make_membership(deactivated_at=object())) is False
+        assert scim_membership_is_deleted(_make_membership(scim_deleted_at=object())) is False
+        assert scim_membership_is_deleted(_make_membership()) is False
+
+    async def test_set_user_external_id_updates_and_flushes(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_set_user_external_id
+
+        await scim_set_user_external_id(mock_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, external_id="idp-set")
+
+        mock_session.execute.assert_awaited_once()
+        mock_session.flush.assert_awaited_once()
+
+    async def test_get_group_by_external_id_returns_team(self, mock_session: AsyncMock) -> None:
+        team = _make_team()
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = team
+        mock_session.execute = AsyncMock(return_value=result)
+        from farna.db.crud.scim import scim_get_group_by_external_id
+
+        assert await scim_get_group_by_external_id(mock_session, _ORG_ID, "grp-ext") is team
+
+    async def test_create_group_persists_external_id(self, mock_session: AsyncMock) -> None:
+        team = _make_team()
+        with patch("farna.db.crud.scim.create_team", AsyncMock(return_value=team)):
+            from farna.db.crud.scim import scim_create_group
+
+            result = await scim_create_group(
+                mock_session,
+                org_id=_ORG_ID,
+                display_name="Idps",
+                external_id="grp-ext",
+            )
+        assert result is team
+        assert team.scim_external_id == "grp-ext"
+        mock_session.refresh.assert_awaited_once_with(team)
+
+    async def test_update_group_sets_and_clears_external_id(self, mock_session: AsyncMock) -> None:
+        team = _make_team()
+        updated = _make_team()
+        with patch("farna.db.crud.scim.update_team", AsyncMock(return_value=updated)) as update_team:
+            from farna.db.crud.scim import scim_update_group
+
+            result = await scim_update_group(mock_session, team, external_id="grp-new")
+            assert result is updated
+            update_team.assert_awaited_once_with(mock_session, team.id, {"scim_external_id": "grp-new"})
+
+            update_team.reset_mock()
+            result = await scim_update_group(mock_session, team, external_id=None)
+            assert result is updated
+            update_team.assert_awaited_once_with(mock_session, team.id, {"scim_external_id": None})

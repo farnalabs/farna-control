@@ -5,23 +5,23 @@ review workflow on top of the shipped T1 engine (:mod:`farna.core.guardrails`).
 
 An org's guardrail configuration is expressed as a
 :class:`GuardrailConfigSet` — a versioned YAML document whose entries map
-1:1 to the ``eval_type='guardrail'`` rows the engine consumes. The layer is
+1:1 to the ``check_type='guardrail'`` rows the engine consumes. The layer is
 an authoring/source-of-truth seam: it validates against the engine's own
 guardrail rules, computes stable content hashes, produces add/update/remove
 diffs, and pins applied snapshots (``guardrail_pins_json``) so drift can be
 detected when the live rows diverge from the applied config.
 
 The PR-style workflow is: **propose** (validate + hash + diff) → **apply**
-(the approve/merge step — reconciles the live ``Eval`` rows) →
+(the approve/merge step — reconciles the live ``Check`` rows) →
 **reject** (discard the proposal). Every step is audited.
 
 Constraints honoured here (mirroring the engine):
 
-* Detection is deterministic pure evals ONLY — ``regex`` | ``json_schema``.
+* Detection is deterministic pure checks ONLY — ``regex`` | ``json_schema``.
 * ``failure_behaviour='retry'`` is never expressible on a config-set guardrail
   — guardrail rows are always written with ``failure_behaviour='warn'``
   because block semantics are guardrail-owned (``config.action == 'block'``),
-  never the eval ``failure_behaviour``.
+  never the check ``failure_behaviour``.
 * Redaction field paths are STATIC author config (never payload-derived).
 * Hashes are computed over a canonical serialization (sorted keys, sorted
   guardrail list by stable id) — NOT the raw YAML text — so equivalent YAML
@@ -42,7 +42,7 @@ import pydantic
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.guardrails import (
     DEFAULT_GUARDRAIL_TIMEOUT_SECONDS,
     DEFAULT_MAX_GUARDRAILS_PER_NODE,
@@ -97,7 +97,7 @@ class GuardrailConfigItem(BaseModel):
     """One guardrail as code — the full DTO the engine's rows are built from.
 
     ``id`` is the STABLE per-guardrail slug used for idempotent re-imports and
-    diffs; it maps to the applied ``Eval.name``. ``name`` is the
+    diffs; it maps to the applied ``Check.name``. ``name`` is the
     human-readable label.
     """
 
@@ -115,7 +115,7 @@ class GuardrailConfigItem(BaseModel):
 class GuardrailConfigSet(BaseModel):
     """An org's full guardrail configuration as code.
 
-    ``max_guardrails_per_node`` (item 7) caps how many guardrail eval
+    ``max_guardrails_per_node`` (item 7) caps how many guardrail check
     definitions may be bound to a single pipeline node; ``0`` disables the
     cap. ``guardrail_timeout_seconds`` (item 7) is the per-guardrail hard
     detection timeout applied at the ingestion edge. Both are ORG-LEVEL knobs
@@ -270,8 +270,8 @@ def mask_engine_config(config: dict[str, Any]) -> dict[str, Any]:
     """Return a masked copy of a guardrail row's engine ``config_json``.
 
     The config-as-code read masks via :func:`mask_config_set`, but the
-    ``eval_type='guardrail'`` rows read through ``GET /evals`` carry the
-    FLATTENED engine form (:func:`to_eval_config`), so they need the same
+    ``check_type='guardrail'`` rows read through ``GET /checks`` carry the
+    FLATTENED engine form (:func:`to_check_config`), so they need the same
     treatment applied directly to that dict. Preserves the topology (action,
     interception point, capabilities, knobs, field, detection type) while
     replacing the deny-rule internals — the regex ``pattern``, JSON ``schema``,
@@ -463,7 +463,7 @@ def _describe_item_delta(old_item: GuardrailConfigItem, new_item: GuardrailConfi
 # ---------------------------------------------------------------------------
 
 
-def to_eval_config(
+def to_check_config(
     item: GuardrailConfigItem,
     *,
     max_guardrails_per_node: int = DEFAULT_MAX_GUARDRAILS_PER_NODE,
@@ -518,8 +518,8 @@ def _resolve_db_action(config: dict[str, Any]) -> GuardrailAction:
         raise GuardrailConfigError(f"Guardrail has unknown action {raw!r}; valid actions are {[a.value for a in GuardrailAction]}") from None
 
 
-def config_item_from_engine_definition(engine_def: EvalDefinition) -> GuardrailConfigItem:
-    """Rebuild a config-set guardrail from an engine ``EvalDefinition`` DTO.
+def config_item_from_engine_definition(engine_def: CheckDefinition) -> GuardrailConfigItem:
+    """Rebuild a config-set guardrail from an engine ``CheckDefinition`` DTO.
 
     Detection resolution is delegated to the engine's :func:`_resolve_detection`
     (envelope authoritative, merged effective config) rather than re-implemented
@@ -535,7 +535,7 @@ def config_item_from_engine_definition(engine_def: EvalDefinition) -> GuardrailC
         # Fail closed, mirroring the engine's own validation error — an unknown
         # declared detection type must never be silently rebuilt as regex.
         raise GuardrailConfigError(f"Guardrail {engine_def.name!r} must use regex or json_schema detection (got config {config!r})")
-    detection = GuardrailDetection(type="json_schema", schema=effective_config.get("schema")) if detection_type == str(EvalType.JSON_SCHEMA) else GuardrailDetection(type="regex", pattern=effective_config.get("pattern"), field=effective_config.get("field"))
+    detection = GuardrailDetection(type="json_schema", schema=effective_config.get("schema")) if detection_type == str(CheckType.JSON_SCHEMA) else GuardrailDetection(type="regex", pattern=effective_config.get("pattern"), field=effective_config.get("field"))
     redaction = [RedactionRule(path=str(raw.get("path") or ""), mode=raw.get("mode", "transform")) for raw in config.get("redaction") or [] if isinstance(raw, dict)]
     try:
         return GuardrailConfigItem(
@@ -559,7 +559,7 @@ def config_item_from_engine_definition(engine_def: EvalDefinition) -> GuardrailC
         raise GuardrailConfigError(f"Guardrail {engine_def.name!r} cannot be represented as config-as-code: {exc}") from exc
 
 
-def build_config_set_from_definitions(definitions: list[EvalDefinition]) -> GuardrailConfigSet:
+def build_config_set_from_definitions(definitions: list[CheckDefinition]) -> GuardrailConfigSet:
     """Build the org's applied config set from its guardrail engine definitions.
 
     Guardrail rows are bound per-pipeline; the same org-level guardrail id is
@@ -568,14 +568,14 @@ def build_config_set_from_definitions(definitions: list[EvalDefinition]) -> Guar
     how many pipelines carry it. Guardrail rows are keyed in deterministic
     (sorted-by-id) order for hash stability.
     """
-    by_id: dict[str, EvalDefinition] = {}
+    by_id: dict[str, CheckDefinition] = {}
     for definition in definitions:
-        if definition.eval_type != EvalType.GUARDRAIL:
+        if definition.check_type != CheckType.GUARDRAIL:
             continue
         by_id.setdefault(definition.name, definition)
     items = [config_item_from_engine_definition(by_id[key]) for key in sorted(by_id)]
     # Recover the org-level knobs (item 7) from the applied rows so the rebuilt
-    # set hashes identically to the applied set. ``to_eval_config`` mirrors
+    # set hashes identically to the applied set. ``to_check_config`` mirrors
     # these onto every row; the effective value is resolved through the engine's
     # own helpers (``resolve_guardrail_cap`` / ``resolve_guardrail_timeout``) so
     # the rebuilt knobs can never drift from the engine's semantics (MAX
@@ -601,7 +601,7 @@ def build_config_set_from_definitions(definitions: list[EvalDefinition]) -> Guar
 # ---------------------------------------------------------------------------
 
 
-def check_guardrail_drift(definitions: list[EvalDefinition], pin: GuardrailPin | None) -> bool:
+def check_guardrail_drift(definitions: list[CheckDefinition], pin: GuardrailPin | None) -> bool:
     """Return True when the live DB guardrail definitions drift from *pin*.
 
     Recomputes the applied hash from ``definitions`` (via
@@ -640,7 +640,7 @@ __all__ = [
     "load_config_set",
     "mask_config_set",
     "mask_engine_config",
-    "to_eval_config",
+    "to_check_config",
     "utc_now_iso",
     "validate_config_set",
 ]

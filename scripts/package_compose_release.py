@@ -227,8 +227,8 @@ production stack on your own infrastructure with Docker Compose.
 ## Shipped Services
 
 - **farna-control** - all-in-one application: FastAPI backend, Vue 3 SPA served by
-  nginx, and both SAQ workers (runs + the system worker that fires cron and
-  polling triggers)
+  nginx, two `runs` SAQ workers (two independent consumers of the `runs` queue)
+  and the system SAQ worker that fires cron and polling triggers
 - **postgres** - PostgreSQL 16, persisted in the `postgres_data` volume
 - **redis** - Redis 8, persisted in the `redis_data` volume
 
@@ -247,7 +247,8 @@ docker compose -f docker-compose.prod.yml -f runner-all-in-one.yml up -d
 
 The overlay adds a filtered, digest-pinned Docker socket proxy (no published
 ports; the engine socket is mounted read-only) and points the all-in-one
-`farna-control` container - the API and both SAQ workers - at it. It also
+`farna-control` container - the API and all three SAQ workers (two `runs`
+workers + the system worker) - at it. It also
 declares the dedicated workspace bridge under a fixed engine-side name, so
 workspace containers are provisioned on that network and never join the stack's
 default network.

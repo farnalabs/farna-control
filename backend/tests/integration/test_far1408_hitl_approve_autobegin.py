@@ -137,6 +137,8 @@ async def _seed_claimed_choice_gate(engine: AsyncEngine) -> _SeededGate:
         ],
     }
     async with engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
         await conn.execute(
             text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"),
             {"id": str(org_id), "name": "Far1408", "slug": f"far1408-{org_id.hex[:8]}"},
@@ -145,30 +147,32 @@ async def _seed_claimed_choice_gate(engine: AsyncEngine) -> _SeededGate:
             text("INSERT INTO accounts (id, email, display_name, auth_provider, active, password_hash) VALUES (:id, :email, :name, 'local', true, 'hash')"),
             {"id": str(account_id), "email": f"far1408-{org_id.hex[:8]}@test.local", "name": "FAR-1408 Approver"},
         )
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
-                "'{}'::json, '[]'::json, 'manual_approval', 'org')"
+                "'{}'::json, '[]'::json, 'manual_approval', 'org', :profile)"
             ),
-            {"id": str(pipeline_id), "oid": str(org_id), "name": "PipeFar1408", "uid": str(account_id)},
+            {"id": str(pipeline_id), "oid": str(org_id), "name": "PipeFar1408", "uid": str(account_id), "profile": str(profile_id)},
         )
         await conn.execute(
             text(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, CAST(:graph AS json), '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)"
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)"
             ),
             {
                 "id": str(snapshot_id),
                 "pid": str(pipeline_id),
                 "oid": str(org_id),
                 "graph": json.dumps(graph),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(

@@ -222,9 +222,9 @@ class _ArmConn:
 
     async def execute(self, stmt: object, params: dict[str, object] | None = None) -> _AsyncResult:
         sql = str(stmt)
-        if "error_code = 'never_dispatched'" in sql:
+        if "error_code = 'harness.dispatch_failed'" in sql and "claim_count = 0" in sql:
             return _AsyncResult(rowcount=1, rows=[(self.never_id,)])
-        if "error_code = 'worker_lost'" in sql:
+        if "error_code = 'harness.dispatch_failed'" in sql and "claim_count >= 5" in sql:
             return _AsyncResult(rowcount=1, rows=[(self.lost_id,)])
         if "status = 'rejected', error_code = 'queue.expired'" in sql:
             return _AsyncResult(rowcount=1, rows=[(self.queue_id,)])

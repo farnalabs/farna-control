@@ -122,7 +122,7 @@ async def test_two_org_isolation_read_and_write(db_engine: AsyncEngine, app_engi
     org_b = await _seed_tenant(db_engine, "org-b", [user_b])
     try:
         await _seed_pref_row(db_engine, org_a, user_a, "run.failed")
-        await _seed_pref_row(db_engine, org_b, user_b, "eval.blocked")
+        await _seed_pref_row(db_engine, org_b, user_b, "check.blocked")
 
         factory = _app_session_factory(app_engine)
 
@@ -138,7 +138,7 @@ async def test_two_org_isolation_read_and_write(db_engine: AsyncEngine, app_engi
             await set_rls_org(session, org_b)
             await set_rls_user_context(session, user_b, "admin")
             cats = await get_opted_out_categories(session, org_id=org_b, account_id=user_b)
-        assert cats == {"eval.blocked"}, f"org B context leaked foreign rows: {cats}"
+        assert cats == {"check.blocked"}, f"org B context leaked foreign rows: {cats}"
 
         # Cross-org WRITE: org A context attempting an org B row violates the
         # policy's organisation check (42501), never a silent cross-tenant insert.

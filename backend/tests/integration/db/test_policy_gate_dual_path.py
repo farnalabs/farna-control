@@ -1,7 +1,7 @@
 """Integration tests: bound guardrail enforcement through the DB-backed dual path.
 
 FAR-1107 chunk 8, spec criteria 11 and 12: on REAL database state (real
-Postgres, committed ``evals`` row + live ``policy_gates`` binding row), the
+Postgres, committed ``checks`` row + live ``policy_gates`` binding row), the
 three document-side views of policy-gate enforcement must hold:
 
 * criterion 11 — ``run_interception_pass`` is non-raising and reports
@@ -9,9 +9,9 @@ three document-side views of policy-gate enforcement must hold:
   the wiring says warn, even with a block-valued config action);
 * criterion 12 — both raising paths (``evaluate_guardrails`` and
   ``run_guardrail_pass``) raise the SAME exact ``GuardrailBlockedError``
-  type, which is an ``EvalBlockedError``, carrying the eval's name.
+  type, which is an ``CheckBlockedError``, carrying the check's name.
 
-Unlike the enforcement unit tests, the ``EvalDefinition`` DTO and the
+Unlike the enforcement unit tests, the ``CheckDefinition`` DTO and the
 gate-binding record are built BACK from actual database rows — this is the
 DB-shape round-trip a fixture-only test cannot prove.
 """
@@ -25,11 +25,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from farna.core.eval_engine import (
-    EvalBlockedError,
-    EvalDefinition,
-    EvalEngine,
-    EvalType,
+from farna.core.check_engine import (
+    CheckBlockedError,
+    CheckDefinition,
+    CheckEngine,
+    CheckType,
 )
 from farna.core.guardrails import (
     GuardrailBlockedError,
@@ -92,12 +92,12 @@ async def _seed_bound_guardrail(
     pipe_id: uuid.UUID,
     acc_id: uuid.UUID,
     *,
-    eval_name: str,
+    check_name: str,
     config_action: str,
     gate_action: str,
 ) -> uuid.UUID:
-    """Insert one guardrail eval (config action = ``config_action``) plus its live gate."""
-    eval_id = uuid.uuid4()
+    """Insert one guardrail check (config action = ``config_action``) plus its live gate."""
+    check_id = uuid.uuid4()
     node_id = uuid.uuid4()
     cfg: dict[str, Any] = {
         "action": config_action,
@@ -107,38 +107,38 @@ async def _seed_bound_guardrail(
     }
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, account_id, node_id, name, eval_type, config_json, version) VALUES (:id, :oid, :pid, :aid, :nid, :name, 'guardrail', CAST(:cfg AS jsonb), 1)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, account_id, node_id, name, check_type, config_json, version) VALUES (:id, :oid, :pid, :aid, :nid, :name, 'guardrail', CAST(:cfg AS jsonb), 1)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipe_id),
                 "aid": str(acc_id),
                 "nid": str(node_id),
-                "name": eval_name,
+                "name": check_name,
                 "cfg": json.dumps(cfg, separators=(",", ":")),
             },
         )
         await conn.execute(
-            text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action, version) VALUES (:id, :oid, :eid, :nid, :act, 1)"),
+            text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, version) VALUES (:id, :oid, :eid, :nid, :act, 1)"),
             {
                 "id": str(uuid.uuid4()),
                 "oid": str(org_id),
-                "eid": str(eval_id),
+                "eid": str(check_id),
                 "nid": str(node_id),
                 "act": gate_action,
             },
         )
-    return eval_id
+    return check_id
 
 
-async def _load_dto_and_binding(engine: AsyncEngine, eval_id: uuid.UUID) -> tuple[EvalDefinition, _GateBinding]:
+async def _load_dto_and_binding(engine: AsyncEngine, check_id: uuid.UUID) -> tuple[CheckDefinition, _GateBinding]:
     """Round-trip through the REAL ``config_json``/``policy_gates`` row shapes."""
     async with engine.connect() as conn:
-        eval_row = (
+        check_row = (
             (
                 await conn.execute(
-                    text("SELECT id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, version FROM evals WHERE id = :eid"),
-                    {"eid": str(eval_id)},
+                    text("SELECT id, organisation_id, pipeline_id, node_id, name, check_type, config_json, version FROM checks WHERE id = :eid"),
+                    {"eid": str(check_id)},
                 )
             )
             .mappings()
@@ -147,26 +147,26 @@ async def _load_dto_and_binding(engine: AsyncEngine, eval_id: uuid.UUID) -> tupl
         gate_row = (
             (
                 await conn.execute(
-                    text("SELECT id, organisation_id, version, node_id, action FROM policy_gates WHERE eval_id = :eid AND deleted_at IS NULL"),
-                    {"eid": str(eval_id)},
+                    text("SELECT id, organisation_id, version, node_id, action FROM policy_gates WHERE check_id = :eid AND deleted_at IS NULL"),
+                    {"eid": str(check_id)},
                 )
             )
             .mappings()
             .one()
         )
 
-    assert eval_row["eval_type"] == "guardrail"
-    assert eval_row["config_json"]["action"] == "block"
-    definition = EvalDefinition(
-        id=eval_row["id"],
-        org_id=eval_row["organisation_id"],
-        pipeline_id=eval_row["pipeline_id"],
-        node_id=str(eval_row["node_id"]),
-        name=eval_row["name"],
-        eval_type=EvalType.GUARDRAIL,
-        config=eval_row["config_json"],
+    assert check_row["check_type"] == "guardrail"
+    assert check_row["config_json"]["action"] == "block"
+    definition = CheckDefinition(
+        id=check_row["id"],
+        org_id=check_row["organisation_id"],
+        pipeline_id=check_row["pipeline_id"],
+        node_id=str(check_row["node_id"]),
+        name=check_row["name"],
+        check_type=CheckType.GUARDRAIL,
+        config=check_row["config_json"],
         failure_behaviour="block",
-        version=eval_row["version"],
+        version=check_row["version"],
     )
     binding = _GateBinding(
         id=gate_row["id"],
@@ -188,38 +188,38 @@ class TestC11NonRaisingInterceptionOutcome:
     async def test_block_guardrail_reports_blocked_without_raising(self, db_engine: AsyncEngine) -> None:
         """The ingestion edge uses the direct config_json.action check (§1/§3.3)."""
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        eval_id = await _seed_bound_guardrail(
+        check_id = await _seed_bound_guardrail(
             db_engine,
             org_id,
             pipe_id,
             acc_id,
-            eval_name="gr-c11-block",
+            check_name="gr-c11-block",
             config_action="block",
             gate_action="block",
         )
-        definition, _binding = await _load_dto_and_binding(db_engine, eval_id)
+        definition, _binding = await _load_dto_and_binding(db_engine, check_id)
 
-        outcome = await run_interception_pass_async(EvalEngine(), [definition], dict(_VIOLATION))
+        outcome = await run_interception_pass_async(CheckEngine(), [definition], dict(_VIOLATION))
 
         assert outcome.blocked is True
-        assert outcome.blocking_eval_name == definition.name
+        assert outcome.blocking_check_name == definition.name
 
     @pytest.mark.asyncio
     async def test_block_config_always_blocks_on_ingestion_edge(self, db_engine: AsyncEngine) -> None:
         """The ingestion edge ignores the gate action — config_json.action is authoritative there."""
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        eval_id = await _seed_bound_guardrail(
+        check_id = await _seed_bound_guardrail(
             db_engine,
             org_id,
             pipe_id,
             acc_id,
-            eval_name="gr-c11-warn-gate",
+            check_name="gr-c11-warn-gate",
             config_action="block",
             gate_action="warn",
         )
-        definition, _binding = await _load_dto_and_binding(db_engine, eval_id)
+        definition, _binding = await _load_dto_and_binding(db_engine, check_id)
 
-        outcome = await run_interception_pass_async(EvalEngine(), [definition], dict(_VIOLATION))
+        outcome = await run_interception_pass_async(CheckEngine(), [definition], dict(_VIOLATION))
 
         # Ingestion edge blocks on config action, not gate action.
         assert outcome.blocked is True
@@ -229,46 +229,46 @@ class TestC12RaisingPathsShareExactType:
     @pytest.mark.asyncio
     async def test_evaluate_guardrails_bound_block_raises_exact_type(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        eval_id = await _seed_bound_guardrail(
+        check_id = await _seed_bound_guardrail(
             db_engine,
             org_id,
             pipe_id,
             acc_id,
-            eval_name="gr-c12-block",
+            check_name="gr-c12-block",
             config_action="block",
             gate_action="block",
         )
-        definition, binding = await _load_dto_and_binding(db_engine, eval_id)
+        definition, binding = await _load_dto_and_binding(db_engine, check_id)
 
         with pytest.raises(GuardrailBlockedError) as raised:
             evaluate_guardrails(
-                EvalEngine(),
+                CheckEngine(),
                 [definition],
                 dict(_VIOLATION),
                 policy_gates={definition.id: binding},
             )
 
         assert type(raised.value) is GuardrailBlockedError
-        assert isinstance(raised.value, EvalBlockedError)
-        assert raised.value.eval_name == definition.name
+        assert isinstance(raised.value, CheckBlockedError)
+        assert raised.value.check_name == definition.name
 
     @pytest.mark.asyncio
     async def test_evaluate_guardrails_muted_bound_block_records_result_without_raising(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        eval_id = await _seed_bound_guardrail(
+        check_id = await _seed_bound_guardrail(
             db_engine,
             org_id,
             pipe_id,
             acc_id,
-            eval_name="gr-c12-muted",
+            check_name="gr-c12-muted",
             config_action="block",
             gate_action="block",
         )
-        definition, binding = await _load_dto_and_binding(db_engine, eval_id)
+        definition, binding = await _load_dto_and_binding(db_engine, check_id)
         definition.is_muted = True
 
         results = evaluate_guardrails(
-            EvalEngine(),
+            CheckEngine(),
             [definition],
             dict(_VIOLATION),
             policy_gates={definition.id: binding},
@@ -280,23 +280,23 @@ class TestC12RaisingPathsShareExactType:
     @pytest.mark.asyncio
     async def test_run_guardrail_pass_raises_same_exact_type(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        eval_id = await _seed_bound_guardrail(
+        check_id = await _seed_bound_guardrail(
             db_engine,
             org_id,
             pipe_id,
             acc_id,
-            eval_name="gr-c12-pass",
+            check_name="gr-c12-pass",
             config_action="block",
             gate_action="block",
         )
-        definition, _binding = await _load_dto_and_binding(db_engine, eval_id)
+        definition, _binding = await _load_dto_and_binding(db_engine, check_id)
 
         with pytest.raises(GuardrailBlockedError) as raised:
             run_guardrail_pass(
-                EvalEngine(),
+                CheckEngine(),
                 [definition],
                 dict(_VIOLATION),
             )
 
         assert type(raised.value) is GuardrailBlockedError
-        assert raised.value.eval_name == definition.name
+        assert raised.value.check_name == definition.name

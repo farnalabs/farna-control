@@ -67,7 +67,9 @@ status: partial
 Farna Control ships two container deployment paths. Docker Compose is the
 documented server/production path for a single host: a source-build stack for
 local evaluation and a published all-in-one image for production. Kubernetes is
-the vendor-neutral, multi-replica path, delivered as a Helm chart. Both paths
+the vendor-neutral Helm chart path; higher-availability and multi-host
+topologies are deferred design work (PKG-10) and are not a Beta or v1 supported
+shape (see `docs/product-map/infra/deferred-topologies.md`). Both paths
 share the same application image contracts, the same required secrets, and the
 same bounded Redis contract. This is an infra-only surface: it has no manifest
 route and no in-product UI, so it is tracked here rather than in the manifest
@@ -117,8 +119,8 @@ route and no in-product UI, so it is tracked here rather than in the manifest
 - [x] The source-build stack wires `FARNA_CONTROL_SYSTEM_DATABASE_URL` into the
       backend and the system worker, authenticating as the `farna_control_system`
       (BYPASSRLS) role with the same password as the app role. Without it the
-      `dispatcher_reconcile` cron fails closed and `/healthz/ready` never
-      reports ready.
+      `dispatcher_reconcile` cron fails closed and `/healthz/ready` stops
+      reporting ready after the post-start warm-up grace.
       (`docker-compose.yml`; `test_root_compose_system_url.py::test_service_wires_the_system_database_url`).
       <!-- behaviour: container-deployment-05 | tests: backend/tests/architecture/test_root_compose_system_url.py::test_service_wires_the_system_database_url -->
 - [x] The production Compose file pulls the published all-in-one image pinned by
@@ -207,12 +209,14 @@ route and no in-product UI, so it is tracked here rather than in the manifest
 - [x] The release acceptance matrix proves the operator-visible Compose
       lifecycle: clean install of the old tag, upgrade to the new tag with a
       verified pre-upgrade snapshot, an intentionally broken upgrade (invalid
-      `SECRET_KEY`), the previous image refused by the startup guard on the
-      forward-migrated database (exit 78 and the one `REFUSED:` line), the
-      documented snapshot restore through `compose-restore.sh`, and the previous
-      release started with `compose-rollback.sh` with the data written before
-      the upgrade still present. It runs in an isolated Compose project,
-      records host/image/command/outcome/container-log evidence, redacts secret
+      `SECRET_KEY`), the predecessor's alignment contract on the
+      forward-migrated database (an ADR-072 predecessor boots, skips the
+      migration it does not own and serves the newer schema; a pre-ADR-072
+      image is refused with exit 78 and the one `REFUSED:` line), the documented
+      snapshot restore through `compose-restore.sh`, and the previous release
+      started with `compose-rollback.sh` with the data written before the
+      upgrade still present. It runs in an isolated Compose project, records
+      host/image/command/outcome/container-log evidence, redacts secret
       literals, and tears the project down in a `finally` block.
       (`scripts/verify_compose_upgrade_rollback.py`;
       `test_verify_compose_upgrade_rollback.py::test_build_compose_command_is_project_isolated`,
@@ -273,12 +277,13 @@ route and no in-product UI, so it is tracked here rather than in the manifest
       <!-- behaviour: container-deployment-17 | tests: backend/tests/unit/test_helm_redis_memory_bound.py::test_helm_redis_has_a_maxmemory_bound -->
 - [x] The Kubernetes conformance gate lints the Helm chart on every chart
       change and runs the runtime-provider conformance suite on a throwaway
-      kind cluster plus a rotating managed cloud (EKS/AKS/GKE). A substrate is
+      kind cluster plus a rotating managed cloud (EKS/AKS/GKE/DOKS). A substrate is
       claimed conformant only while its most recent run is green; chart
       install/upgrade lifecycle and real NetworkPolicy enforcement are
       explicitly not claimed.
       (`.github/workflows/k8s-conformance.yml`,
-      `docs/deployment/k8s-conformance-parity.md`).
+      `docs/deployment/k8s-conformance-parity.md`,
+      `docs/operations/digitalocean.md`).
       <!-- behaviour: container-deployment-18 | tests: none -->
 
 ## First-run administrator
@@ -340,3 +345,21 @@ breaking change pre-alpha), as does a missing `backend.admin` or a
   all-in-one Dockerfile/supervisord/nginx config, the Caddy sample, the release
   packaging and acceptance scripts, the Helm chart, and the architecture/unit
   tests that pin them. No product code changed in this pass.
+
+## Recovery state machine model (verification)
+
+The container boot order — release-alignment report, then the pre-upgrade
+snapshot, then migrations — and its one declared exclusion are modelled and
+pinned as property S3 in
+`docs/architecture/install-upgrade-recovery-model.md`. The compose and
+supervisor entrypoints can snapshot, so a pending migration there never runs
+without a verified snapshot; the Fly `[release]` stage is the pin-named gap
+that migrates without one. Under an orchestrator an uncommitted upgrade marker
+refuses legibly (non-zero exit, failing readiness, state in the log and the
+marker) and never starts the product's own restore or rollback, so it cannot
+compete with the platform's rollback; expand and contract keeps that rollback
+safe against a migrated schema. The boot checks are pinned by
+`backend/tests/unit/launcher/test_recovery_boot_wiring.py`; the model and its
+properties are in
+`backend/tests/architecture/test_install_upgrade_recovery_model.py`. No
+production behaviour changed in this pass.

@@ -683,10 +683,10 @@ async def test_programming_bug_not_retried_major4() -> None:
 async def test_never_retryable_control_flow_not_swallowed_by_compensation() -> None:
     # Regression for the FAR-438 review MAJOR: a watched node whose TERMINAL
     # failure is a never-retryable control-flow fault (operator cancel /
-    # HITL interrupt / eval-block / superseded / output-rejected / runaway)
+    # HITL interrupt / check-block / superseded / output-rejected / runaway)
     # MUST NOT be swallowed by an outgoing compensation edge — the compensation
     # node must NOT run and the control-flow exception must re-raise so the
-    # executor can cancel / interrupt / eval-fail the run as designed. Before the
+    # executor can cancel / interrupt / check-fail the run as designed. Before the
     # fix the compensation branch ran unconditionally after node + edge retry
     # were exhausted, silently continuing the run.
     from langgraph.errors import GraphInterrupt, NodeCancelledError

@@ -114,6 +114,7 @@ from farna.core.spend_ceiling import (
     cents_from_usd,
     evaluate_spend_ceilings,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import background_session
 from farna.db.crud.daily_run_count import org_level_predicate
 from farna.db.crud.organisation_cost_state import get_org_cost_state, increment_org_cumulative_spend
@@ -2063,7 +2064,7 @@ async def _apply_spend_ceiling_gate(
     locked.ledger_refused_at = datetime.now(UTC)
     locked.status = "cost_ceiling_exceeded"
     locked.error_code = decision.reason
-    locked.error_detail = decision.message
+    locked.error_detail = scrub_text_credentials(decision.message)
     _log.info(
         "cost_ledger.ceiling_exceeded",
         extra={
@@ -2688,7 +2689,7 @@ async def _advance_journeys_on_terminal(
     hook logs + swallows.
 
     ``status`` is the run's terminal status (``complete`` / ``failed`` /
-    ``eval_failed`` / ``cancelled``); ``advance_journeys`` internally decides
+    ``check_failed`` / ``cancelled``); ``advance_journeys`` internally decides
     advancing vs mint-only from it. ``merged_outputs`` is the merged output set
     the finalize path is about to persist (or already persisted) — self-report
     refs are parsed from it. ``writer`` is the finalize write path that drove
@@ -3072,7 +3073,7 @@ async def finalize_cost(
         # Runs AFTER the run's token usage is derived (SERVER-measured entries)
         # and BEFORE the status write, so the ``budget_exceeded`` status +
         # error message land in the SAME ``update_run_status`` call. Cancelled
-        # (CANCEL-WINS) and eval_failed (the eval gate outcome) are preserved.
+        # (CANCEL-WINS) and check_failed (the check gate outcome) are preserved.
         status, error_code, error_detail = await _apply_agent_budget_override(session, run, built.enriched, is_terminal, status, error_code, error_detail)
         # FAR-1033: fold agent-reported tokens into the canonical per-node
         # counters for nodes the server never measured (sandbox agents). Runs
@@ -3307,10 +3308,10 @@ async def _apply_agent_budget_override(
     """FAR-104 — per-agent token budget enforcement (TERMINAL-ONLY, atomic, fail-open).
 
     Returns the (possibly overridden) ``status`` / ``error_code`` /
-    ``error_detail`` triple. Cancelled (CANCEL-WINS) and eval_failed (the eval
+    ``error_detail`` triple. Cancelled (CANCEL-WINS) and check_failed (the check
     gate outcome) are preserved.
     """
-    if is_terminal and status not in ("cancelled", "eval_failed"):
+    if is_terminal and status not in ("cancelled", "check_failed"):
         budget_override = await _enforce_agent_token_budgets(session, run=run, usage=usage)
         if budget_override is not None:
             return budget_override

@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 __all__ = [
     "generate_keypair",
     "get_trust_anchor_public_key_pem",
+    "public_key_pem_from_private",
     "sign",
     "sign_with_trust_anchor",
     "verify",
@@ -67,6 +68,22 @@ def _load_private_key(private_key_pem: str) -> Ed25519PrivateKey:
     if not isinstance(key, Ed25519PrivateKey):
         raise TypeError("Key is not an Ed25519 private key")
     return key
+
+
+def public_key_pem_from_private(private_key_pem: str) -> str:
+    """Derive the PEM-encoded public key from a PEM Ed25519 private key.
+
+    Kept in this lightweight leaf module (which imports only ``cryptography``)
+    so boot-time key validation does not pull the heavy evidence_pack package
+    import chain (measured ~7s on every restart/failover).
+
+    Raises:
+        TypeError: If the key is not an Ed25519 private key.
+        ValueError: If the PEM is malformed.
+
+    """
+    key = _load_private_key(private_key_pem)
+    return _public_key_to_pem(key.public_key())
 
 
 def _load_public_key(public_key_pem: str) -> Ed25519PublicKey:

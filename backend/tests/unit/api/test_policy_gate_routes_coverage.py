@@ -1,13 +1,13 @@
 """Route-level unit coverage for the Policy Gate authoring endpoints (FAR-1106).
 
-Covers the four ``/api/v1/evals/{eval_id}/policy-gate`` handlers (create,
+Covers the four ``/api/v1/checks/{check_id}/policy-gate`` handlers (create,
 update, delete, read) and their shared helpers at the unit tier so the
 changed-lines coverage gate measures them from the backend unit report (the
 companion ``tests/integration/api/test_policy_gate_acceptance.py`` exercises
 the same contract against real Postgres, but integration coverage is not part
 of the gate's report).
 
-Exercised here: the admin gate, the org-scoped eval/gate 404s, the binding
+Exercised here: the admin gate, the org-scoped check/gate 404s, the binding
 400, the advisory-locked create helper, the typed 409s, the
 lock-timeout (SQLSTATE 57014) 503, the generic DB/exception mappings, and the
 best-effort audit failure paths.
@@ -27,7 +27,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
-import farna.api.routes.evals as evals_routes
+import farna.api.routes.checks as checks_routes
 from farna.api.dependencies import deny_break_glass_mint, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.middleware.csrf import CsrfMiddleware
@@ -39,11 +39,11 @@ from tests.unit.api.mock_session import configure_rls_preamble
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
-_EVAL_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
+_CHECK_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
 _NODE_ID = uuid.UUID("00000000-0000-0000-0000-000000000007")
 _GATE_ID = uuid.UUID("00000000-0000-0000-0000-000000000009")
 
-_GATE_URL = f"/api/v1/evals/{_EVAL_ID}/policy-gate"
+_GATE_URL = f"/api/v1/checks/{_CHECK_ID}/policy-gate"
 
 _PROG = ProgrammingError("s", {}, Exception())
 _SQL = SQLAlchemyError("boom")
@@ -164,17 +164,17 @@ def _queue_execute(session: AsyncMock, results: list[MagicMock]) -> None:
     session.execute = AsyncMock(side_effect=_execute)
 
 
-def _eval_row(
+def _check_row(
     *,
     node_id: uuid.UUID | None = _NODE_ID,
-    eval_type: str = "regex",
+    check_type: str = "regex",
     config_json: dict | None = None,
 ) -> MagicMock:
     row = MagicMock()
-    row.id = _EVAL_ID
+    row.id = _CHECK_ID
     row.organisation_id = _ORG_ID
     row.node_id = node_id
-    row.eval_type = eval_type
+    row.check_type = check_type
     row.config_json = config_json or {}
     return row
 
@@ -182,7 +182,7 @@ def _eval_row(
 def _gate_row(*, action: str = "warn", version: int | None = 1, node_id: uuid.UUID = _NODE_ID) -> MagicMock:
     row = MagicMock()
     row.id = _GATE_ID
-    row.eval_id = _EVAL_ID
+    row.check_id = _CHECK_ID
     row.organisation_id = _ORG_ID
     row.node_id = node_id
     row.action = action
@@ -250,12 +250,12 @@ def _patch_route_side_effects():
     The real ``set_rls_org``/``set_rls_user_context`` issue ``set_config``
     statements through ``session.execute`` and ``append_audit_event`` issues
     its own reads; patching them at the route boundary keeps every test's
-    result queue limited to the eval/gate lookups under test.
+    result queue limited to the check/gate lookups under test.
     """
     with (
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.append_audit_event", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.append_audit_event", new_callable=AsyncMock),
     ):
         yield
 
@@ -280,7 +280,7 @@ async def test_with_gate_advisory_lock_runs_fn_under_lock() -> None:
     async def _fn() -> str:
         return "gate"
 
-    result = await with_gate_advisory_lock(_EVAL_ID, session, _fn)  # type: ignore[arg-type]
+    result = await with_gate_advisory_lock(_CHECK_ID, session, _fn)  # type: ignore[arg-type]
 
     assert result == "gate"
     # statement_timeout + advisory lock
@@ -297,7 +297,7 @@ async def test_create_gate_no_live_gate_inserts() -> None:
         org_role="admin",
     )
 
-    gate = await evals_routes._create_gate(_EVAL_ID, {"action": "warn", "node_id": _NODE_ID}, session, principal)
+    gate = await checks_routes._create_gate(_CHECK_ID, {"action": "warn", "node_id": _NODE_ID}, session, principal)
 
     assert gate.action == "warn"
     session.add.assert_called_once()
@@ -322,17 +322,17 @@ async def test_create_gate_live_gate_raises_409() -> None:
     )
 
     with pytest.raises(HTTPException) as excinfo:
-        await evals_routes._create_gate(_EVAL_ID, {"action": "block", "node_id": _NODE_ID}, session, principal)
+        await checks_routes._create_gate(_CHECK_ID, {"action": "block", "node_id": _NODE_ID}, session, principal)
 
     assert excinfo.value.status_code == 409
-    assert excinfo.value.detail == evals_routes._MSG_POLICY_GATE_ALREADY_EXISTS
+    assert excinfo.value.detail == checks_routes._MSG_POLICY_GATE_ALREADY_EXISTS
     # The live row is untouched — no soft-delete, no mode change.
     assert live_gate.deleted_at is None
     assert live_gate.evaluation_mode == "human"
     session.add.assert_not_called()
 
 
-async def test_load_eval_or_404_missing_raises_404() -> None:
+async def test_load_check_or_404_missing_raises_404() -> None:
     session = _make_session()
     _queue_execute(session, [_result(scalar_one_or_none=None)])
     principal = TenantPrincipal(
@@ -343,12 +343,12 @@ async def test_load_eval_or_404_missing_raises_404() -> None:
     )
 
     with pytest.raises(HTTPException) as excinfo:
-        await evals_routes._load_eval_or_404(session, _EVAL_ID, principal)
+        await checks_routes._load_check_or_404(session, _CHECK_ID, principal)
     assert excinfo.value.status_code == 404
 
 
 # ---------------------------------------------------------------------------
-# POST /evals/{eval_id}/policy-gate
+# POST /checks/{check_id}/policy-gate
 # ---------------------------------------------------------------------------
 
 
@@ -364,8 +364,8 @@ def test_create_gate_non_admin_returns_403() -> None:
 
 def test_create_gate_success(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
-    _queue_execute(session, [_result(scalar_one_or_none=_eval_row())])
-    with patch.object(evals_routes, "_create_gate", new=AsyncMock(return_value=_gate_row())):
+    _queue_execute(session, [_result(scalar_one_or_none=_check_row())])
+    with patch.object(checks_routes, "_create_gate", new=AsyncMock(return_value=_gate_row())):
         resp = http.post(_GATE_URL, json={"action": "warn"})
 
     assert resp.status_code == 201, resp.text
@@ -374,22 +374,22 @@ def test_create_gate_success(client: tuple[TestClient, AsyncMock]) -> None:
     assert body["version"] == 1
 
 
-def test_create_gate_eval_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_create_gate_check_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     _queue_execute(session, [_result(scalar_one_or_none=None)])
 
     resp = http.post(_GATE_URL, json={"action": "warn"})
 
     assert resp.status_code == 404, resp.text
-    assert resp.json()["detail"] == "Eval definition not found"
+    assert resp.json()["detail"] == "Check definition not found"
 
 
 def test_create_gate_binding_violation_returns_400(client: tuple[TestClient, AsyncMock]) -> None:
-    # Chunk 8 retired the guardrail-typed binding exclusion, so a guardrail eval
-    # is now bindable; the suite-scoped eval (node_id NULL) is the remaining
+    # Chunk 8 retired the guardrail-typed binding exclusion, so a guardrail check
+    # is now bindable; the suite-scoped check (node_id NULL) is the remaining
     # exclusion that rejects a create.
     http, session = client
-    _queue_execute(session, [_result(scalar_one_or_none=_eval_row(node_id=None))])
+    _queue_execute(session, [_result(scalar_one_or_none=_check_row(node_id=None))])
 
     resp = http.post(_GATE_URL, json={"action": "warn"})
 
@@ -397,33 +397,33 @@ def test_create_gate_binding_violation_returns_400(client: tuple[TestClient, Asy
     assert "binding is invalid" in resp.json()["detail"]
 
 
-def test_create_gate_suite_scoped_eval_rejected_before_any_insert(client: tuple[TestClient, AsyncMock]) -> None:
-    """A node-less (suite-scoped) eval is rejected before the gate insert.
+def test_create_gate_suite_scoped_check_rejected_before_any_insert(client: tuple[TestClient, AsyncMock]) -> None:
+    """A node-less (suite-scoped) check is rejected before the gate insert.
 
-    The route must not fabricate a ``node_id`` for a node-less eval, so the
+    The route must not fabricate a ``node_id`` for a node-less check, so the
     binding validation 400 is returned and the insert is never attempted — the
     failure cannot leak out as an IntegrityError mapped to a misleading 409.
     """
     http, session = client
-    _queue_execute(session, [_result(scalar_one_or_none=_eval_row(node_id=None))])
+    _queue_execute(session, [_result(scalar_one_or_none=_check_row(node_id=None))])
     insert = AsyncMock()
-    with patch.object(evals_routes, "_create_gate", new=insert):
+    with patch.object(checks_routes, "_create_gate", new=insert):
         resp = http.post(_GATE_URL, json={"action": "warn"})
 
     assert resp.status_code == 400, resp.text
     insert.assert_not_awaited()
 
 
-def test_create_gate_binds_the_evals_own_node_id(client: tuple[TestClient, AsyncMock]) -> None:
-    """The gate's ``node_id`` is the eval's ``node_id`` verbatim.
+def test_create_gate_binds_the_checks_own_node_id(client: tuple[TestClient, AsyncMock]) -> None:
+    """The gate's ``node_id`` is the check's ``node_id`` verbatim.
 
-    The retired ``eval_row.node_id or uuid.uuid4()`` placeholder would have
+    The retired ``check_row.node_id or uuid.uuid4()`` placeholder would have
     silently bound a gate to a fabricated node; pin the pass-through instead.
     """
     http, session = client
-    _queue_execute(session, [_result(scalar_one_or_none=_eval_row(node_id=_NODE_ID))])
+    _queue_execute(session, [_result(scalar_one_or_none=_check_row(node_id=_NODE_ID))])
     insert = AsyncMock(return_value=_gate_row())
-    with patch.object(evals_routes, "_create_gate", new=insert):
+    with patch.object(checks_routes, "_create_gate", new=insert):
         resp = http.post(_GATE_URL, json={"action": "warn"})
 
     assert resp.status_code == 201, resp.text
@@ -436,7 +436,7 @@ def test_create_gate_live_human_gate_conflicts_and_keeps_mode_when_omitted(
 ) -> None:
     """FAR-1750 regression (decision of record): POST is create-only.
 
-    A POST onto an eval that already has a live ``human`` gate is REFUSED
+    A POST onto an check that already has a live ``human`` gate is REFUSED
     with 409 — with ``evaluation_mode`` omitted it must not silently be
     treated as a replace (the old behaviour returned 201 and downgraded the
     mode to ``automatic``). The live row must stay untouched — including its
@@ -450,7 +450,7 @@ def test_create_gate_live_human_gate_conflicts_and_keeps_mode_when_omitted(
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
             _result(scalar_one_or_none=None),
@@ -472,7 +472,7 @@ def test_create_gate_live_human_gate_conflicts_and_keeps_mode_when_omitted(
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             _result(scalar_one_or_none=live_gate),
@@ -483,7 +483,7 @@ def test_create_gate_live_human_gate_conflicts_and_keeps_mode_when_omitted(
     # (c) typed 409, and the live row is neither soft-deleted, re-moded nor
     # re-enabled.
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == evals_routes._MSG_POLICY_GATE_ALREADY_EXISTS
+    assert resp.json()["detail"] == checks_routes._MSG_POLICY_GATE_ALREADY_EXISTS
     assert live_gate.deleted_at is None
     assert live_gate.evaluation_mode == "human"
     assert live_gate.enabled is False
@@ -504,7 +504,7 @@ def test_create_gate_live_human_gate_conflicts_for_explicit_automatic(
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             _result(scalar_one_or_none=live_gate),
@@ -514,7 +514,7 @@ def test_create_gate_live_human_gate_conflicts_for_explicit_automatic(
     resp = http.post(_GATE_URL, json={"action": "block", "evaluation_mode": "automatic"})
 
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == evals_routes._MSG_POLICY_GATE_ALREADY_EXISTS
+    assert resp.json()["detail"] == checks_routes._MSG_POLICY_GATE_ALREADY_EXISTS
     assert live_gate.deleted_at is None
     assert live_gate.evaluation_mode == "human"
     assert not added
@@ -522,8 +522,8 @@ def test_create_gate_live_human_gate_conflicts_for_explicit_automatic(
 
 def test_create_gate_conflict_returns_409(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
-    _queue_execute(session, [_result(scalar_one_or_none=_eval_row())])
-    with patch.object(evals_routes, "_create_gate", new=AsyncMock(side_effect=_INTEGRITY)):
+    _queue_execute(session, [_result(scalar_one_or_none=_check_row())])
+    with patch.object(checks_routes, "_create_gate", new=AsyncMock(side_effect=_INTEGRITY)):
         resp = http.post(_GATE_URL, json={"action": "warn"})
 
     assert resp.status_code == 409, resp.text
@@ -531,10 +531,10 @@ def test_create_gate_conflict_returns_409(client: tuple[TestClient, AsyncMock]) 
 
 def test_create_gate_audit_failure_still_succeeds(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
-    _queue_execute(session, [_result(scalar_one_or_none=_eval_row())])
+    _queue_execute(session, [_result(scalar_one_or_none=_check_row())])
     with (
-        patch.object(evals_routes, "_create_gate", new=AsyncMock(return_value=_gate_row())),
-        patch.object(evals_routes, "append_audit_event", new=AsyncMock(side_effect=RuntimeError("audit down"))),
+        patch.object(checks_routes, "_create_gate", new=AsyncMock(return_value=_gate_row())),
+        patch.object(checks_routes, "append_audit_event", new=AsyncMock(side_effect=RuntimeError("audit down"))),
     ):
         resp = http.post(_GATE_URL, json={"action": "warn"})
 
@@ -570,7 +570,7 @@ def test_create_gate_unexpected_error_returns_500(client: tuple[TestClient, Asyn
 
 
 # ---------------------------------------------------------------------------
-# PUT /evals/{eval_id}/policy-gate
+# PUT /checks/{check_id}/policy-gate
 # ---------------------------------------------------------------------------
 
 
@@ -591,7 +591,7 @@ def _expected_pre_version_raw(*, action: str, evaluation_mode: str) -> dict[str,
     loses one.
     """
     pinned: dict[str, str | None] = {"action": action, "evaluation_mode": evaluation_mode, "reason": None}
-    model_fields = list(evals_routes.PolicyGateUpdateRequest.model_fields)
+    model_fields = list(checks_routes.PolicyGateUpdateRequest.model_fields)
     assert sorted(pinned) == sorted(model_fields), f"PolicyGateUpdateRequest's field set changed: pin the pre-edit value for every mutable field here. model_fields={sorted(model_fields)} pinned={sorted(pinned)}"
     return {field: pinned[field] for field in model_fields}
 
@@ -605,7 +605,7 @@ def test_update_gate_operator_can_edit_without_transition_grant() -> None:
             [
                 _result(),
                 _result(),
-                _result(scalar_one_or_none=_eval_row()),
+                _result(scalar_one_or_none=_check_row()),
                 _result(scalar_one_or_none=_gate_row(action="warn", version=1)),
             ],
         )
@@ -617,13 +617,13 @@ def test_update_gate_operator_can_edit_without_transition_grant() -> None:
 
 def test_update_gate_warn_to_block_requires_raise_permission(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
-    with patch.object(evals_routes, "_require_gate_action_permission", side_effect=HTTPException(status_code=403, detail="raise required")):
+    with patch.object(checks_routes, "_require_gate_action_permission", side_effect=HTTPException(status_code=403, detail="raise required")):
         _queue_execute(
             session,
             [
                 _result(),
                 _result(),
-                _result(scalar_one_or_none=_eval_row()),
+                _result(scalar_one_or_none=_check_row()),
                 _result(scalar_one_or_none=_gate_row(action="warn", version=1)),
             ],
         )
@@ -638,7 +638,7 @@ def test_update_gate_block_to_warn_requires_reason_and_weaken_permission(client:
         [
             _result(),
             _result(),
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=_gate_row(action="block", version=1)),
         ],
     )
@@ -654,11 +654,11 @@ def test_update_gate_block_to_warn_records_reason(client: tuple[TestClient, Asyn
         [
             _result(),
             _result(),
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=gate),
         ],
     )
-    with patch.object(evals_routes, "append_audit_event", new=AsyncMock()) as audit:
+    with patch.object(checks_routes, "append_audit_event", new=AsyncMock()) as audit:
         resp = http.put(_GATE_URL, json={"action": "warn", "reason": "risk accepted"})
     assert resp.status_code == 200, resp.text
     assert audit.await_args.kwargs["payload_json"]["reason"] == "risk accepted"
@@ -671,7 +671,7 @@ def test_update_gate_success_bumps_version(client: tuple[TestClient, AsyncMock])
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=_gate_row(action="warn", version=1)),
         ],
     )
@@ -691,7 +691,7 @@ def test_update_gate_omitting_evaluation_mode_preserves_human(client: tuple[Test
     """§3.1 preserve-on-omit: a PUT without ``evaluation_mode`` keeps the
     live mode.
 
-    The frontend gate write tracks only ``action`` (EvalEditorView), so a
+    The frontend gate write tracks only ``action`` (CheckEditorView), so a
     route that defaulted an omitted field to ``'automatic'`` silently
     reset a ``human`` gate back to ``automatic`` with no audit — the
     defect this pins.  The ``pre_version_raw`` snapshot still captures
@@ -705,7 +705,7 @@ def test_update_gate_omitting_evaluation_mode_preserves_human(client: tuple[Test
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=gate),
         ],
     )
@@ -743,7 +743,7 @@ def test_update_gate_preserves_disabled_enforcement_state(client: tuple[TestClie
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=gate),
         ],
     )
@@ -778,7 +778,7 @@ def test_update_gate_explicit_automatic_resets_human_gate(client: tuple[TestClie
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=gate),
         ],
     )
@@ -800,7 +800,7 @@ def test_update_gate_version_none_defaults_to_one(client: tuple[TestClient, Asyn
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=_gate_row(version=None)),
         ],
     )
@@ -811,7 +811,7 @@ def test_update_gate_version_none_defaults_to_one(client: tuple[TestClient, Asyn
     assert resp.json()["version"] == 2
 
 
-def test_update_gate_eval_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_update_gate_check_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     _queue_execute(
         session,
@@ -825,7 +825,7 @@ def test_update_gate_eval_not_found_returns_404(client: tuple[TestClient, AsyncM
     resp = http.put(_GATE_URL, json={"action": "block"})
 
     assert resp.status_code == 404, resp.text
-    assert resp.json()["detail"] == "Eval definition not found"
+    assert resp.json()["detail"] == "Check definition not found"
 
 
 def test_update_gate_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
@@ -835,7 +835,7 @@ def test_update_gate_not_found_returns_404(client: tuple[TestClient, AsyncMock])
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=None),
         ],
     )
@@ -847,7 +847,7 @@ def test_update_gate_not_found_returns_404(client: tuple[TestClient, AsyncMock])
 
 
 def test_update_gate_binding_violation_returns_400(client: tuple[TestClient, AsyncMock]) -> None:
-    # Chunk 8 retired the guardrail-typed binding exclusion; a suite-scoped eval
+    # Chunk 8 retired the guardrail-typed binding exclusion; a suite-scoped check
     # (node_id NULL) still fails the binding on update.
     http, session = client
     _queue_execute(
@@ -855,7 +855,7 @@ def test_update_gate_binding_violation_returns_400(client: tuple[TestClient, Asy
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row(node_id=None)),
+            _result(scalar_one_or_none=_check_row(node_id=None)),
             _result(scalar_one_or_none=_gate_row()),
         ],
     )
@@ -873,11 +873,11 @@ def test_update_gate_audit_failure_still_succeeds(client: tuple[TestClient, Asyn
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=_gate_row()),
         ],
     )
-    with patch.object(evals_routes, "append_audit_event", new=AsyncMock(side_effect=RuntimeError("audit down"))):
+    with patch.object(checks_routes, "append_audit_event", new=AsyncMock(side_effect=RuntimeError("audit down"))):
         resp = http.put(_GATE_URL, json={"action": "block"})
 
     assert resp.status_code == 200, resp.text
@@ -908,7 +908,7 @@ def test_update_gate_unexpected_error_returns_500(client: tuple[TestClient, Asyn
 
 
 def test_update_gate_acquires_advisory_lock_before_loading_gate(client: tuple[TestClient, AsyncMock]) -> None:
-    """FAR-1750: the PUT load-and-mutate runs under the SAME per-eval advisory
+    """FAR-1750: the PUT load-and-mutate runs under the SAME per-check advisory
     lock as create/toggle — SET LOCAL statement_timeout and
     ``pg_advisory_xact_lock`` must execute BEFORE the live-gate read.
 
@@ -922,7 +922,7 @@ def test_update_gate_acquires_advisory_lock_before_loading_gate(client: tuple[Te
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=_gate_row()),
         ],
     )
@@ -946,7 +946,7 @@ def test_update_gate_returns_author_warnings(client: tuple[TestClient, AsyncMock
     """F4: the update path must run check_author_warnings and return the
     warnings in PolicyGateResponse.warnings — not create-only.
     """
-    from farna.core.eval_engine.author_warnings import AuthorWarning
+    from farna.core.check_engine.author_warnings import AuthorWarning
 
     http, session = client
     _queue_execute(
@@ -954,13 +954,13 @@ def test_update_gate_returns_author_warnings(client: tuple[TestClient, AsyncMock
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row(config_json={"evidence_key": "racy.key"})),
+            _result(scalar_one_or_none=_check_row(config_json={"evidence_key": "racy.key"})),
             _result(scalar_one_or_none=_gate_row()),
         ],
     )
     fake_warnings = [AuthorWarning("temporal_ordering", "Producer runs after gate.")]
     with patch(
-        "farna.api.routes.evals.check_author_warnings",
+        "farna.api.routes.checks.check_author_warnings",
         new_callable=AsyncMock,
         return_value=fake_warnings,
     ):
@@ -990,9 +990,9 @@ async def test_collect_author_warnings_checks_top_level_and_nested_detection_key
     ``detection.evidence_key`` (the guardrail-config nesting)."""
     session = _make_session()
     check = AsyncMock(return_value=[])
-    eval_row = _eval_row(config_json={"evidence_key": "top.key", "detection": {"evidence_key": "det.key"}})
-    with patch("farna.api.routes.evals.check_author_warnings", new=check):
-        warnings = await evals_routes._collect_author_warnings(session, _make_admin_principal(), eval_row, _EVAL_ID)
+    check_row = _check_row(config_json={"evidence_key": "top.key", "detection": {"evidence_key": "det.key"}})
+    with patch("farna.api.routes.checks.check_author_warnings", new=check):
+        warnings = await checks_routes._collect_author_warnings(session, _make_admin_principal(), check_row, _CHECK_ID)
 
     assert not warnings
     checked_keys = {call.kwargs["evidence_key"] for call in check.await_args_list}
@@ -1004,9 +1004,9 @@ async def test_collect_author_warnings_ignores_non_dict_detection() -> None:
     """A ``detection`` that is not a mapping is not an evidence-key reference."""
     session = _make_session()
     check = AsyncMock(return_value=[])
-    eval_row = _eval_row(config_json={"detection": "not-a-mapping"})
-    with patch("farna.api.routes.evals.check_author_warnings", new=check):
-        warnings = await evals_routes._collect_author_warnings(session, _make_admin_principal(), eval_row, _EVAL_ID)
+    check_row = _check_row(config_json={"detection": "not-a-mapping"})
+    with patch("farna.api.routes.checks.check_author_warnings", new=check):
+        warnings = await checks_routes._collect_author_warnings(session, _make_admin_principal(), check_row, _CHECK_ID)
 
     assert not warnings
     check.assert_not_awaited()
@@ -1017,9 +1017,9 @@ async def test_collect_author_warnings_ignores_detection_without_evidence_key() 
     reference (a bare ``key`` is too ambiguous)."""
     session = _make_session()
     check = AsyncMock(return_value=[])
-    eval_row = _eval_row(config_json={"detection": {"key": "threshold"}})
-    with patch("farna.api.routes.evals.check_author_warnings", new=check):
-        warnings = await evals_routes._collect_author_warnings(session, _make_admin_principal(), eval_row, _EVAL_ID)
+    check_row = _check_row(config_json={"detection": {"key": "threshold"}})
+    with patch("farna.api.routes.checks.check_author_warnings", new=check):
+        warnings = await checks_routes._collect_author_warnings(session, _make_admin_principal(), check_row, _CHECK_ID)
 
     assert not warnings
     check.assert_not_awaited()
@@ -1029,27 +1029,27 @@ async def test_collect_author_warnings_check_failure_is_logged_and_swallowed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An author-warning check failure is advisory: logged at WARNING with the
-    eval/evidence context and swallowed so the gate write still proceeds."""
+    check/evidence context and swallowed so the gate write still proceeds."""
     session = _make_session()
-    eval_row = _eval_row(config_json={"evidence_key": "flaky.key"})
+    check_row = _check_row(config_json={"evidence_key": "flaky.key"})
     with (
-        caplog.at_level(logging.WARNING, logger="farna.api.routes.evals"),
+        caplog.at_level(logging.WARNING, logger="farna.api.routes.checks"),
         patch(
-            "farna.api.routes.evals.check_author_warnings",
+            "farna.api.routes.checks.check_author_warnings",
             new=AsyncMock(side_effect=RuntimeError("author check down")),
         ),
     ):
-        warnings = await evals_routes._collect_author_warnings(session, _make_admin_principal(), eval_row, _EVAL_ID)
+        warnings = await checks_routes._collect_author_warnings(session, _make_admin_principal(), check_row, _CHECK_ID)
 
     assert not warnings
     failure_records = [r for r in caplog.records if r.msg == "policy_gate.author_warnings_check_failed"]
     assert len(failure_records) == 1
     assert failure_records[0].evidence_key == "flaky.key"
-    assert failure_records[0].eval_id == str(_EVAL_ID)
+    assert failure_records[0].check_id == str(_CHECK_ID)
 
 
 # ---------------------------------------------------------------------------
-# DELETE /evals/{eval_id}/policy-gate
+# DELETE /checks/{check_id}/policy-gate
 # ---------------------------------------------------------------------------
 
 
@@ -1070,7 +1070,7 @@ def test_delete_gate_success_returns_204(client: tuple[TestClient, AsyncMock]) -
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=live_gate),
         ],
     )
@@ -1082,14 +1082,14 @@ def test_delete_gate_success_returns_204(client: tuple[TestClient, AsyncMock]) -
     assert live_gate.deleted_by == _USER_ID
 
 
-def test_delete_gate_eval_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_delete_gate_check_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     _queue_execute(session, [_result(scalar_one_or_none=None)])
 
     resp = http.delete(_GATE_URL)
 
     assert resp.status_code == 404, resp.text
-    assert resp.json()["detail"] == "Eval definition not found"
+    assert resp.json()["detail"] == "Check definition not found"
 
 
 def test_delete_gate_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
@@ -1097,7 +1097,7 @@ def test_delete_gate_not_found_returns_404(client: tuple[TestClient, AsyncMock])
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=None),
         ],
     )
@@ -1114,7 +1114,7 @@ def test_delete_gate_cascade_conflict_returns_409() -> None:
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=_gate_row()),
         ],
     )
@@ -1132,11 +1132,11 @@ def test_delete_gate_audit_failure_still_succeeds(client: tuple[TestClient, Asyn
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=_gate_row()),
         ],
     )
-    with patch.object(evals_routes, "append_audit_event", new=AsyncMock(side_effect=RuntimeError("audit down"))):
+    with patch.object(checks_routes, "append_audit_event", new=AsyncMock(side_effect=RuntimeError("audit down"))):
         resp = http.delete(_GATE_URL)
 
     assert resp.status_code == 204, resp.text
@@ -1167,7 +1167,7 @@ def test_delete_gate_unexpected_error_returns_500(client: tuple[TestClient, Asyn
 
 
 # ---------------------------------------------------------------------------
-# GET /evals/{eval_id}/policy-gate
+# GET /checks/{check_id}/policy-gate
 # ---------------------------------------------------------------------------
 
 
@@ -1176,7 +1176,7 @@ def test_get_gate_success(client: tuple[TestClient, AsyncMock]) -> None:
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=_gate_row(action="block", version=3)),
         ],
     )
@@ -1189,14 +1189,14 @@ def test_get_gate_success(client: tuple[TestClient, AsyncMock]) -> None:
     assert body["version"] == 3
 
 
-def test_get_gate_eval_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_get_gate_check_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     _queue_execute(session, [_result(scalar_one_or_none=None)])
 
     resp = http.get(_GATE_URL)
 
     assert resp.status_code == 404, resp.text
-    assert resp.json()["detail"] == "Eval definition not found"
+    assert resp.json()["detail"] == "Check definition not found"
 
 
 def test_get_gate_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
@@ -1204,7 +1204,7 @@ def test_get_gate_not_found_returns_404(client: tuple[TestClient, AsyncMock]) ->
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=None),
         ],
     )
@@ -1257,7 +1257,7 @@ async def test_create_gate_fresh_create_stamps_enabled() -> None:
         org_role="admin",
     )
 
-    gate = await evals_routes._create_gate(_EVAL_ID, {"action": "warn", "node_id": _NODE_ID}, session, principal)
+    gate = await checks_routes._create_gate(_CHECK_ID, {"action": "warn", "node_id": _NODE_ID}, session, principal)
 
     assert gate.enabled is True
     assert gate.enabled_at is not None
@@ -1275,7 +1275,7 @@ async def test_create_gate_fresh_create_defaults_mode_automatic() -> None:
         org_role="admin",
     )
 
-    gate = await evals_routes._create_gate(_EVAL_ID, {"action": "warn", "node_id": _NODE_ID}, session, principal)
+    gate = await checks_routes._create_gate(_CHECK_ID, {"action": "warn", "node_id": _NODE_ID}, session, principal)
 
     assert gate.evaluation_mode == "automatic"
 
@@ -1284,12 +1284,12 @@ def test_create_gate_audit_payload_carries_enabled(client: tuple[TestClient, Asy
     """F6: the ``policy_gate.created`` audit payload records whether the gate
     is actively enforcing — an auditor must see it without re-reading state."""
     http, session = client
-    _queue_execute(session, [_result(scalar_one_or_none=_eval_row())])
+    _queue_execute(session, [_result(scalar_one_or_none=_check_row())])
     gate = _gate_row()
     gate.enabled = True
     with (
-        patch.object(evals_routes, "_create_gate", new=AsyncMock(return_value=gate)),
-        patch("farna.api.routes.evals.append_audit_event", new_callable=AsyncMock) as audit,
+        patch.object(checks_routes, "_create_gate", new=AsyncMock(return_value=gate)),
+        patch("farna.api.routes.checks.append_audit_event", new_callable=AsyncMock) as audit,
     ):
         resp = http.post(_GATE_URL, json={"action": "warn"})
 
@@ -1309,11 +1309,11 @@ def test_update_gate_audit_payload_carries_enabled(client: tuple[TestClient, Asy
         [
             _result(),  # SET LOCAL statement_timeout
             _result(),  # advisory lock
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(scalar_one_or_none=gate),
         ],
     )
-    with patch("farna.api.routes.evals.append_audit_event", new_callable=AsyncMock) as audit:
+    with patch("farna.api.routes.checks.append_audit_event", new_callable=AsyncMock) as audit:
         resp = http.put(_GATE_URL, json={"action": "block"})
 
     assert resp.status_code == 200, resp.text
@@ -1323,7 +1323,7 @@ def test_update_gate_audit_payload_carries_enabled(client: tuple[TestClient, Asy
 
 
 # ---------------------------------------------------------------------------
-# PATCH /evals/{eval_id}/policy-gate/toggle (FAR-967 F6/F9 operator control)
+# PATCH /checks/{check_id}/policy-gate/toggle (FAR-967 F6/F9 operator control)
 # ---------------------------------------------------------------------------
 
 _TOGGLE_URL = f"{_GATE_URL}/toggle"
@@ -1357,7 +1357,7 @@ def test_toggle_gate_disable_success(client: tuple[TestClient, AsyncMock]) -> No
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             _result(scalar_one_or_none=_toggle_gate_row(enabled=True)),
@@ -1378,7 +1378,7 @@ def test_toggle_gate_enable_success(client: tuple[TestClient, AsyncMock]) -> Non
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             _result(scalar_one_or_none=_toggle_gate_row(enabled=False)),
@@ -1404,7 +1404,7 @@ def test_toggle_gate_holds_advisory_lock_around_the_mutation(client: tuple[TestC
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             _result(scalar_one_or_none=_toggle_gate_row(enabled=True)),
@@ -1418,9 +1418,9 @@ def test_toggle_gate_holds_advisory_lock_around_the_mutation(client: tuple[TestC
     timeout_idx = next(i for i, s in enumerate(stmts) if "statement_timeout" in s)
     lock_idx = next(i for i, s in enumerate(stmts) if "pg_advisory_xact_lock" in s)
     gate_read_idx = next(i for i, s in enumerate(stmts) if "policy_gates" in s and "deleted_at" in s)
-    eval_idx = next(i for i, s in enumerate(stmts) if "evals" in s and "policy_gates" not in s)
-    # eval load → lock acquisition → gate read (the read happens under lock)
-    assert eval_idx < timeout_idx < lock_idx < gate_read_idx
+    check_idx = next(i for i, s in enumerate(stmts) if "checks" in s and "policy_gates" not in s)
+    # check load → lock acquisition → gate read (the read happens under lock)
+    assert check_idx < timeout_idx < lock_idx < gate_read_idx
 
 
 def test_toggle_gate_audit_records_enabled_transition(client: tuple[TestClient, AsyncMock]) -> None:
@@ -1430,13 +1430,13 @@ def test_toggle_gate_audit_records_enabled_transition(client: tuple[TestClient, 
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             _result(scalar_one_or_none=_toggle_gate_row(enabled=True)),
         ],
     )
-    with patch("farna.api.routes.evals.append_audit_event", new_callable=AsyncMock) as audit:
+    with patch("farna.api.routes.checks.append_audit_event", new_callable=AsyncMock) as audit:
         resp = http.patch(_TOGGLE_URL, json={"enabled": False})
 
     assert resp.status_code == 200, resp.text
@@ -1444,7 +1444,7 @@ def test_toggle_gate_audit_records_enabled_transition(client: tuple[TestClient, 
     payload = audit.await_args.kwargs["payload_json"]
     assert payload["enabled"] is False
     assert payload["pre_enabled"] is True
-    assert payload["eval_id"] == str(_EVAL_ID)
+    assert payload["check_id"] == str(_CHECK_ID)
 
 
 def test_toggle_gate_audit_failure_still_succeeds(client: tuple[TestClient, AsyncMock]) -> None:
@@ -1454,14 +1454,14 @@ def test_toggle_gate_audit_failure_still_succeeds(client: tuple[TestClient, Asyn
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             _result(scalar_one_or_none=_toggle_gate_row(enabled=True)),
         ],
     )
     with patch(
-        "farna.api.routes.evals.append_audit_event",
+        "farna.api.routes.checks.append_audit_event",
         new=AsyncMock(side_effect=RuntimeError("audit down")),
     ):
         resp = http.patch(_TOGGLE_URL, json={"enabled": False})
@@ -1470,14 +1470,14 @@ def test_toggle_gate_audit_failure_still_succeeds(client: tuple[TestClient, Asyn
     assert resp.json()["enabled"] is False
 
 
-def test_toggle_gate_eval_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_toggle_gate_check_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     _queue_execute(session, [_result(scalar_one_or_none=None)])
 
     resp = http.patch(_TOGGLE_URL, json={"enabled": False})
 
     assert resp.status_code == 404, resp.text
-    assert resp.json()["detail"] == "Eval definition not found"
+    assert resp.json()["detail"] == "Check definition not found"
 
 
 def test_toggle_gate_gate_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
@@ -1485,7 +1485,7 @@ def test_toggle_gate_gate_not_found_returns_404(client: tuple[TestClient, AsyncM
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             _result(scalar_one_or_none=None),
@@ -1504,7 +1504,7 @@ def test_toggle_gate_lock_timeout_returns_503(client: tuple[TestClient, AsyncMoc
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _lock_timeout_exc(),
         ],
     )
@@ -1512,7 +1512,7 @@ def test_toggle_gate_lock_timeout_returns_503(client: tuple[TestClient, AsyncMoc
     resp = http.patch(_TOGGLE_URL, json={"enabled": False})
 
     assert resp.status_code == 503, resp.text
-    assert resp.json()["detail"] == evals_routes._MSG_POLICY_GATE_LOCK_TIMEOUT
+    assert resp.json()["detail"] == checks_routes._MSG_POLICY_GATE_LOCK_TIMEOUT
 
 
 def test_toggle_gate_check_violation_returns_500(client: tuple[TestClient, AsyncMock]) -> None:
@@ -1524,7 +1524,7 @@ def test_toggle_gate_check_violation_returns_500(client: tuple[TestClient, Async
     _queue_execute(
         session,
         [
-            _result(scalar_one_or_none=_eval_row()),
+            _result(scalar_one_or_none=_check_row()),
             _result(),
             _result(),
             check_exc,
@@ -1534,7 +1534,7 @@ def test_toggle_gate_check_violation_returns_500(client: tuple[TestClient, Async
     resp = http.patch(_TOGGLE_URL, json={"enabled": False})
 
     assert resp.status_code == 500, resp.text
-    assert resp.json()["detail"] == evals_routes._MSG_POLICY_GATE_TOGGLE_CHECK_VIOLATION
+    assert resp.json()["detail"] == checks_routes._MSG_POLICY_GATE_TOGGLE_CHECK_VIOLATION
 
 
 def test_toggle_gate_unexpected_error_returns_500(client: tuple[TestClient, AsyncMock]) -> None:

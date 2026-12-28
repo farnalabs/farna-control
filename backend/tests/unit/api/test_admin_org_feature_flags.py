@@ -193,7 +193,10 @@ class TestListFlags:
         rows = {item["name"]: item for item in resp.json()["flags"]}
         assert rows[_SETTABLE] == {
             "name": _SETTABLE,
+            "display_name": "Webhook notification log",
             "description": "Webhook notification delivery log",
+            "category": "core",
+            "non_configurable_reason": None,
             "enabled": True,
             "overridden": False,
             "default": True,
@@ -348,7 +351,10 @@ class TestSetFlag:
         assert resp.status_code == 200
         assert resp.json() == {
             "name": _SETTABLE,
+            "display_name": "Webhook notification log",
             "description": "Webhook notification delivery log",
+            "category": "core",
+            "non_configurable_reason": None,
             "enabled": False,
             "overridden": True,
             "default": True,
@@ -650,7 +656,10 @@ class TestThreePositionOrgOverride:
         assert resp.status_code == 200
         assert resp.json() == {
             "name": _SETTABLE_DEFAULT_OFF,
+            "display_name": "Dashboard charts",
             "description": "Dashboard trend charts",
+            "category": "core",
+            "non_configurable_reason": None,
             "enabled": True,
             "overridden": True,
             "default": False,

@@ -12,6 +12,10 @@
 # upgrade() against a recording stand-in for `alembic.op`. It is path-filtered
 # to migration changes so it does not gate unrelated pull requests.
 #
+# The packaged classifier under backend/src/farna/migration_gate/ is the source
+# of truth (FAR-3138); scripts/migration_gate.py is only the CLI shim, so the
+# path filter must cover both.
+#
 # workflow_dispatch accepts base/head so a historical release pair can be
 # re-checked, e.g. base=bundle-v0.3.328 head=bundle-v0.3.329 (the release that
 # introduced 0359) or base=bundle-v0.3.329 head=bundle-v0.3.330 (0362).
@@ -20,6 +24,7 @@ name: "Migration gate (expand-only release window)"
 on:
   pull_request:
     paths:
+      - "backend/src/farna/migration_gate/**"
       - "backend/src/farna/db/migrations/**"
       - "scripts/migration_gate.py"
       - ".github/workflows/migration-gate.yml"

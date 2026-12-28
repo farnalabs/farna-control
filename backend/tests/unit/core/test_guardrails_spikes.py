@@ -1,11 +1,11 @@
 """Unit tests for the guardrails ingestion-edge core (FAR-208).
 
 Covers:
-- de-risk spike 1: deliver_manual is unavailable for terminal eval_failed runs
+- de-risk spike 1: deliver_manual is unavailable for terminal check_failed runs
   (a HITL gate only exists while the run is paused at a gate; a terminal
-  eval_failed run has no gate, so deliver_manual raises GateNotFoundError,
+  check_failed run has no gate, so deliver_manual raises GateNotFoundError,
   which the route maps to 404).
-- de-risk spike 2: execution-isolation assumption — EvalEngine.evaluate is a
+- de-risk spike 2: execution-isolation assumption — CheckEngine.evaluate is a
   synchronous call for regex/json_schema detection, so a bounded
   ``asyncio.wait_for`` timeout is sufficient (no thread/process pool needed).
 """
@@ -18,11 +18,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.hitl_manager import GateNotFoundError, HITLManager
 
 # ---------------------------------------------------------------------------
-# Spike 1 — deliver_manual unavailable for terminal eval_failed runs
+# Spike 1 — deliver_manual unavailable for terminal check_failed runs
 # ---------------------------------------------------------------------------
 
 
@@ -31,11 +31,11 @@ def _run_identifier() -> tuple[uuid.UUID, str]:
 
 
 @pytest.mark.asyncio
-async def test_spike_deliver_manual_unavailable_for_terminal_eval_failed_run():
-    """A terminal eval_failed run has no HITL gate — deliver_manual is 404.
+async def test_spike_deliver_manual_unavailable_for_terminal_check_failed_run():
+    """A terminal check_failed run has no HITL gate — deliver_manual is 404.
 
     The guardrail-override-as-recover_node design relies on this: a run that
-    a guardrail blocked reaches eval_failed TERMINAL with no HITL gate, so the
+    a guardrail blocked reaches check_failed TERMINAL with no HITL gate, so the
     human can only remediate through the guardrail-override path (recover_node
     extension), never through deliver_manual.
     """
@@ -101,17 +101,17 @@ def test_spike_engine_evaluate_is_synchronous_for_deterministic_types():
     guardrail detection on bounded payloads, ``asyncio.wait_for`` around the
     synchronous call is sufficient — no thread/process pool is needed.
     """
-    engine = EvalEngine()
-    for eval_type in (EvalType.REGEX, EvalType.JSON_SCHEMA):
-        assert not inspect.iscoroutinefunction(engine.evaluate), eval_type
+    engine = CheckEngine()
+    for check_type in (CheckType.REGEX, CheckType.JSON_SCHEMA):
+        assert not inspect.iscoroutinefunction(engine.evaluate), check_type
         assert not inspect.isawaitable(
             engine.evaluate(
                 {},
-                EvalDefinition(
+                CheckDefinition(
                     id=uuid.uuid4(),
                     org_id=uuid.uuid4(),
                     name="spike",
-                    eval_type=eval_type,
+                    check_type=check_type,
                 ),
             )
         )
@@ -119,19 +119,19 @@ def test_spike_engine_evaluate_is_synchronous_for_deterministic_types():
 
 @pytest.mark.asyncio
 async def test_spike_wait_for_bounds_synchronous_detection():
-    """A bounded wait_for around the synchronous eval completes cleanly."""
-    engine = EvalEngine()
-    eval_def = EvalDefinition(
+    """A bounded wait_for around the synchronous check completes cleanly."""
+    engine = CheckEngine()
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name="regex-spike",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"field": "body", "pattern": r"token_[a-z0-9]{6}"},
         failure_behaviour="warn",
     )
 
     async def run() -> None:
-        result = engine.evaluate({"body": "prefix token_abc123 suffix"}, eval_def)
+        result = engine.evaluate({"body": "prefix token_abc123 suffix"}, check_def)
         assert result.passed is True
 
     await asyncio.wait_for(run(), timeout=5.0)

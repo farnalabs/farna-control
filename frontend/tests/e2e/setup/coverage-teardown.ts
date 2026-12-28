@@ -1,10 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import type { FullConfig } from '@playwright/test'
+import type { E2ECoverageEntry } from './coverage'
 
 const COVERAGE_DIR = resolve(__dirname, '../../../.coverage/e2e')
 const REPORT_DIR = join(COVERAGE_DIR, 'report')
 
-async function coverageTeardown(_config?: any) {
+// Playwright invokes the global teardown with the resolved config; this
+// teardown does not need it, but the parameter keeps the documented signature.
+async function coverageTeardown(_config?: FullConfig) {
   if (!existsSync(COVERAGE_DIR)) {
     console.log('\n  E2E code coverage: no coverage directory found')
     return
@@ -23,10 +27,13 @@ async function coverageTeardown(_config?: any) {
   const libReport = require('istanbul-lib-report')
   const reports = require('istanbul-reports')
 
-  const coverageMap: Record<string, any> = {}
+  // The shape the converter produces, so the accumulator carries the real
+  // istanbul file-coverage type rather than `any`.
+  type IstanbulCoverageMap = ReturnType<ReturnType<typeof V8ToIstanbul>['toIstanbul']>
+  const coverageMap: IstanbulCoverageMap = {}
 
   for (const file of files) {
-    const data: { path: string; functions: any[] }[] = JSON.parse(
+    const data: E2ECoverageEntry[] = JSON.parse(
       readFileSync(join(COVERAGE_DIR, file), 'utf-8'),
     )
     for (const entry of data) {

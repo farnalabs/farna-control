@@ -40,12 +40,12 @@ from tests.unit.core.update_check.helpers import (
 _ORG_ID = "00000000-0000-0000-0000-000000000001"
 
 
-def _settings(*, enabled: bool) -> Settings:
+def _settings(*, egress_allowed: bool) -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
         secret_key="a" * 32,
         fernet_key="a" * 32,
-        update_check_enabled=enabled,
+        update_check_egress_allowed=egress_allowed,
     )
 
 
@@ -85,7 +85,7 @@ def _patch_store(monkeypatch: pytest.MonkeyPatch, store: DictStore) -> None:
 
 
 def test_get_status_when_disabled_reports_latest_unknown(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=False)))
     _patch_store(monkeypatch, DictStore())
 
     response = client.get("/api/v1/admin/update-check")
@@ -93,18 +93,19 @@ def test_get_status_when_disabled_reports_latest_unknown(client: TestClient, mon
     assert response.status_code == 200
     body = response.json()
     assert body["state"] == "disabled"
-    assert body["enabled"] is False
+    assert body["egress_allowed"] is False
+    assert body["auto_check_enabled"] is False
     assert body["latest_version"] is None
     assert body["update_available"] is None
-    assert body["message"] == "Update check disabled, latest unknown"
+    assert "FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED" in body["message"]
 
 
 def test_get_status_with_a_verified_result_reports_update_and_advisory(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(admin_update_check, "get_version", lambda: "0.4.6")
-    settings = _settings(enabled=True)
+    settings = _settings(egress_allowed=True)
     _patch_service(monkeypatch, UpdateCheckService(settings=settings))
     store = DictStore(
-        config=UpdateCheckConfig(enabled=True, feed_url="https://mirror.internal.example/feed.json"),
+        config=UpdateCheckConfig(auto_check_enabled=True, feed_url="https://mirror.internal.example/feed.json"),
         last_result=PersistedCheckResult(
             fetched_at="2026-12-10T12:00:00+00:00",
             ok=True,
@@ -126,33 +127,35 @@ def test_get_status_with_a_verified_result_reports_update_and_advisory(client: T
     assert body["state"] == "update_available"
     assert body["update_available"] is True
     assert body["latest_version"] == "0.4.7"
+    assert body["egress_allowed"] is True
+    assert body["auto_check_enabled"] is True
     assert body["advisories"][0]["fixed_in"] == "0.4.8"
     assert body["advisories"][0]["severity"] == "critical"
     assert body["advisories"][0]["affected"] is True
 
 
 def test_put_config_persists_and_returns_status(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=False)))
     store = DictStore()
     _patch_store(monkeypatch, store)
 
     response = client.put(
         "/api/v1/admin/update-check/config",
-        json={"enabled": True, "feed_url": "https://mirror.internal.example/feed.json", "interval_seconds": 3600},
+        json={"auto_check_enabled": True, "feed_url": "https://mirror.internal.example/feed.json", "interval_seconds": 3600},
     )
 
     assert response.status_code == 200
-    assert store.config_writes[-1].enabled is True
+    assert store.config_writes[-1].auto_check_enabled is True
     assert response.json()["feed_url"] == "https://mirror.internal.example/feed.json"
 
 
 def test_put_config_rejects_a_non_http_feed_url(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=False)))
     _patch_store(monkeypatch, DictStore())
 
     response = client.put(
         "/api/v1/admin/update-check/config",
-        json={"enabled": True, "feed_url": "file:///etc/passwd", "interval_seconds": 3600},
+        json={"auto_check_enabled": True, "feed_url": "file:///etc/passwd", "interval_seconds": 3600},
     )
 
     assert response.status_code == 422
@@ -160,13 +163,13 @@ def test_put_config_rejects_a_non_http_feed_url(client: TestClient, monkeypatch:
 
 @pytest.mark.parametrize("feed_url", ["https://", "https:///feed.json"])
 def test_put_config_rejects_a_host_less_feed_url(client: TestClient, monkeypatch: pytest.MonkeyPatch, feed_url: str) -> None:
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=False)))
     store = DictStore()
     _patch_store(monkeypatch, store)
 
     response = client.put(
         "/api/v1/admin/update-check/config",
-        json={"enabled": True, "feed_url": feed_url, "interval_seconds": 3600},
+        json={"auto_check_enabled": True, "feed_url": feed_url, "interval_seconds": 3600},
     )
 
     assert response.status_code == 422
@@ -175,13 +178,13 @@ def test_put_config_rejects_a_host_less_feed_url(client: TestClient, monkeypatch
 
 
 def test_put_config_rejects_a_userinfo_feed_url(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=False)))
     store = DictStore()
     _patch_store(monkeypatch, store)
 
     response = client.put(
         "/api/v1/admin/update-check/config",
-        json={"enabled": True, "feed_url": "https://user:pass@mirror.internal.example/feed.json", "interval_seconds": 3600},
+        json={"auto_check_enabled": True, "feed_url": "https://user:pass@mirror.internal.example/feed.json", "interval_seconds": 3600},
     )
 
     assert response.status_code == 422
@@ -194,8 +197,8 @@ def test_import_valid_manifest_returns_status(client: TestClient, monkeypatch: p
     key = generate_keypair()
     payload = canonical_bytes(v2_manifest_body(latest_version="0.4.7"))
     signature = sign_bytes(payload, key)
-    store = DictStore(config=UpdateCheckConfig(enabled=True, feed_url="https://mirror.internal.example/feed.json"))
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=True), trust_store=trust_store_for(key)))
+    store = DictStore(config=UpdateCheckConfig(auto_check_enabled=True, feed_url="https://mirror.internal.example/feed.json"))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=True), trust_store=trust_store_for(key)))
     _patch_store(monkeypatch, store)
 
     response = client.post(
@@ -217,8 +220,8 @@ def test_import_tampered_manifest_returns_400(client: TestClient, monkeypatch: p
     payload = canonical_bytes(v2_manifest_body(latest_version="0.4.7"))
     signature = sign_bytes(payload, key)
     tampered = payload.replace(b"0.4.7", b"9.9.9", 1)
-    store = DictStore(config=UpdateCheckConfig(enabled=True, feed_url="https://mirror.internal.example/feed.json"))
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=True), trust_store=trust_store_for(key)))
+    store = DictStore(config=UpdateCheckConfig(auto_check_enabled=True, feed_url="https://mirror.internal.example/feed.json"))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=True), trust_store=trust_store_for(key)))
     _patch_store(monkeypatch, store)
 
     response = client.post(
@@ -233,22 +236,49 @@ def test_import_tampered_manifest_returns_400(client: TestClient, monkeypatch: p
     assert not store.result_writes
 
 
-def test_run_when_disabled_returns_disabled_payload(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
-    _patch_store(monkeypatch, DictStore())
+def test_run_when_egress_disabled_raises_conflict_and_audits_error(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded: list[dict[str, Any]] = []
+
+    async def capture(_session: Any, _principal: Any, **kwargs: Any) -> None:
+        recorded.append(kwargs)
+
+    monkeypatch.setattr("farna.core.audit_coverage.append_audit_event_isolated", capture)
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=False)))
+    store = DictStore(config=UpdateCheckConfig(auto_check_enabled=True, feed_url="https://m.example/feed"))
+    _patch_store(monkeypatch, store)
 
     response = client.post("/api/v1/admin/update-check/run")
 
-    assert response.status_code == 200
-    assert response.json()["state"] == "disabled"
-    assert response.json()["latest_version"] is None
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert "update_check.egress_disabled" in detail
+    assert "FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED" in detail
+    assert not store.result_writes
+    assert recorded[-1]["event_type"] == "update_check_run"
+    assert recorded[-1]["payload"]["outcome"] == "error"
+
+
+def test_run_requires_system_admin(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=True)))
+    _patch_store(monkeypatch, DictStore(config=UpdateCheckConfig(auto_check_enabled=False, feed_url="https://m.example/feed")))
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="orgadmin@test",
+        organisation_id=_ORG_ID,
+        account_id="u2",
+        org_role="admin",
+        is_system_admin=False,
+    )
+
+    response = client.post("/api/v1/admin/update-check/run")
+
+    assert response.status_code == 403
 
 
 def test_import_non_json_signature_returns_400(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     key = generate_keypair()
     payload = canonical_bytes(v2_manifest_body())
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=True), trust_store=trust_store_for(key)))
-    _patch_store(monkeypatch, DictStore(config=UpdateCheckConfig(enabled=True, feed_url="https://m.example/feed")))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=True), trust_store=trust_store_for(key)))
+    _patch_store(monkeypatch, DictStore(config=UpdateCheckConfig(auto_check_enabled=True, feed_url="https://m.example/feed")))
 
     response = client.post(
         "/api/v1/admin/update-check/import",
@@ -267,8 +297,8 @@ def test_import_with_an_artifact_file_verifies_its_digest(client: TestClient, mo
     artifact_bytes = b"the released bundle bytes"
     payload = canonical_bytes(v2_manifest_body(artifact_name="bundle.tar.gz", artifact_bytes=artifact_bytes))
     signature = sign_bytes(payload, key)
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=True), trust_store=trust_store_for(key)))
-    _patch_store(monkeypatch, DictStore(config=UpdateCheckConfig(enabled=True, feed_url="https://m.example/feed")))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=True), trust_store=trust_store_for(key)))
+    _patch_store(monkeypatch, DictStore(config=UpdateCheckConfig(auto_check_enabled=True, feed_url="https://m.example/feed")))
 
     response = client.post(
         "/api/v1/admin/update-check/import",
@@ -283,31 +313,44 @@ def test_import_with_an_artifact_file_verifies_its_digest(client: TestClient, mo
     assert response.json()["latest_version"] == "0.4.7"
 
 
-def test_run_when_enabled_returns_update_status(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_when_egress_allowed_and_auto_toggle_off_returns_update_status(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(admin_update_check, "get_version", lambda: "0.4.6")
+    recorded: list[dict[str, Any]] = []
+
+    async def capture(_session: Any, _principal: Any, **kwargs: Any) -> None:
+        recorded.append(kwargs)
+
+    monkeypatch.setattr("farna.core.audit_coverage.append_audit_event_isolated", capture)
     key = generate_keypair()
     payload = canonical_bytes(v2_manifest_body(latest_version="0.4.7"))
     signature = sign_bytes(payload, key)
     transport = httpx.MockTransport(lambda _r: httpx.Response(200, json={"manifest": payload.decode("utf-8"), "signature": signature}))
-    service = UpdateCheckService(settings=_settings(enabled=True), trust_store=trust_store_for(key), http_client_factory=lambda: httpx.AsyncClient(transport=transport))
+    service = UpdateCheckService(settings=_settings(egress_allowed=True), trust_store=trust_store_for(key), http_client_factory=lambda: httpx.AsyncClient(transport=transport))
     _patch_service(monkeypatch, service)
-    _patch_store(monkeypatch, DictStore(config=UpdateCheckConfig(enabled=True, feed_url="https://m.example/feed")))
+    store = DictStore(config=UpdateCheckConfig(auto_check_enabled=False, feed_url="https://m.example/feed"))
+    _patch_store(monkeypatch, store)
 
     response = client.post("/api/v1/admin/update-check/run")
 
     assert response.status_code == 200
-    assert response.json()["state"] == "update_available"
-    assert response.json()["latest_version"] == "0.4.7"
+    body = response.json()
+    assert body["egress_allowed"] is True
+    assert body["auto_check_enabled"] is False
+    assert body["state"] == "update_available"
+    assert body["latest_version"] == "0.4.7"
+    assert len(store.result_writes) == 1
+    assert recorded[-1]["event_type"] == "update_check_run"
+    assert recorded[-1]["payload"]["outcome"] == "success"
 
 
 def test_put_config_allows_an_empty_feed_url(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(enabled=False)))
+    _patch_service(monkeypatch, UpdateCheckService(settings=_settings(egress_allowed=False)))
     store = DictStore()
     _patch_store(monkeypatch, store)
 
     response = client.put(
         "/api/v1/admin/update-check/config",
-        json={"enabled": False, "feed_url": "", "interval_seconds": 3600},
+        json={"auto_check_enabled": False, "feed_url": "", "interval_seconds": 3600},
     )
 
     assert response.status_code == 200

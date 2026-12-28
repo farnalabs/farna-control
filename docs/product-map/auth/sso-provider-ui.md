@@ -30,7 +30,7 @@ depends-on:
   - feat-core-saml-integration
   - feat-core-ssrf
   - feat-teams-org-entity
-status: partial
+status: covered
 ---
 
 # SSO Provider UI
@@ -62,7 +62,7 @@ incident-response playbook as the prevention control for IdP-initiated SSO valid
       SAML parses the metadata XML
       <!-- behaviour: sso-provider-ui-07 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature -->
 - [x] Adds/edits/deletes/toggles raise audit events
-      <!-- behaviour: sso-provider-ui-08 | tests: none -->
+      <!-- behaviour: sso-provider-ui-08 | tests: backend/tests/unit/db/crud/test_sso_provider.py::test_creates_provider_with_slug_and_audit, backend/tests/unit/db/crud/test_sso_provider.py::test_client_secret_encrypted_and_removed_from_updates, backend/tests/unit/db/crud/test_sso_provider.py::test_delete_provider_success, backend/tests/unit/db/crud/test_sso_provider.py::test_toggle_provider_flips_enabled -->
 - [x] SSO provider management is admin-only (403 for non-admin)
       <!-- behaviour: sso-provider-ui-09 | tests: backend/tests/bdd/features/auth/sso_admin_crud.feature, backend/tests/unit/api/test_admin_sso.py::test_requires_admin -->
 - [x] Duplicate provider name → 409 (with FOR UPDATE lock); empty update body → 400;
@@ -95,6 +95,13 @@ incident-response playbook as the prevention control for IdP-initiated SSO valid
   renders a locked prompt via `FeatureGate show-disabled`.
 
 ## QA History
+- 2026-12-20: **Improve Architecture product-map walk**: closed the last unbound
+  behaviour (`sso-provider-ui-08`, audit events) by asserting the toggle
+  audit write in `test_toggle_provider_flips_enabled` (`sso_provider.toggled`
+  with the provider-name payload) alongside the existing create/update/delete
+  audit assertions, then binding all four CRUD/toggle proofs in
+  `tests/unit/db/crud/test_sso_provider.py`. The entry's derived status is now
+  `covered`; the baseline entry is cleared.
 - 2026-12-14: **Improve Architecture product-map walk**: bound 14 of the 15
   ticked behaviours to the tests that already prove them and cleared their
   shrink-only baseline entries. The admin CRUD behaviours (list with types,

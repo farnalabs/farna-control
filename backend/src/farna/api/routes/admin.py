@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, NamedTuple, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, StrictBool, field_validator
 from sqlalchemy import Date, case, cast, delete, func, select, text
 from sqlalchemy import update as sa_update
@@ -28,6 +28,7 @@ from farna.api.constants import (
     MSG_TEAM_NOT_FOUND,
     MSG_THIS_FEATURE_NOT_AVAILABLE,
     MSG_UNEXPECTED_ERROR,
+    PERM_SYSTEM_CONFIG_MANAGE,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_conflict_if, raise_session_contract_error
 from farna.api.dependencies import (
@@ -38,19 +39,21 @@ from farna.api.dependencies import (
     require_permission,
     require_system_or_org_admin,
     require_system_permission,
+    resolve_audit_principal,
 )
 from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.pagination_params import MAX_PAGE, validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.library import _can_access_lifecycle_map_primitives
+from farna.auth.api_key import REVOCATION_REASON_OPERATOR, rotate_api_key
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.core.audit_coverage import audited
-from farna.core.audit_logger import append_audit_event
-from farna.core.eval_engine.okr import track_okr_progress
-from farna.core.eval_engine.regression import VALID_TRENDS, detect_regressions
+from farna.core.audit_logger import append_audit_event, append_audit_event_isolated
+from farna.core.check_engine.okr import track_okr_progress
+from farna.core.check_engine.regression import VALID_TRENDS, detect_regressions
 from farna.core.feature_flags import PlanContext, resolve_plan_context
 from farna.core.hitl_manager.overdue_warning import get_overdue_claims
 from farna.core.lifecycle_map.journeys import dismiss_journey, restore_journey
@@ -61,8 +64,9 @@ from farna.core.runtime_config import (
     set_org_flag,
 )
 from farna.core.runtime_config.key_bridge import get_public_url
-from farna.db.crud.account import get_account_by_email, get_account_by_id
-from farna.db.crud.eval_run import non_guardrail_eval_results_clause
+from farna.core.secret_use import key_grant_has_secret_use
+from farna.db.crud.account import get_account_by_email, get_account_by_id, is_demo_account
+from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.hitl_review_config import ORG_HITL_REVIEW_WINDOW_KEY
 from farna.db.crud.invitations import (
     create_invitation,
@@ -73,9 +77,18 @@ from farna.db.crud.invitations import (
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
     LastAdminLockoutUnavailableError,
+    LastSystemAdminLockoutError,
     assert_not_last_admin,
+    assert_not_last_system_admin,
 )
-from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
+from farna.db.crud.org_membership import (
+    clear_org_membership_tombstone,
+    create_membership,
+    deactivate_org_membership,
+    get_membership_by_account_and_org,
+    list_members_for_org_page,
+    set_org_membership_role,
+)
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch, update_organisation
 from farna.db.crud.pipeline_snapshot import (
     SnapshotLockTerminateDeniedError,
@@ -94,6 +107,7 @@ from farna.db.crud.publisher import (
 from farna.db.crud.publisher import (
     update_publisher as crud_update_publisher,
 )
+from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     batch_delete_old_terminal_runs,
     get_org_run_concurrency_limit,
@@ -114,11 +128,10 @@ from farna.db.crud.team import (
 from farna.db.crud.team import update_team as crud_update_team
 from farna.db.crud.team_membership import list_team_memberships_for_account, remove_team_member
 from farna.db.crud.token_family import blacklist_family, list_families_for_account
-from farna.db.models.account import KIND_HUMAN, Account
-from farna.db.models.api_key import OrgApiKey
+from farna.db.models.account import Account
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.connector_instance import ConnectorInstance
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.invitation import Invitation
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
@@ -129,7 +142,6 @@ from farna.db.models.publisher import Publisher
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
-from farna.db.models.token_family import TokenFamily
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
 from farna.settings import Settings, get_settings
@@ -139,6 +151,12 @@ _CODE_ADMIN_ADMIN_CREATE_TEAM = "admin.admin_create_team"
 _MSG_USER_NOT_FOUND = "User not found"
 _MSG_USER_NOT_FOUND_IN_ORGANISATION = "User not found in this organisation"
 _MSG_BREAK_GLASS_ACCOUNTS_CANNOT = "Break-glass accounts cannot be managed via the admin API"
+_CODE_ADMIN_ADMIN_UPDATE_SYSTEM_ADMIN = "admin.admin_update_system_admin"
+_AUDIT_EVENT_SYSTEM_ADMIN_GRANTED = "user_system_admin_granted"
+_AUDIT_EVENT_SYSTEM_ADMIN_REVOKED = "user_system_admin_revoked"
+_MSG_SYSTEM_ADMIN_SERVICE_ACCOUNT = "Service accounts cannot be granted or revoked the system admin flag (ADR 058)"
+_MSG_SYSTEM_ADMIN_BREAK_GLASS = "Break-glass accounts cannot be granted or revoked the system admin flag"
+_MSG_SYSTEM_ADMIN_DEMO_ACCOUNT = "The demo account cannot be granted or revoked the system admin flag"
 _CODE_ADMIN_ADMIN_DEACTIVATE_USER = "admin.admin_deactivate_user"
 _CODE_ADMIN_ADMIN_REACTIVATE_USER = "admin.admin_reactivate_user"
 _CODE_ADMIN_ADMIN_UPDATE_TEAM = "admin.admin_update_team"
@@ -157,8 +175,8 @@ _MSG_EMAIL_ALREADY_MEMBER = "A user with this email already exists in this organ
 _MSG_INVITE_ALREADY_PENDING = "An active invitation for this email already exists in this organisation"
 
 _CODE_ADMIN_ADMIN_REASSIGN_ALL_TEAM_RESOURCES = "admin.admin_reassign_all_team_resources"
-_CODE_ADMIN_EVAL_DASHBOARD = "admin.eval_dashboard"
-_CODE_ADMIN_EVAL_REGRESSIONS = "admin.eval_regressions"
+_CODE_ADMIN_CHECK_DASHBOARD = "admin.check_dashboard"
+_CODE_ADMIN_CHECK_REGRESSIONS = "admin.check_regressions"
 _CODE_ADMIN_OKR_PROGRESS = "admin.okr_progress"
 _CODE_ADMIN_ADMIN_MANUAL_PURGE = "admin.admin_manual_purge"
 _CODE_ADMIN_ADMIN_UPDATE_RETENTION = "admin.admin_update_retention"
@@ -200,6 +218,7 @@ _DB_BACKSTOP_DECISION: dict[str, str] = {
     "admin_regenerate_api_key": "backstop",
     "admin_list_users": "backstop",
     "admin_update_user": "backstop",
+    "admin_update_system_admin": "backstop",
     "admin_deactivate_user": "backstop",
     "admin_reactivate_user": "backstop",
     # Key is an admin ROUTE NAME, value a backstop decision category - not a
@@ -215,8 +234,8 @@ _DB_BACKSTOP_DECISION: dict[str, str] = {
     "admin_billing_overview": "backstop",
     "cancel_org_deletion": "backstop",
     "export_org_data": "backstop",
-    "eval_dashboard": "backstop",
-    "eval_regressions": "backstop",
+    "check_dashboard": "backstop",
+    "check_regressions": "backstop",
     "okr_progress": "backstop",
     "admin_list_publishers": "backstop",
     "admin_create_publisher": "backstop",
@@ -403,6 +422,7 @@ def _to_user_list_item(account: Account, org_role: str, org_membership: OrgMembe
         display_name=account.display_name,
         org_role=org_role,
         is_active=bool(account.active) and org_active,
+        is_system_admin=bool(account.is_system_admin),
         auth_provider=account.auth_provider,
         created_at=account.created_at.isoformat(),
         last_login=account.last_login.isoformat() if account.last_login else None,
@@ -1251,13 +1271,14 @@ async def admin_regenerate_api_key(
 ) -> dict[str, str]:
     _require_org_admin(current_user, "regenerate API key")
 
-    from farna.auth.api_key import create_api_key
-
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
 
-            _, raw_key = await create_api_key(
+            # Rotation, not just an extra key: revoke every live default org key
+            # in the same transaction that mints the replacement, so the previous
+            # key stops working immediately.
+            key, raw_key = await rotate_api_key(
                 session,
                 org_id=current_user.organisation_id,
                 account_id=current_user.account_id,
@@ -1281,7 +1302,26 @@ async def admin_regenerate_api_key(
         )
         _raise_db_unavailable("Database error while regenerating API key.")
 
-    return {"api_key": raw_key, "lookup_prefix": raw_key[3:11]}
+    lookup_prefix = raw_key[3:11]
+    key_scope = key.scope if isinstance(getattr(key, "scope", None), str) else "org"
+    await append_audit_event_isolated(
+        session,
+        current_user,
+        resource_type="api_key",
+        resource_id=getattr(key, "id", None),
+        event_type="api_key_created",
+        payload={
+            "name": "Default Org API Key",
+            "role": "operator",
+            "team_id": None,
+            "auth_type": "jwt",
+            "key_scope": key_scope,
+            "lookup_prefix": f"mk_{lookup_prefix}****",
+            "secret_use_granted": key_grant_has_secret_use("operator", None),
+        },
+        log_key="admin.regenerate_api_key_audit_failed",
+    )
+    return {"api_key": raw_key, "lookup_prefix": lookup_prefix}
 
 
 # ── User Management ──────────────────────────────────────────
@@ -1293,6 +1333,7 @@ class UserListItem(BaseModel):
     display_name: str
     org_role: str
     is_active: bool
+    is_system_admin: bool
     auth_provider: str
     created_at: str
     last_login: str | None = None
@@ -1312,6 +1353,7 @@ async def admin_list_users(
     page_size: int = Query(20, ge=1, le=1000),
     search: str | None = Query(None, min_length=1),
     role: str | None = Query(None, pattern=r"^(admin|operator|runner|viewer)$"),
+    include_deactivated: bool = Query(False),
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListResponse:
@@ -1328,6 +1370,7 @@ async def admin_list_users(
                 page_size=page_size,
                 search=search,
                 role_filter=role,
+                include_deactivated=include_deactivated,
             )
 
     except ProgrammingError:
@@ -1351,19 +1394,18 @@ async def _list_org_accounts(
     page_size: int = 20,
     search: str | None = None,
     role_filter: str | None = None,
+    include_deactivated: bool = False,
 ) -> tuple[list[tuple[Account, OrgMembership]], int]:
-    conditions = [OrgMembership.organisation_id == org_id, Account.kind == KIND_HUMAN]
-    if search:
-        conditions.append(Account.email.ilike(f"%{search}%"))
-    if role_filter:
-        conditions.append(OrgMembership.role == role_filter)
-
-    count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
-    total = (await session.execute(count_q)).scalar() or 0
-
-    query = select(Account, OrgMembership).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset((page - 1) * page_size).limit(page_size)
-    result = await session.execute(query)
-    return [(row[0], row[1]) for row in result.all()], total
+    rows, total = await list_members_for_org_page(
+        session,
+        org_id,
+        limit=page_size,
+        offset=(page - 1) * page_size,
+        search=search,
+        role=role_filter,
+        include_deactivated=include_deactivated,
+    )
+    return [(account, membership) for membership, account in rows], total
 
 
 class UpdateUserRequest(BaseModel):
@@ -1393,37 +1435,17 @@ async def _tombstone_org_membership(
     transaction means a revocation failure rolls the deactivation back with it.
     """
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-            OrgMembership.deactivated_at.is_(None),
-        )
-        .values(deactivated_at=func.now())
-    )
     # Keep the response object usable after commit without a post-commit lazy
     # load under autobegin=False.
-    membership.deactivated_at = datetime.now(UTC)
-    revoked_at = datetime.now(UTC)
-    await session.execute(
-        sa_update(TokenFamily)
-        .where(
-            TokenFamily.account_id == user_id,
-            TokenFamily.organisation_id == org_id,
-            TokenFamily.is_blacklisted.is_(False),
-        )
-        .values(is_blacklisted=True, blacklisted_at=revoked_at)
+    now = datetime.now(UTC)
+    await deactivate_org_membership(
+        session,
+        org_id=org_id,
+        account_id=user_id,
+        now=now,
+        revocation_reason=REVOCATION_REASON_OPERATOR,
     )
-    await session.execute(
-        sa_update(OrgApiKey)
-        .where(
-            OrgApiKey.account_id == user_id,
-            OrgApiKey.organisation_id == org_id,
-            OrgApiKey.revoked_at.is_(None),
-        )
-        .values(revoked_at=revoked_at)
-    )
+    membership.deactivated_at = now
 
 
 async def _clear_org_membership_tombstone(
@@ -1438,14 +1460,7 @@ async def _clear_org_membership_tombstone(
     families/keys are re-minted by re-login (FAR-533/FAR-537).
     """
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(deactivated_at=None)
-    )
+    await clear_org_membership_tombstone(session, org_id=org_id, account_id=user_id)
     membership.deactivated_at = None
 
 
@@ -1457,14 +1472,7 @@ async def _set_org_membership_role(
 ) -> None:
     """Write the target's role in the caller's org."""
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(role=role)
-    )
+    await set_org_membership_role(session, org_id=org_id, account_id=user_id, role=role)
 
 
 @router.put("/users/{user_id}", dependencies=[Depends(audited("user_updated", "user", principal_dep=get_current_tenant_user))])
@@ -1564,6 +1572,115 @@ async def admin_update_user(
         _raise_this_feature_not_available()
 
     return _to_user_list_item(account, org_role, org_membership=target_membership)
+
+
+class SystemAdminUpdateRequest(BaseModel):
+    """Body for the in-product system-admin grant/revoke."""
+
+    is_system_admin: StrictBool
+
+
+@router.put(
+    "/users/{user_id}/system-admin",
+    dependencies=[
+        Depends(
+            audited(
+                "api_access_put",
+                "user",
+                principal_dep=resolve_audit_principal,
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        )
+    ],
+)
+@handle_db_errors(_CODE_ADMIN_ADMIN_UPDATE_SYSTEM_ADMIN)
+async def admin_update_system_admin(
+    user_id: uuid.UUID,
+    req: SystemAdminUpdateRequest,
+    request: Request,
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
+    audit_principal: Annotated[TenantPrincipal, Depends(resolve_audit_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> UserListItem:
+    """Grant or revoke the instance-wide system-admin flag on a human account.
+
+    The in-product counterpart to ``farna-control users grant-system-admin``
+    (which remains the recovery path when an install has no system admin at
+    all). Strict ``require_system_permission``: only a live
+    ``is_system_admin`` principal may call it. The change takes effect for the
+    target on the next sign-in or token refresh (refresh re-reads the live
+    account flag, FAR-3094).
+
+    Refusals RAISE rather than returning a failure body so the ``audited()``
+    dependency records the coarse attempt with ``outcome="error"``. Success
+    appends the distinct ``user_system_admin_granted`` / ``_revoked`` event
+    inside the mutation transaction — an audit failure rolls the mutation back
+    (fail-closed) — and the coarse ``api_access_put`` event records the
+    success/error outcome. Refuses service accounts with 409 (the
+    ``ck_accounts_service_privilege`` CHECK constrains non-human rows only, so
+    this never surfaces as an IntegrityError); break-glass and demo accounts
+    are human rows refused by the explicit application checks (the demo seed
+    forces the demo account's flag back off on every boot). A revoke runs the
+    last-system-admin guard, which locks the counted rows so two concurrent
+    revokes cannot both leave the instance with no active system admin; the
+    target is then re-read under its row lock so a concurrent mutation of the
+    same account cannot double-apply or append a duplicate audit event. A
+    no-op request (flag already at the requested value) records nothing.
+    """
+    org_id = audit_principal.organisation_id
+    changed = False
+    try:
+        async with session.begin():
+            # FAR-1825: bound the row locks in this transaction (the
+            # last-system-admin guard on revoke and the target re-read) before
+            # the first lock. A contended account row must surface 55P03.
+            await set_mutation_row_lock_timeout(session)
+            await set_rls_org(session, org_id)
+            account = await get_account_by_id(session, user_id)
+            if account is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_USER_NOT_FOUND)
+            if is_service_account(account):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_SYSTEM_ADMIN_SERVICE_ACCOUNT)
+            if account.is_break_glass:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_SYSTEM_ADMIN_BREAK_GLASS)
+            if await is_demo_account(session, account):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_SYSTEM_ADMIN_DEMO_ACCOUNT)
+            await set_rls_org(session, org_id)
+
+            changed = bool(account.is_system_admin) != req.is_system_admin
+            if changed and req.is_system_admin is False:
+                await assert_not_last_system_admin(session, target_account_id=user_id)
+            if changed:
+                locked_account = await get_account_by_id(session, user_id, for_update=True)
+                if locked_account is None:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_USER_NOT_FOUND)
+                account = locked_account
+                changed = bool(account.is_system_admin) != req.is_system_admin
+            if changed:
+                account.is_system_admin = req.is_system_admin
+                await session.flush()
+                await append_audit_event(
+                    session,
+                    org_id=org_id,
+                    event_type=(_AUDIT_EVENT_SYSTEM_ADMIN_GRANTED if req.is_system_admin else _AUDIT_EVENT_SYSTEM_ADMIN_REVOKED),
+                    actor_user_id=current_user.account_id,
+                    resource_type="user",
+                    resource_id=user_id,
+                    payload_json={
+                        "target_user_id": str(user_id),
+                        "email": account.email,
+                        "is_system_admin": req.is_system_admin,
+                    },
+                )
+            membership = await get_membership_by_account_and_org(session, user_id, org_id)
+            org_role = membership.role if membership is not None else ""
+    except LastSystemAdminLockoutError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.reason) from None
+
+    if not changed:
+        request.state.audit_no_change = True
+    return _to_user_list_item(account, org_role, org_membership=membership)
 
 
 async def _get_org_role(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> str:
@@ -2934,10 +3051,10 @@ async def delete_org_immediate(
     _reject_active_org_deletion()
 
 
-# ── Eval Dashboard ──────────────────────────────────────────────────────
+# ── Check Dashboard ──────────────────────────────────────────────────────
 
 
-class EvalDashboardSummary(BaseModel):
+class CheckDashboardSummary(BaseModel):
     total_results: int
     passed: int
     failed: int
@@ -2953,7 +3070,7 @@ class TrendBucket(BaseModel):
 
 
 class TypeBreakdown(BaseModel):
-    eval_type: str
+    check_type: str
     total: int
     passed: int
     failed: int
@@ -2965,39 +3082,39 @@ class CoverageGap(BaseModel):
     node_id: str
 
 
-class RecentEvalResult(BaseModel):
+class RecentCheckResult(BaseModel):
     id: str
-    eval_id: str
-    eval_name: str
-    eval_type: str
+    check_id: str
+    check_name: str
+    check_type: str
     passed: bool
     score: float | None
     detail: str | None
     evaluated_at: str
 
 
-class EvalDashboardResponse(BaseModel):
-    summary: EvalDashboardSummary
+class CheckDashboardResponse(BaseModel):
+    summary: CheckDashboardSummary
     trend: list[TrendBucket]
     by_type: list[TypeBreakdown]
     coverage_gaps: list[CoverageGap]
-    recent_results: list[RecentEvalResult]
+    recent_results: list[RecentCheckResult]
 
 
-async def _eval_summary(session: AsyncSession) -> EvalDashboardSummary:
+async def _check_summary(session: AsyncSession) -> CheckDashboardSummary:
     summary_q = select(
-        func.count(EvalResult.id).label("total_results"),
-        func.sum(case((EvalResult.passed, 1), else_=0)).label("passed"),
-        func.sum(case((EvalResult.passed.is_(False), 1), else_=0)).label("failed"),
-    ).where(non_guardrail_eval_results_clause())
+        func.count(CheckResult.id).label("total_results"),
+        func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
+        func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
+    ).where(non_guardrail_check_results_clause())
     summary_row = (await session.execute(summary_q)).one()
 
-    # FAR-1725: count ``evals`` (the current storage) — the same source the
+    # FAR-1725: count ``checks`` (the current storage) — the same source the
     # rest of this response reads (``by_type``, ``coverage_gaps``,
-    # ``recent_results``). The frozen ``eval_definitions`` snapshot stops at the
+    # ``recent_results``). The frozen ``check_definitions`` snapshot stops at the
     # cutover, so counting it here would disagree with every sibling figure in
     # the same payload. Org isolation comes from RLS (``set_rls_org``).
-    defs_q = select(func.count(Eval.id)).select_from(Eval).where(Eval.deleted_at.is_(None))
+    defs_q = select(func.count(Check.id)).select_from(Check).where(Check.deleted_at.is_(None))
     total_defs = (await session.execute(defs_q)).scalar() or 0
 
     total_results = summary_row.total_results or 0
@@ -3005,7 +3122,7 @@ async def _eval_summary(session: AsyncSession) -> EvalDashboardSummary:
     failed = summary_row.failed or 0
     pass_rate = round(passed / total_results, 4) if total_results > 0 else 0.0
 
-    return EvalDashboardSummary(
+    return CheckDashboardSummary(
         total_results=total_results,
         passed=passed,
         failed=failed,
@@ -3014,23 +3131,23 @@ async def _eval_summary(session: AsyncSession) -> EvalDashboardSummary:
     )
 
 
-async def _eval_trend(session: AsyncSession, org_id: uuid.UUID) -> list[TrendBucket]:
+async def _check_trend(session: AsyncSession, org_id: uuid.UUID) -> list[TrendBucket]:
     trend_q = (
         select(
-            cast(EvalResult.evaluated_at, Date).label("bucket"),
+            cast(CheckResult.evaluated_at, Date).label("bucket"),
             func.count().label("total"),
-            func.sum(case((EvalResult.passed, 1), else_=0)).label("passed"),
-            func.sum(case((EvalResult.passed.is_(False), 1), else_=0)).label("failed"),
+            func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
         )
         .where(
-            EvalResult.organisation_id == org_id,
-            non_guardrail_eval_results_clause(),
+            CheckResult.organisation_id == org_id,
+            non_guardrail_check_results_clause(),
         )
         .group_by(
-            cast(EvalResult.evaluated_at, Date),
+            cast(CheckResult.evaluated_at, Date),
         )
         .order_by(
-            cast(EvalResult.evaluated_at, Date),
+            cast(CheckResult.evaluated_at, Date),
         )
     )
     trend_rows = (await session.execute(trend_q)).all()
@@ -3046,39 +3163,39 @@ async def _eval_trend(session: AsyncSession, org_id: uuid.UUID) -> list[TrendBuc
     ]
 
 
-async def _eval_by_type(session: AsyncSession, org_id: uuid.UUID) -> list[TypeBreakdown]:
-    # FAR-1725: sourced from ``evals`` (the current storage), not the frozen
-    # ``eval_definitions`` snapshot — otherwise post-cutover definitions never
+async def _check_by_type(session: AsyncSession, org_id: uuid.UUID) -> list[TypeBreakdown]:
+    # FAR-1725: sourced from ``checks`` (the current storage), not the frozen
+    # ``check_definitions`` snapshot — otherwise post-cutover definitions never
     # appear in the breakdown and the guardrail exclusion matches nothing.
     by_type_q = (
         select(
-            Eval.eval_type,
-            func.count(EvalResult.id).label("total"),
-            func.sum(case((EvalResult.passed, 1), else_=0)).label("passed"),
-            func.sum(case((EvalResult.passed.is_(False), 1), else_=0)).label("failed"),
+            Check.check_type,
+            func.count(CheckResult.id).label("total"),
+            func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
         )
-        .outerjoin(EvalResult, EvalResult.eval_id == Eval.id)
+        .outerjoin(CheckResult, CheckResult.check_id == Check.id)
         .where(
-            Eval.organisation_id == org_id,
-            Eval.eval_type != "guardrail",
-            Eval.deleted_at.is_(None),
+            Check.organisation_id == org_id,
+            Check.check_type != "guardrail",
+            Check.deleted_at.is_(None),
             # ADR 066 D18: an instrument failure is not a failed check. Keep
             # outer-joined definitions with no results (NULL IS DISTINCT FROM
             # 'error' is TRUE) while dropping judge error rows from the counts.
-            EvalResult.outcome.is_distinct_from("error"),
+            CheckResult.outcome.is_distinct_from("error"),
         )
         .group_by(
-            Eval.eval_type,
+            Check.check_type,
         )
         .order_by(
-            Eval.eval_type,
+            Check.check_type,
         )
     )
     by_type_rows = (await session.execute(by_type_q)).all()
 
     return [
         TypeBreakdown(
-            eval_type=row.eval_type,
+            check_type=row.check_type,
             total=row.total,
             passed=row.passed,
             failed=row.failed,
@@ -3087,23 +3204,23 @@ async def _eval_by_type(session: AsyncSession, org_id: uuid.UUID) -> list[TypeBr
     ]
 
 
-async def _eval_coverage_gaps(session: AsyncSession, org_id: uuid.UUID) -> list[CoverageGap]:
+async def _check_coverage_gaps(session: AsyncSession, org_id: uuid.UUID) -> list[CoverageGap]:
     pipelines = (await session.execute(select(Pipeline.id, Pipeline.name, Pipeline.graph_nodes_json).where(Pipeline.organisation_id == org_id))).all()
 
     covered_pairs: set[tuple[uuid.UUID, str]] = set()
-    # FAR-1725: read live ``evals`` rows, not the frozen ``eval_definitions``
+    # FAR-1725: read live ``checks`` rows, not the frozen ``check_definitions``
     # snapshot — otherwise ``by_type`` and ``coverage_gaps`` in the SAME
-    # response disagree: a node whose only eval postdates the cutover is
+    # response disagree: a node whose only check postdates the cutover is
     # counted by ``by_type`` yet still reported here as uncovered.
-    eval_defs = (
+    check_defs = (
         await session.execute(
-            select(Eval.pipeline_id, Eval.node_id).where(
-                Eval.organisation_id == org_id,
-                Eval.deleted_at.is_(None),
+            select(Check.pipeline_id, Check.node_id).where(
+                Check.organisation_id == org_id,
+                Check.deleted_at.is_(None),
             )
         )
     ).all()
-    for ed in eval_defs:
+    for ed in check_defs:
         if ed.node_id is not None:
             covered_pairs.add((ed.pipeline_id, str(ed.node_id)))
 
@@ -3122,36 +3239,36 @@ async def _eval_coverage_gaps(session: AsyncSession, org_id: uuid.UUID) -> list[
     return coverage_gaps
 
 
-async def _eval_recent_results(session: AsyncSession, org_id: uuid.UUID) -> list[RecentEvalResult]:
-    # FAR-1725: join ``evals`` — the source ``eval_results.eval_id`` actually
-    # references. Joining the frozen ``eval_definitions`` snapshot silently
+async def _check_recent_results(session: AsyncSession, org_id: uuid.UUID) -> list[RecentCheckResult]:
+    # FAR-1725: join ``checks`` — the source ``check_results.check_id`` actually
+    # references. Joining the frozen ``check_definitions`` snapshot silently
     # drops every post-cutover result and makes the guardrail exclusion a no-op.
     recent_q = text("""
         SELECT
             er.id,
-            er.eval_id,
-            ed.name AS eval_name,
-            ed.eval_type,
+            er.check_id,
+            ed.name AS check_name,
+            ed.check_type,
             er.passed,
             er.score,
             er.detail,
             er.evaluated_at
-        FROM eval_results er
-        JOIN evals ed ON ed.id = er.eval_id
+        FROM check_results er
+        JOIN checks ed ON ed.id = er.check_id
         WHERE er.organisation_id = :org_id
           AND ed.organisation_id = :org_id
-          AND ed.eval_type != 'guardrail'
+          AND ed.check_type != 'guardrail'
         ORDER BY er.evaluated_at DESC
         LIMIT 50
     """)
     recent_rows = (await session.execute(recent_q, {"org_id": org_id})).all()
 
     return [
-        RecentEvalResult(
+        RecentCheckResult(
             id=str(row.id),
-            eval_id=str(row.eval_id),
-            eval_name=row.eval_name,
-            eval_type=row.eval_type,
+            check_id=str(row.check_id),
+            check_name=row.check_name,
+            check_type=row.check_type,
             passed=row.passed,
             score=row.score,
             detail=row.detail,
@@ -3161,36 +3278,36 @@ async def _eval_recent_results(session: AsyncSession, org_id: uuid.UUID) -> list
     ]
 
 
-@router.get("/evals/dashboard")
-@handle_db_errors(_CODE_ADMIN_EVAL_DASHBOARD)
-async def eval_dashboard(
+@router.get("/checks/dashboard")
+@handle_db_errors(_CODE_ADMIN_CHECK_DASHBOARD)
+async def check_dashboard(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
-) -> EvalDashboardResponse:
-    _require_org_admin(current_user, "access the eval dashboard")
+) -> CheckDashboardResponse:
+    _require_org_admin(current_user, "access the check dashboard")
 
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
 
-            summary = await _eval_summary(session)
-            trend = await _eval_trend(session, current_user.organisation_id)
-            by_type = await _eval_by_type(session, current_user.organisation_id)
-            coverage_gaps = await _eval_coverage_gaps(session, current_user.organisation_id)
-            recent_results = await _eval_recent_results(session, current_user.organisation_id)
+            summary = await _check_summary(session)
+            trend = await _check_trend(session, current_user.organisation_id)
+            by_type = await _check_by_type(session, current_user.organisation_id)
+            coverage_gaps = await _check_coverage_gaps(session, current_user.organisation_id)
+            recent_results = await _check_recent_results(session, current_user.organisation_id)
     except IntegrityError:
-        logger.exception(_CODE_ADMIN_EVAL_DASHBOARD)
+        logger.exception(_CODE_ADMIN_CHECK_DASHBOARD)
         _raise_conflict()
     except ProgrammingError:
-        logger.exception(_CODE_ADMIN_EVAL_DASHBOARD)
+        logger.exception(_CODE_ADMIN_CHECK_DASHBOARD)
         _raise_feature_not_available()
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, _CODE_ADMIN_EVAL_DASHBOARD)
-        logger.warning("Eval dashboard DB error", exc_info=True)
+        raise_session_contract_error(exc, _CODE_ADMIN_CHECK_DASHBOARD)
+        logger.warning("Check dashboard DB error", exc_info=True)
         _raise_db_unavailable(_MSG_DATABASE_ERROR_PLEASE_TRY)
 
-    return EvalDashboardResponse(
+    return CheckDashboardResponse(
         summary=summary,
         trend=trend,
         by_type=by_type,
@@ -3199,12 +3316,12 @@ async def eval_dashboard(
     )
 
 
-# ── Eval Regression Alerts ────────────────────────────────────────────────
+# ── Check Regression Alerts ────────────────────────────────────────────────
 
 
 class RegressionAlertResponse(BaseModel):
-    eval_id: str
-    eval_name: str
+    check_id: str
+    check_name: str
     prev_pass_rate: float
     current_pass_rate: float
     drop_pct: float
@@ -3222,9 +3339,9 @@ class RegressionAlertsResponse(BaseModel):
     trend: str | None = None
 
 
-@router.get("/evals/regressions")
-@handle_db_errors(_CODE_ADMIN_EVAL_REGRESSIONS)
-async def eval_regressions(
+@router.get("/checks/regressions")
+@handle_db_errors(_CODE_ADMIN_CHECK_REGRESSIONS)
+async def check_regressions(
     days: int = Query(default=7, ge=1, le=90, description="Lookback period in days"),
     threshold: float = Query(default=0.15, ge=0.0, le=1.0, description="Minimum drop fraction to trigger an alert"),
     recent_window_ratio: float = Query(
@@ -3235,7 +3352,7 @@ async def eval_regressions(
     ),
     pipeline_id: uuid.UUID | None = Query(
         default=None,
-        description="Scope alerts to eval results from runs of a single pipeline",
+        description="Scope alerts to check results from runs of a single pipeline",
     ),
     trend: str | None = Query(
         default=None,
@@ -3244,7 +3361,7 @@ async def eval_regressions(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> RegressionAlertsResponse:
-    _require_org_admin(current_user, "access eval regressions")
+    _require_org_admin(current_user, "access check regressions")
 
     if trend is not None and trend not in VALID_TRENDS:
         raise HTTPException(
@@ -3265,31 +3382,31 @@ async def eval_regressions(
                 trend=trend,
             )
     except IntegrityError:
-        logger.exception(_CODE_ADMIN_EVAL_REGRESSIONS)
+        logger.exception(_CODE_ADMIN_CHECK_REGRESSIONS)
         _raise_conflict()
     except ProgrammingError:
-        logger.exception(_CODE_ADMIN_EVAL_REGRESSIONS)
-        logger.warning("Eval regressions unavailable — DB may need migration")
+        logger.exception(_CODE_ADMIN_CHECK_REGRESSIONS)
+        logger.warning("Check regressions unavailable — DB may need migration")
         _raise_feature_not_available()
     except TimeoutError:
-        logger.exception("Eval regressions query timed out")
+        logger.exception("Check regressions query timed out")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Query timed out. Please try again or reduce the lookback period.",
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, _CODE_ADMIN_EVAL_REGRESSIONS)
-        logger.exception("Eval regressions DB error")
+        raise_session_contract_error(exc, _CODE_ADMIN_CHECK_REGRESSIONS)
+        logger.exception("Check regressions DB error")
         _raise_db_unavailable(_MSG_DATABASE_ERROR_PLEASE_TRY)
     except Exception:
-        logger.exception("Eval regressions unexpected error")
-        _raise_unexpected("An unexpected error occurred while checking eval regressions.")
+        logger.exception("Check regressions unexpected error")
+        _raise_unexpected("An unexpected error occurred while checking check regressions.")
 
     return RegressionAlertsResponse(
         alerts=[
             RegressionAlertResponse(
-                eval_id=str(a.eval_id),
-                eval_name=a.eval_name,
+                check_id=str(a.check_id),
+                check_name=a.check_name,
                 prev_pass_rate=a.prev_pass_rate,
                 current_pass_rate=a.current_pass_rate,
                 drop_pct=a.drop_pct,
@@ -3307,14 +3424,14 @@ async def eval_regressions(
     )
 
 
-# ── OKR-Aligned Eval Suite Progress ────────────────────────────────────────
+# ── OKR-Aligned Check Suite Progress ────────────────────────────────────────
 
 
 class OkrTrendPointResponse(BaseModel):
     period: str
     pass_rate: float
-    total_evals: int
-    passed_evals: int
+    total_checks: int
+    passed_checks: int
 
 
 class OkrProgressResponse(BaseModel):
@@ -3328,7 +3445,7 @@ class OkrProgressResponse(BaseModel):
     breach: bool
 
 
-@router.get("/evals/okr-progress/{suite_id}")
+@router.get("/checks/okr-progress/{suite_id}")
 @handle_db_errors(_CODE_ADMIN_OKR_PROGRESS)
 async def okr_progress(
     suite_id: str,
@@ -3381,8 +3498,8 @@ async def okr_progress(
             OkrTrendPointResponse(
                 period=t.period,
                 pass_rate=t.pass_rate,
-                total_evals=t.total_evals,
-                passed_evals=t.passed_evals,
+                total_checks=t.total_checks,
+                passed_checks=t.passed_checks,
             )
             for t in progress.trend
         ],

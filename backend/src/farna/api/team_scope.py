@@ -11,8 +11,8 @@ RLS policy exactly:
 
 Team-scoped resource set (Phase-1 floor): ``pipelines``,
 ``connector_instances``, ``model_backends``, ``environment_profiles``,
-``library_primitives``, ``lifecycle_maps``, ``eval_datasets``,
-``eval_suites``. Since migration ``0287_team_rls_lifecycle_evals`` all eight
+``library_primitives``, ``lifecycle_maps``, ``check_datasets``,
+``check_suites``. Since migration ``0287_team_rls_lifecycle_checks`` all eight
 tables carry a DB ``rls_team_isolation`` policy (org check + visibility matrix
 + execution-context clause), so the DB layer enforces team isolation for every
 table in this registry.
@@ -36,7 +36,7 @@ redundant defence-in-depth, not a gap-fill, and every wired route adds a second
 transaction + membership query per request. The routes that DO carry the
 request-time gate are the ones whose DB policy was missing it — ``pipelines``
 (since the ADR 038 sweep) and, since FAR-1514, ``lifecycle_maps`` — plus the
-eval routes (FAR-947). ``lifecycle_maps`` needed BOTH layers: before 0287 it
+check routes (FAR-947). ``lifecycle_maps`` needed BOTH layers: before 0287 it
 had only strict org RLS, so the membership gate here was its only team
 enforcement.
 
@@ -66,10 +66,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.run_scope import team_boundary_blocked
+from farna.db.models.check_dataset import CheckDataset
+from farna.db.models.check_suite import CheckSuite
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval_dataset import EvalDataset
-from farna.db.models.eval_suite import EvalSuite
 from farna.db.models.external_agent import ExternalAgent
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.lifecycle_map import LifecycleMap
@@ -360,8 +360,8 @@ resolve_model_backend_team_scope = team_scope_resolver(ModelBackend, path_param=
 resolve_environment_profile_team_scope = team_scope_resolver(EnvironmentProfile, path_param="profile_id")
 resolve_library_primitive_team_scope = team_scope_resolver(LibraryPrimitive, path_param="primitive_id")
 resolve_lifecycle_map_team_scope = team_scope_resolver(LifecycleMap, path_param="lifecycle_map_id")
-resolve_eval_dataset_team_scope = team_scope_resolver(EvalDataset, path_param="dataset_id")
-resolve_eval_suite_team_scope = team_scope_resolver(EvalSuite, path_param="suite_id")
+resolve_check_dataset_team_scope = team_scope_resolver(CheckDataset, path_param="dataset_id")
+resolve_check_suite_team_scope = team_scope_resolver(CheckSuite, path_param="suite_id")
 # FAR-1692 registries: registered for registry completeness (the architecture
 # test requires every visibility model to be present), enforced by DB RLS
 # (``rls_team_isolation``, migration 0314) — not route-wired, the same
@@ -464,7 +464,7 @@ async def resolve_trigger_team_scope(
 # The team-scoped resource set (ADR 047 DECISION 2, extended by ADR 038).
 # ``runs`` is deliberately absent from the path-param resolvers: it has
 # ``owner_team_id`` but no ``visibility`` column and strict org RLS, so it
-# stays on the org-role floor only (RLS parity). ``eval_suite_run`` and
+# stays on the org-role floor only (RLS parity). ``check_suite_run`` and
 # ``journey`` are derived entities (ADR 038 Decision §5) that stay on the
 # org-role floor — their parent's team gate controls access.  The
 # trigger_run body resolver is wired separately via
@@ -476,8 +476,8 @@ TEAM_SCOPED_RESOLVERS: dict[str, TeamScopeProvider] = {
     "environment_profiles": resolve_environment_profile_team_scope,
     "library_primitives": resolve_library_primitive_team_scope,
     "lifecycle_maps": resolve_lifecycle_map_team_scope,
-    "eval_datasets": resolve_eval_dataset_team_scope,
-    "eval_suites": resolve_eval_suite_team_scope,
+    "check_datasets": resolve_check_dataset_team_scope,
+    "check_suites": resolve_check_suite_team_scope,
     "external_agents": resolve_external_agent_team_scope,
     "mcp_servers": resolve_mcp_server_team_scope,
     "system_maps": resolve_system_map_team_scope,

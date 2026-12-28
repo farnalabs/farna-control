@@ -47,10 +47,29 @@ async def test_health_check_uses_anthropic_headers():
         result = await backend.health_check()
     assert result.ok is True
     mock_health.assert_awaited_once_with(
-        base_url=ANTHROPIC_BASE_URL,
+        base_url=f"{ANTHROPIC_BASE_URL}/v1",
         api_key=None,
         extra_headers={"x-api-key": "sk-ant-test", "anthropic-version": "2023-06-01"},
+        model_id="claude-haiku-4-5",
     )
+
+
+async def test_health_check_does_not_double_the_v1_prefix_on_a_custom_endpoint():
+    with (
+        patch("farna.model_backends.anthropic.ChatAnthropic"),
+        patch("farna.model_backends.anthropic.validate_custom_endpoint"),
+    ):
+        backend = AnthropicBackend(
+            api_key="sk-ant-test",
+            model_id="claude-haiku-4-5",
+            anthropic_api_url="https://gateway.example/v1",
+        )
+    with patch(
+        "farna.model_backends.anthropic.openai_compatible_health_check",
+        new=AsyncMock(return_value=HealthResult(ok=True)),
+    ) as mock_health:
+        await backend.health_check()
+    assert mock_health.await_args.kwargs["base_url"] == "https://gateway.example/v1"
 
 
 async def test_invoke_http_5xx_raises_provider_unavailable(backend):

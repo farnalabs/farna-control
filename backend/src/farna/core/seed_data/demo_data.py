@@ -58,7 +58,7 @@ class DemoOrgSpec(TypedDict, total=False):
 DEMO_ORGS: list[DemoOrgSpec] = []
 
 # Far-future expiry (~10y) for community demo licenses so they never expire
-# mid-eval.
+# mid-check.
 _COMMUNITY_LICENSE_YEARS = 10
 
 

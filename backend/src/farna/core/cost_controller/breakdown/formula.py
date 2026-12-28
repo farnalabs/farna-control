@@ -222,7 +222,7 @@ def validate_formula(formula: str | None, allowed_idents: frozenset[str]) -> Non
     """Validate a formula string against the grammar + the identifier allowlist.
 
     Raises :class:`CostFormulaError` on any violation. This is the SINGLE
-    validate function — it runs at save time AND at eval time.
+    validate function — it runs at save time AND at check time.
     """
     if formula is None:
         return
@@ -236,7 +236,7 @@ def _evaluate_unary(node: Any, params: dict[str, Decimal]) -> Decimal:
         return -_evaluate(node[1], params)
     if op == "group":
         return _evaluate(node[1], params)
-    raise CostFormulaError("eval_error", f"unknown unary operator {op!r}")  # pragma: no cover
+    raise CostFormulaError("check_error", f"unknown unary operator {op!r}")  # pragma: no cover
 
 
 def _evaluate_binary(node: Any, params: dict[str, Decimal]) -> Decimal:
@@ -252,7 +252,7 @@ def _evaluate_binary(node: Any, params: dict[str, Decimal]) -> Decimal:
         return left * right
     if op == "/":
         return left / right
-    raise CostFormulaError("eval_error", f"unknown binary operator {op!r}")  # pragma: no cover
+    raise CostFormulaError("check_error", f"unknown binary operator {op!r}")  # pragma: no cover
 
 
 def _evaluate(node: Any, params: dict[str, Decimal]) -> Decimal:
@@ -274,19 +274,19 @@ def evaluate_formula(
     """Evaluate a formula against ``params`` (Decimal-typed values).
 
     Parse + identifier validation run first (the single validate function).
-    Eval-time failures — a missing param, division by zero, a non-finite
+    Check-time failures — a missing param, division by zero, a non-finite
     result (incl. NaN from ``0/0`` under the reduced-traps localcontext), an
     overflow, or a NEGATIVE final result — raise :class:`CostFormulaError`
-    with code ``eval_error``. Intermediate subexpressions may be negative;
+    with code ``check_error``. Intermediate subexpressions may be negative;
     only the final value is checked.
     """
     node = _compile(formula, allowed_idents)
     try:
         result = _evaluate(node, params)
     except decimal.DecimalException:
-        raise CostFormulaError("eval_error", "non-finite formula result") from None
+        raise CostFormulaError("check_error", "non-finite formula result") from None
     if not result.is_finite():
-        raise CostFormulaError("eval_error", "non-finite formula result")
+        raise CostFormulaError("check_error", "non-finite formula result")
     if result < 0:
-        raise CostFormulaError("eval_error", "negative formula result")
+        raise CostFormulaError("check_error", "negative formula result")
     return result

@@ -361,7 +361,7 @@ def test_policy_from_pipeline_default_absent_on_matches_explicit_four_event_list
     four-event run-level list at the node level — same attempt ceiling, same
     node event set, same backoff."""
     absent = rc._policy_from_pipeline_default({"max_retries": 2, "backoff": 1.5})
-    explicit = rc._policy_from_pipeline_default({"on": ["stall", "timeout", "failure", "eval_failed"], "max_retries": 2, "backoff": 1.5})
+    explicit = rc._policy_from_pipeline_default({"on": ["stall", "timeout", "failure", "check_failed"], "max_retries": 2, "backoff": 1.5})
     assert absent == explicit
 
 

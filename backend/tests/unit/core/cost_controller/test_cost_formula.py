@@ -54,10 +54,10 @@ def test_unary_minus_parse_legal_and_double_negative() -> None:
     assert evaluate_formula("2 - -3", _params(), _SANDBOX) == Decimal(5)
 
 
-def test_negative_result_is_eval_error() -> None:
+def test_negative_result_is_check_error() -> None:
     with pytest.raises(CostFormulaError) as exc_info:
         evaluate_formula("1 - 5", _params(), _SANDBOX)
-    assert exc_info.value.code == "eval_error"
+    assert exc_info.value.code == "check_error"
 
 
 def test_decimal_end_to_end() -> None:
@@ -68,13 +68,13 @@ def test_decimal_end_to_end() -> None:
 def test_division_by_zero_raises() -> None:
     with pytest.raises(CostFormulaError) as exc_info:
         evaluate_formula("rate / wall_clock_hours", _params(rate=Decimal(1), wall_clock_hours=Decimal(0)), _SANDBOX)
-    assert exc_info.value.code == "eval_error"
+    assert exc_info.value.code == "check_error"
 
 
 def test_zero_over_zero_raises() -> None:
     with pytest.raises(CostFormulaError) as exc_info:
         evaluate_formula("rate / wall_clock_hours", _params(rate=Decimal(0), wall_clock_hours=Decimal(0)), _SANDBOX)
-    assert exc_info.value.code == "eval_error"
+    assert exc_info.value.code == "check_error"
 
 
 def test_unknown_identifier_rejected() -> None:
@@ -295,7 +295,7 @@ def test_unary_minus_nesting_hits_depth_cap() -> None:
     assert exc_info.value.code == "depth_exceeded"
 
 
-def test_non_finite_param_result_is_eval_error() -> None:
+def test_non_finite_param_result_is_check_error() -> None:
     with pytest.raises(CostFormulaError) as exc_info:
         evaluate_formula("wall_clock_hours", {"wall_clock_hours": Decimal("Infinity")}, _SANDBOX)
-    assert exc_info.value.code == "eval_error"
+    assert exc_info.value.code == "check_error"

@@ -97,8 +97,14 @@ describe('SettingsEmailView', () => {
     okLoad()
   })
 
-  it('renders the email settings form', async () => {
+  it('renders the email settings form at the full page width', async () => {
     const wrapper = await mountView()
+    expect(wrapper.classes()).toContain('page-wide')
+    const cards = wrapper.findAll('.card')
+    expect(cards.length).toBeGreaterThan(0)
+    for (const card of cards) {
+      expect(card.classes()).not.toContain('max-w-3xl')
+    }
     expect(wrapper.find('[data-testid="settings-email-smtp-host"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="settings-email-save"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="settings-email-test"]').exists()).toBe(true)

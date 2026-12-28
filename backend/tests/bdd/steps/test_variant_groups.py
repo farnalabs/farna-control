@@ -1,4 +1,4 @@
-"""Step definitions for variant_groups.feature — weighted multi-run, comparison, eval coverage."""
+"""Step definitions for variant_groups.feature — weighted multi-run, comparison, check coverage."""
 
 import contextlib
 import uuid
@@ -55,7 +55,7 @@ def _make_mock_variant_group(name: str, pipeline_name: str) -> MagicMock:
     group.selection_strategy = "weighted"
     group.run_count = 0
     group.max_concurrent_runs = 5
-    group.degraded_evals = False
+    group.degraded_checks = False
     group.created_at = None
     group.updated_at = None
     return group
@@ -80,14 +80,14 @@ def group_has_weighted_variants(v_a: str, w_a: int, v_b: str, w_b: int, ctx: dic
             "weight": float(w_a),
             "snapshot_id": str(uuid.uuid4()),
             "run_context_overrides": {"model_backend_id": f"backend-{v_a}"},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
         {
             "name": v_b,
             "weight": float(w_b),
             "snapshot_id": str(uuid.uuid4()),
             "run_context_overrides": {"model_backend_id": f"backend-{v_b}"},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
 
@@ -101,13 +101,13 @@ def group_uses_sequential(v_a: str, v_b: str, ctx: dict[str, Any]) -> None:
             "name": v_a,
             "snapshot_id": str(uuid.uuid4()),
             "run_context_overrides": {},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
         {
             "name": v_b,
             "snapshot_id": str(uuid.uuid4()),
             "run_context_overrides": {},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
 
@@ -117,28 +117,28 @@ def group_max_concurrent(limit: int, ctx: dict[str, Any]) -> None:
     ctx["variant_group"].max_concurrent_runs = limit
 
 
-@given(parsers.parse('the group has coverage variants "{v_a}" and "{v_b}" against eval "{eval_label}"'))
-def group_has_coverage_variants(v_a: str, v_b: str, eval_label: str, ctx: dict[str, Any]) -> None:
-    """Variant eval-coverage set for the real ``get_coverage_gaps`` seam: the
-    control claims the eval definition, the experiment claims none (so only the
+@given(parsers.parse('the group has coverage variants "{v_a}" and "{v_b}" against check "{check_label}"'))
+def group_has_coverage_variants(v_a: str, v_b: str, check_label: str, ctx: dict[str, Any]) -> None:
+    """Variant check-coverage set for the real ``get_coverage_gaps`` seam: the
+    control claims the check definition, the experiment claims none (so only the
     experiment is reported as a coverage gap)."""
-    eval_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, eval_label))
+    check_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, check_label))
     group = ctx["variant_group"]
     group.variants = [
         {
             "name": v_a,
             "snapshot_id": str(uuid.uuid4()),
             "run_context_overrides": {},
-            "eval_definition_ids": [eval_id],
+            "check_definition_ids": [check_id],
         },
         {
             "name": v_b,
             "snapshot_id": str(uuid.uuid4()),
             "run_context_overrides": {},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
-    ctx["coverage_eval_id"] = eval_id
+    ctx["coverage_check_id"] = check_id
 
 
 # ===================================================================
@@ -267,16 +267,16 @@ def sequential_run_triggered(ctx: dict[str, Any]) -> None:
 @when("the coverage gap signal is computed for the variant group")
 def coverage_gap_signal_computed(ctx: dict[str, Any]) -> None:
     """Drive the REAL ``get_coverage_gaps`` seam: the group's variants are read
-    against the pipeline's eval-definition set (returned by the mock session),
-    and any variant missing an eval id is reported as a gap."""
+    against the pipeline's check-definition set (returned by the mock session),
+    and any variant missing an check id is reported as a gap."""
     import asyncio
 
     from farna.db.crud.variant_group import get_coverage_gaps
 
-    eval_def = MagicMock()
-    eval_def.id = uuid.UUID(ctx["coverage_eval_id"])
+    check_def = MagicMock()
+    check_def.id = uuid.UUID(ctx["coverage_check_id"])
     scalar_result = MagicMock()
-    scalar_result.scalars.return_value = [eval_def]
+    scalar_result.scalars.return_value = [check_def]
     session = AsyncMock()
     harden_session_double(session)
     session.execute = AsyncMock(return_value=scalar_result)
@@ -387,14 +387,14 @@ def check_second_variant(expected: str, ctx: dict[str, Any]) -> None:
     assert ctx["run_results"][1]["variant_name"] == expected
 
 
-@then(parsers.parse('the coverage gap for "{variant}" includes the configured eval'))
+@then(parsers.parse('the coverage gap for "{variant}" includes the configured check'))
 def coverage_gap_includes(variant: str, ctx: dict[str, Any]) -> None:
     gaps = ctx.get("coverage_gaps")
     assert gaps is not None, "Expected coverage gaps from the step"
     matches = [g for g in gaps if g["variant"]["name"] == variant]
     assert matches, f"No coverage gap reported for variant {variant!r}: {gaps}"
-    missing = {str(e) for e in matches[0]["missing_evals"]}
-    assert ctx["coverage_eval_id"] in missing, f"Expected configured eval in {missing}"
+    missing = {str(e) for e in matches[0]["missing_checks"]}
+    assert ctx["coverage_check_id"] in missing, f"Expected configured check in {missing}"
 
 
 @then(parsers.parse('the coverage gap for "{variant}" is absent'))
@@ -421,7 +421,7 @@ def check_quota_exceeded(ctx: dict[str, Any]) -> None:
 #
 # These steps back a "batch comparison" feature scenario. The batch is loaded
 # purely by ``batch_id`` (independent of a live variant group) and each run
-# carries its frozen snapshot/override, canonical status, eval pass rate, cost,
+# carries its frozen snapshot/override, canonical status, check pass rate, cost,
 # and tokens.
 
 
@@ -480,7 +480,7 @@ def batch_comparison_computed(ctx: dict[str, Any]) -> None:
     def _as_run(d: dict[str, Any]) -> Any:
         # get_batch_compare reads ORM-shaped Run attributes off each row; the
         # step fixture stores plain dicts, so surface a SimpleNamespace carrying
-        # exactly the attributes the compare reads (eval_stats is empty, so the
+        # exactly the attributes the compare reads (check_stats is empty, so the
         # id is only used as a key/label).
         from types import SimpleNamespace
 
@@ -506,11 +506,11 @@ def batch_comparison_computed(ctx: dict[str, Any]) -> None:
             # get_batch_runs select(Run) → .scalars().all()
             scalar_mock = MagicMock()
             scalar_mock.scalars.return_value.all.return_value = orm_runs
-            # eval-results group-by → .all()
-            eval_mock = MagicMock()
-            eval_mock.all.return_value = []
-            if "EvalResult" in str(stmt) or "eval_results" in str(stmt):
-                return eval_mock
+            # check-results group-by → .all()
+            check_mock = MagicMock()
+            check_mock.all.return_value = []
+            if "CheckResult" in str(stmt) or "check_results" in str(stmt):
+                return check_mock
             return scalar_mock
 
         session.execute = AsyncMock(side_effect=_rows)
@@ -530,7 +530,7 @@ def check_comparison_run_count(ctx: dict[str, Any]) -> None:
     assert len(compare) == len(ctx["batch_runs"])
 
 
-@then("each comparison entry exposes status, eval pass rate, cost, tokens and the frozen snapshot")
+@then("each comparison entry exposes status, check pass rate, cost, tokens and the frozen snapshot")
 def check_comparison_fields(ctx: dict[str, Any]) -> None:
     compare = ctx.get("batch_compare")
     assert compare is not None, "Expected a batch comparison result"
@@ -540,7 +540,7 @@ def check_comparison_fields(ctx: dict[str, Any]) -> None:
             "status",
             "variant_name",
             "snapshot_id",
-            "eval_pass_rate",
+            "check_pass_rate",
             "total_cost_usd",
             "total_tokens",
             "override_diff",

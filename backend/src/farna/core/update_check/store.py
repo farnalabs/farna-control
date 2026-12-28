@@ -4,13 +4,14 @@ The last known manifest and its fetch time survive a restart by living in the
 existing ``system_config`` key/value store — no new table, no migration. Two
 keys:
 
-* ``update_check.config``      — the operator's ``{enabled, feed_url, interval_seconds}``.
+* ``update_check.config``      — the operator's ``{auto_check_enabled, feed_url, interval_seconds}``.
 * ``update_check.last_result`` — the last verified (or failed) check result.
 
 Each method opens and commits its own short transaction so a slow feed request
 is never issued while holding a database transaction. ``get_config`` returns
 ``None`` when the operator has not set anything, letting the caller fall back to
-the settings/environment defaults (which default the check OFF).
+the settings/environment defaults (feed URL and interval). Egress permission is
+the environment ceiling and is never stored here.
 """
 
 from __future__ import annotations

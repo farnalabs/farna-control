@@ -383,6 +383,34 @@ class TestConnectorTeamScopeGate:
         bindings = finder.await_args.kwargs["connector_bindings"]
         assert len(bindings) == 2
 
+    async def test_ticket_to_pr_nested_connectors_are_judged(self) -> None:
+        from farna.core.team_visibility import connector_team_mismatch_detail
+
+        session = MagicMock()
+        tracker_id = uuid.uuid4()
+        source_id = uuid.uuid4()
+        mismatch = SimpleNamespace(
+            connector_name="secret-source-host",
+            connector_id=source_id,
+            connector_owner_team_id=uuid.uuid4(),
+            pipeline_owner_team_id=None,
+        )
+        config = {
+            "ticket_to_pr": {
+                "repository": "acme/repo",
+                "tracker_connector_instance_id": str(tracker_id),
+                "source_host_connector_instance_id": str(source_id),
+            }
+        }
+        with (
+            patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock(return_value=[mismatch])) as finder,
+            pytest.raises(CollectionInstallError, match="connector_team_mismatch"),
+        ):
+            await install_mod._validate_trigger_connector_scope(session, org_id=_ORG_ID, config_json=config, selector=None, owner="Tpl", name="T")
+        bindings = finder.await_args.kwargs["connector_bindings"]
+        assert {binding["connector_instance_id"] for binding in bindings} == {str(tracker_id), str(source_id)}
+        assert "team-private" in connector_team_mismatch_detail([mismatch])
+
     async def test_cross_team_connector_refused(self) -> None:
         from farna.core.team_visibility import connector_team_mismatch_detail
 
@@ -455,3 +483,100 @@ class TestInstallLibraryItemPreWriteValidation:
         ):
             await install_mod.install_library_item(session, _ORG_ID, _USER_ID, primitive.id)
         persist.assert_not_awaited()
+
+
+class TestObservabilityAlertInstallTrigger:
+    async def test_pre_write_validation_resolves_provider(self) -> None:
+        session = MagicMock()
+        declaration = {
+            "name": "Alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": str(uuid.uuid4())},
+        }
+        resolve = AsyncMock(return_value="sentry")
+        with (
+            patch.object(install_mod, "_validate_trigger_connector_scope", new=AsyncMock()),
+            patch(
+                "farna.core.trigger_engine.observability_alert.resolve_alert_provider_from_config",
+                new=resolve,
+            ),
+        ):
+            await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[declaration], owner="Tpl")
+
+        assert resolve.await_count == 1
+
+    async def test_pre_write_validation_rejects_unresolvable_connector(self) -> None:
+        from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError
+
+        session = MagicMock()
+        declaration = {
+            "name": "Alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": str(uuid.uuid4())},
+        }
+        with (
+            patch.object(install_mod, "_validate_trigger_connector_scope", new=AsyncMock()),
+            patch(
+                "farna.core.trigger_engine.observability_alert.resolve_alert_provider_from_config",
+                new=AsyncMock(side_effect=ObservabilityAlertConfigError("connector not found")),
+            ),
+            pytest.raises(CollectionInstallError, match="connector not found"),
+        ):
+            await install_mod._validate_trigger_declarations_pre_write(session, org_id=_ORG_ID, declarations=[declaration], owner="Tpl")
+
+    async def test_materialise_sets_stored_type_and_provider(self) -> None:
+        session = MagicMock(name="session")
+        session.add = MagicMock()
+        session.flush = AsyncMock()
+        declaration = {
+            "name": "Alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": str(uuid.uuid4())},
+        }
+        with patch(
+            "farna.core.trigger_engine.observability_alert.resolve_alert_provider_from_config",
+            new=AsyncMock(return_value="datadog"),
+        ):
+            await _materialise_bundle_triggers(
+                session,
+                org_id=_ORG_ID,
+                created_by=_USER_ID,
+                pipeline_id=uuid.uuid4(),
+                declarations=[declaration],
+                owner="Tpl",
+            )
+
+        triggers = [call.args[0] for call in session.add.call_args_list if isinstance(call.args[0], Trigger)]
+        assert len(triggers) == 1
+        assert triggers[0].stored_trigger_type == "webhook"
+        assert triggers[0].alert_provider == "datadog"
+        assert triggers[0].trigger_type == "observability_alert"
+
+    async def test_materialise_rejects_unresolvable_connector(self) -> None:
+        from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError
+
+        session = MagicMock(name="session")
+        session.add = MagicMock()
+        session.flush = AsyncMock()
+        declaration = {
+            "name": "Alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": str(uuid.uuid4())},
+        }
+        with (
+            patch(
+                "farna.core.trigger_engine.observability_alert.resolve_alert_provider_from_config",
+                new=AsyncMock(side_effect=ObservabilityAlertConfigError("connector not found")),
+            ),
+            pytest.raises(CollectionInstallError, match="connector not found"),
+        ):
+            await _materialise_bundle_triggers(
+                session,
+                org_id=_ORG_ID,
+                created_by=_USER_ID,
+                pipeline_id=uuid.uuid4(),
+                declarations=[declaration],
+                owner="Tpl",
+            )
+
+        session.add.assert_not_called()

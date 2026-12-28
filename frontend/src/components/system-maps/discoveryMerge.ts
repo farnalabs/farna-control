@@ -67,7 +67,7 @@ export function mergeDiscoverySelections(
       pipeline_id: (inferred.pipeline_id as string | null) ?? null,
       connector_instance_id: (inferred.connector_instance_id as string | null) ?? null,
       owner_team_id: (inferred.owner_team_id as string | null) ?? null,
-      eval_id: null,
+      check_id: null,
       position_x: position.x,
       position_y: position.y,
       deleted_at: null,

@@ -5,7 +5,7 @@ correct parent-child propagation via run_id / parent_run_id.
 
 Import contract (enforced by import-linter):
   This module MUST NOT import farna.core.pipeline_engine, hitl_manager, or
-  eval_engine. It is a pure instrumentation adapter with no business logic.
+  check_engine. It is a pure instrumentation adapter with no business logic.
 """
 
 import asyncio

@@ -86,6 +86,7 @@ from farna.core.alert_context import (
 )
 from farna.core.email_service import EmailSendingError, send_email
 from farna.core.ssrf import pinned_async_client
+from farna.core.takeover_redispatch import system_queue_name
 from farna.settings import Settings, get_settings, resolve_instance_identity
 
 _log = logging.getLogger("farna_control.watchdog")
@@ -185,14 +186,9 @@ def _hostname() -> str:
 
 
 def _configured_queues(settings: Settings) -> list[str]:
-    """PREFIX-AWARE queue names for this environment (runs + system).
-
-    Mirrors ``farna.api.routes.health._configured_queues`` — reimplemented
-    here so the watchdog (a ``core`` module) does not import from ``api``.
-    """
+    """PREFIX-AWARE queue names for this environment (runs + system)."""
     runs_queue = settings.saq_runs_queue
-    system_queue = runs_queue.replace("runs", "system") if "runs" in runs_queue else "system"
-    return [runs_queue, system_queue]
+    return [runs_queue, system_queue_name(runs_queue)]
 
 
 async def _live_worker_count(redis: aioredis.Redis, queue_name: str) -> int:

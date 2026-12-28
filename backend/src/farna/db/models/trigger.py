@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Index,
@@ -13,14 +14,21 @@ from sqlalchemy import (
     Numeric,
     String,
     Uuid,
+    case,
     event,
     func,
+    literal_column,
     text,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
 from farna.db.pipeline_ownership import stamp_owner_from_pipeline
+
+OBSERVABILITY_ALERT_TRIGGER_TYPE = "observability_alert"
+OBSERVABILITY_ALERT_STORED_TYPE = "webhook"
+OBSERVABILITY_ALERT_PROVIDERS: frozenset[str] = frozenset({"sentry", "datadog"})
 
 
 class Trigger(SoftDeleteMixin, OrgScoped):
@@ -29,6 +37,10 @@ class Trigger(SoftDeleteMixin, OrgScoped):
         CheckConstraint(
             "trigger_type IN ('manual', 'webhook', 'cron', 'polling', 'agent_signal', 'ongoing', 'slack_app_mention')",
             name="ck_triggers_type",
+        ),
+        CheckConstraint(
+            "alert_provider IS NULL OR (trigger_type = 'webhook' AND alert_provider IN ('sentry', 'datadog'))",
+            name="ck_triggers_alert_provider",
         ),
         CheckConstraint("max_concurrent_runs > 0", name="ck_triggers_max_concurrent_runs"),
         # Ongoing triggers (FAR-158) are cost-controlled at the DB level: a daily
@@ -45,7 +57,7 @@ class Trigger(SoftDeleteMixin, OrgScoped):
             name="ck_triggers_ongoing_target_range",
         ),
         # FAR-377 run-kind discriminator: 'run' (the existing behaviour, fires a
-        # pipeline Run) or 'suite_run' (fires a SuiteRun execution instead).
+        # pipeline Run) or 'suite_run' (fires a CheckSuiteRun execution instead).
         CheckConstraint("run_kind IN ('run', 'suite_run')", name="ck_triggers_run_kind"),
         # FAR-681 slice 2: (organisation, pipeline, name) is the declarative-
         # apply trigger identity — unique among LIVE rows (soft-deleted rows
@@ -80,7 +92,8 @@ class Trigger(SoftDeleteMixin, OrgScoped):
     # is also the declarative-apply identity. Backfilled and made NOT NULL by
     # migration 0339.
     name: Mapped[str] = mapped_column(String(255), nullable=False)
-    trigger_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    stored_trigger_type: Mapped[str] = mapped_column("trigger_type", String(20), nullable=False)
+    alert_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     max_concurrent_runs: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     daily_spend_limit: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
@@ -104,12 +117,32 @@ class Trigger(SoftDeleteMixin, OrgScoped):
     # row.
     streak_epoch: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=True)
     # FAR-377 run-kind discriminator. 'run' (DEFAULT) fires a pipeline Run;
-    # 'suite_run' fires a SuiteRun execution. Additive — existing rows are 'run'.
+    # 'suite_run' fires a CheckSuiteRun execution. Additive — existing rows are 'run'.
     run_kind: Mapped[str] = mapped_column(String(20), nullable=False, server_default="run")
-    # FAR-377: the eval suite a 'suite_run' trigger executes. The eval dataset +
+    # FAR-377: the check suite a 'suite_run' trigger executes. The check dataset +
     # schedule config + model backend + scenario inputs live in ``config_json``;
     # ``pipeline_id`` remains NOT NULL as the suite's owning/placeholder pipeline.
-    eval_suite_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("eval_suites.id", ondelete="RESTRICT"), nullable=True, index=True)
+    check_suite_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("check_suites.id", ondelete="RESTRICT"), nullable=True, index=True)
+
+    @hybrid_property
+    def trigger_type(self) -> str:
+        if self.alert_provider is not None:
+            return OBSERVABILITY_ALERT_TRIGGER_TYPE
+        return self.stored_trigger_type
+
+    @trigger_type.inplace.setter
+    def _trigger_type_setter(self, value: str) -> None:
+        if value == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+            raise ValueError("observability_alert triggers use stored trigger_type webhook with alert_provider set; build one with stored_trigger_type webhook and alert_provider")
+        self.stored_trigger_type = value
+
+    @trigger_type.inplace.expression
+    @classmethod
+    def _trigger_type_expression(cls) -> ColumnElement[str]:
+        return case(
+            (cls.alert_provider.isnot(None), literal_column("'observability_alert'")),
+            else_=cls.stored_trigger_type,
+        )
 
 
 # ADR 070 Phase 1A safety net: any ORM insert that did not stamp

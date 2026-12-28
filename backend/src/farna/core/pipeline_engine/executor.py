@@ -12,7 +12,7 @@ Responsibilities:
   - Consume astream_events() and publish to the per-run RunEventBroker
   - Set up AsyncPostgresSaver as LangGraph checkpointer
   - Stream graph execution, updating Run status on transitions
-  - Mark run complete/failed/cancelled/awaiting_human/eval_failed in DB
+  - Mark run complete/failed/cancelled/awaiting_human/check_failed in DB
 
 Handles GraphInterrupt by transitioning the run to awaiting_human.
 Does NOT handle WebSocket fan-out, HITL claim/approve/reject, or webhook triggers.
@@ -60,6 +60,12 @@ from farna.core.audit_logger.labels import (
     resolve_run_actor,  # noqa: F401
     short_id,  # noqa: F401
 )
+from farna.core.check_engine import (
+    CheckBlockedError,  # noqa: F401
+)
+from farna.core.check_engine import (
+    CheckResult as EngineCheckResult,
+)
 from farna.core.connector_hub.locking import _uuid_to_lock_keys
 from farna.core.cost_controller.finalize import (
     FinalizeMetricSink,  # noqa: F401
@@ -67,12 +73,6 @@ from farna.core.cost_controller.finalize import (
     finalize_cost,  # noqa: F401
 )
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED  # noqa: F401
-from farna.core.eval_engine import (
-    EvalBlockedError,  # noqa: F401
-)
-from farna.core.eval_engine import (
-    EvalResult as EngineEvalResult,
-)
 from farna.core.graph_validator import GraphValidator  # noqa: F401
 from farna.core.graph_validator._types import ValidationResult  # noqa: F401
 from farna.core.hitl_manager import HITLManager  # noqa: F401
@@ -87,7 +87,7 @@ from farna.core.node_output_split import (
 )
 from farna.core.notifier import (
     EVENT_BUDGET_EXCEEDED,
-    EVENT_EVAL_BLOCKED,  # noqa: F401
+    EVENT_CHECK_BLOCKED,  # noqa: F401
     EVENT_HITL_AWAITING,  # noqa: F401
     EVENT_PROVIDER_FAILURE,  # noqa: F401
     EVENT_RUN_FAILED,  # noqa: F401
@@ -95,6 +95,10 @@ from farna.core.notifier import (
 )
 from farna.core.pipeline_engine import retry_compensation as rc  # noqa: F401
 from farna.core.pipeline_engine import retry_policy as _retry_policy_module
+from farna.core.pipeline_engine.check_persist_order import (
+    CheckDefDTO,
+    run_checks_persist_before_decide,
+)
 from farna.core.pipeline_engine.decorator import (
     _RESERVED_RUN_CONTEXT_KEYS,  # noqa: F401
     RunCancelledError,  # noqa: F401
@@ -114,10 +118,6 @@ from farna.core.pipeline_engine.error_codes import (
     should_notify_terminal_failure,  # noqa: F401
 )
 from farna.core.pipeline_engine.errors import ResumeClaimSupersededError, RouterNoMatchError  # noqa: F401
-from farna.core.pipeline_engine.eval_persist_order import (
-    EvalDefDTO,
-    run_evals_persist_before_decide,
-)
 from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry  # noqa: F401
 from farna.core.pipeline_engine.evidence import (
     EvidenceProvider,
@@ -127,7 +127,7 @@ from farna.core.pipeline_engine.evidence import (
     node_declared_success,  # noqa: F401
     run_evidence_probe,  # noqa: F401
 )
-from farna.core.pipeline_engine.graph_cache import build_graph_from_json, get_or_compile, struct_hash_with_eval_defs  # noqa: F401
+from farna.core.pipeline_engine.graph_cache import build_graph_from_json, get_or_compile, struct_hash_with_check_defs  # noqa: F401
 from farna.core.pipeline_engine.hitl_context import HitlReviewContext, build_hitl_review_context  # noqa: F401
 from farna.core.pipeline_engine.idempotency import read_before_write_suppression  # noqa: F401
 from farna.core.pipeline_engine.llm_judge import resolve_model_judge_callable
@@ -209,7 +209,7 @@ from farna.db.crud.run import (
     update_run_status,  # noqa: F401
 )
 from farna.db.crud.run_node_outputs import DualWriteError, read_run_blobs, read_run_markers  # noqa: F401
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.hitl_claim import HitlClaim  # noqa: F401
 from farna.db.models.model_backend import ModelBackend  # noqa: F401
 from farna.db.models.organisation import Organisation  # noqa: F401
@@ -268,7 +268,7 @@ from .executor_parts.outcomes import (
 from .executor_parts.run_execute import RunExecuteMixin as _RunExecuteMixin
 from .executor_parts.run_shape import (
     _ENGINE_MANAGED_SEED_KEYS,
-    _GATED_EVAL_MODES_KEY,
+    _GATED_CHECK_MODES_KEY,
     _INTERACTIVE_NODE_TYPES,
     _SANDBOX_AGENT_CACHE,
     _SANDBOX_AGENT_CACHE_MAX,
@@ -277,7 +277,7 @@ from .executor_parts.run_shape import (
     _accumulate_llm_tokens,
     _accumulate_node_token_usage,
     _all_capacities_ok,
-    _apply_frozen_eval_mode_entry,
+    _apply_frozen_check_mode_entry,
     _apply_work_intact,
     _apply_work_intact_best_effort,
     _checkpointer_scope,
@@ -288,11 +288,11 @@ from .executor_parts.run_shape import (
     _enforce_resume_pipeline_capacity,
     _extract_chat_model_token_usage,
     _extract_llm_token_usage,
-    _frozen_eval_mode_entries,
+    _frozen_check_mode_entries,
     _governed_evaluation_mode,
     _graph_is_idempotent,
     _graph_is_interactive,
-    _index_dtos_by_eval_id,
+    _index_dtos_by_check_id,
     _interrupt_condition_result,
     _interrupt_gate_payload,
     _interrupt_required_team_id,
@@ -300,7 +300,7 @@ from .executor_parts.run_shape import (
     _interrupt_subject_leaf_key,
     _interrupt_subject_parent,
     _reclassify_after_work_intact,
-    _resolve_post_node_eval_target,
+    _resolve_post_node_check_target,
     _resolved_node_timeouts,
     _sandbox_agent_for_snapshot,
     _script_lease_probe_ok,
@@ -345,7 +345,7 @@ from .executor_parts.telemetry import TelemetryMixin as _TelemetryMixin
 # this repository star-imports the module.
 __all__ = [
     "_ENGINE_MANAGED_SEED_KEYS",
-    "_GATED_EVAL_MODES_KEY",
+    "_GATED_CHECK_MODES_KEY",
     "_INTERACTIVE_NODE_TYPES",
     "_SANDBOX_AGENT_CACHE",
     "_SANDBOX_AGENT_CACHE_MAX",
@@ -365,7 +365,7 @@ __all__ = [
     "_accumulate_llm_tokens",
     "_accumulate_node_token_usage",
     "_all_capacities_ok",
-    "_apply_frozen_eval_mode_entry",
+    "_apply_frozen_check_mode_entry",
     "_apply_work_intact",
     "_apply_work_intact_best_effort",
     "_checkpointer_scope",
@@ -382,11 +382,11 @@ __all__ = [
     "_extract_chat_model_token_usage",
     "_extract_llm_token_usage",
     "_failure_reason",
-    "_frozen_eval_mode_entries",
+    "_frozen_check_mode_entries",
     "_governed_evaluation_mode",
     "_graph_is_idempotent",
     "_graph_is_interactive",
-    "_index_dtos_by_eval_id",
+    "_index_dtos_by_check_id",
     "_interrupt_condition_result",
     "_interrupt_gate_payload",
     "_interrupt_required_team_id",
@@ -409,7 +409,7 @@ __all__ = [
     "_record_chain_end_output",
     "_record_connector_failure",
     "_record_node_markers",
-    "_resolve_post_node_eval_target",
+    "_resolve_post_node_check_target",
     "_resolved_node_timeouts",
     "_safe_pipeline_name",
     "_sandbox_agent_for_snapshot",
@@ -443,7 +443,7 @@ _graph_has_script_mode = _retry_policy_module._graph_has_script_mode
 _is_non_retryable_error_code = _retry_policy_module._is_non_retryable_error_code
 
 # Statuses a run may still be admitted from when a retry's backoff elapses.
-# Any terminal status (complete/failed/cancelled/eval_failed) means the run
+# Any terminal status (complete/failed/cancelled/check_failed) means the run
 # was already finalised while the retry loop slept — it must never be
 # resurrected back to ``running``. Single-sourced from
 # ``db.models.run.ACTIVE_RUN_STATUSES``.
@@ -457,7 +457,7 @@ _TERMINAL_STATUSES = TERMINAL_STATUSES
 # Terminal run statuses that carry their own notifier event. Read
 # off the COMMITTED run row (never the pre-finalize locals) so the per-agent
 # token budget override applied inside ``finalize_cost`` is observed.
-# The ``eval_blocked`` event is keyed on a status+error_code pair instead of a
+# The ``check_blocked`` event is keyed on a status+error_code pair instead of a
 # status, so it is resolved separately in
 # ``_dispatch_terminal_status_notification``.
 _TERMINAL_STATUS_EVENTS: dict[str, str] = {
@@ -487,19 +487,19 @@ _FINALIZE_LOCK_RETRY_DELAY_SECONDS = 0.1
 
 _log = logging.getLogger(__name__)
 
-# Guardrail eval_type value the executor splits out of the node-scoped eval defs
-# (interception-owned, never eval-engine-owned — the eval engine raises
+# Guardrail check_type value the executor splits out of the node-scoped check defs
+# (interception-owned, never check-engine-owned — the check engine raises
 # GuardrailMisroutedError on a guardrail-typed def).
-GUARDRAIL_EVAL_TYPE = "guardrail"
+GUARDRAIL_CHECK_TYPE = "guardrail"
 
 # NOTE: the output-point predicate is NOT re-implemented here. The canonical
 # ``is_output_interception`` lives in ``farna.core.guardrails.output_intercept``
 # and is lazily imported inside ``_handle_chain_end_event`` (a module-level
-# import cycle guards against guardrails -> eval_engine -> executor). A local
+# import cycle guards against guardrails -> check_engine -> executor). A local
 # copy of a security-seam predicate is exactly the duplication flagged in
 # review — never reintroduce one.
 
-# The shared "no gate governs this eval" verdict of the policy-gate resolution
+# The shared "no gate governs this check" verdict of the policy-gate resolution
 # helpers — warn semantics, no PolicyGateDecision row (``policy_gate_id is None``
 # downstream). One name so every ungoverned arm returns an identical, recognisable value.
 _NO_GOVERNED_GATE: tuple[str, uuid.UUID | None, int | None, uuid.UUID | None, str | None] = (
@@ -690,50 +690,50 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             pipeline_id=pipeline_id,
         )
 
-    async def _load_eval_defs_for_pipeline(
+    async def _load_check_defs_for_pipeline(
         self,
         session: AsyncSession,
         pipeline_id: uuid.UUID,
-    ) -> list[tuple[Eval, PolicyGate | None]]:
-        """Load eval definitions for a pipeline that are scoped to a node.
+    ) -> list[tuple[Check, PolicyGate | None]]:
+        """Load check definitions for a pipeline that are scoped to a node.
 
-        Reads from ``evals`` + ``policy_gates``.  Returns
-        ``(Eval, PolicyGate | None)`` tuples — the PolicyGate is ``None``
-        for guardrail-typed Evals and any eval whose binding was rejected
+        Reads from ``checks`` + ``policy_gates``.  Returns
+        ``(Check, PolicyGate | None)`` tuples — the PolicyGate is ``None``
+        for guardrail-typed Checks and any check whose binding was rejected
         during backfill.
 
         The gate row is returned EVEN WHEN ``enabled`` is
         ``false`` — the operator-control re-check happens in
-        :meth:`_build_eval_defs_by_node`, where a deliberately-disabled gate
+        :meth:`_build_check_defs_by_node`, where a deliberately-disabled gate
         remains distinguishable from a gate that never existed (the
         node-scoped-without-a-gate anomaly warning must not fire for an
         operator-disabled gate).  Filtering ``enabled`` out of this JOIN
         would make the two cases indistinguishable.
         """
-        eval_stmt = (
-            select(Eval, PolicyGate)
+        check_stmt = (
+            select(Check, PolicyGate)
             .outerjoin(
                 PolicyGate,
-                (PolicyGate.eval_id == Eval.id) & (PolicyGate.organisation_id == Eval.organisation_id) & (PolicyGate.deleted_at.is_(None)),
+                (PolicyGate.check_id == Check.id) & (PolicyGate.organisation_id == Check.organisation_id) & (PolicyGate.deleted_at.is_(None)),
             )
             .where(
-                Eval.pipeline_id == pipeline_id,
-                Eval.node_id.isnot(None),
-                Eval.deleted_at.is_(None),
+                Check.pipeline_id == pipeline_id,
+                Check.node_id.isnot(None),
+                Check.deleted_at.is_(None),
             )
         )
-        return list((await session.execute(eval_stmt)).all())  # Row[tuple[Eval, PolicyGate | None]] (LEFT OUTER JOIN)
+        return list((await session.execute(check_stmt)).all())  # Row[tuple[Check, PolicyGate | None]] (LEFT OUTER JOIN)
 
     @staticmethod
     def _resolve_governed_gate(
-        eval_row: Eval,
+        check_row: Check,
         policy_gate: PolicyGate | None,
         pin: dict[str, Any] | None,
         *,
         pinned_universe: bool,
         pipeline_id: uuid.UUID,
     ) -> tuple[str, uuid.UUID | None, int | None, uuid.UUID | None, str | None]:
-        """Resolve the gate that governs THIS run for one node-scoped eval.
+        """Resolve the gate that governs THIS run for one node-scoped check.
 
         Chunk 10 (§3.1, §5.2, §6.1):
 
@@ -741,7 +741,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
           ``policy_gate_pins_json``, §6.1 case (i)): the live, enabled
           ``PolicyGate.action`` governs.
         * **Pinned universe** (case ii/iii): pin MEMBERSHIP is the run's
-          evaluation universe — an eval with no pin is never gate-governed
+          evaluation universe — an check with no pin is never gate-governed
           regardless of live state (§3.1) — and the pin's ``action``
           governs (criterion 10): a live edit of ``action`` cannot re-score
           this run.
@@ -752,16 +752,16 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
 
         Returns ``(failure_behaviour, policy_gate_id, policy_gate_version,
         policy_gate_node_id, evaluation_mode)``.  When no gate governs the
-        eval the return is ``("warn", None, None, None, None)``: no
+        check the return is ``("warn", None, None, None, None)``: no
         ``PolicyGateDecision`` row can be written for it
-        (``policy_gate_id is None`` downstream), the eval still runs, and it
-        can never block.  A node-scoped non-guardrail eval with no gate row
-        AND no pin keeps its pre-existing ``eval_defs.node_without_gate``
+        (``policy_gate_id is None`` downstream), the check still runs, and it
+        can never block.  A node-scoped non-guardrail check with no gate row
+        AND no pin keeps its pre-existing ``check_defs.node_without_gate``
         anomaly warning.
 
         ``evaluation_mode`` (chunk 12, extended by 1749) is the
         gate's ``policy_gates.evaluation_mode``, resolved ONLY when the gate
-        governs — ``"human"`` marks the eval for the shared-helper skip
+        governs — ``"human"`` marks the check for the shared-helper skip
         (chunk 12 §3.3). For a pinned gate the mode comes from the snapshot
         PIN, so the run START-time mode is frozen for the run's whole gate
         universe (every pinned gate, fired or not). A legacy pin that
@@ -770,13 +770,13 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         The LIVE fallback path (no pins at all) keeps the live row's mode.
         """
 
-        eval_id = str(eval_row.id)
+        check_id = str(check_row.id)
         pipeline_key = str(pipeline_id)
 
         # No live gate row at all.
         if policy_gate is None:
             return PipelineExecutor._governed_gate_absent_live_row(
-                eval_row,
+                check_row,
                 pin,
                 pinned_universe=pinned_universe,
                 pipeline_id=pipeline_id,
@@ -786,8 +786,8 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # evaluated for this run, whatever the live state (§3.1).
         if pinned_universe and pin is None:
             _log.info(
-                "eval_defs.gate_not_pinned",
-                extra={"eval_id": eval_id, "pipeline_id": pipeline_key},
+                "check_defs.gate_not_pinned",
+                extra={"check_id": check_id, "pipeline_id": pipeline_key},
             )
             return _NO_GOVERNED_GATE
 
@@ -799,9 +799,9 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # enabled, hiding incomplete test fixtures from this gate.
         if not policy_gate.enabled:
             _log.info(
-                "eval_defs.gate_disabled_excluded",
+                "check_defs.gate_disabled_excluded",
                 extra={
-                    "eval_id": eval_id,
+                    "check_id": check_id,
                     "pipeline_id": pipeline_key,
                     "policy_gate_id": str(policy_gate.id),
                 },
@@ -826,48 +826,48 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         return PipelineExecutor._governed_gate_from_pin(
             policy_gate,
             pin,
-            eval_id=eval_id,
+            check_id=check_id,
             pipeline_key=pipeline_key,
         )
 
     @staticmethod
     def _governed_gate_absent_live_row(
-        eval_row: Eval,
+        check_row: Check,
         pin: dict[str, Any] | None,
         *,
         pinned_universe: bool,
         pipeline_id: uuid.UUID,
     ) -> tuple[str, uuid.UUID | None, int | None, uuid.UUID | None, str | None]:
-        """Verdict when NO live PolicyGate row exists for this eval.
+        """Verdict when NO live PolicyGate row exists for this check.
 
         Extracted from :meth:`_resolve_governed_gate` for cognitive-complexity
         budget (S3776) — behaviour is unchanged: every arm returns the
         ungoverned ``("warn", None, None, None, None)`` verdict, differing
         only in which structured event it emits.
         """
-        eval_id = str(eval_row.id)
-        eval_type = eval_row.eval_type
+        check_id = str(check_row.id)
+        check_type = check_row.check_type
         pipeline_key = str(pipeline_id)
         if pinned_universe and pin is not None:
             # Pinned, but the live row is gone (soft-deleted since
             # snapshot creation) — skip, mirroring the guardrail-pin
             # soft-delete skip precedent.
             _log.info(
-                "eval_defs.pinned_gate_unavailable",
-                extra={"eval_id": eval_id, "pipeline_id": pipeline_key},
+                "check_defs.pinned_gate_unavailable",
+                extra={"check_id": check_id, "pipeline_id": pipeline_key},
             )
             return _NO_GOVERNED_GATE
-        if eval_type == "guardrail":
-            # Guardrail-typed Evals keep warn semantics by design.
+        if check_type == "guardrail":
+            # Guardrail-typed Checks keep warn semantics by design.
             return _NO_GOVERNED_GATE
-        # Anomaly: node-scoped non-guardrail Eval without a gate. This
+        # Anomaly: node-scoped non-guardrail Check without a gate. This
         # means its PolicyGate binding was rejected during backfill —
         # log a warning but do not crash.
         _log.warning(
-            "eval_defs.node_without_gate",
+            "check_defs.node_without_gate",
             extra={
-                "eval_id": eval_id,
-                "eval_type": eval_type,
+                "check_id": check_id,
+                "check_type": check_type,
                 "pipeline_id": pipeline_key,
             },
         )
@@ -878,7 +878,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         policy_gate: PolicyGate,
         pin: dict[str, Any],
         *,
-        eval_id: str,
+        check_id: str,
         pipeline_key: str,
     ) -> tuple[str, uuid.UUID | None, int | None, uuid.UUID | None, str | None]:
         """Resolve the governing verdict from a snapshot PIN.
@@ -900,8 +900,8 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             # The pinned gate was replaced since snapshot creation (the live
             # row belongs to a different gate) — the pinned row is gone.
             _log.info(
-                "eval_defs.pinned_gate_replaced",
-                extra={"eval_id": eval_id, "pipeline_id": pipeline_key},
+                "check_defs.pinned_gate_replaced",
+                extra={"check_id": check_id, "pipeline_id": pipeline_key},
             )
             return _NO_GOVERNED_GATE
 
@@ -911,8 +911,8 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             # fingerprint (§3.3) makes this unreachable for verified pins;
             # case (ii) pins are trusted as-is, so fail open to warn here.
             _log.warning(
-                "eval_defs.pin_action_invalid",
-                extra={"eval_id": eval_id, "pipeline_id": pipeline_key, "action": str(pin_action)},
+                "check_defs.pin_action_invalid",
+                extra={"check_id": check_id, "pipeline_id": pipeline_key, "action": str(pin_action)},
             )
             return _NO_GOVERNED_GATE
 
@@ -923,8 +923,8 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
                 gate_node_id = uuid.UUID(str(pin_node_id))
             except (ValueError, AttributeError, TypeError):
                 _log.warning(
-                    "eval_defs.pin_node_id_invalid",
-                    extra={"eval_id": eval_id, "pipeline_id": pipeline_key},
+                    "check_defs.pin_node_id_invalid",
+                    extra={"check_id": check_id, "pipeline_id": pipeline_key},
                 )
 
         # FAR-1749: the pin's mode is the run-start freeze — every pinned gate
@@ -943,9 +943,9 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             # than swallow it.
             if pinned_mode is not None:
                 _log.warning(
-                    "eval_defs.pin_evaluation_mode_invalid",
+                    "check_defs.pin_evaluation_mode_invalid",
                     extra={
-                        "eval_id": eval_id,
+                        "check_id": check_id,
                         "pipeline_id": pipeline_key,
                         "evaluation_mode": str(pinned_mode),
                     },
@@ -961,21 +961,21 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         )
 
     @staticmethod
-    def _build_eval_defs_by_node(
-        eval_rows: list[tuple[Eval, PolicyGate | None]],
+    def _build_check_defs_by_node(
+        check_rows: list[tuple[Check, PolicyGate | None]],
         org_id: uuid.UUID,
         pipeline_id: uuid.UUID,
         policy_gate_pins: list[dict[str, Any]] | None = None,
-    ) -> dict[str, list[EvalDefDTO]]:
-        """Convert (Eval, PolicyGate) rows to a dict keyed by node id.
+    ) -> dict[str, list[CheckDefDTO]]:
+        """Convert (Check, PolicyGate) rows to a dict keyed by node id.
 
         ``failure_behaviour`` and the PolicyGate metadata are resolved per
-        eval by :meth:`_resolve_governed_gate` (chunk 10):
+        check by :meth:`_resolve_governed_gate` (chunk 10):
 
         * ``policy_gate_pins is None`` — legacy live fallback (§6.1 case
           (i)): the live, enabled ``PolicyGate.action`` populates
           ``failure_behaviour``; defaulting to ``"warn"`` when no gate is
-          present (guardrail-typed Evals keep warn semantics, and any eval
+          present (guardrail-typed Checks keep warn semantics, and any check
           whose binding was rejected during backfill also defaults to warn).
         * ``policy_gate_pins`` is a list (including empty) — the PINNED set
           is the run's evaluation universe: the pin's ``action`` governs
@@ -983,25 +983,25 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
           set are never evaluated, and a disabled live row removes a pinned
           gate from evaluation (operator control overrides the pin).
 
-        Anomaly guard: if a node-scoped Eval has NO gate AND is NOT
-        guardrail-typed, log a WARNING naming the eval id — this would be
+        Anomaly guard: if a node-scoped Check has NO gate AND is NOT
+        guardrail-typed, log a WARNING naming the check id — this would be
         a silent block→warn downgrade from a rejected backfill binding.
         """
         policy_gate_pins = PipelineExecutor._normalise_policy_gate_pins(policy_gate_pins, pipeline_id)
         pinned_universe = policy_gate_pins is not None
-        pinned_by_eval = PipelineExecutor._index_policy_gate_pins(policy_gate_pins)
-        eval_defs_by_node: dict[str, list[EvalDefDTO]] = {}
-        for eval_row, policy_gate in eval_rows:
-            PipelineExecutor._append_eval_definition(
-                eval_defs_by_node,
-                eval_row,
+        pinned_by_check = PipelineExecutor._index_policy_gate_pins(policy_gate_pins)
+        check_defs_by_node: dict[str, list[CheckDefDTO]] = {}
+        for check_row, policy_gate in check_rows:
+            PipelineExecutor._append_check_definition(
+                check_defs_by_node,
+                check_row,
                 policy_gate,
                 org_id=org_id,
                 pipeline_id=pipeline_id,
-                pin=pinned_by_eval.get(str(eval_row.id)) if pinned_universe else None,
+                pin=pinned_by_check.get(str(check_row.id)) if pinned_universe else None,
                 pinned_universe=pinned_universe,
             )
-        return eval_defs_by_node
+        return check_defs_by_node
 
     @staticmethod
     def _normalise_policy_gate_pins(
@@ -1012,7 +1012,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         if pins is None or isinstance(pins, list):
             return pins
         _log.warning(
-            "eval_defs.policy_gate_pins_malformed",
+            "check_defs.policy_gate_pins_malformed",
             extra={"pipeline_id": str(pipeline_id), "value_type": type(pins).__name__},
         )
         return None
@@ -1023,15 +1023,15 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         for entry in pins or []:
             if not isinstance(entry, dict):
                 continue
-            eval_id = entry.get("eval_id")
-            if eval_id and str(eval_id) not in indexed:
-                indexed[str(eval_id)] = entry
+            check_id = entry.get("check_id")
+            if check_id and str(check_id) not in indexed:
+                indexed[str(check_id)] = entry
         return indexed
 
     @staticmethod
-    def _append_eval_definition(
-        definitions: dict[str, list[EvalDefDTO]],
-        eval_row: Eval,
+    def _append_check_definition(
+        definitions: dict[str, list[CheckDefDTO]],
+        check_row: Check,
         policy_gate: PolicyGate | None,
         *,
         org_id: uuid.UUID,
@@ -1039,29 +1039,29 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         pin: dict[str, Any] | None,
         pinned_universe: bool,
     ) -> None:
-        node_key = str(eval_row.node_id) if eval_row.node_id else ""
+        node_key = str(check_row.node_id) if check_row.node_id else ""
         if not node_key:
             return
         failure_behaviour, gate_id, gate_version, gate_node_id, evaluation_mode = PipelineExecutor._resolve_governed_gate(
-            eval_row,
+            check_row,
             policy_gate,
             pin,
             pinned_universe=pinned_universe,
             pipeline_id=pipeline_id,
         )
         definitions.setdefault(node_key, []).append(
-            EvalDefDTO(
-                id=eval_row.id,
+            CheckDefDTO(
+                id=check_row.id,
                 org_id=org_id,
-                pipeline_id=eval_row.pipeline_id,
+                pipeline_id=check_row.pipeline_id,
                 node_id=node_key,
-                name=eval_row.name or "",
-                eval_type=eval_row.eval_type,
-                config=eval_row.config_json,
+                name=check_row.name or "",
+                check_type=check_row.check_type,
+                config=check_row.config_json,
                 failure_behaviour=failure_behaviour,
-                pass_threshold=eval_row.pass_threshold,
-                suite_id=eval_row.suite_id,
-                version=eval_row.version,
+                pass_threshold=check_row.pass_threshold,
+                suite_id=check_row.suite_id,
+                version=check_row.version,
                 policy_gate_id=gate_id,
                 policy_gate_version=gate_version,
                 policy_gate_node_id=gate_node_id,
@@ -1070,8 +1070,8 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         )
 
     @staticmethod
-    def _frozen_gated_eval_modes(
-        eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None,
+    def _frozen_gated_check_modes(
+        check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
         review_id: str,
     ) -> list[dict[str, Any]]:
         """The evaluation modes of the fired gate's source node, as of FIRE time.
@@ -1083,7 +1083,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         and re-applies the modes to the freshly built DTO universe, so a
         mid-run flip of ``policy_gates.evaluation_mode`` between pause and
         resume cannot change the resumed run's behaviour (neither the
-        human-governed eval skip nor the Evidence grounding can drift).
+        human-governed check skip nor the Evidence grounding can drift).
 
         Relationship to the 1749 pin freeze: for a snapshot whose pins
         carry ``evaluation_mode`` the freshly built DTO already holds the
@@ -1093,22 +1093,22 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         defence-in-depth. Do not remove it.
 
         Returns ``[]`` for an unparseable gate id (manual nodes have no
-        claim row) or when no eval defs were built for the run.
+        claim row) or when no check defs were built for the run.
         """
-        if not eval_definitions_by_node:
+        if not check_definitions_by_node:
             return []
         parsed = parse_hitl_review_id(review_id)
         if parsed is None:
             return []
         source, _target = parsed
         frozen: list[dict[str, Any]] = []
-        for dto in eval_definitions_by_node.get(source, []):
+        for dto in check_definitions_by_node.get(source, []):
             if dto.policy_gate_id is None:
                 # No governing gate at fire time — nothing to freeze.
                 continue
             frozen.append(
                 {
-                    "eval_id": str(dto.id),
+                    "check_id": str(dto.id),
                     "policy_gate_id": str(dto.policy_gate_id),
                     # A governing gate always resolves a mode; the fallback
                     # keeps a legacy/stand-in DTO on today's behaviour.
@@ -1118,14 +1118,14 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         return frozen
 
     @staticmethod
-    def _overlay_frozen_gated_eval_modes(
-        eval_defs_by_node: dict[str, list[EvalDefDTO]],
+    def _overlay_frozen_gated_check_modes(
+        check_defs_by_node: dict[str, list[CheckDefDTO]],
         fired_gate_configs: Sequence[dict[str, Any] | None] | None,
     ) -> int:
         """Re-apply fire-time evaluation modes to a freshly built DTO universe.
 
         FAR-939 chunk 12 (M4): called by ``resume()`` AFTER
-        ``_build_eval_defs_by_node`` and BEFORE the graph compile, so the
+        ``_build_check_defs_by_node`` and BEFORE the graph compile, so the
         compile cache key, the shared-helper skip and the Evidence grounding
         all see the modes the run STARTED with. Returns the number of
         entries applied (a pure no-op when no gate ever fired — every
@@ -1143,36 +1143,36 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         """
         if not fired_gate_configs:
             return 0
-        by_eval_id = _index_dtos_by_eval_id(eval_defs_by_node)
+        by_check_id = _index_dtos_by_check_id(check_defs_by_node)
         applied = 0
         for config in fired_gate_configs:
-            for entry in _frozen_eval_mode_entries(config):
-                if _apply_frozen_eval_mode_entry(entry, by_eval_id):
+            for entry in _frozen_check_mode_entries(config):
+                if _apply_frozen_check_mode_entry(entry, by_check_id):
                     applied += 1
         return applied
 
-    async def _run_post_node_evals(
+    async def _run_post_node_checks(
         self,
         node_id: str,
         envelope: dict[str, Any],
-        eval_definitions_by_node: dict[str, list[EvalDefDTO]],
+        check_definitions_by_node: dict[str, list[CheckDefDTO]],
         run_id: uuid.UUID,
         org_id: uuid.UUID | None,
         node_type_map: dict[str, str] | None = None,
     ) -> None:
-        """FAR-305/FAR-971: run node-scoped evals for a completed node (standalone path).
+        """FAR-305/FAR-971: run node-scoped checks for a completed node (standalone path).
 
-        Per-eval compute→persist→decide (persist-before-decide, FAR-971 chunk 2).
-        Each ``EvalResult`` is committed in its own transaction *before* the
-        block/warn decision is taken, so a ``block`` eval's result is always
-        durable when ``EvalBlockedError`` propagates.
+        Per-check compute→persist→decide (persist-before-decide, FAR-971 chunk 2).
+        Each ``CheckResult`` is committed in its own transaction *before* the
+        block/warn decision is taken, so a ``block`` check's result is always
+        durable when ``CheckBlockedError`` propagates.
 
-        If a ``block`` eval fails, ``EvalBlockedError`` propagates to
+        If a ``block`` check fails, ``CheckBlockedError`` propagates to
         ``_stream_graph``'s existing handler, transitioning the run to
-        ``eval_failed`` with ``error_code="eval_blocked"``.
+        ``check_failed`` with ``error_code="check_blocked"``.
         """
-        eval_defs = eval_definitions_by_node.get(node_id)
-        if not eval_defs:
+        check_defs = check_definitions_by_node.get(node_id)
+        if not check_defs:
             return
         # The captured ``output`` is the envelope ``{"artifacts": [...],
         # "output": {...}}``.  Validate the node's CONTRACT output (what the
@@ -1180,41 +1180,41 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # sandbox_agent), NOT the telemetry-style outer ``output`` envelope
         # (FAR-311: the outer output carries status/summary/cost but no
         # pr_url / changed_files).
-        eval_target = _resolve_post_node_eval_target(node_id, envelope, node_type_map)
+        check_target = _resolve_post_node_check_target(node_id, envelope, node_type_map)
 
-        def _executor_resolve_eval_target(
-            _eval_def: EvalDefDTO,
+        def _executor_resolve_check_target(
+            _check_def: CheckDefDTO,
         ) -> Any:
-            """Return the already-resolved eval target (Defect 4 fix)."""
-            return eval_target
+            """Return the already-resolved check target (Defect 4 fix)."""
+            return check_target
 
-        def _on_post_node_eval_result(eval_def: EvalDefDTO, result: EngineEvalResult) -> None:
-            """Per-eval structured log (Defect 3 fix — restores dropped log)."""
+        def _on_post_node_check_result(check_def: CheckDefDTO, result: EngineCheckResult) -> None:
+            """Per-check structured log (Defect 3 fix — restores dropped log)."""
             _log.info(
-                "post_node_eval.result",
+                "post_node_check.result",
                 extra={
                     "node_id": node_id,
-                    "eval_name": eval_def.name,
-                    "eval_id": str(eval_def.id),
+                    "check_name": check_def.name,
+                    "check_id": str(check_def.id),
                     "passed": result.passed,
                     "score": result.score,
                     "detail": result.detail,
                 },
             )
 
-        await run_evals_persist_before_decide(
-            eval_defs=eval_defs,
-            resolve_eval_target=_executor_resolve_eval_target,
+        await run_checks_persist_before_decide(
+            check_defs=check_defs,
+            resolve_check_target=_executor_resolve_check_target,
             run_id=run_id,
             org_id=org_id,
             session_factory=self._session_factory,
             node_id=node_id,
             # FAR-315: mirror the HITL-gate path (FAR-307) — resolve the LLM
-            # judge callable from eval_def.config["model_backend_id"] via the
-            # ModelBackendHub, so model_judge evals score against a real judge
+            # judge callable from check_def.config["model_backend_id"] via the
+            # ModelBackendHub, so model_judge checks score against a real judge
             # instead of returning the fail-closed 0.0 "callable not provided".
             resolve_model_judge=resolve_model_judge_callable,
-            on_eval_result=_on_post_node_eval_result,
+            on_check_result=_on_post_node_check_result,
         )
 
     async def _run_output_guardrails(
@@ -1222,7 +1222,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         *,
         node_id: str,
         envelope: dict[str, Any],
-        guardrail_defs: list[EvalDefDTO],
+        guardrail_defs: list[CheckDefDTO],
         run_id: uuid.UUID,
         org_id: uuid.UUID | None,
     ) -> dict[str, Any]:
@@ -1230,14 +1230,14 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
 
         Runs ONLY the output-point guardrails (filtered here — the input-point
         ones are excluded upstream, before this seam). Orders per the design:
-        interception runs BEFORE `_run_post_node_evals` in
+        interception runs BEFORE `_run_post_node_checks` in
         `_handle_chain_end_event`, the redacted envelope is OVERWRITTEN into
         ``ctx.completed_node_outputs`` there, and downstream LangGraph state
         propagation is intentionally NOT in scope (documented known gap).
 
         A block outcome raises ``GuardrailBlockedError`` — the stream loop's
-        existing ``except EvalBlockedError`` handler terminalizes the run
-        (``eval_failed``) unchanged. A destroy-mode mechanism error (fail
+        existing ``except CheckBlockedError`` handler terminalizes the run
+        (``check_failed``) unchanged. A destroy-mode mechanism error (fail
         closed) becomes the same terminal block. Detection-only (replay /
         kill switch) never acts and returns the envelope untouched.
         """
@@ -1273,38 +1273,38 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # by reference (outcome is dynamically typed from the async helper).
         redacted: dict[str, Any] = outcome.payload
         if outcome.blocked:
-            raise GuardrailBlockedError(outcome.blocking_eval_name or node_id, outcome.block_message)
+            raise GuardrailBlockedError(outcome.blocking_check_name or node_id, outcome.block_message)
         return redacted
 
-    async def _intercept_node_output_and_run_evals(
+    async def _intercept_node_output_and_run_checks(
         self,
         *,
         name: str,
         output: dict[str, Any],
         ctx: _StreamContext,
     ) -> dict[str, Any]:
-        """FAR-209 Track B: split a completed node's eval defs at the output seam.
+        """FAR-209 Track B: split a completed node's check defs at the output seam.
 
         Guardrail-typed defs bound to *name* are interception-owned, not
-        eval-owned: the OUTPUT-point ones intercept THIS envelope (and the
+        check-owned: the OUTPUT-point ones intercept THIS envelope (and the
         redacted copy is written back into ``ctx.completed_node_outputs``);
-        the rest keep flowing through ``_run_post_node_evals``. A guardrail
-        def left in the eval-shaped list would raise ``GuardrailMisroutedError``
-        inside the eval engine and crash the run.
+        the rest keep flowing through ``_run_post_node_checks``. A guardrail
+        def left in the check-shaped list would raise ``GuardrailMisroutedError``
+        inside the check engine and crash the run.
 
         Returns the (possibly redacted) envelope. A block outcome raises
-        ``GuardrailBlockedError`` (an ``EvalBlockedError`` subclass) — the
+        ``GuardrailBlockedError`` (an ``CheckBlockedError`` subclass) — the
         stream loop's handler terminalizes the run unchanged.
         """
         from farna.core.guardrails.output_intercept import is_output_interception
 
-        node_defs = (ctx.eval_definitions_by_node or {}).get(name) or []
+        node_defs = (ctx.check_definitions_by_node or {}).get(name) or []
         # Only the OUTPUT-point guardrail defs intercept THIS envelope
         # (strictly the "output" literal -- an unknown value stays with the
-        # eval-shape list below, where strict validation fails closed).
+        # check-shape list below, where strict validation fails closed).
         # Input-point ones are owned by their upstream seam, so they keep
-        # flowing in the eval-shaped path here.
-        guardrail_defs = [d for d in node_defs if str(d.eval_type) == GUARDRAIL_EVAL_TYPE and is_output_interception(d)]
+        # flowing in the check-shaped path here.
+        guardrail_defs = [d for d in node_defs if str(d.check_type) == GUARDRAIL_CHECK_TYPE and is_output_interception(d)]
         if guardrail_defs:
             redacted = await self._run_output_guardrails(
                 node_id=name,
@@ -1316,15 +1316,15 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             output = redacted
             if ctx.completed_node_outputs is not None:
                 ctx.completed_node_outputs[name] = redacted
-        # Non-output defs (other eval types AND input-point guardrails) keep
-        # flowing in the eval-shaped path — an output-point one is the only
+        # Non-output defs (other check types AND input-point guardrails) keep
+        # flowing in the check-shaped path — an output-point one is the only
         # def owned by THIS seam.
-        eval_defs = [d for d in node_defs if not (str(d.eval_type) == GUARDRAIL_EVAL_TYPE and is_output_interception(d))]
-        if eval_defs:
-            await self._run_post_node_evals(
+        check_defs = [d for d in node_defs if not (str(d.check_type) == GUARDRAIL_CHECK_TYPE and is_output_interception(d))]
+        if check_defs:
+            await self._run_post_node_checks(
                 name,
                 output,
-                {name: eval_defs},
+                {name: check_defs},
                 ctx.run_id,
                 ctx.org_id,
                 node_type_map=ctx.node_type_map,

@@ -27,6 +27,9 @@ from farna.core.feature_flags import (
     PlanContext,
     effective_feature_flags,
     effective_flag_resolutions,
+    feature_category,
+    feature_display_name,
+    feature_non_configurable_reason,
     feature_overrides_from_settings,
     org_flag_positions_from_settings,
     resolve_effective_license,
@@ -141,9 +144,12 @@ class LicenseInfo(BaseModel):
 
 class FeatureFlagInfo(BaseModel):
     name: str
+    display_name: str | None = None
     description: str
     tier: str
     active: bool
+    category: str | None = None
+    non_configurable_reason: str | None = None
 
 
 class PlanInfo(BaseModel):
@@ -193,12 +199,23 @@ class PlanFlagInfo(BaseModel):
     default sidebar membership, which the client decides from this field
     without a second request. The effective state still comes from the shared
     resolver, so an instance kill wins over any organisation position.
+
+    FAR-3488: ``display_name``, ``category`` and ``non_configurable_reason`` are
+    the backend-owned display and grouping metadata for the Admin Features
+    page — never inferred from ``name`` by a client. ``display_name`` keeps true
+    acronym casing; ``category`` is one of ``optional`` / ``core`` /
+    ``not_configurable`` (fail-closed, so a category-less feature is never
+    presented as configurable); ``non_configurable_reason`` is the enum key
+    explaining a ``not_configurable`` grouping (``None`` for optional/core).
     """
 
     name: str
+    display_name: str | None = None
     description: str
     tier: str
     currently_active: bool
+    category: str | None = None
+    non_configurable_reason: str | None = None
     depends_on: list[str] | None = None
     source: str
     organisation_position: str | None = None
@@ -364,9 +381,12 @@ def _feature_flag_infos(plan_ctx: Any, org: Any) -> list[FeatureFlagInfo]:
     return [
         FeatureFlagInfo(
             name=flag.name,
+            display_name=feature_display_name(flag.name),
             description=flag.description,
             tier=flag.tier,
             active=flag.currently_active,
+            category=feature_category(flag.name),
+            non_configurable_reason=feature_non_configurable_reason(flag.name),
         )
         for flag in effective_features
     ]
@@ -526,9 +546,12 @@ async def plan_bootstrap(
         flags=[
             PlanFlagInfo(
                 name=flag.name,
+                display_name=flag.display_name,
                 description=flag.description,
                 tier=flag.tier,
                 currently_active=flag.currently_active,
+                category=flag.category,
+                non_configurable_reason=flag.non_configurable_reason,
                 depends_on=flag.depends_on,
                 source=resolution.source,
                 organisation_position=org_positions.get(flag.name),
@@ -760,8 +783,9 @@ async def _fetch_pending_hitl_reviews(
     # bound rejects the concrete ``Select[HitlClaim, str]`` the
     # entity-plus-column select infers (SQLAlchemy's type parameters
     # are invariant) — same pattern as lifecycle_maps/pipelines
-    # scope reads.
-    pending_hitl_result = await session.execute(include_soft_deleted(cast(Select[Any], hitl_query)))
+    # scope reads. Cast the helper's result back to the concrete
+    # two-column shape so row unpacking keeps its element types.
+    pending_hitl_result = await session.execute(cast("Select[HitlClaim, str]", include_soft_deleted(cast(Select[Any], hitl_query))))
     return [
         PendingHitlReview(
             id=h.id,

@@ -630,7 +630,7 @@ async def test_probe_org_logs_rollback_trigger_on_rule_or_flood() -> None:
     assert extra["mismatch_run_ids"] == [str(bad_run.id)]
 
 
-async def test_probe_org_eval_failure_logged_and_skipped() -> None:
+async def test_probe_org_check_failure_logged_and_skipped() -> None:
     """A run whose evaluation raises is logged and skipped, never fatal."""
     session = _make_session()
     with (

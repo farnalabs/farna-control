@@ -32,11 +32,13 @@ from farna.core.run_admission import (
     count_trigger_slot_occupancy,
 )
 from farna.core.trigger_engine import is_guardrail_blocked_run, record_dependent_suppressed
+from farna.core.wire_keys import AGENT_SIGNAL
 from farna.db.crud.run import create_run
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.settings_resolver import PAUSE_SKIP_REASON, org_is_paused
+from farna.ports import BindingRefusedError, UnboundSlotError
 
 _log = logging.getLogger(__name__)
 
@@ -98,7 +100,7 @@ def _resolve_child_node_output(
     # Legacy format: use split_node_output to extract pure return
     pure_return, _telemetry = split_node_output(node_output, resolved_type, None)
     if pure_return is None:
-        # Mirror ``_resolve_post_node_eval_target``: a splittable type with no
+        # Mirror ``_resolve_post_node_check_target``: a splittable type with no
         # contract output is surfaced, never passed through silently.
         _log.debug(
             "agent_signal.missing_contract_output",
@@ -138,7 +140,7 @@ async def fire_agent_signal(
     results: list[dict[str, Any]] = []
 
     stmt = select(Trigger).where(
-        Trigger.trigger_type == "agent_signal",
+        Trigger.stored_trigger_type == AGENT_SIGNAL,
         Trigger.active.is_(True),
         Trigger.organisation_id == org_id,
     )
@@ -238,7 +240,7 @@ async def _process_trigger(
         ]
 
     # FAR-213 dependent-trigger suppression: a guardrail-blocked source run
-    # (terminal ``eval_failed`` / ``eval_blocked``) must NEVER fire this
+    # (terminal ``check_failed`` / ``check_blocked``) must NEVER fire this
     # dependent trigger — its external side effects are being compensated,
     # not published. Checked at fire time (defense-in-depth: the executor
     # only reaches this call for completing runs, but the guard is the
@@ -464,8 +466,9 @@ async def _create_child_run_in_savepoint(
     reported as a ``validation_failed`` event and the skip result is a
     ready-to-append entry for the caller's ``results`` list. ``TriggersPausedError``,
     ``PipelineNotRunnableError`` (FAR-1528 — a lifecycle REFUSAL, never a
-    validation failure) and ``asyncio.CancelledError`` propagate so the
-    caller's pause / pipeline-state gates can handle them.
+    validation failure), installation binding refusals (:class:`UnboundSlotError` /
+    :class:`BindingRefusedError`) and ``asyncio.CancelledError`` propagate so
+    the caller's pause / pipeline-state / mint gates can handle them.
     """
     str_trigger_id = str(trigger.id)
     try:
@@ -480,7 +483,7 @@ async def _create_child_run_in_savepoint(
                 input_payload=input_payload,
                 parent_run_id=source_run_id,
             )
-    except (TriggersPausedError, PipelineNotRunnableError, asyncio.CancelledError):
+    except (TriggersPausedError, PipelineNotRunnableError, UnboundSlotError, BindingRefusedError, asyncio.CancelledError):
         raise
     except Exception as exc:
         _log.exception("Failed to create child run for agent signal trigger %s", str_trigger_id)

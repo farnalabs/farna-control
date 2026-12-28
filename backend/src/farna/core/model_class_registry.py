@@ -16,12 +16,18 @@ lookup is product-owned — the same split as ``connector_type``):
   seam that already bakes prompt/backend/guardrail pins) and bakes
   ``_resolved_model`` (the concrete model id) + ``_model_origin`` (which
   precedence rung supplied it) into each **consumable** node's metadata, so
-  every later render replays the SNAPSHOT, never the live registry. A node is
-  consumable when it declares ``model_class`` OR its ``agent_commands`` /
-  ``agent_prompt`` reference ``{{ model }}`` (:func:`node_references_model_var`)
-  — a node that can never legally consume the value gets NO bake, so the
-  registry's *intent* is never recorded as the model that ran (no prediction
-  presented as an observation).
+  every later render replays the SNAPSHOT, never the live registry. It also
+  bakes the SNAP-03 served-identity record: the requested class
+  (``_model_requested_class``), its concrete served identity
+  (``_model_served_identity``) and its served origin
+  (``_model_served_origin`` — ``gateway_served_class`` when the gateway serves
+  the class directly, or ``declared_fallback`` when the gateway does not serve
+  it and the class declares a fallback), which the run binding snapshot builder
+  records with provenance. A node is consumable when it declares
+  ``model_class`` OR its ``agent_commands`` / ``agent_prompt`` reference
+  ``{{ model }}`` (:func:`node_references_model_var`) — a node that can never
+  legally consume the value gets NO bake, so the registry's *intent* is never
+  recorded as the model that ran (no prediction presented as an observation).
 * :func:`effective_model_template_value` is the **render-side** read: the
   top-level ``{{ model }}`` template variable, with the run's frozen
   ``_run_overrides.model`` folded in pre-dispatch (run override wins over the
@@ -33,9 +39,13 @@ lookup is product-owned — the same split as ``connector_type``):
 
 **Fail closed (D3).** On resolution failure — unknown class, missing registry,
 unreadable or corrupt JSON — :class:`ModelClassResolutionError` rejects the
-operation before dispatch (no sandbox, zero cost). The ONLY soft path is a
-fallback the class itself declares in the registry (``classes.<name>.fallback``);
-the resolver never invents an undeclared default.
+operation before dispatch (no sandbox, zero cost). SNAP-03: a class the gateway
+does not serve and that declares no fallback raises the named
+:class:`ModelClassNotServedError` carrying ``model_endpoint.model_class_not_served``;
+the ONLY soft path is a fallback the class itself declares in the registry
+(``classes.<name>.fallback``), which records a distinct ``declared_fallback``
+origin, and the resolver never invents an undeclared default or substitutes
+another class's model.
 
 Precedence (ADR 037 rev 2)::
 
@@ -69,6 +79,17 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
+from farna.model_class_resolution import (
+    MODEL_CLASS_NOT_SERVED_ERROR_CODE,
+    MODEL_REQUESTED_CLASS_METADATA_KEY,
+    MODEL_SERVED_IDENTITY_METADATA_KEY,
+    MODEL_SERVED_ORIGIN_METADATA_KEY,
+    GatewayModelClassNotServedError,
+    ModelClassGatewayDeclaration,
+    ModelClassResolution,
+    resolve_model_class,
+)
+
 # `_model_origin` rung vocabulary (ADR 037 rev 2). The run-override rung never
 # lands on the snapshot (it is folded in at render from the run's own frozen
 # `_run_overrides`); it is named here so the vocabulary has one home.
@@ -94,8 +115,26 @@ class ModelClassResolutionError(HTTPException):
     is pre-dispatch, zero sandbox cost, zero model cost.
     """
 
+    error_code = "model_class.resolution_failed"
+
     def __init__(self, detail: str) -> None:
         super().__init__(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail)
+
+
+class ModelClassNotServedError(ModelClassResolutionError):
+    """The ONE canonical named fail-closed refusal: gateway does not serve the class.
+
+    Subclasses :class:`ModelClassResolutionError` so every existing handler and
+    422 mapping keeps catching it unchanged; the distinct spelling carries the
+    named ``model_endpoint.model_class_not_served`` error code for callers that
+    branch on the refusal cause. No silent substitution occurs.
+
+    The gateway-level leaf raised by ``resolve_model_class`` is
+    ``GatewayModelClassNotServedError`` and is wrapped into this canonical
+    class before leaving this module, so handlers import only this name.
+    """
+
+    error_code = MODEL_CLASS_NOT_SERVED_ERROR_CODE
 
 
 # FAR-1743 / ADR 037 rev 2: the top-level `{{ model }}` template variable.
@@ -161,27 +200,86 @@ def _read_registry(registry_path: str | None) -> dict[str, Any]:
     return data
 
 
-def _model_for_class(registry: dict[str, Any], class_name: str, node_id: Any) -> str:
-    """Map a registry class to its concrete model id.
+def gateway_declaration_from_registry(
+    registry: dict[str, Any],
+    *,
+    identifier: str = "model-class-registry",
+) -> ModelClassGatewayDeclaration:
+    """Build the gateway's served-class declaration from a model-class registry.
 
-    The ONLY soft path (D3): when the class entry declares a ``fallback`` but
-    no ``model``, the declared fallback is used — an explicit, opt-in per-class
-    entry. An unknown class, a class with no usable ``model`` and no declared
-    ``fallback``, or a malformed entry fails closed with a message naming the
-    node.
+    A class entry with a non-empty ``model`` is a class the gateway serves
+    directly (its concrete served identity). An entry with a non-empty
+    ``fallback`` declares a fallback identity for that class. Malformed class
+    entries are omitted here — resolution of such a class is refused closed by
+    :func:`_resolve_model_class_for_node` with a node-naming error.
     """
     classes = registry.get("classes") or {}
-    entry = classes.get(class_name)
-    if not isinstance(entry, dict):
-        known = ", ".join(sorted(str(k) for k in classes)) or "<none>"
-        raise ModelClassResolutionError(f"sandbox_agent node '{node_id}' declares model_class '{class_name}' which the model-class registry does not define (known classes: {known}) — run refused pre-dispatch (ADR 037 D3)")
-    model = entry.get("model")
-    if isinstance(model, str) and model.strip():
-        return model.strip()
-    fallback = entry.get("fallback")
-    if isinstance(fallback, str) and fallback.strip():
-        return fallback.strip()
-    raise ModelClassResolutionError(f"sandbox_agent node '{node_id}': model class '{class_name}' declares neither 'model' nor a 'fallback' — run refused pre-dispatch (ADR 037 D3)")
+    served_classes: dict[str, str] = {}
+    declared_fallbacks: dict[str, str] = {}
+    for raw_name, raw_entry in classes.items():
+        if not isinstance(raw_name, str) or not raw_name.strip() or not isinstance(raw_entry, dict):
+            continue
+        class_name = raw_name.strip()
+        model = raw_entry.get("model")
+        if isinstance(model, str) and model.strip():
+            served_classes[class_name] = model.strip()
+        fallback = raw_entry.get("fallback")
+        if isinstance(fallback, str) and fallback.strip():
+            declared_fallbacks[class_name] = fallback.strip()
+    return ModelClassGatewayDeclaration(
+        identifier=identifier,
+        served_classes=served_classes,
+        declared_fallbacks=declared_fallbacks,
+    )
+
+
+def _resolve_model_class_for_node(
+    gateway: ModelClassGatewayDeclaration,
+    registry: dict[str, Any],
+    class_name: str,
+    node_id: Any,
+    *,
+    endpoint: str,
+) -> ModelClassResolution:
+    """Resolve one node's requested class against the gateway declaration.
+
+    SNAP-03: a served class resolves to its concrete served identity; a class
+    the gateway does not serve proceeds only through a declared fallback; an
+    unserved class with no declared fallback raises the named fail-closed
+    error, naming the node, requested class and gateway endpoint. The error
+    subclasses :class:`ModelClassResolutionError` so existing 422 handling is
+    unchanged.
+    """
+    try:
+        return resolve_model_class(gateway, class_name, endpoint=endpoint)
+    except GatewayModelClassNotServedError as exc:
+        classes = registry.get("classes") or {}
+        entry = classes.get(class_name)
+        if not isinstance(entry, dict):
+            known = ", ".join(sorted(str(k) for k in classes)) or "<none>"
+            detail = f"sandbox_agent node '{node_id}' declares model_class '{class_name}' which model endpoint gateway '{endpoint}' does not serve (known classes: {known}) — run refused pre-dispatch with no substitution ({exc.error_code})"
+        else:
+            detail = f"sandbox_agent node '{node_id}': model endpoint gateway '{endpoint}' does not serve model class '{class_name}' and the class declares no 'fallback' — run refused pre-dispatch with no substitution ({exc.error_code})"
+        raise ModelClassNotServedError(detail) from exc
+
+
+def _model_for_class(registry: dict[str, Any], class_name: str, node_id: Any) -> str:
+    """Resolve a registry class to its concrete served model id.
+
+    Adapter over :func:`_resolve_model_class_for_node` for callers that only
+    need the served identity (the agent-version publish seam). Served classes,
+    declared fallbacks, and fail-closed unknown/incomplete entries share one
+    resolution path.
+    """
+    gateway = gateway_declaration_from_registry(registry)
+    resolution = _resolve_model_class_for_node(
+        gateway,
+        registry,
+        class_name,
+        node_id,
+        endpoint=gateway.identifier,
+    )
+    return resolution.served_identity
 
 
 def _clean_class_name(value: Any, error_detail: str) -> str:
@@ -356,10 +454,17 @@ def resolve_graph_model_classes(
     Called at snapshot mint. Mutates each **consumable** participating node in
     place:
 
-    * ``_resolved_model`` — the concrete model id;
-    * ``_model_origin`` — the precedence rung that supplied it (one of
+    * ``_resolved_model`` — the concrete model id to dispatch;
+    * ``_model_origin`` — the precedence rung that supplied the class (one of
       ``node_model_class`` / ``registry_pipeline_map`` /
-      ``registry_pipeline_default``).
+      ``registry_pipeline_default``);
+    * ``_model_requested_class`` — the requested capability class;
+    * ``_model_served_identity`` — the concrete identity resolved for that
+      class at mint (equal to the dispatched model);
+    * ``_model_served_origin`` — the served-resolution origin:
+      ``gateway_served_class`` when the gateway serves the class directly, or
+      ``declared_fallback`` when the gateway does not serve it and the class
+      declares a fallback (SNAP-03).
 
     A node is consumable when it declares ``model_class`` or its
     ``agent_commands`` / ``agent_prompt`` reference ``{{ model }}``
@@ -378,9 +483,12 @@ def resolve_graph_model_classes(
     working unchanged.
 
     Raises:
-        ModelClassResolutionError: unknown class, missing/unreadable/corrupt
-            registry, or a class with no ``model`` and no declared
-            ``fallback`` — always naming the node where one is attributable.
+        ModelClassNotServedError: the gateway does not serve the requested class
+            and the class declares no fallback — named error carrying
+            ``model_endpoint.model_class_not_served``.
+        ModelClassResolutionError: missing/unreadable/corrupt registry or a
+            malformed class declaration — always naming the node where one is
+            attributable.
     """
     sandbox_nodes = [n for n in nodes if isinstance(n, dict) and n.get("node_type") == "sandbox_agent"]
     if not sandbox_nodes:
@@ -395,22 +503,33 @@ def resolve_graph_model_classes(
 
     excluded = {str(name) for name in (registry.get("excluded_pipelines") or [])}
     pipeline_excluded = pipeline_name in excluded
+    gateway_identifier = str(registry_path)
+    gateway = gateway_declaration_from_registry(registry, identifier=gateway_identifier)
 
     for node in sandbox_nodes:
         classified = _classify_node(registry, node, pipeline_name, pipeline_excluded)
         if classified is None:
             continue
         class_name, origin = classified
-        resolved_model = _model_for_class(registry, class_name, node.get("id"))
+        resolution = _resolve_model_class_for_node(
+            gateway,
+            registry,
+            class_name,
+            node.get("id"),
+            endpoint=gateway_identifier,
+        )
         if not node.get("model_class") and not node_references_model_var(node):
             # Bake gate (FAR-1743 fix): the node can never legally consume
             # `{{ model }}`, so recording `_resolved_model` / `_model_origin`
             # would present the registry's prediction as the model that ran.
-            # `resolved_model` was computed (and may have failed closed, D3)
-            # on purpose — only the WRITE is gated.
+            # Resolution was computed (and may have failed closed, D3) on
+            # purpose — only the WRITE is gated.
             continue
-        node["_resolved_model"] = resolved_model
+        node["_resolved_model"] = resolution.served_identity
         node["_model_origin"] = origin
+        node[MODEL_REQUESTED_CLASS_METADATA_KEY] = resolution.requested_class
+        node[MODEL_SERVED_IDENTITY_METADATA_KEY] = resolution.served_identity
+        node[MODEL_SERVED_ORIGIN_METADATA_KEY] = resolution.origin
 
 
 def effective_model_template_value(node_def: dict[str, Any], run_context: dict[str, Any]) -> str | None:

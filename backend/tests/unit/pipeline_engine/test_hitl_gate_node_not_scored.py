@@ -5,15 +5,15 @@ That payload must never be treated as an agent's produced artifact:
 
 * a HITL gate node is SYNTHETIC — its id is not in ``ctx.node_ids`` — so
   ``_handle_chain_end_event`` returns before capturing the gate's output as a
-  node output and before the post-node eval seam runs. A model-judge eval bound
+  node output and before the post-node check seam runs. A model-judge check bound
   to a real node therefore never scores the human's value; and
-* the human decision itself never produces an ``EvalResult`` (the resolver
-  returns ``eval_result_id=None``, pinned in
-  ``tests/unit/core/eval_engine/test_policy_gate.py``).
+* the human decision itself never produces an ``CheckResult`` (the resolver
+  returns ``check_result_id=None``, pinned in
+  ``tests/unit/core/check_engine/test_policy_gate.py``).
 
 This module pins the executor-side half: the skip is load-bearing, not
 incidental. If a future change starts walking synthetic gate nodes through the
-capture/eval path, a model judge could score human-supplied data as agent
+capture/check path, a model judge could score human-supplied data as agent
 performance — this test fails first.
 """
 
@@ -41,7 +41,7 @@ def _executor() -> Any:
     return executor
 
 
-def _context(*, node_ids: set[str], eval_definitions_by_node: dict[str, Any] | None = None) -> ex._StreamContext:
+def _context(*, node_ids: set[str], check_definitions_by_node: dict[str, Any] | None = None) -> ex._StreamContext:
     return ex._StreamContext(
         node_ids=node_ids,
         guard=None,
@@ -52,7 +52,7 @@ def _context(*, node_ids: set[str], eval_definitions_by_node: dict[str, Any] | N
         pipeline_id=None,
         org_id=None,
         node_token_budgets=None,
-        eval_definitions_by_node=eval_definitions_by_node or {},
+        check_definitions_by_node=check_definitions_by_node or {},
         node_type_map=None,
     )
 
@@ -85,14 +85,14 @@ def _gate_event() -> dict[str, Any]:
 
 async def test_gate_output_is_never_captured_or_evaluated() -> None:
     """THE REGRESSION: a synthetic gate node's human-supplied output must not be
-    captured into ``completed_node_outputs`` nor reach the post-node eval seam."""
+    captured into ``completed_node_outputs`` nor reach the post-node check seam."""
     ctx = _context(node_ids={_REAL_NODE_ID})
     state = ex._StreamState()
     evaluate = AsyncMock()
     capture = MagicMock()
 
     with (
-        patch.object(ex.PipelineExecutor, "_intercept_node_output_and_run_evals", new=evaluate),
+        patch.object(ex.PipelineExecutor, "_intercept_node_output_and_run_checks", new=evaluate),
         patch.object(ex, "_record_chain_end_output", new=capture),
     ):
         await _executor()._handle_chain_end_event(state=state, ctx=ctx, lg_event=_gate_event())
@@ -107,9 +107,9 @@ async def test_gate_output_is_never_captured_or_evaluated() -> None:
 
 async def test_a_real_node_is_still_captured_and_evaluated() -> None:
     """The negative control: the skip is specific to synthetic gate ids. A real
-    node id still reaches capture and the post-node eval seam — so the test
+    node id still reaches capture and the post-node check seam — so the test
     above cannot pass vacuously."""
-    ctx = _context(node_ids={_REAL_NODE_ID}, eval_definitions_by_node={_REAL_NODE_ID: [object()]})
+    ctx = _context(node_ids={_REAL_NODE_ID}, check_definitions_by_node={_REAL_NODE_ID: [object()]})
     state = ex._StreamState()
     evaluate = AsyncMock(return_value={"output": {"from": "agent"}})
     capture = MagicMock(return_value={"from": "agent"})
@@ -120,7 +120,7 @@ async def test_a_real_node_is_still_captured_and_evaluated() -> None:
     }
 
     with (
-        patch.object(ex.PipelineExecutor, "_intercept_node_output_and_run_evals", new=evaluate),
+        patch.object(ex.PipelineExecutor, "_intercept_node_output_and_run_checks", new=evaluate),
         patch.object(ex, "_record_chain_end_output", new=capture),
     ):
         await _executor()._handle_chain_end_event(state=state, ctx=ctx, lg_event=event)

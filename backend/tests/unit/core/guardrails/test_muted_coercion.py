@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from farna.core.eval_engine import EvalType
+from farna.core.check_engine import CheckType
 from farna.core.guardrails import (
     serialize_guardrail_pin,
     to_engine_definition,
@@ -28,7 +28,7 @@ def _row(**overrides):
     row.pipeline_id = uuid.uuid4()
     row.node_id = None
     row.name = "guardrail"
-    row.eval_type = EvalType.GUARDRAIL
+    row.check_type = CheckType.GUARDRAIL
     row.config_json = {"action": "block"}
     row.failure_behaviour = "warn"
     row.pass_threshold = None
@@ -45,7 +45,7 @@ def _pin(**overrides):
         "pipeline_id": str(uuid.uuid4()),
         "node_id": None,
         "name": "guardrail",
-        "eval_type": EvalType.GUARDRAIL.value,
+        "check_type": CheckType.GUARDRAIL.value,
         "config_json": {"action": "block"},
         "failure_behaviour": "warn",
         "pass_threshold": None,

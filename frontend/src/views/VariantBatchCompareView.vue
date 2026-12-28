@@ -124,12 +124,12 @@
                 {{ $t('views.variantBatch.viewRun') }}
               </a>
             </div>
-            <div v-if="run.eval_results.length > 0" class="mb-3">
-              <div class="mb-1 text-xs font-medium text-muted-foreground">{{ $t('views.variantBatch.evals') }}</div>
+            <div v-if="run.check_results.length > 0" class="mb-3">
+              <div class="mb-1 text-xs font-medium text-muted-foreground">{{ $t('views.variantBatch.checks') }}</div>
               <div class="flex flex-wrap gap-2">
                 <span
-                  v-for="er in run.eval_results"
-                  :key="er.eval_id"
+                  v-for="er in run.check_results"
+                  :key="er.check_id"
                   class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums"
                   :class="er.passed ? 'text-success-text' : 'text-destructive'"
                   :title="er.detail ?? undefined"
@@ -329,7 +329,7 @@ function statusBadgeClass(run: VariantBatchRun): string {
   if (run.run_status === 'failed' || run.run_status === 'stalled' || run.run_status === 'budget_exceeded') {
     return 'badge badge-status-destructive capitalize'
   }
-  if (run.run_status === 'cancelled' || run.run_status === 'eval_failed') return 'badge badge-status-warning capitalize'
+  if (run.run_status === 'cancelled' || run.run_status === 'check_failed') return 'badge badge-status-warning capitalize'
   if (nonTerminalStatuses.has(run.run_status)) return 'badge badge-status-primary capitalize'
   return 'badge badge-status-muted capitalize'
 }

@@ -54,6 +54,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.pipeline_engine.classify import REASON_NO_WORK, RunClassificationValue
 from farna.db.models.run import TERMINAL_STATUSES
+from farna.vocab_compat import to_storage_statuses
 
 _log = logging.getLogger(__name__)
 
@@ -194,7 +195,7 @@ _STREAK_RETRY_COOLDOWN_SECONDS = 15 * 60  # retry a pending member at most once 
 # never silently change the walk. Assembled into the SQL constants via
 # ``__STATUSES__`` placeholders + ``str.replace`` (bandit S608 flags
 # f-string/format SQL; these are static frozensets, never user input).
-_STREAK_STATUSES_SQL = ",".join(f"'{s}'" for s in sorted(TERMINAL_STATUSES))
+_STREAK_STATUSES_SQL = ",".join(f"'{s}'" for s in to_storage_statuses(TERMINAL_STATUSES))
 # Classification values derived from the single source of truth
 # (``RunClassificationValue``) so a new value can never silently change the
 # walk's countable / stop predicates.

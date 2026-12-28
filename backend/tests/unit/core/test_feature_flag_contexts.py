@@ -102,7 +102,7 @@ def _db_flags() -> list[dict[str, object]]:
         {"name": "sso", "description": "SSO", "tier_id": "team", "depends_on": None, "is_active": True},
         {
             "name": "eval_system",
-            "description": "Built-in eval runner for LLM output quality gates",
+            "description": "Built-in check runner for LLM output quality gates",
             "tier_id": "community",
             "depends_on": None,
             "is_active": True,

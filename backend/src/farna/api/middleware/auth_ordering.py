@@ -165,6 +165,7 @@ PRE_AUTH_API_ROUTES: Final[tuple[PreAuthRoute, ...]] = (
         "pre-enrollment read-only invite token probe (the token IS the credential; never answers 401)",
     ),
     PreAuthRoute("POST", "/api/v1/auth/refresh", "refresh-token rotation (httpOnly refresh cookie is the credential)"),
+    PreAuthRoute("GET", "/api/v1/agent-versions/{version_id}/bundle", "runner bundle fetch (a dedicated per-attempt agent bundle-fetch grant IS the credential; broad API keys and JWTs are refused)"),
     PreAuthRoute("POST", "/api/v1/auth/logout", "logout (httpOnly refresh cookie is the credential; nothing to authorise)"),
     PreAuthRoute("POST", "/api/v1/auth/saml/acs", "SAML assertion consumer service (IdP-authenticated via the assertion)"),
     PreAuthRoute("POST", "/api/v1/auth/saml/acs/{provider_id}", "SAML assertion consumer service (IdP-authenticated via the assertion)"),
@@ -187,6 +188,7 @@ PRE_AUTH_API_ROUTES: Final[tuple[PreAuthRoute, ...]] = (
     # -- Shared-secret channels: the credential is a signature/token in the
     #    request, not a session. Source: EXEMPT + each route module's docstring.
     PreAuthRoute("POST", "/api/v1/deployment/drain", "deploy drain control (shared-secret Bearer token, FARNA_CONTROL_DEPLOY_DRAIN_TOKEN)"),
+    PreAuthRoute("POST", "/api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}", "egress broker model proxy (per-run broker token is the credential)"),
     PreAuthRoute("POST", "/api/v1/errors/ingest/public", "public frontend error ingestion (no credential by design; IP rate-limited, orphan-org partition)"),
     PreAuthRoute("POST", "/api/v1/triggers/{trigger_id}/webhook", "trigger webhook (per-trigger HMAC / shared secret; HMAC-less triggers accept by design)"),
     PreAuthRoute("POST", "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}", "trigger webhook replay (runner-or-HMAC in handler)"),

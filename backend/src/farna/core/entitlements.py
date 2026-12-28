@@ -74,7 +74,7 @@ ENTITLEMENTS: dict[str, Entitlement] = {
     "identity": Entitlement(
         key="identity",
         name="Identity",
-        description="Single sign-on, SCIM provisioning and team-level role-based access control",
+        description="Single sign-on, team-level role-based access control and SCIM provisioning (planned for Beta)",
         flags=("sso", "scim", "team_rbac"),
         legacy_keys=("sso", "scim", "team_rbac"),
     ),

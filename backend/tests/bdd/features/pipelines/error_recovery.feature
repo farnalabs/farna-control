@@ -21,11 +21,11 @@ Feature: Pipeline Error Recovery
     Then the run status becomes "failed"
     And the error_code is "lock_timeout"
 
-  Scenario: Eval suite threshold blocks completion
-    Given a running pipeline "deploy-service" with eval suite configured
-    When post-completion eval thresholds are not met
+  Scenario: Check suite threshold blocks completion
+    Given a running pipeline "deploy-service" with check suite configured
+    When post-completion check thresholds are not met
     Then the run status becomes "failed"
-    And the error_code is "eval_suite_blocked"
+    And the error_code is "check_suite_blocked"
 
   Scenario: Run can be resumed from awaiting_human
     Given a run that is awaiting human decision

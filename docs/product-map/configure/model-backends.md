@@ -12,12 +12,15 @@ code:
   - backend/src/farna/core/mcp/scope_validator.py
   - backend/src/farna/core/team_visibility.py
   - backend/src/farna/model_backends/base.py
+  - backend/src/farna/model_backends/health.py
   - backend/src/farna/model_backends/openai
   - backend/src/farna/model_backends/anthropic
   - backend/src/farna/db/models/model_backend.py
 unit-tests:
   - backend/tests/unit/model_backend_hub/test_hub.py
   - backend/tests/unit/model_backends/test_base.py
+  - backend/tests/unit/model_backends/test_health_classification.py
+  - backend/tests/unit/api/test_model_backend_health_check_classification.py
   - backend/tests/unit/model_backends/test_openai.py
   - backend/tests/unit/model_backends/test_anthropic.py
   - backend/tests/unit/model_backends/test_shared.py
@@ -57,6 +60,14 @@ selecting a healthy configured fallback or rotating across the org's healthy bac
 and provider adapters under `backend/src/farna/model_backends/*` implement the
 `ModelBackendBase` contract with per-provider configuration (most wrap a
 LangChain `BaseChatModel` internally).
+
+The bounded health-check route (`POST /api/v1/model-backends/{backend_id}/health-check`,
+reusing `HEALTH_CHECK_TIMEOUT`) returns a stable `reason_code` on an unhealthy result
+(`invalid_credentials`, `rate_limited`, `model_not_found`, `unreachable`, `timeout`,
+`unknown`) classified from the redacted health result (status code, transport
+error kind or detail) by `classify_health_failure` in
+`backend/src/farna/model_backends/health.py`; healthy and `not_applicable` results
+carry no `reason_code`.
 
 ## Behaviors
 
@@ -149,6 +160,16 @@ LangChain `BaseChatModel` internally).
       `backend/tests/unit/mcp/test_mcp_schema_tools.py`,
       `backend/tests/unit/api/test_model_backend_fallback_validation.py`)
       <!-- behaviour: model-backends-11 | tests: backend/tests/unit/mcp/test_mcp_schema_tools.py, backend/tests/unit/api/test_model_backend_fallback_validation.py -->
+- [x] MCP `create_model_backend` enforces the same organisation-wide unique-name
+      guard as the REST create route through the shared
+      `get_model_backend_by_name_for_update` `SELECT ... FOR UPDATE` helper under
+      the bounded mutation row-lock timeout: a duplicate answers
+      `{"error": "conflict", "field": "name"}` without creating a row or a setup
+      handoff, and the same helper backs the REST route's duplicate refusal
+      (`backend/src/farna/api/mcp_tools/connectors.py`,
+      `backend/src/farna/db/crud/model_backend.py`,
+      `backend/src/farna/api/routes/model_backends.py`)
+      <!-- behaviour: model-backends-12 | tests: backend/tests/unit/mcp/test_mcp_schema_tools.py::test_create_model_backend_duplicate_name_returns_conflict, backend/tests/unit/api/test_model_backends_endpoint.py::test_create_model_backend_duplicate_name_returns_409 -->
 
 ## Known Gaps
 
@@ -156,13 +177,14 @@ LangChain `BaseChatModel` internally).
   owned by `feat-costs`; this entry tracks provider configuration and selection only.
 - **Hub failover is per-process healthy-state** - a shared cross-worker health view of
   registered backends is not modelled; each worker re-reads backend state via the hub.
-- **MCP `create_model_backend` skips the REST create route's unique-name pre-check** -
-  REST runs a `SELECT ... FOR UPDATE` on `(organisation_id, name)` and returns 409 on a
-  duplicate, but the MCP tool writes through `db_create_model_backend` without that
-  guard and `model_backends` has no unique constraint on `(organisation_id, name)`, so
-  MCP can create duplicate names where REST returns 409.
 
 ## QA History
+- 2026-12-19: **Improve Architecture product-map walk** - closed the recorded MCP
+  unique-name gap: `create_model_backend` now runs the REST create route's
+  bounded `SELECT ... FOR UPDATE` duplicate check through the shared
+  `get_model_backend_by_name_for_update` helper before writing or minting a
+  setup handoff, answering the branchable `conflict` (`field: name`) error on a
+  duplicate. Added unit coverage for the conflict and the free-name path.
 - 2026-12-04: **Improve Architecture product-map walk** - bound
   `model-backends-08` to the shared per-provider contract tests
   (`test_shared.py`, `test_openai.py`, `test_anthropic.py`) and the `configure` /

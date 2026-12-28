@@ -1,0 +1,137 @@
+---
+id: feat-agents
+prd: N/A
+adr: []
+code:
+  - frontend/src/views/agents
+  - frontend/src/components/agents
+  - frontend/src/views/AgentEditorView.vue
+  - frontend/src/composables/useAgentDisplay.ts
+  - frontend/src/composables/useAgentInheritance.ts
+  - frontend/src/composables/useAgentResources.ts
+  - frontend/src/router/index.ts
+  - frontend/src/config/navigation.ts
+  - backend/src/farna/api/routes/agents.py
+  - backend/src/farna/api/routes/agent_versions.py
+unit-tests:
+  - frontend/src/__tests__/agentsNavigationScaffold.spec.ts
+  - frontend/src/__tests__/AgentSnippetsView.spec.ts
+  - frontend/src/__tests__/AgentEditorView.spec.ts
+  - frontend/src/__tests__/AgentEditorResources.spec.ts
+  - frontend/src/__tests__/AgentsManagementViews.spec.ts
+  - frontend/src/__tests__/agentResourceEditors.spec.ts
+  - frontend/src/__tests__/useAgentDisplay.spec.ts
+  - frontend/src/__tests__/useAgentInheritance.spec.ts
+  - frontend/src/__tests__/CommandPalette.spec.ts
+  - frontend/tests/e2e/agents-management.spec.ts
+  - backend/tests/unit/api/test_farna_agents_api.py
+  - backend/tests/unit/api/test_agents_endpoint.py
+status: partial
+---
+
+# Farna Agents
+
+Agents and Snippets navigation, routes and product-map scaffolding, the
+FAR-3527 agent management UI part A and the FAR-3528 inheritance, preview and
+resource editors. `/agents` is the Agents list route in the CONFIGURATION
+sidebar group with Agents and Snippets tabs; `/agents/snippets` hosts the
+snippet library, and the agent detail and version-history routes live under
+`/agents`, while the existing agent create and edit routes stay live and keep
+their live `/pipelines` parent so cancelling or following the breadcrumb never
+bounces a normal-mode user to the Dashboard. FAR-3527 part A delivers the
+management UIs for `/agents`, `/agents/:id` and `/agents/:id/versions`, while
+FAR-3526 delivers the `/agents/snippets` snippet library (folders, tags, search,
+plain-text source viewer and editor, delete guard). The four routes
+(`/agents`, `/agents/snippets`, `/agents/:id`, `/agents/:id/versions`) remain
+`visibility: unreleased` (dev-mode only); `/agents/new` and `/agents/:id/edit`
+stay live.
+
+## Behaviors
+
+- [x] Agents list shows name, description, kind badge, harness, current version,
+      based-on parent and used-by pipeline count from the agents API metadata;
+      search and kind filters apply over loaded rows, Load more pages through the
+      remaining agents, the empty state offers Start from and New agent, and
+      callers without agent.create see a read-only notice
+      (`frontend/src/__tests__/AgentsManagementViews.spec.ts`)
+      <!-- behaviour: agents-01 | tests: frontend/src/__tests__/AgentsManagementViews.spec.ts::lists agents with version metadata and filters by search text -->
+- [x] Agent detail shows the current published version, status, digest,
+      based-on parent, used-by count, harness, resolved prompt preview and
+      version-history link; Edit is gated on agent.update and callers without it
+      see a read-only explanation (`frontend/src/__tests__/AgentsManagementViews.spec.ts`)
+      <!-- behaviour: agents-02 | tests: frontend/src/__tests__/AgentsManagementViews.spec.ts::renders the current version prompt preview and summary on the detail page, frontend/src/__tests__/AgentsManagementViews.spec.ts::shows a read-only explanation on the detail page without agent.update -->
+- [x] The create and edit editor exposes basics (name, description, slug, kind
+      defaulting to harness), harness and model_class fields, Start from blank,
+      existing agent exact published version or seeded library example, exact
+      parent-version selection on edit, draft save and a gated Publish action;
+      switching Start from mode clears selections and provenance and switching to
+      blank resets the form, and a sparse seeded example resets config defaults
+      (`frontend/src/__tests__/AgentEditorView.spec.ts`,
+      `frontend/tests/e2e/agents-management.spec.ts`)
+      <!-- behaviour: agents-03 | tests: frontend/src/__tests__/AgentEditorView.spec.ts::clears source selections and copied fields on mode change and resets the form on blank, frontend/src/__tests__/AgentEditorView.spec.ts::resets config defaults before applying a sparse seeded example, frontend/src/__tests__/AgentEditorView.spec.ts::publishes a harness draft from the editor and announces the digest, frontend/tests/e2e/agents-management.spec.ts::starts from a seeded example and publishes a draft version -->
+- [x] Version history lists vN with localized status/source, harness, digest and
+      based-on parent version number; Load more pages through remaining versions;
+      publishing a draft is gated on agent.publish and announces the version and
+      digest or surfaces validation errors (`frontend/src/__tests__/AgentsManagementViews.spec.ts`)
+      <!-- behaviour: agents-04 | tests: frontend/src/__tests__/AgentsManagementViews.spec.ts::publishes a draft version and announces the digest, frontend/src/__tests__/AgentsManagementViews.spec.ts::surfaces a publish validation error without showing a success notice, frontend/src/__tests__/AgentsManagementViews.spec.ts::loads further version pages and recovers from a page error -->
+- [x] Agent list/detail responses expose current-version metadata (number, status,
+      digest, parent version number, harness) and used-by counts from
+      non-archived pipelines, and version responses expose parent_version_no
+      (`backend/tests/unit/api/test_farna_agents_api.py`,
+      `backend/tests/unit/api/test_agents_endpoint.py`)
+      <!-- behaviour: agents-05 | tests: backend/tests/unit/api/test_farna_agents_api.py::test_agent_version_parent_version_no_and_agent_metadata, backend/tests/unit/api/test_agents_endpoint.py::test_agent_response_coerces_version_metadata_types -->
+- [ ] Snippet library list, search, folder navigation, editor and delete flows
+      delivered by FAR-3526 (`frontend/src/__tests__/AgentSnippetsView.spec.ts`)
+      <!-- behaviour: agents-06 | tests: none -->
+- [ ] Pipeline node picker selects an exact published agent version and runner
+      profile
+      <!-- behaviour: agents-07 | tests: none -->
+- [ ] Run detail shows dispatched agent version, resolved digest and runner
+      provenance
+      <!-- behaviour: agents-08 | tests: none -->
+- [x] Agent editor and detail show an inheritance view: Based on the exact parent
+      version, inherited versus changed or added lists with text and icon labels,
+      a pinned-version notice, a parent-newer notice whose explicit update action
+      creates a new child version pinned to the newer parent, and a read-only
+      resolved preview with per-field provenance and both digests rendered as
+      escaped plain text
+      <!-- behaviour: agents-09 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::renders the resolved preview and inheritance lists with escaped content, frontend/src/__tests__/AgentEditorResources.spec.ts::shows a newer parent version and rebases only through the explicit action, frontend/src/__tests__/AgentsManagementViews.spec.ts::renders inheritance and resolved preview provenance on the detail page, frontend/tests/e2e/agents-management.spec.ts::shows inheritance provenance and the resolved preview on the agent detail page -->
+- [x] Agent editor authors role and guidance snippets with a version-pinned
+      picker and escaped preview, skill and text files with path-safety
+      validation, approved MCP server refs with pinned tools hashes, narrow-only
+      tool permissions and capability/model/harness fields; saved version
+      payloads carry include/append/override/remove modes with stable target keys
+      and path validation blocks save
+      <!-- behaviour: agents-10 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::saves snippet file MCP secret and permission operations with their modes and keys, frontend/src/__tests__/AgentEditorResources.spec.ts::blocks save when a file operation loses its content, frontend/src/__tests__/agentResourceEditors.spec.ts::pins an exact snippet version and previews its body as escaped text, frontend/src/__tests__/agentResourceEditors.spec.ts::supports append mode override and remove operations on inherited snippets, frontend/src/__tests__/agentResourceEditors.spec.ts::rejects unsafe paths and requires content before adding a file, frontend/src/__tests__/agentResourceEditors.spec.ts::lists approved servers only and pins the observed tools hash, frontend/src/__tests__/agentResourceEditors.spec.ts::offers only narrowing values for an inherited restriction and prevents removing denials -->
+- [x] Secret reference binding is gated behind the effective secret.use
+      permission: without it references are read-only with an explanatory notice
+      and secret_refs is omitted from the update payload so existing bindings are
+      preserved; references are validated as secretref:// or template references
+      and never secret values
+      <!-- behaviour: agents-11 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::keeps secret references read-only and omits them from the payload without secret.use, frontend/src/__tests__/agentResourceEditors.spec.ts::shows a read-only notice without secret.use and never renders values, frontend/src/__tests__/agentResourceEditors.spec.ts::binds validated references only and overrides inherited env keys -->
+- [x] The versions page offers a read-only comparison of two saved versions,
+      fetching each version preview and rendering two-column resolved summaries
+      plus added, removed and changed field lists with escaped plain text, and
+      reports self-comparison or fetch errors inline
+      <!-- behaviour: agents-12 | tests: frontend/src/__tests__/AgentsManagementViews.spec.ts::compares two agent versions read-only from the versions page, frontend/src/__tests__/agentResourceEditors.spec.ts::renders two-column summaries with added removed and changed items, frontend/src/__tests__/agentResourceEditors.spec.ts::renders no-change loading error and retry states -->
+- [x] Agent and agent-version responses expose parent_agent_id and
+      parent_agent_name (and current_version_parent_agent_id/name on agents) so
+      the editor and detail page render Based on the parent agent name and
+      version; the editor fetches the parent agent's versions directly with
+      cursor pagination, auto-detects a newer parent version and rebases a draft
+      without sending masked secret references while preserving stored secret
+      refs
+      <!-- behaviour: agents-13 | tests: backend/tests/unit/api/test_farna_agents_api.py::test_agent_version_parent_agent_metadata_and_rebase_preserves_secret_refs, frontend/src/__tests__/AgentEditorResources.spec.ts::loads a cross-agent parent directly with cursor pagination and shows its name, frontend/src/__tests__/AgentEditorResources.spec.ts::shows a newer parent version and rebases only through the explicit action, frontend/src/__tests__/AgentsManagementViews.spec.ts::renders the parent agent name on the detail page when provided -->
+
+## Known Gaps
+
+- Snippet library list, search, folder navigation, editor and delete flows are
+  delivered by FAR-3526.
+- Pipeline node picker pinned-version selection and run-detail provenance are not
+  part of the management UI slices.
+- The secret reference picker accepts validated `secretref://` references and
+  inherits known environment keys; no REST endpoint lists vault key names, so a
+  live vault key catalogue is not shown in the UI.
+- Tool permission editing covers the seven named categories; a local wildcard
+  entry is preserved from an existing version but not editable as a single
+  control.

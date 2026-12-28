@@ -2,17 +2,17 @@
 
 Integration coverage against real Postgres (testcontainers) for the chunk's
 acceptance criteria that need the migrated schema, the executor's real
-eval-def build, the compiled graph, and the resume seam:
+check-def build, the compiled graph, and the resume seam:
 
 * **C1** — ``policy_gates.evaluation_mode`` exists: TEXT NOT NULL DEFAULT
   ``'automatic'`` with CHECK ``('automatic', 'human')`` (``pg_constraint`` /
   ``information_schema`` queries).
 * **C8** — graph build fails closed: a node carrying a human-mode-governed
-  eval must be the source of EXACTLY ONE edge that compiles an HITL review
+  check must be the source of EXACTLY ONE edge that compiles an HITL review
   gate, and that gate's config must not carry an explicit
   ``human_only: false`` (direct ``build_graph_from_json`` calls).
 * **C9/C10/C14** — E2E approve: the run pauses at the existing interrupt
-  (no EvalResult / PolicyGateDecision / EvalResult-block while pending), a
+  (no CheckResult / PolicyGateDecision / CheckResult-block while pending), a
   committed approval resumes it to completion, and exactly one Evidence row
   ``gate_decision_<policy_gate_id>`` (subject run, ``value=true``) exists.
 * **C15** — E2E reject: the run follows the existing reject path and the
@@ -57,11 +57,11 @@ _FIXTURES = {
 
 
 # ---------------------------------------------------------------------------
-# Seeds — Eval + PolicyGate (evaluation_mode) for the gate's SOURCE node
+# Seeds — Check + PolicyGate (evaluation_mode) for the gate's SOURCE node
 # ---------------------------------------------------------------------------
 
 
-async def _seed_eval_with_gate(
+async def _seed_check_with_gate(
     engine: AsyncEngine,
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
@@ -71,34 +71,34 @@ async def _seed_eval_with_gate(
     action: str = "block",
     evaluation_mode: str = "human",
 ) -> tuple[uuid.UUID, uuid.UUID]:
-    """Insert a node-scoped Eval + its live PolicyGate; return ``(eval_id, gate_id)``."""
-    eval_id = uuid.uuid4()
+    """Insert a node-scoped Check + its live PolicyGate; return ``(check_id, gate_id)``."""
+    check_id = uuid.uuid4()
     gate_id = uuid.uuid4()
     async with engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, pass_threshold, suite_id, version, account_id) VALUES (:id, :oid, :pid, CAST(:nid AS uuid), :name, 'regex', CAST(:cfg AS json), NULL, NULL, 1, :aid)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, pass_threshold, suite_id, version, account_id) VALUES (:id, :oid, :pid, CAST(:nid AS uuid), :name, 'regex', CAST(:cfg AS json), NULL, NULL, 1, :aid)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "nid": node_id,
-                "name": "human-gate-eval",
+                "name": "human-gate-check",
                 "cfg": json.dumps({"field": "greeting", "pattern": "hi"}),
                 "aid": str(account_id),
             },
         )
         await conn.execute(
-            text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action, evaluation_mode, version, enabled, enabled_at) VALUES (:id, :oid, :eid, CAST(:nid AS uuid), :action, :mode, 1, true, now())"),
+            text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, evaluation_mode, version, enabled, enabled_at) VALUES (:id, :oid, :eid, CAST(:nid AS uuid), :action, :mode, 1, true, now())"),
             {
                 "id": str(gate_id),
                 "oid": str(org_id),
-                "eid": str(eval_id),
+                "eid": str(check_id),
                 "nid": node_id,
                 "action": action,
                 "mode": evaluation_mode,
             },
         )
-    return eval_id, gate_id
+    return check_id, gate_id
 
 
 async def _run_query(engine: AsyncEngine, sql: str, params: dict[str, object] | None = None) -> list[tuple]:
@@ -124,10 +124,10 @@ async def _seed_human_gate_run(
     *,
     evaluation_mode: str = "human",
 ) -> dict[str, object]:
-    """Seed org/account/pipeline/snapshot/run + human-mode Eval/PolicyGate.
+    """Seed org/account/pipeline/snapshot/run + human-mode Check/PolicyGate.
 
-    Node ids are UUIDs (``Eval.node_id`` is a UUID column) so the DTO build
-    keys the eval onto the gate's SOURCE node.
+    Node ids are UUIDs (``Check.node_id`` is a UUID column) so the DTO build
+    keys the check onto the gate's SOURCE node.
     """
     org_id = await rt._seed_org(db_engine, label)
     account_id = await rt._seed_account(db_engine, org_id, f"{label.lower()}-{uuid.uuid4().hex[:8]}@test.local")
@@ -145,7 +145,7 @@ async def _seed_human_gate_run(
     graph = rt._hitl_graph(node_a, node_b, str(backend_id), gate_config)
     snapshot_id = await rt._seed_snapshot(db_engine, org_id, pipeline_id, graph)
     run_id = await rt._seed_run(db_engine, org_id, pipeline_id, snapshot_id)
-    eval_id, gate_id = await _seed_eval_with_gate(
+    check_id, gate_id = await _seed_check_with_gate(
         db_engine,
         org_id,
         pipeline_id,
@@ -163,7 +163,7 @@ async def _seed_human_gate_run(
         "node_a": node_a,
         "node_b": node_b,
         "gate_config": gate_config,
-        "eval_id": eval_id,
+        "check_id": check_id,
         "gate_id": gate_id,
     }
 
@@ -182,11 +182,11 @@ async def _interrupt(db_engine: AsyncEngine, migrated_db_url: str, ctx: dict[str
 
 
 async def _decision_counts(db_engine: AsyncEngine, run_id: uuid.UUID) -> dict[str, int]:
-    """Row counts proving the human path writes no eval/decision rows."""
+    """Row counts proving the human path writes no check/decision rows."""
     return {
-        "eval_results": await _count(
+        "check_results": await _count(
             db_engine,
-            "SELECT count(*) FROM eval_results WHERE run_id = :rid",
+            "SELECT count(*) FROM check_results WHERE run_id = :rid",
             {"rid": str(run_id)},
         ),
         "policy_gate_decisions": await _count(
@@ -276,14 +276,14 @@ async def test_c1_evaluation_mode_column_default_and_check(db_engine: AsyncEngin
     org_id = await rt._seed_org(db_engine, "C1Check")
     account_id = await rt._seed_account(db_engine, org_id, f"c1-check-{uuid.uuid4().hex[:8]}@test.local")
     pipeline_id = await rt._seed_pipeline(db_engine, org_id, "PipeC1Check", account_id)
-    eval_id, _gate_id = await _seed_eval_with_gate(db_engine, org_id, pipeline_id, account_id, str(uuid.uuid4()))
+    check_id, _gate_id = await _seed_check_with_gate(db_engine, org_id, pipeline_id, account_id, str(uuid.uuid4()))
     from sqlalchemy.exc import DBAPIError
 
     with pytest.raises(DBAPIError):
         await _run_query(
             db_engine,
-            "UPDATE policy_gates SET evaluation_mode = 'telepathic' WHERE eval_id = :eid",
-            {"eid": str(eval_id)},
+            "UPDATE policy_gates SET evaluation_mode = 'telepathic' WHERE check_id = :eid",
+            {"eid": str(check_id)},
         )
 
 
@@ -294,13 +294,13 @@ async def test_c1_evaluation_mode_column_default_and_check(db_engine: AsyncEngin
 
 
 def _human_dto(node_id: str, *, mode: str = "human") -> object:
-    from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
+    from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 
-    return EvalDefDTO(
+    return CheckDefDTO(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
-        name="human-gate-eval",
-        eval_type="regex",
+        name="human-gate-check",
+        check_type="regex",
         config={"field": "greeting", "pattern": "hi"},
         failure_behaviour="block",
         node_id=node_id,
@@ -352,11 +352,11 @@ def _two_node_graph(edge_extra: dict[str, object] | None = None) -> tuple[dict, 
 def _build(graph: dict, by_node: dict) -> object:
     from farna.core.pipeline_engine.graph_cache import build_graph_from_json
 
-    return build_graph_from_json(graph, eval_definitions_by_node=by_node)
+    return build_graph_from_json(graph, check_definitions_by_node=by_node)
 
 
 def test_c8_human_gate_with_exactly_one_pause_edge_compiles() -> None:
-    """The happy shape: one HITL edge from the eval's node — build succeeds."""
+    """The happy shape: one HITL edge from the check's node — build succeeds."""
     graph, node_a, _node_b = _two_node_graph()
     compiled = _build(graph, {node_a: [_human_dto(node_a)]})
     assert compiled is not None
@@ -409,7 +409,7 @@ def test_c8_explicit_human_only_false_raises() -> None:
 
 
 def test_c8_automatic_mode_gates_are_unaffected() -> None:
-    """A node whose only governed eval is automatic-mode needs no pause edge
+    """A node whose only governed check is automatic-mode needs no pause edge
     (today's behaviour byte-identical)."""
     graph, node_a, _node_b = _two_node_graph()
     graph["edges"][0].pop("hitl_review_config")
@@ -429,17 +429,17 @@ async def test_c14_e2e_approve_grounds_evidence_and_writes_no_decision_row(
     """A human-mode gate pauses at the existing interrupt; an approval (the
     decision committed the way routes/hitl.py does) resumes the run to
     completion and grounds exactly one ``value=true`` Evidence row — with
-    zero EvalResult / PolicyGateDecision rows at any point."""
+    zero CheckResult / PolicyGateDecision rows at any point."""
     ctx = await _seed_human_gate_run(db_engine, "C14Approve")
     run_id = ctx["run_id"]
     gate_id = ctx["gate_id"]
 
     review_id = await _interrupt(db_engine, migrated_db_url, ctx)
 
-    # C9 (pre): while pending, no evidence / eval result / decision row.
+    # C9 (pre): while pending, no evidence / check result / decision row.
     counts = await _decision_counts(db_engine, run_id)  # type: ignore[arg-type]
     assert counts["evidence"] == 0
-    assert counts["eval_results"] == 0
+    assert counts["check_results"] == 0
     assert counts["policy_gate_decisions"] == 0
 
     await _resume_with_decision(db_engine, migrated_db_url, ctx, review_id, action="approved", expected_status="complete")
@@ -463,18 +463,18 @@ async def test_c14_e2e_approve_grounds_evidence_and_writes_no_decision_row(
     # C11: zero PolicyGateDecision rows for the run.
     counts = await _decision_counts(db_engine, run_id)  # type: ignore[arg-type]
     assert counts["policy_gate_decisions"] == 0
-    assert counts["eval_results"] == 0  # the human-governed eval never computed
+    assert counts["check_results"] == 0  # the human-governed check never computed
     assert counts["evidence"] == 1
 
     # C11: the reconciler reports zero anomalies for the org.
-    from farna.core.eval_engine.decision_reconcile import reconcile_decision_records
+    from farna.core.check_engine.decision_reconcile import reconcile_decision_records
     from farna.db.rls import set_rls_org
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session, session.begin():
         await set_rls_org(session, ctx["org_id"])  # type: ignore[arg-type]
         report = await reconcile_decision_records(session, org_id=ctx["org_id"])  # type: ignore[arg-type]
-    assert report.counts_by_kind().get("missing_eval_result_id", 0) == 0
+    assert report.counts_by_kind().get("missing_check_result_id", 0) == 0
     assert not report.anomalies
 
 
@@ -501,7 +501,7 @@ async def test_c15_e2e_reject_grounds_false_evidence(
 
     counts = await _decision_counts(db_engine, run_id)  # type: ignore[arg-type]
     assert counts["policy_gate_decisions"] == 0
-    assert counts["eval_results"] == 0
+    assert counts["check_results"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -517,7 +517,7 @@ async def test_c12_grounding_failure_is_fail_open(
     """An ``append_evidence`` failure during resume must NOT fail the run or
     the already-committed decision: the run still completes and a structured
     warning is logged."""
-    import farna.core.eval_engine.evidence_layer as evidence_layer
+    import farna.core.check_engine.evidence_layer as evidence_layer
 
     ctx = await _seed_human_gate_run(db_engine, "C12FailOpen")
     run_id = ctx["run_id"]
@@ -647,14 +647,14 @@ async def test_m4_human_mode_flip_after_pause_still_grounds_the_decision(
     db_engine: AsyncEngine,
     migrated_db_url: str,
 ) -> None:
-    """THE M4 defect: ``executor.resume()`` re-builds the eval DTOs from the
+    """THE M4 defect: ``executor.resume()`` re-builds the check DTOs from the
     LIVE gate rows, so flipping ``evaluation_mode`` between pause and resume
     changed the resumed run — the Evidence grounding (keyed on the mode)
     silently stopped matching and the human decision went unrecorded.
 
     The fire-time stamp on the claim row re-freezes the mode, so the resumed
     run behaves as it STARTED: the decision is still grounded, and no
-    automatic eval/decision row appears for a run that started ``human``."""
+    automatic check/decision row appears for a run that started ``human``."""
     ctx = await _seed_human_gate_run(db_engine, "M4FlipAuto")
     run_id = ctx["run_id"]
     gate_id = ctx["gate_id"]
@@ -679,7 +679,7 @@ async def test_m4_human_mode_flip_after_pause_still_grounds_the_decision(
     assert rows[0][0] is True
 
     counts = await _decision_counts(db_engine, run_id)  # type: ignore[arg-type]
-    assert counts["eval_results"] == 0, "a run that started human must never evaluate the gate automatically"
+    assert counts["check_results"] == 0, "a run that started human must never evaluate the gate automatically"
     assert counts["policy_gate_decisions"] == 0
 
 
@@ -688,7 +688,7 @@ async def test_m4_automatic_mode_flip_after_pause_grounds_nothing(
     migrated_db_url: str,
 ) -> None:
     """The reverse flip (automatic -> human mid-run): a run that STARTED
-    ``automatic`` computed its eval before the pause and must NOT ground a
+    ``automatic`` computed its check before the pause and must NOT ground a
     human Evidence row just because the live mode changed — provenance would
     claim a human evaluation that never happened. The freeze keeps the resume
     build on ``automatic``: no Evidence row, and the pre-pause row counts are
@@ -711,5 +711,5 @@ async def test_m4_automatic_mode_flip_after_pause_grounds_nothing(
 
     after = await _decision_counts(db_engine, run_id)  # type: ignore[arg-type]
     assert after["evidence"] == 0, "a run that started automatic must never ground human Evidence"
-    assert after["eval_results"] == before["eval_results"], "resume must not re-evaluate the gate"
+    assert after["check_results"] == before["check_results"], "resume must not re-evaluate the gate"
     assert after["policy_gate_decisions"] == before["policy_gate_decisions"]

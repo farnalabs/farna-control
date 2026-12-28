@@ -1,6 +1,6 @@
 /**
  * Centralized run-status classification constants shared across run views.
- * These match the DB CHECK constraint: status IN ('pending', 'running', 'awaiting_human', 'claimed', 'unknown', 'hitl_parked', 'complete', 'failed', 'cancelled', 'eval_failed', 'stalled', 'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected')
+ * These match the DB CHECK constraint: status IN ('pending', 'running', 'awaiting_human', 'claimed', 'unknown', 'hitl_parked', 'complete', 'failed', 'cancelled', 'check_failed', 'stalled', 'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected')
  * Used by RunsListView (non-terminal → show the Cancel/Stop action) and RunDetailView (terminal → hide Cancel / stop polling).
  * 'stalled' is terminal: a sandbox agent that went silent past the idle watchdog had its sandbox killed.
  * 'budget_exceeded' is terminal: the cost controller finalized the run when the per-agent token budget was breached.
@@ -14,7 +14,7 @@
  * out of 'awaiting_human'; the gate stays open and claimable and a decision (or the dispatcher reconcile)
  * re-enters the run into normal admission.
  */
-export const TERMINAL_STATUSES = ['complete', 'failed', 'cancelled', 'eval_failed', 'stalled', 'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected'] as const
+export const TERMINAL_STATUSES = ['complete', 'failed', 'cancelled', 'check_failed', 'stalled', 'budget_exceeded', 'router_no_match', 'cost_ceiling_exceeded', 'compensation_failed', 'rejected'] as const
 
 export const NON_TERMINAL_STATUSES = ['pending', 'running', 'awaiting_human', 'claimed', 'unknown', 'hitl_parked'] as const
 

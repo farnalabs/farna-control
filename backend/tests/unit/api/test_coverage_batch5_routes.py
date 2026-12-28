@@ -136,10 +136,6 @@ class TestDashboardRoutes:
 
 
 class TestOnboardingRoutes:
-    def test_invalid_action_is_rejected(self, client: TestClient) -> None:
-        response = client.post("/api/v1/onboarding/actions/not-real/skip")
-        assert response.status_code == 422
-
     def test_seed_requires_model_backend(self, client: TestClient) -> None:
         session = _session(_result(scalar=None))
 

@@ -455,12 +455,15 @@ class TestDeleteAndToggle:
         provider.enabled = True
         with (
             patch("farna.db.crud.sso_provider.get_provider", AsyncMock(return_value=provider)),
-            _patch_audit(),
+            _patch_audit() as audit,
         ):
             from farna.db.crud.sso_provider import toggle_provider
 
             result = await toggle_provider(mock_session, _PROVIDER_ID, org_id=_ORG_ID)
         assert result.enabled is False
+        audit.assert_awaited_once()
+        assert audit.await_args.kwargs["event_type"] == "sso_provider.toggled"
+        assert audit.await_args.kwargs["payload_json"] == {"provider_name": "Acme SSO"}
 
     async def test_toggle_provider_missing(self, mock_session: AsyncMock) -> None:
         with patch("farna.db.crud.sso_provider.get_provider", AsyncMock(return_value=None)):

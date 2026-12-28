@@ -1,6 +1,6 @@
 # System Requirements
 
-Supported platforms, minimum resources, and database backends for running Farna Control in production. Farna Control v1 supports Linux hosts and native macOS arm64 and x86_64 single-install artifacts.
+Supported platforms, minimum resources, and database backends for running Farna Control in production. Farna Control v1 supports Linux hosts through multi-architecture container images for amd64 and arm64, an amd64 native single-install bundle, and native macOS arm64 and x86_64 single-install artifacts. The native Linux single-install bundle remains amd64-only. Pinned component versions and digests, supported stack tuples and capability declarations live in the [version manifest](./version-manifest.md).
 
 ---
 
@@ -23,7 +23,7 @@ below).
 
 | Server host platform | v1 status |
 |----------------------|-----------|
-| **Linux** | Supported (native single-install and container paths) |
+| **Linux** | Supported (native single-install and container paths); main-branch and versioned release container images published as multi-architecture manifest indexes for `linux/amd64` and `linux/arm64` |
 | **macOS arm64** | Supported native single-install host (`FarnaControl-<version>-macos-arm64.dmg`, signed/notarized, macos-15 validation; Rosetta not required). Also installable via the Homebrew cask `brew install --cask farnalabs/tap/farna-control` |
 | **macOS x86_64 (Intel)** | Supported native single-install host (`FarnaControl-<version>-macos-x86_64.dmg`, signed/notarized, macos-15-intel validation; Rosetta not required). Also installable via the Homebrew cask `brew install --cask farnalabs/tap/farna-control` |
 | **Windows** | Beta scope, opt-in only: native installer built, signed (Azure Trusted Signing) and attested by the release pipeline when the Beta-only `include_windows` input is enabled (FAR-2337 / FAR-2338). Publication depends on a release run (no signed installer published yet); real-host validation (FAR-2250) is outstanding |
@@ -68,6 +68,34 @@ than a machine-wide `Program Files` / `ProgramData` layout. The bundled
 PostgreSQL refuses to run elevated, and a machine-wide data root would leave the
 runtime credentials readable by every local user, so the per-user shape is
 required, not just a preference.
+
+### Container image architectures
+
+`.github/workflows/publish-images.yml` publishes main-branch container images
+(short-SHA tags and release-gated `:latest`) as multi-architecture manifest
+indexes covering `linux/amd64` and `linux/arm64`. It builds the all-in-one
+image (`ghcr.io/farnalabs/farna-control`) and the split
+`ghcr.io/farnalabs/farna-control/backend` and
+`ghcr.io/farnalabs/farna-control/frontend` images natively on a matching runner
+for each architecture (`ubicloud-standard-2` for amd64, `ubuntu-24.04-arm` for
+arm64), smoke-tests each built image natively, and combines both digests with
+`docker buildx imagetools create`. No QEMU emulation is used.
+
+Versioned container release tags (`v<version>`, `<version>`, and the `:latest`
+promoted by `release-unified.yml`) are published as the same multi-architecture
+manifest indexes covering `linux/amd64` and `linux/arm64` for all four images
+(`ghcr.io/farnalabs/farna-control`, `/backend`, `/frontend`, and
+`/runner-opencode`). `release-unified.yml` builds each architecture natively on
+its matching runner, smoke-tests each per-architecture digest, boots the
+all-in-one image per architecture, and combines the digests with
+`docker buildx imagetools create`. No QEMU emulation is used. `promote` retags
+those verified multi-architecture indexes to `v<version>`, `<version>` and
+`:latest`.
+
+The native single-install bundle remains `linux-amd64` only; `linux-arm64`
+bundle support is still planned (see
+[Supported architectures](#supported-architectures) under the native bundle
+section).
 
 ### Install paths
 
@@ -154,11 +182,12 @@ sudo apt update
 sudo apt upgrade            # or: sudo apt install --only-upgrade farna-control
 ```
 
-**Pinning a version.** The repository keeps every released version, so you
+**Pinning a version.** The repository lists and keeps every release that ships
+a `.deb` package (0.3.329 was the first; earlier releases have none), so you
 can stay on one or go back:
 
 ```bash
-apt list -a farna-control                       # every published version
+apt list -a farna-control                       # every version in the repository
 sudo apt install farna-control=<version>        # add --allow-downgrades to go back
 sudo apt-mark hold farna-control                # apt upgrade leaves it alone
 sudo apt-mark unhold farna-control              # follow new releases again
@@ -221,18 +250,25 @@ note on `start` when a tarball install is also present.
 
 ### Supported architectures
 
+The table below distinguishes native single-install bundle support from the
+container path; main-branch and versioned release container images are
+published for both `linux/amd64` and `linux/arm64` (see
+[Container image architectures](#container-image-architectures)).
+
 | Architecture | Status |
 |--------------|--------|
 | linux-amd64 (x86_64) | Supported |
-| linux-arm64 | Planned (pins exist; no artifact published yet) |
+| linux-arm64 | Supported through the multi-architecture container path; planned for the native bundle (pins exist; no native bundle artifact published yet) |
 | macOS arm64 | Supported native artifact; Apple Silicon (`FarnaControl-<version>-macos-arm64.dmg`) |
 | macOS x86_64 | Supported native artifact; Intel (`FarnaControl-<version>-macos-x86_64.dmg`) |
 
-`linux-arm64` is not installable yet: the bundle build matrix carries only
-`amd64`, so no `linux-arm64` tarball is published even though the arm64 pins
-already exist in `scripts/bundle-versions.env` and the matrix is structured to
-accept them. `scripts/install.sh` preflight accepts `aarch64`/`arm64` for the
-architecture case, but there is no `linux-arm64` bundle to download.
+`linux-arm64` is not installable as a native bundle yet: the bundle build
+matrix carries only `amd64`, so no `linux-arm64` tarball is published even
+though the arm64 pins already exist in `scripts/bundle-versions.env` and the
+matrix is structured to accept them. `scripts/install.sh` preflight accepts
+`aarch64`/`arm64` for the architecture case, but there is no `linux-arm64`
+bundle to download. `linux-arm64` hosts use the multi-architecture container
+release path.
 
 ### Disk and RAM envelope
 
@@ -268,6 +304,12 @@ grows with run history.
 | RAM | 8 GB | 16 GB | More RAM for larger pipeline states |
 | Disk | 20 GB SSD | 50 GB SSD | Database grows with run history |
 | Network | 100 Mbps | 1 Gbps | Webhook delivery, connector calls |
+
+For measured read throughput per backend replica and the measured minimum
+replica count (two) used for comparison, see
+[Capacity with one replica down](./operations/capacity.md); those figures are
+design evidence only, since higher-availability topologies are deferred design
+work (PKG-10) and not a Beta or v1 supported shape.
 
 ---
 
@@ -358,9 +400,9 @@ the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is set alongside a SQLite
 | Deployment Type | Redis Required? | Reason |
 |----------------|-----------------|--------|
 | Single replica, single process | **Yes** | The dispatcher enqueues every run to SAQ's Redis queue (`core/dispatch.py`) and cron/polling triggers fire via Redis-backed SAQ system crons (`fire_due_triggers`, `fire_cron_trigger`, `fire_polling_trigger` in `core/saq_worker.py`); `api/main.py` refuses to boot without `REDIS_URL`. This reconciles with the "Redis \| Yes (production)" prerequisite row above and [`docs/quickstart.md`](./quickstart.md) §3b. |
-| Multiple replicas | **Yes** | SAQ worker coordination, distributed rate limiting |
-| Horizontal scaling | **Yes** | Cross-replica event broker, cron triggers |
-| Production with 2+ backend pods | **Yes** | See [`docs/deployment.md`](./deployment.md) §Scaling |
+| Multiple replicas | **Yes** | Redis supplies the cross-replica coordination primitives; running more than one backend pod is deferred design work (PKG-10) and not a Beta or v1 supported shape |
+| Horizontal scaling | **Yes** | Redis already supplies the cross-replica coordination primitives; horizontal scaling is deferred design work (PKG-10) and not a Beta or v1 supported shape |
+| Production with 2+ backend pods | **Yes** | Redis is still required (one shared Redis coordinates every backend pod); running two or more backend pods is deferred design work (PKG-10) and not a Beta or v1 supported shape; see [Deferred topologies](./product-map/infra/deferred-topologies.md) |
 
 ---
 
@@ -423,3 +465,42 @@ If a version badge, changelog mirror, or downloads page is desired for the websi
 | Upgrade process | [`docs/upgrade-process.md`](./upgrade-process.md) |
 | Troubleshooting | [`docs/troubleshooting.md`](./troubleshooting.md) |
 | Network egress | [`docs/operations/network-egress.md`](./operations/network-egress.md) |
+
+## Local runner (OS sandbox, no Docker engine)
+
+A native install without a Docker engine can dispatch `sandbox_agent` nodes on
+an **OS-sandboxed local runner** (Microsoft Execution Containers, MIT v1.0.0).
+It is OS-process isolation with **no VM or hypervisor** — a process sandbox, not
+a separate kernel. Docker and E2B remain the recommended default tiers for
+untrusted agent code.
+
+- **Prerequisites:** Windows 11 24H2 (build 26100) with the optional one-time
+  elevated manual MXC host-prep (`wxc-host-prep.exe prepare-system-drive` /
+  `prepare-null-device`, never run automatically by the installer); Linux with
+  unprivileged user namespaces (Ubuntu 24.04 needs an AppArmor exception);
+  macOS 15+ (Seatbelt only). The native bundles ship the pinned MXC executor at
+  `<install_root>/mxc/<platform binary>`; an operator may override it with
+  `FARNA_CONTROL_MXC_EXECUTOR` or a `PATH` install (see `deploy/mxc/README.md`).
+  A pre-MXC bundle without `mxc/` (for example `bundle-v0.4.10`) still installs;
+  on a fresh install it leaves no bundled executor at `<install_root>/mxc/`
+  until a bundle that ships one is installed, and an upgrade with such a bundle
+  leaves any already-installed executor tree untouched.
+- **Enforces:** filesystem grants limited to the workspace, a temp directory and
+  explicit read-only tool paths; capability-based network denial by default
+  (egress is allowed only when the profile explicitly opts in with
+  `network_policy: outbound`).
+- **Does not enforce:** a VM boundary, a selective egress allowlist on the
+  Windows AppContainer fallback, a read-only workspace seal, or per-workspace
+  git-credential scoping (those requests are refused, not silently dropped).
+- **Commands:** node_runner asks the provider how to wrap the command and where
+  its log goes; the local provider maps workspace paths and the log into the
+  workspace grant and runs in the host shell (Windows `cmd.exe /d /s /c` direct
+  command line with no wrapper file, POSIX `bash`/`sh`). On Windows
+  `agent_command` must be platform-native. Discovery uses each binary's real
+  CLI: `wxc-exec --probe` on Windows, `lxc-exec --available-backends` plus a
+  trivial execution probe on Linux, and a trivial execution probe on macOS.
+- **Environment:** the sandboxed child gets an explicit allowlist and never the
+  backend's `FERNET_KEY` / `DATABASE_URL` / connector secrets.
+
+The operator guide is
+[`docs/security/bundled-runner-operator-guide.md`](./security/bundled-runner-operator-guide.md).

@@ -59,7 +59,7 @@ boundary — a browser JWT carries ``team_id=None`` and their team-private reads
 already bounded by the DB ``rls_team_isolation`` membership arm, which those
 routes set with ``set_rls_user_context``. They are counted (the census asserts
 the ``any_credential`` subject set is non-empty) but not gated here. Derived /
-org-level models (``SuiteRun``, ``Journey``, ``SystemMapNode``, ``Node``,
+org-level models (``CheckSuiteRun``, ``Journey``, ``SystemMapNode``, ``Node``,
 ``PipelineEdge``, ``CollectionInstall``) stay on the org-role floor by design per
 ADR 038/070 and are outside this boundary.
 """
@@ -98,7 +98,7 @@ from tests.unit.api.route_introspection import (
 #: Path params that address an app-boundary team-owned resource by id. Each maps
 #: to a model whose read/write is gated by the request-time ``team_scope``
 #: resolver family in ``farna.api.team_scope`` (pipelines, triggers derived from
-#: their pipeline, lifecycle maps, eval datasets, eval suites).
+#: their pipeline, lifecycle maps, check datasets, check suites).
 TEAM_RESOURCE_PATH_PARAMS: frozenset[str] = frozenset(
     {
         "pipeline_id",
@@ -119,7 +119,7 @@ RUN_FAMILY_MODELS: frozenset[str] = frozenset(
         "RunEvidence",
         "NodeObservation",
         "Evidence",
-        "SuiteRun",
+        "CheckSuiteRun",
         "Journey",
     }
 )
@@ -345,7 +345,7 @@ class McpKeyBoundaryExemption(Enum):
 #: the gate.
 #:
 #: EMPTY as of FAR-3176: the three gaps this test originally recorded
-#: (``create_eval_definition``, ``list_eval_suites``, ``get_integration_status``)
+#: (``create_check_definition``, ``list_check_suites``, ``get_integration_status``)
 #: are now gated, so every MCP team-resource tool reaches the key boundary. A new
 #: entry here means a new gap was detected and needs a follow-up ticket.
 MCP_KEY_BOUNDARY_EXEMPTIONS: dict[str, tuple[McpKeyBoundaryExemption, str]] = {}
@@ -369,7 +369,7 @@ def test_mk_capable_by_id_team_routes_carry_the_team_scope_gate() -> None:
     membership arm.
 
     Fails if a by-id ``any_credential`` route drops the dependency (a team-A key
-    then reads team-B's pipeline/trigger/lifecycle-map/eval row) or a new one
+    then reads team-B's pipeline/trigger/lifecycle-map/check row) or a new one
     appears without it. The positive control asserts the subject set is found, so
     a broken detector cannot pass vacuously.
     """

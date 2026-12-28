@@ -177,6 +177,61 @@ async def test_cancellation_is_never_swallowed() -> None:
         )
 
 
+async def test_lock_timeout_is_bounded_on_postgres_and_skipped_on_sqlite() -> None:
+    postgres_session = MagicMock()
+    postgres_session.execute = AsyncMock()
+    postgres_session.get_bind = MagicMock(return_value=SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    with (
+        patch.object(background, "set_rls_org", new=AsyncMock()),
+        patch.object(background, "append_audit_event", new=AsyncMock()),
+    ):
+        ok = await background.append_background_audit_event(
+            _factory(postgres_session),
+            org_id=_ORG_A,
+            event_type="run_retention_purge",
+            resource_type="run",
+            actor_source="retention_cleanup",
+            log_key=_LOG_KEY,
+            lock_timeout_ms=1000,
+        )
+    assert ok is True
+    postgres_session.execute.assert_awaited_once()
+    assert postgres_session.execute.await_args.args[1] == {"val": "1000ms"}
+
+    sqlite_session = MagicMock()
+    sqlite_session.execute = AsyncMock()
+    sqlite_session.get_bind = MagicMock(return_value=SimpleNamespace(dialect=SimpleNamespace(name="sqlite")))
+    with (
+        patch.object(background, "set_rls_org", new=AsyncMock()),
+        patch.object(background, "append_audit_event", new=AsyncMock()),
+    ):
+        await background.append_background_audit_event(
+            _factory(sqlite_session),
+            org_id=_ORG_A,
+            event_type="run_retention_purge",
+            resource_type="run",
+            actor_source="retention_cleanup",
+            log_key=_LOG_KEY,
+            lock_timeout_ms=1000,
+        )
+    sqlite_session.execute.assert_not_awaited()
+
+
+async def test_non_positive_lock_timeout_is_rejected_before_any_write() -> None:
+    factory = _factory()
+    with pytest.raises(ValueError, match="lock_timeout_ms must be positive"):
+        await background.append_background_audit_event(
+            factory,
+            org_id=_ORG_A,
+            event_type="run_retention_purge",
+            resource_type="run",
+            actor_source="retention_cleanup",
+            log_key=_LOG_KEY,
+            lock_timeout_ms=0,
+        )
+    factory.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # record_run_state_change_audits
 # ---------------------------------------------------------------------------
@@ -456,7 +511,7 @@ async def test_suite_blank_inputs_are_rejected_before_any_write() -> None:
             expected_states={"completed"},
             actor_source="execute_suite_run",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )
 
     with pytest.raises(ValueError, match="non-empty actor_source"):
@@ -468,7 +523,7 @@ async def test_suite_blank_inputs_are_rejected_before_any_write() -> None:
             expected_states={"completed"},
             actor_source=" ",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )
 
     with pytest.raises(ValueError, match="at least one expected state"):
@@ -480,7 +535,7 @@ async def test_suite_blank_inputs_are_rejected_before_any_write() -> None:
             expected_states=set(),
             actor_source="execute_suite_run",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )
 
     factory.assert_not_called()
@@ -501,7 +556,7 @@ async def test_suite_missing_run_is_skipped() -> None:
             expected_states={"completed"},
             actor_source="execute_suite_run",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )
 
     assert recorded is False
@@ -524,7 +579,7 @@ async def test_suite_unexpected_state_is_skipped() -> None:
             expected_states={"completed", "partial", "failed", "cancelled"},
             actor_source="execute_suite_run",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )
 
     assert recorded is False
@@ -547,7 +602,7 @@ async def test_suite_matching_run_is_recorded_with_system_actor() -> None:
             expected_states={"completed", "partial", "failed", "cancelled"},
             actor_source="execute_suite_run",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )
 
     assert recorded is True
@@ -560,7 +615,7 @@ async def test_suite_matching_run_is_recorded_with_system_actor() -> None:
     payload = kwargs["payload_json"]
     assert payload["actor"] == SYSTEM_ACTOR
     assert payload["actor_source"] == "execute_suite_run"
-    assert payload["summary"] == "SuiteRun terminalised by execute_suite_run"
+    assert payload["summary"] == "CheckSuiteRun terminalised by execute_suite_run"
     assert payload["suite_run_id"] == str(_RUN_ONE)
     assert payload["suite_id"] == str(_SUITE_ID)
     assert payload["dataset_id"] == str(_DATASET_ID)
@@ -588,7 +643,7 @@ async def test_suite_error_detail_is_truncated_to_500_chars() -> None:
             expected_states={"completed"},
             actor_source="execute_suite_run",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )
 
     assert recorded is True
@@ -611,7 +666,7 @@ async def test_suite_append_failure_logs_and_returns_false(caplog: pytest.LogCap
             expected_states={"completed"},
             actor_source="execute_suite_run",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )
 
     assert recorded is False
@@ -634,5 +689,5 @@ async def test_suite_cancellation_is_never_swallowed() -> None:
             expected_states={"completed"},
             actor_source="execute_suite_run",
             log_key=_LOG_KEY,
-            summary_prefix="SuiteRun terminalised by",
+            summary_prefix="CheckSuiteRun terminalised by",
         )

@@ -4,7 +4,7 @@ A leaked never-awaited coroutine or unclosed resource surfaces at garbage
 collection as ``PytestUnraisableExceptionWarning``. At the ``default`` action a
 large enough flood of them wedges pytest's terminal writer
 (``BlockingIOError: [Errno 11]``) and takes a CI job down with no test named -
-the 2026-10-21 merge-queue outage. ``tests/conftest.py::pytest_runtest_setup``
+the 2026-10-21 CI outage. ``tests/conftest.py::pytest_runtest_setup``
 escalates the class to an error from inside each gated item, and every CI pytest
 command carries the matching ``-W`` flag plus ``--disable-warnings`` as defence
 in depth.

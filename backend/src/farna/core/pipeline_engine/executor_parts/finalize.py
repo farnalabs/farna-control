@@ -39,6 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.cost_controller.finalize import FinalizeMetricSink
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.run import Run
@@ -108,7 +109,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
     _terminating_rejected_gates: set[str]
     _notifier: Any | None
 
-    async def _record_eval_blocked_audit(
+    async def _record_check_blocked_audit(
         self,
         *,
         org_id: uuid.UUID,
@@ -116,9 +117,9 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         pipeline_id: uuid.UUID,
         error_detail: str | None,
     ) -> None:
-        """Record an ``eval.blocked`` audit event — failure-isolated.
+        """Record an ``check.blocked`` audit event — failure-isolated.
 
-        Runs in its own session/transaction so a blocked-eval audit failure
+        Runs in its own session/transaction so a blocked-check audit failure
         never interrupts terminalization. The payload carries the sanitized
         detail plus the run's pipeline id so the event links back to the graph.
         """
@@ -138,7 +139,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
                 raise
             except Exception:
                 _log.warning(
-                    "audit.eval_blocked_origin_unavailable",
+                    "audit.check_blocked_origin_unavailable",
                     extra={"run_id": str(run_id)},
                     exc_info=True,
                 )
@@ -146,7 +147,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
                 await _ref("append_audit_event")(
                     session,
                     org_id=org_id,
-                    event_type="eval.blocked",
+                    event_type="check.blocked",
                     resource_type="run",
                     resource_id=run_id,
                     payload_json={
@@ -154,13 +155,13 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
                         **provenance,
                         "error_detail": _ref("_sanitize_detail")(error_detail, limit=None),
                         "actor": _ref("SYSTEM_ACTOR"),
-                        "summary": f"Guardrail eval blocked the run (pipeline {_ref('short_id')(pipeline_id)})",
+                        "summary": f"Guardrail check blocked the run (pipeline {_ref('short_id')(pipeline_id)})",
                     },
                 )
             except asyncio.CancelledError:
                 raise
             except Exception:
-                _log.exception("audit.eval_blocked_failed", extra={"run_id": str(run_id)})
+                _log.exception("audit.check_blocked_failed", extra={"run_id": str(run_id)})
 
     @staticmethod
     def _sandbox_failure_scan_views(value: Any) -> list[dict[str, Any]]:
@@ -279,7 +280,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         and the run would finalize ``complete`` — a failed dispatch masked as
         success.
 
-        Only a ``complete`` final_status is inspected (failed/eval_failed/etc.
+        Only a ``complete`` final_status is inspected (failed/check_failed/etc.
         are already honest). A match is a completed output on a node the
         ``node_type_map`` says is ``sandbox_agent`` for which ANY scanned view
         shows ``status == "failed"`` AND the synthetic-failure marker (see
@@ -568,7 +569,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         """
         # FAR-510 / FAR-1487: downgrade a stream that would otherwise finalize
         # ``complete`` on a masked sandbox or connector failure. Runs BEFORE the
-        # eval_blocked audit, work_intact, and finalize_cost so every downstream
+        # check_blocked audit, work_intact, and finalize_cost so every downstream
         # consumer sees the honest status.
         final_status, error_code, error_detail = await self._downgrade_final_status_after_stream(
             run_id=run_id,
@@ -581,9 +582,9 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         )
 
         # Record audit events for block failures on resume.
-        eval_blocked = final_status == "eval_failed" and error_code == "eval_blocked"
-        if eval_blocked:
-            await self._record_eval_blocked_audit(
+        check_blocked = final_status == "check_failed" and is_check_blocked_code(error_code)
+        if check_blocked:
+            await self._record_check_blocked_audit(
                 org_id=org_id,
                 run_id=run_id,
                 pipeline_id=pipeline_id,
@@ -629,7 +630,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         # guardrail-blocked now gets those side effects compensated. Best-effort
         # + failure-isolated (guard-the-guard): a compensation failure never
         # crashes terminalization. Uses its own fresh session + hub.
-        if eval_blocked:
+        if check_blocked:
             await self._compensate_blocked_run_best_effort(
                 org_id=org_id,
                 run_id=run_id,
@@ -749,7 +750,7 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         )
 
         # FAR-2138 — terminal-outcome notifications for the statuses that carry
-        # their own event (stalled / budget_exceeded / eval_blocked). Read from
+        # their own event (stalled / budget_exceeded / check_blocked). Read from
         # the COMMITTED row, never the pre-finalize locals: the per-agent token
         # budget override lands INSIDE finalize_cost above, so only the row
         # carries the resulting ``budget_exceeded`` status. Dispatched from this
@@ -761,13 +762,13 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
             final_run=final_run,
         )
 
-        # FAR-2888 — a hard-stop eval/guardrail block ENDS the graph, so a
+        # FAR-2888 — a hard-stop check/guardrail block ENDS the graph, so a
         # downstream "publish the failure" connector node never runs. A pipeline
         # that opts in via ``run_context_defaults.terminal_verdict`` has the
         # engine publish the verdict itself. Gated on the COMMITTED row (status
         # and error code), read from the run's frozen snapshot inside the
         # helper, and failure-isolated there: the run is already terminal.
-        if final_run.status == "eval_failed" and final_run.error_code == "eval_blocked":
+        if final_run.status == "check_failed" and is_check_blocked_code(final_run.error_code):
             await self._publish_terminal_verdict(
                 org_id=org_id,
                 run_id=run_id,

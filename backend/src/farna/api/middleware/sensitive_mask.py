@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.dependencies import get_db_session, require_system_or_org_admin
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import SENSITIVE_REVEAL_PERMISSION
 from farna.auth.secret_storage import SecretStorageError, decode_stored_secret_scoped
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.graph_validator.mask_sentinel import (
@@ -35,6 +36,8 @@ from farna.core.secret_patterns import (
     is_corrupted_mask_echo,
     is_sensitive_env_key,
     is_sensitive_key,
+    mask_binding_snapshot_payload,
+    mask_config_json,
     mask_secret_values_in_text,
 )
 from farna.db.crud.team_scope import team_scope_clause
@@ -49,6 +52,8 @@ __all__ = [
     "SENSITIVE_VALUE_MASK",
     "is_sensitive_env_key",
     "is_sensitive_key",
+    "mask_binding_snapshot_payload",
+    "mask_config_json",
     "mask_pipeline_graph_node",
     "merge_masked_config",
     "merge_masked_config_json",
@@ -71,45 +76,18 @@ CORRUPTED_MASK_ISSUE_CODE = "CORRUPTED_CREDENTIAL_MASK"
 # (``_SENSITIVE_KEY_PATTERNS`` / ``is_sensitive_key`` / ``is_sensitive_env_key``)
 # and the shared raw patterns (``SECRET_VALUE_PATTERNS``,
 # ``mask_secret_values_in_text``, ``GITHUB_PAT_PATTERN``, ``AWS_ACCESS_KEY_PATTERN``)
-# are all defined ONCE in :mod:`farna.core.secret_patterns` (the single source of
-# truth) so the two modules can never drift. The API layer (runs.py) imports the
-# value patterns from there directly. They live in ``core`` so the core redaction
-# and export sites (error_codes.py, node_runner.py, soc2.py,
-# workflow_import_export) can use the same definitions without violating the
-# ``core-does-not-import-api`` contract; this module re-exports the names its
-# callers import from here.
+# are all defined ONCE in :mod:`farna.credential_redaction` (the canonical single
+# source of truth) so the redaction sites can never drift. It is a dependency-
+# free leaf (no other ``farna`` imports), so core redaction and export paths,
+# the DB/capture write boundaries and the API layer can all share the same
+# definitions without violating the ``core-does-not-import-api`` contract.
+# :mod:`farna.core.secret_patterns` re-exports the historical names for core and
+# API callers (and owns the corrupted-mask detector and trigger-config key
+# vocabulary); this module re-exports the names its callers import from here.
 
 
 def mask_sensitive_value(value: str) -> str:
     return SENSITIVE_VALUE_MASK if value else value
-
-
-def _mask_config_value(value: Any, key: str | None = None) -> Any:
-    """Recursively mask a config_json value.
-
-    A string is masked when its key-path is sensitive (:func:`is_sensitive_key`)
-    OR its value matches a secret-VALUE pattern (:func:`mask_secret_values_in_text`).
-    Recursing through nested dicts and lists means a secret buried under a
-    ``headers`` / ``params`` / ``operations`` / ``<resource>`` / ``body`` /
-    ``base_url`` path (an embedded token) is masked too — previously only
-    top-level string values under a sensitive key were masked, so a nested
-    ``headers.Authorization`` or a token inside a ``base_url`` / ``path`` /
-    ``body_template`` string leaked unmasked on the low-privilege
-    ``connector.list`` surface.
-    """
-    if isinstance(value, dict):
-        return {k: _mask_config_value(v, str(k)) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_mask_config_value(v, key) for v in value]
-    if isinstance(value, str):
-        if key is not None and is_sensitive_key(key):
-            return mask_sensitive_value(value)
-        return mask_secret_values_in_text(value)
-    return value
-
-
-def mask_config_json(config: dict[str, Any]) -> dict[str, Any]:
-    return cast(dict[str, Any], _mask_config_value(config))
 
 
 def _is_masked_echo(value: Any) -> bool:
@@ -429,7 +407,7 @@ async def reveal_sensitive_value(
     payload: RevealRequest,
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: TenantPrincipal = require_system_or_org_admin("admin.sensitive.manage"),
+    principal: TenantPrincipal = require_system_or_org_admin(SENSITIVE_REVEAL_PERMISSION),
 ) -> RevealResponse:
 
     try:

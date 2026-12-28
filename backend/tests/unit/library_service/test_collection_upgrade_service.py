@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from typing import Self
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -76,6 +77,21 @@ class _FakeResult:
     def scalar_one_or_none(self):
         return self._values[0] if self._values else None
 
+    def all(self):
+        return list(self._values)
+
+
+class _NestedTransaction:
+    def __init__(self, session: AsyncMock) -> None:
+        self._session = session
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        self._session.nested_exits.append(exc)
+        return False
+
 
 def _session(
     *,
@@ -96,6 +112,8 @@ def _session(
         session.execute = AsyncMock(return_value=_FakeResult(execute_rows or []))
     session.scalar = AsyncMock(return_value=scalar_value)
     session.flush = AsyncMock()
+    session.nested_exits = []
+    session.begin_nested = MagicMock(side_effect=lambda: _NestedTransaction(session))
     return session
 
 
@@ -228,6 +246,21 @@ class TestSnapshotPins:
         out = _snapshot_pins(install, collection)
         assert out == [{"slug": "s4", "version": "4.0", "primitive_type": ""}]
 
+    def test_normalises_legacy_eval_pin_type_to_check(self) -> None:
+        install = _install(
+            manifest={
+                "pins": [
+                    {"slug": "c1", "version": "1.0", "primitive_type": "eval"},
+                    {"slug": "s1", "version": "1.0", "primitive_type": "schema"},
+                ]
+            }
+        )
+        out = _snapshot_pins(install, _prim())
+        assert out == [
+            {"slug": "c1", "version": "1.0", "primitive_type": "check"},
+            {"slug": "s1", "version": "1.0", "primitive_type": "schema"},
+        ]
+
 
 class TestPinEntityMap:
     def test_non_dict_returns_empty(self) -> None:
@@ -243,6 +276,16 @@ class TestPinEntityMap:
             }
         )
         assert _pin_entity_map(install) == {"s1": {"schema": ["e1", "e2"]}}
+
+    def test_normalises_legacy_eval_entity_type_and_merges_check(self) -> None:
+        install = _install(
+            manifest={
+                "pin_entity_ids": {
+                    "c1": {"eval": ["e1"], "check": ["e2"], "schema": []},
+                }
+            }
+        )
+        assert _pin_entity_map(install) == {"c1": {"check": ["e1", "e2"], "schema": []}}
 
 
 class TestSchemaSlugMap:
@@ -631,8 +674,9 @@ class TestContentHelpers:
             {
                 "prompt_template": "p",
                 "description": "d",
+                "is_executable": False,
                 "connector_type_refs": ["c"],
-                "evals": ["e"],
+                "checks": ["e"],
                 "retry_policy": {"x": 1},
                 "token_budget": 5,
                 "input_schema": "in",
@@ -640,6 +684,7 @@ class TestContentHelpers:
             }
         )
         assert fields["prompt_template"] == "p"
+        assert fields["is_executable"] is False
         assert fields["input_schema_slug"] == "in"
         assert fields["output_schema_slug"] == "out"
 
@@ -773,8 +818,9 @@ class TestReconcileAgentEntity:
             organisation_id=org,
             prompt_template="old",
             description="old",
+            is_executable=True,
             connector_type_refs=[],
-            evals=None,
+            checks=None,
             retry_policy={},
             token_budget=None,
             input_schema_id=None,
@@ -785,20 +831,57 @@ class TestReconcileAgentEntity:
         content = {
             "prompt_template": "new-prompt",
             "description": "new-desc",
+            "is_executable": False,
             "connector_type_refs": ["github"],
-            "evals": ["e"],
+            "checks": ["e"],
             "retry_policy": {"max": 3},
             "token_budget": 10,
             "input_schema": "in",
             "output_schema": "out",
         }
-        with patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"):
+        with (
+            patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"),
+            patch("farna.core.library_service.upgrade.append_published_version", AsyncMock()) as append_version,
+        ):
             ok = await _reconcile_agent_entity(session, org, eid, content, schema_map, warnings)
         assert ok is True
+        append_version.assert_awaited_once_with(session, agent, source="library")
         assert agent.prompt_template == "new-prompt"
+        assert agent.is_executable is False
         assert agent.connector_type_refs == ["github"]
         assert agent.input_schema_id == sid
         assert agent.output_schema_id == sid
+        assert warnings == []
+
+    async def test_non_boolean_is_executable_is_left_unchanged(self) -> None:
+        eid = uuid.uuid4()
+        org = uuid.uuid4()
+        warnings: list[str] = []
+        agent = SimpleNamespace(
+            organisation_id=org,
+            prompt_template="old",
+            description="old",
+            is_executable=True,
+            connector_type_refs=[],
+            checks=None,
+            retry_policy={},
+            token_budget=None,
+            input_schema_id=None,
+            output_schema_id=None,
+        )
+        session = _session(get_map={(Agent, eid): agent})
+        content = {
+            "prompt_template": "new-prompt",
+            "description": "new-desc",
+            "is_executable": "false",
+        }
+        with (
+            patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"),
+            patch("farna.core.library_service.upgrade.append_published_version", AsyncMock()),
+        ):
+            ok = await _reconcile_agent_entity(session, org, eid, content, {}, warnings)
+        assert ok is True
+        assert agent.is_executable is True
         assert warnings == []
 
     async def test_unmapped_schema_slugs_leave_refs(self) -> None:
@@ -809,16 +892,20 @@ class TestReconcileAgentEntity:
             prompt_template="",
             description=None,
             connector_type_refs=[],
-            evals=None,
+            checks=None,
             retry_policy={},
             token_budget=None,
             input_schema_id="keep-in",
             output_schema_id="keep-out",
         )
         session = _session(get_map={(Agent, eid): agent})
-        with patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"):
+        with (
+            patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"),
+            patch("farna.core.library_service.upgrade.append_published_version", AsyncMock()) as append_version,
+        ):
             ok = await _reconcile_agent_entity(session, org, eid, {"input_schema": "missing", "output_schema": "missing"}, {}, [])
         assert ok is True
+        append_version.assert_awaited_once_with(session, agent, source="library")
         assert agent.input_schema_id == "keep-in"
         assert agent.output_schema_id == "keep-out"
 
@@ -1433,3 +1520,183 @@ class TestUpgradeCollectionBranches:
             new_manifest_pins=[{"slug": "s1", "version": "1.1"}],
         )
         assert ("s1", "schema") in {(r["slug"], r["entity_type"]) for r in result["reconciled"]}
+
+
+class TestReconcileAgentVersion:
+    async def test_invalid_version_warns_and_skips(self) -> None:
+        from farna.core.library_service.upgrade import _reconcile_agent_version
+
+        agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+        warnings: list[str] = []
+        ok = await _reconcile_agent_version(_session(), agent.organisation_id, agent, {"agent_version": 0}, None, warnings)
+        assert ok is False
+        assert any("invalid agent_version" in warning for warning in warnings)
+
+    async def test_existing_version_is_preserved(self) -> None:
+        from farna.core.library_service.upgrade import _reconcile_agent_version
+
+        agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+        existing = SimpleNamespace(id=uuid.uuid4(), version_no=1)
+        warnings: list[str] = []
+        ok = await _reconcile_agent_version(
+            _session(execute_rows=[existing]),
+            agent.organisation_id,
+            agent,
+            {"agent_version": 1},
+            None,
+            warnings,
+        )
+        assert ok is True
+        assert any("already exists" in warning for warning in warnings)
+
+    async def test_new_version_materialised_with_resolved_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.library_service import upgrade
+
+        agent = SimpleNamespace(
+            id=uuid.uuid4(),
+            organisation_id=uuid.uuid4(),
+            name="Agent",
+            kind="harness",
+            input_schema_id=uuid.uuid4(),
+            input_schema_version="1.0",
+            output_schema_id=uuid.uuid4(),
+            output_schema_version="1.0",
+            prompt_template="pt",
+            agent_commands=["opencode run"],
+            token_budget=10,
+            schema_profile="verbatim",
+            required_environment_capabilities=["harness:opencodev1"],
+            model_backend_id=uuid.uuid4(),
+        )
+        plan = SimpleNamespace(version_no=2)
+        plan_mock = AsyncMock(return_value=plan)
+        materialize_mock = AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))
+        monkeypatch.setattr(upgrade, "plan_agent_version_import", plan_mock)
+        monkeypatch.setattr(upgrade, "materialize_agent_version", materialize_mock)
+        warnings: list[str] = []
+        created_by = uuid.uuid4()
+        content = {"agent_version": 2, "kind": "harness", "harness": "opencodev1", "model_class": "builder"}
+        ok = await upgrade._reconcile_agent_version(_session(), agent.organisation_id, agent, content, created_by, warnings)
+        assert ok is True
+        plan_mock.assert_awaited_once()
+        materialize_mock.assert_awaited_once()
+        plan_kwargs = plan_mock.await_args.kwargs
+        assert plan_kwargs["created_by"] == created_by
+        assert plan_kwargs["resolved_agent_fields"]["input_schema_id"] == agent.input_schema_id
+        assert plan_kwargs["resolved_agent_fields"]["required_environment_capabilities"] == ["harness:opencodev1"]
+        materialize_kwargs = materialize_mock.await_args.kwargs
+        assert materialize_kwargs["ad"] is content
+        assert materialize_kwargs["created_by"] == created_by
+        assert materialize_kwargs["plan"] is plan
+        assert not warnings
+
+    async def test_planning_value_error_warns_and_returns_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.library_service import upgrade
+
+        agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), name="Agent")
+        plan_mock = AsyncMock(side_effect=ValueError("bad plan"))
+        materialize_mock = AsyncMock()
+        monkeypatch.setattr(upgrade, "plan_agent_version_import", plan_mock)
+        monkeypatch.setattr(upgrade, "materialize_agent_version", materialize_mock)
+        warnings: list[str] = []
+        ok = await upgrade._reconcile_agent_version(_session(), agent.organisation_id, agent, {"agent_version": 2}, None, warnings)
+        assert ok is False
+        assert any("could not be reconciled" in warning for warning in warnings)
+        materialize_mock.assert_not_awaited()
+
+    async def test_plan_none_returns_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.library_service import upgrade
+
+        agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), name="Agent")
+        monkeypatch.setattr(upgrade, "plan_agent_version_import", AsyncMock(return_value=None))
+        materialize_mock = AsyncMock()
+        monkeypatch.setattr(upgrade, "materialize_agent_version", materialize_mock)
+        ok = await upgrade._reconcile_agent_version(_session(), agent.organisation_id, agent, {"agent_version": 2}, None, [])
+        assert ok is True
+        materialize_mock.assert_not_awaited()
+
+    async def test_publish_failure_is_not_caught(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.library_service import upgrade
+
+        agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), name="Agent")
+        monkeypatch.setattr(upgrade, "plan_agent_version_import", AsyncMock(return_value=SimpleNamespace(version_no=2)))
+        monkeypatch.setattr(upgrade, "materialize_agent_version", AsyncMock(side_effect=ValueError("publish rejected")))
+        warnings: list[str] = []
+        with pytest.raises(ValueError, match="publish rejected"):
+            await upgrade._reconcile_agent_version(_session(), agent.organisation_id, agent, {"agent_version": 2}, None, warnings)
+        assert not warnings
+
+    async def test_agent_entity_savepoint_rolls_back_on_planning_skip(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.library_service import upgrade
+
+        eid = uuid.uuid4()
+        org = uuid.uuid4()
+        agent = SimpleNamespace(
+            id=eid,
+            organisation_id=org,
+            prompt_template="old",
+            description=None,
+            connector_type_refs=[],
+            checks=None,
+            retry_policy={},
+            token_budget=None,
+            input_schema_id=None,
+            output_schema_id=None,
+        )
+        session = _session(get_map={(Agent, eid): agent})
+        monkeypatch.setattr(upgrade, "_reconcile_agent_version", AsyncMock(return_value=False))
+        with patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"):
+            ok = await _reconcile_agent_entity(session, org, eid, {"prompt_template": "new", "agent_version": 2}, {}, [])
+        assert ok is False
+        assert any(isinstance(exc, upgrade._AgentReconcileSkipError) for exc in session.nested_exits)
+
+    async def test_agent_entity_savepoint_rolls_back_and_raises_on_publish_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.library_service import upgrade
+
+        eid = uuid.uuid4()
+        org = uuid.uuid4()
+        agent = SimpleNamespace(
+            id=eid,
+            organisation_id=org,
+            prompt_template="old",
+            description=None,
+            connector_type_refs=[],
+            checks=None,
+            retry_policy={},
+            token_budget=None,
+            input_schema_id=None,
+            output_schema_id=None,
+        )
+        session = _session(get_map={(Agent, eid): agent})
+        monkeypatch.setattr(upgrade, "_reconcile_agent_version", AsyncMock(side_effect=ValueError("publish rejected")))
+        with (
+            patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"),
+            pytest.raises(CollectionUpgradeError, match="publish rejected"),
+        ):
+            await _reconcile_agent_entity(session, org, eid, {"prompt_template": "new", "agent_version": 2}, {}, [])
+        assert any(isinstance(exc, ValueError) and "publish rejected" in str(exc) for exc in session.nested_exits)
+
+
+class TestUpgradeAbortsOnPublishFailure:
+    async def test_reconcile_failure_does_not_advance_install_snapshot(self) -> None:
+        org = uuid.uuid4()
+        agent_id = str(uuid.uuid4())
+        delta = {
+            "schemas": [],
+            "agents": [_entry("agent", "versioned-agent", "changed", [_ent("agent", agent_id, False)])],
+            "pipelines": [],
+        }
+        resolve_map = {"versioned-agent": (_prim(org_id=org, version="1.1"), "agent")}
+
+        def _publish_failure(_eid: str) -> bool:
+            raise CollectionUpgradeError("publish rejected")
+
+        with patch.object(upgrade, "_apply_new_snapshot") as apply_snapshot, pytest.raises(CollectionUpgradeError, match="publish rejected"):
+            await _run_upgrade(
+                org=org,
+                delta=delta,
+                resolve_map=resolve_map,
+                reconcile_agent=_publish_failure,
+                new_manifest_pins=[{"slug": "versioned-agent", "version": "1.1"}],
+            )
+        apply_snapshot.assert_not_called()

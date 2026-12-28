@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Generator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -24,8 +24,8 @@ from farna.api.routes.pipelines import (
     PipelineUpdate,
     _resolve_graph_references,
 )
-from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.graph_validator._types import ValidationResult
 from farna.db.crud.hitl_review_guard import GuardrailBindingStripDenied
@@ -37,6 +37,8 @@ _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _PIPELINE_ID = uuid.uuid4()
+_TEAM_A = uuid.UUID("00000000-0000-0000-0000-000000000010")
+_TEAM_B = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 
@@ -90,6 +92,17 @@ def _make_mock_session() -> AsyncMock:
     return session
 
 
+class _ScalarRows:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[Any]:
+        return list(self._rows)
+
+    def __iter__(self) -> Any:
+        return iter(self._rows)
+
+
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     mock_session = _make_mock_session()
@@ -141,6 +154,42 @@ def operator_client() -> Generator[TestClient, None, None]:
         organisation_id=_ORG_ID,
         account_id=_USER_ID,
         org_role="operator",
+    )
+    mock_plan = MagicMock()
+    mock_plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def team_scoped_client() -> Generator[TestClient, None, None]:
+    """Operator principal carrying a team-A-scoped credential boundary."""
+    mock_session = _make_mock_session()
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield mock_session
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="teamuser",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+        team_id=_TEAM_A,
+    )
+    # The route's principal dependency is the any-credential resolver, which
+    # builds its own TenantPrincipal for JWT callers (dropping team_id); override
+    # it directly so this principal models a team-A-scoped API key.
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: TenantPrincipal(
+        username="teamuser",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+        via_api_key=True,
+        team_id=_TEAM_A,
     )
     mock_plan = MagicMock()
     mock_plan.feature_enabled.return_value = True
@@ -265,7 +314,7 @@ def test_create_pipeline_returns_201(client: TestClient) -> None:
     pipeline = _make_pipeline()
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org") as set_org,
         patch("farna.api.routes.pipelines.set_rls_user_context") as set_user_ctx,
     ):
@@ -289,7 +338,7 @@ def test_create_pipeline_name_collision_returns_machine_readable_code(client: Te
         Exception('duplicate key value violates unique constraint "uq_pipelines_org_name"'),
     )
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", side_effect=violation),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -313,7 +362,7 @@ def test_create_pipeline_unrelated_integrity_error_keeps_generic_409(client: Tes
         Exception('null value in column "organisation_id" violates not-null constraint'),
     )
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", side_effect=violation),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -335,7 +384,7 @@ def test_create_pipeline_integrity_error_without_orig_is_not_a_name_conflict(cli
         None,
     )
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", side_effect=violation),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -347,11 +396,369 @@ def test_create_pipeline_integrity_error_without_orig_is_not_a_name_conflict(cli
     assert body["detail"] == "Resource conflict. The operation could not be completed."
 
 
+def test_create_pipeline_persists_idempotency_key_header(client: TestClient) -> None:
+    """FAR-3291: the Idempotency-Key header is passed through to the row create."""
+    pipeline = _make_pipeline()
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", return_value=None) as lookup,
+        patch("farna.db.crud.pipeline.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    lookup.assert_awaited_once_with(ANY, org_id=_ORG_ID, idempotency_key="create-key-1")
+    assert create.await_args.kwargs["idempotency_key"] == "create-key-1"
+
+
+def test_create_pipeline_without_header_does_not_look_up_idempotency_key(client: TestClient) -> None:
+    """FAR-3291: no header -> no lookup, plain create with a NULL key."""
+    pipeline = _make_pipeline()
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key") as lookup,
+        patch("farna.db.crud.pipeline.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+
+    assert resp.status_code == 201
+    lookup.assert_not_awaited()
+    assert create.await_args.kwargs["idempotency_key"] is None
+
+
+def test_create_pipeline_fresh_create_emits_success_audit_event(client: TestClient) -> None:
+    """FAR-3291 control: a fresh keyed create still emits pipeline_created;
+    only the replay suppresses it."""
+    pipeline = _make_pipeline()
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", return_value=None),
+        patch("farna.db.crud.pipeline.create_pipeline", return_value=pipeline),
+        patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    emit.assert_awaited_once()
+    assert emit.await_args.kwargs["payload"]["outcome"] == "success"
+
+
+def test_create_pipeline_without_header_integrity_error_reaches_name_conflict_mapping(client: TestClient) -> None:
+    """FAR-3291: an unkeyed create's IntegrityError flows through the shared
+    helper without an idempotency lookup and reaches the FAR-3290 mapping."""
+    violation = IntegrityError(
+        "INSERT INTO pipelines",
+        {},
+        Exception('duplicate key value violates unique constraint "uq_pipelines_org_name"'),
+    )
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key") as lookup,
+        patch("farna.db.crud.pipeline.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+
+    assert resp.status_code == 409
+    assert resp.json()["code"] == "pipeline_name_conflict"
+    lookup.assert_not_awaited()
+
+
+def test_pipeline_idempotency_entry_expired_handles_naive_timestamp() -> None:
+    """FAR-3291: a naive timestamp (SQLite read shape) is interpreted as UTC."""
+    from farna.db.crud.pipeline import pipeline_idempotency_entry_expired
+
+    pipeline = _make_pipeline()
+    pipeline.created_at = (datetime.now(UTC) - timedelta(hours=1)).replace(tzinfo=None)
+    assert not pipeline_idempotency_entry_expired(pipeline)
+
+
+@pytest.mark.asyncio
+async def test_get_pipeline_by_idempotency_key_queries_org_scoped_live_rows() -> None:
+    from farna.db.crud.pipeline import get_pipeline_by_idempotency_key
+
+    session = _make_mock_session()
+    expected = _make_pipeline()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = expected
+    session.execute = AsyncMock(return_value=result)
+
+    found = await get_pipeline_by_idempotency_key(session, org_id=_ORG_ID, idempotency_key="key-1")
+
+    assert found is expected
+    stmt_text = str(session.execute.await_args.args[0])
+    assert "pipelines.organisation_id" in stmt_text
+    assert "pipelines.idempotency_key" in stmt_text
+    assert "pipelines.deleted_at IS NULL" in stmt_text
+
+
+@pytest.mark.asyncio
+async def test_clear_pipeline_idempotency_key_nulls_and_flushes() -> None:
+    from farna.db.crud.pipeline import clear_pipeline_idempotency_key
+
+    session = _make_mock_session()
+    pipeline = _make_pipeline()
+    pipeline.idempotency_key = "key-1"
+
+    await clear_pipeline_idempotency_key(session, pipeline)
+
+    assert pipeline.idempotency_key is None
+    session.flush.assert_awaited_once()
+
+
+def test_create_pipeline_replays_original_on_idempotency_key(client: TestClient) -> None:
+    """FAR-3291: a live entry for the same key returns the original pipeline,
+    never calls create_pipeline again, and suppresses the duplicate audit event."""
+    original = _make_pipeline()
+    original.created_at = datetime.now(UTC)
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", return_value=original) as lookup,
+        patch("farna.db.crud.pipeline.create_pipeline") as create,
+        patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Retry Name"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["id"] == str(_PIPELINE_ID)
+    assert body["name"] == "Test Pipeline"
+    lookup.assert_awaited_once_with(ANY, org_id=_ORG_ID, idempotency_key="create-key-1")
+    create.assert_not_awaited()
+    emit.assert_not_awaited()
+
+
+def test_create_pipeline_different_idempotency_keys_create_distinct_pipelines(client: TestClient) -> None:
+    """FAR-3291: two different keys are two independent creates."""
+    first = _make_pipeline()
+    second = _make_pipeline()
+    second.id = uuid.uuid4()
+    second.name = "Second Pipeline"
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", return_value=None) as lookup,
+        patch("farna.db.crud.pipeline.create_pipeline", side_effect=[first, second]) as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        first_resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "First Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+        second_resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Second Pipeline"},
+            headers={"Idempotency-Key": "create-key-2"},
+        )
+
+    assert first_resp.status_code == 201
+    assert second_resp.status_code == 201
+    assert first_resp.json()["id"] != second_resp.json()["id"]
+    assert lookup.await_count == 2
+    assert create.await_count == 2
+    keys = [call.kwargs["idempotency_key"] for call in create.await_args_list]
+    assert keys == ["create-key-1", "create-key-2"]
+
+
+def test_create_pipeline_does_not_replay_expired_idempotency_key(client: TestClient) -> None:
+    """FAR-3291: an entry older than the TTL does not replay; its key is
+    cleared and a new pipeline is created with the same key."""
+    expired = _make_pipeline()
+    expired.created_at = datetime.now(UTC) - timedelta(hours=25)
+    fresh = _make_pipeline()
+    fresh.id = uuid.uuid4()
+    fresh.name = "Fresh Pipeline"
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", return_value=expired),
+        patch("farna.db.crud.pipeline.clear_pipeline_idempotency_key") as clear,
+        patch("farna.db.crud.pipeline.create_pipeline", return_value=fresh) as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Fresh Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    assert resp.json()["id"] == str(fresh.id)
+    clear.assert_awaited_once_with(ANY, expired)
+    assert create.await_args.kwargs["idempotency_key"] == "create-key-1"
+
+
+def test_create_pipeline_name_conflict_race_replays_idempotency_winner(client: TestClient) -> None:
+    """FAR-3291: a same-body retry can violate uq_pipelines_org_name before the
+    idempotency index; the savepoint loser re-reads the same-key winner, returns
+    it (no duplicate), and suppresses the duplicate audit event."""
+    winner = _make_pipeline()
+    violation = IntegrityError(
+        "INSERT INTO pipelines",
+        {},
+        Exception('duplicate key value violates unique constraint "uq_pipelines_org_name"'),
+    )
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", side_effect=[None, winner]) as lookup,
+        patch("farna.db.crud.pipeline.create_pipeline", side_effect=violation),
+        patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 201
+    assert resp.json()["id"] == str(_PIPELINE_ID)
+    assert lookup.await_count == 2
+    emit.assert_not_awaited()
+
+
+def test_create_pipeline_name_conflict_without_winner_keeps_named_409(client: TestClient) -> None:
+    """FAR-3291: a fresh keyed create whose name collides with an UNRELATED
+    pipeline still maps to the FAR-3290 pipeline_name_conflict 409."""
+    violation = IntegrityError(
+        "INSERT INTO pipelines",
+        {},
+        Exception('duplicate key value violates unique constraint "uq_pipelines_org_name"'),
+    )
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", return_value=None) as lookup,
+        patch("farna.db.crud.pipeline.create_pipeline", side_effect=violation),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["code"] == "pipeline_name_conflict"
+    assert lookup.await_count == 2
+
+
+def test_create_pipeline_replay_denies_non_member_for_team_private_pipeline(operator_client: TestClient) -> None:
+    """FAR-3291: a non-member non-admin replaying a team-private pipeline is
+    denied 403 like the GET route's membership gate."""
+    existing = _make_pipeline()
+    existing.created_at = datetime.now(UTC)
+    existing.visibility = "team"
+    existing.owner_team_id = _TEAM_A
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", return_value=existing),
+        patch("farna.db.crud.pipeline.create_pipeline") as create,
+        patch("farna.api.team_scope.team_membership_exists", new=AsyncMock(return_value=False)),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = operator_client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 403
+    assert "Not a member of the team" in resp.json()["detail"]
+    create.assert_not_awaited()
+
+
+def test_create_pipeline_replay_denies_another_team_scoped_credential(team_scoped_client: TestClient) -> None:
+    """FAR-3291: a team-A-scoped credential cannot replay a team-private
+    pipeline owned by team B (credential team boundary, typed 403)."""
+    existing = _make_pipeline()
+    existing.created_at = datetime.now(UTC)
+    existing.visibility = "team"
+    existing.owner_team_id = _TEAM_B
+
+    with (
+        patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key", return_value=existing),
+        patch("farna.db.crud.pipeline.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = team_scoped_client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "create-key-1"},
+        )
+
+    assert resp.status_code == 403
+    assert "team_boundary_violation" in resp.text
+    create.assert_not_awaited()
+
+
+def test_create_pipeline_rejects_whitespace_idempotency_key(client: TestClient) -> None:
+    with patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key") as lookup:
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "   "},
+        )
+
+    assert resp.status_code == 422
+    assert "Idempotency-Key must not be blank" in resp.text
+    lookup.assert_not_awaited()
+
+
+def test_create_pipeline_rejects_empty_idempotency_key(client: TestClient) -> None:
+    with patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key") as lookup:
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": ""},
+        )
+
+    assert resp.status_code == 422
+    lookup.assert_not_awaited()
+
+
+def test_create_pipeline_rejects_overlong_idempotency_key(client: TestClient) -> None:
+    with patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key") as lookup:
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline"},
+            headers={"Idempotency-Key": "x" * 129},
+        )
+
+    assert resp.status_code == 422
+    lookup.assert_not_awaited()
+
+
 def test_create_pipeline_rejects_zero_max_concurrent_runs(client: TestClient) -> None:
     """FAR-604: 0 (or negative) permanently wedges run admission — the create
     contract rejects it with a validation error before any row is written."""
     with (
-        patch("farna.api.routes.pipelines.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -363,7 +770,7 @@ def test_create_pipeline_rejects_zero_max_concurrent_runs(client: TestClient) ->
 
 def test_create_pipeline_rejects_negative_max_concurrent_runs(client: TestClient) -> None:
     with (
-        patch("farna.api.routes.pipelines.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -378,7 +785,7 @@ def test_create_pipeline_default_autonomy_level(client: TestClient) -> None:
     pipeline.default_autonomy_level = "notify_on_complete"
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -397,7 +804,7 @@ def test_create_pipeline_default_autonomy_default_value(client: TestClient) -> N
     pipeline.default_autonomy_level = "manual_approval"
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -415,7 +822,7 @@ def test_create_pipeline_rejects_invalid_default_autonomy_level(client: TestClie
     an unparseable value into an ``IntegrityError`` -> HTTP 409 deep in the
     handler. The field validator rejects it during request parsing instead.
     """
-    with patch("farna.api.routes.pipelines.create_pipeline") as create:
+    with patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create:
         resp = client.post(
             "/api/v1/pipelines",
             json={"name": "Pipeline", "default_autonomy_level": "banana"},
@@ -450,7 +857,7 @@ def test_create_pipeline_normalises_mixed_case_default_autonomy_level(client: Te
     pipeline.default_autonomy_level = "notify_on_complete"
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -499,7 +906,7 @@ def test_create_pipeline_passes_max_autonomy_level(client: TestClient) -> None:
     pipeline.max_autonomy_level = "fully_autonomous"
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -519,7 +926,7 @@ def test_create_pipeline_passes_max_autonomy_level(client: TestClient) -> None:
 
 def test_create_pipeline_rejects_ceiling_below_default(client: TestClient) -> None:
     with (
-        patch("farna.api.routes.pipelines.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -538,7 +945,7 @@ def test_create_pipeline_rejects_ceiling_below_default(client: TestClient) -> No
 
 
 def test_create_pipeline_rejects_invalid_ceiling_level(client: TestClient) -> None:
-    with patch("farna.api.routes.pipelines.create_pipeline") as create:
+    with patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create:
         resp = client.post(
             "/api/v1/pipelines",
             json={"name": "Pipeline", "max_autonomy_level": "banana"},
@@ -553,7 +960,7 @@ def test_create_pipeline_allows_ceiling_equal_to_default(client: TestClient) -> 
     pipeline.max_autonomy_level = "notify_on_complete"
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -760,7 +1167,7 @@ def test_create_pipeline_normalises_mixed_case_ceiling(client: TestClient) -> No
     pipeline.max_autonomy_level = "fully_autonomous"
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -815,7 +1222,7 @@ def test_create_pipeline_passes_stale_run_timeout_minutes(client: TestClient) ->
     pipeline.stale_run_timeout_minutes = 45
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -834,7 +1241,7 @@ def test_create_pipeline_defaults_stale_run_timeout_minutes(client: TestClient) 
     pipeline.stale_run_timeout_minutes = 30
 
     with (
-        patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline) as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -2020,13 +2427,13 @@ def test_replace_pipeline_graph_blocks_undescribed_node_level_hitl_review_422(cl
 
 
 def _guardrail_row(node_id: uuid.UUID) -> SimpleNamespace:
-    """A node-bound guardrail eval row (``node_id`` set, org-level rows are
+    """A node-bound guardrail check row (``node_id`` set, org-level rows are
     ``node_id=None``)."""
     return SimpleNamespace(
         id=uuid.uuid4(),
         node_id=node_id,
         name="no-aws-keys",
-        eval_type="guardrail",
+        check_type="guardrail",
     )
 
 
@@ -2474,7 +2881,7 @@ def test_replace_graph_org_pipeline_pinning_team_private_model_backend_is_409(cl
 
     session = _make_mock_session()
     agent_result = MagicMock()
-    agent_result.scalars.return_value = [agent]
+    agent_result.scalars.return_value = _ScalarRows([agent])
     backend_result = MagicMock()
     backend_result.scalars.return_value.all.return_value = [backend]
     authz_result = MagicMock()
@@ -2665,13 +3072,15 @@ async def test_graph_references_resolve_tenant_owned_agents_and_schemas() -> Non
         model_backend_id=uuid.uuid4(),
     )
     agent_result = MagicMock()
-    agent_result.scalars.return_value = [agent]
+    agent_result.scalars.return_value = _ScalarRows([agent])
+    agent_binding_result = MagicMock()
+    agent_binding_result.scalars.return_value = _ScalarRows([agent])
     schema_result = MagicMock()
     schema_result.scalars.return_value = [manual_schema_id]
     backend_result = MagicMock()
     backend_result.scalars.return_value.all.return_value = []
     session = configure_mock_session(AsyncMock())
-    session.execute = AsyncMock(side_effect=[agent_result, schema_result, backend_result])
+    session.execute = AsyncMock(side_effect=[agent_result, agent_binding_result, schema_result, backend_result])
     nodes = [
         PipelineGraphNode.model_validate(
             {
@@ -3478,17 +3887,17 @@ class TestCompositeValidation:
         issues = self._run_check(None, {"max_validation_retries": 9})
         assert any(i["code"] == "COMPOSITE_VALIDATION_RETRIES_RANGE" for i in issues)
 
-    def test_invalid_eval_type_is_error(self) -> None:
+    def test_invalid_check_type_is_error(self) -> None:
         issues = self._run_check(
             None,
-            {"eval_definitions": [{"type": "made_up", "failure_behaviour": "block"}]},
+            {"check_definitions": [{"type": "made_up", "failure_behaviour": "block"}]},
         )
         assert any(i["code"] == "COMPOSITE_VALIDATION_INVALID_TYPE" for i in issues)
 
     def test_invalid_regex_pattern_is_error(self) -> None:
         issues = self._run_check(
             None,
-            {"eval_definitions": [{"type": "regex", "config": {"field": "x", "pattern": "("}, "failure_behaviour": "block"}]},
+            {"check_definitions": [{"type": "regex", "config": {"field": "x", "pattern": "("}, "failure_behaviour": "block"}]},
         )
         assert any(i["code"] == "COMPOSITE_VALIDATION_REGEX_INVALID" for i in issues)
 
@@ -3588,7 +3997,7 @@ def _publisher_node(*, operation: str = "write", resource: str | None = "commit_
 
 def test_create_pipeline_rejects_a_non_object_terminal_verdict(client: TestClient) -> None:
     with (
-        patch("farna.api.routes.pipelines.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -3606,7 +4015,7 @@ def test_create_pipeline_rejects_a_terminal_verdict_with_no_graph_yet(client: Te
     """A new pipeline has no graph, so the named node cannot exist — refusal is
     explicit rather than a config silently ignored at terminalization."""
     with (
-        patch("farna.api.routes.pipelines.create_pipeline") as create,
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create,
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
@@ -3793,6 +4202,7 @@ async def test_save_locked_graph_rejects_a_conversion_that_drops_the_terminal_ve
             org_id=_ORG_ID,
             principal=principal,
             pipeline_owner_team_id=None,
+            pipeline_config=None,
             nodes=[converted_node],
             edges=[],
             run_context_defaults={"terminal_verdict": {"node_id": "publish-verdict"}},
@@ -3907,3 +4317,53 @@ async def test_rollback_gate_allows_a_pipeline_without_the_opt_in() -> None:
         admitted = await gate(target, pipeline)
 
     assert admitted is None
+
+
+def test_update_pipeline_graph_and_owner_transfer_validates_with_effective_owner_team(client: TestClient) -> None:
+    profile_id = uuid.uuid4()
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    pipeline = _make_pipeline()
+    pipeline.owner_team_id = team_a
+    node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "agent_prompt": "do work",
+        "agent_commands": ["echo hi"],
+        "environment_profile_id": str(profile_id),
+    }
+    validation = MagicMock(issues=[])
+
+    with (
+        patch("farna.api.routes.pipelines.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.routes.pipelines.find_connector_team_mismatches",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch(
+            "farna.api.routes.pipelines._resolve_graph_references",
+            new=AsyncMock(return_value=([], [])),
+        ),
+        patch("farna.api.routes.pipelines.replace_pipeline_graph", return_value=([node], [])),
+        patch(
+            "farna.api.routes.pipelines.GraphValidator.validate_definition",
+            new=AsyncMock(return_value=validation),
+        ) as validate_definition,
+        patch("farna.api.routes.pipelines.update_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={
+                "owner_team_id": str(team_b),
+                "graph_json": {"nodes": [node], "edges": []},
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    kwargs = validate_definition.await_args.kwargs
+    assert kwargs["pipeline_owner_team_id"] == team_b
+    assert kwargs["org_id"] == _ORG_ID

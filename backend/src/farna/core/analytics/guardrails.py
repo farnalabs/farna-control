@@ -146,7 +146,7 @@ def _build_runs_scorecard_stmt(
     The guardrail summary is a point-in-time snapshot persisted at run
     creation; only runs carrying one (``guardrail_summary_json IS NOT NULL``)
     participate. ``runs_blocked`` counts runs whose guardrail pass terminalised
-    the run (``error_code`` in the ``eval.blocked`` spelling set) — the only
+    the run (``error_code`` in the ``check.blocked`` spelling set) — the only
     run-level "blocked" signal the telemetry exposes. ``first_try_pass_runs``
     counts runs whose ingestion-edge pass found NO violation (``violated == 0``
     among runs with a bound guardrail).
@@ -160,7 +160,7 @@ def _build_runs_scorecard_stmt(
     g = Run.guardrail_summary_json
     bound = _json_int(g, "bound", dialect)
     violated = _json_int(g, "violated", dialect)
-    blocked_codes = sorted(expand_code_variants("eval.blocked"))
+    blocked_codes = sorted(expand_code_variants("check.blocked"))
     conditions: list[Any] = [
         Run.organisation_id == org_id,
         Run.guardrail_summary_json.is_not(None),

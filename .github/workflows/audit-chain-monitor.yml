@@ -15,7 +15,7 @@ name: "Audit chain continuity monitor"
 # product limitation) rather than a permanent false lapse ticket.
 #
 # Deliberate cadence: every 6h, NOT more often. GitHub drops high-frequency
-# cron events on high-activity repos (see the merge-queue */15 lesson in the
+# cron events on high-activity repos (see the GitHub cron-frequency lesson in the
 # workspace guidance) - a */10 cron would silently stop firing, which is
 # exactly the blind spot this monitor exists to close.
 

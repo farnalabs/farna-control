@@ -339,7 +339,7 @@ class TestPipelineEndpointSchemas:
         pipeline = _make_mock_pipeline()
 
         with (
-            patch("farna.api.routes.pipelines.create_pipeline", return_value=pipeline),
+            patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
             patch("farna.api.routes.pipelines.set_rls_org"),
             patch("farna.api.routes.pipelines.set_rls_user_context"),
         ):

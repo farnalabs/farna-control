@@ -24,7 +24,7 @@ Drift definition (must match the finalise-path semantics exactly):
 * STALE — the row's ``updated_at`` (the compare-and-set evidence anchor, see
   ``advancement.py``) is OLDER than the run's evidence timestamp
   (``completed_at``, falling back to ``created_at``). Only ADVANCING statuses
-  (``complete`` / ``failed`` / ``eval_failed``) can be stale: ``cancelled`` /
+  (``complete`` / ``failed`` / ``check_failed``) can be stale: ``cancelled`` /
   ``stalled`` runs are mint-only, so a mint-only run must never re-fire drift
   forever against an evidence timestamp it cannot move.
 
@@ -117,7 +117,7 @@ _ADVANCING_STATUSES: frozenset[str] = frozenset(
     {
         "complete",
         "failed",
-        "eval_failed",
+        "check_failed",
         "compensation_failed",
         "router_no_match",
     }

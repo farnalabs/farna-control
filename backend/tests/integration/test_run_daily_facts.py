@@ -153,7 +153,7 @@ async def _insert_run(
         "organisation_id": org_id,
         "pipeline_id": pipeline_id,
         "snapshot_id": snapshot_id,
-        "trigger_type": trigger_type,
+        "stored_trigger_type": trigger_type,
         "status": status,
         "input_hash": uuid.uuid4().hex,
         "langgraph_thread_id": f"thread-{run_id.hex[:16]}",
@@ -1129,12 +1129,17 @@ class TestTerminalStatusesInvariant:
     async def test_terminal_statuses_subset_of_check_constraint(self, db_engine: AsyncEngine) -> None:
         import re
 
+        from farna.vocab_compat import to_storage_status
+
         async with db_engine.connect() as conn:
             result = await conn.execute(text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'public.runs'::regclass AND conname = 'ck_runs_status'"))
             definition = result.scalar_one()
         check_values = set(re.findall(r"'([^']+)'", definition))
         for status in TERMINAL_STATUSES:
-            assert status in check_values, f"TERMINAL_STATUSES {status!r} not in runs.status CHECK constraint"
+            # Migration 0386 is expand-only, so R1 stores the legacy spelling
+            # (eval_failed) while the ORM surfaces the logical Check value.
+            stored_status = to_storage_status(status)
+            assert stored_status in check_values, f"TERMINAL_STATUSES {status!r} (stored as {stored_status!r}) not in runs.status CHECK constraint"
 
 
 # ---------------------------------------------------------------------------

@@ -6,16 +6,18 @@ host, image, command, outcome, and container-log evidence.  It proves the
 operator-visible sequence rather than asserting that a compose command returned
 zero: clean install (old tag), upgrade (new tag, which takes a verified
 pre-upgrade snapshot), an intentionally broken upgrade (invalid SECRET_KEY),
-the previous image STARTING on the newer database and being refused by the
-startup guard (exit 78 and the one-line refusal), restoring that snapshot with
+the previous image STARTING on the newer database, restoring that snapshot with
 the shipped helper, and restarting the previous release on the restored
 database with the data written before the upgrade still present.
 
-Migrations are forward-only and an older release must never serve a database a
-newer one migrated (FAR-2659), so putting the previous image back on the
-forward-migrated database is an INVALID state: the documented recovery
-(FAR-2667) is restore the snapshot, then start the release that owns the
-database.  The matrix asserts that documented path end to end.
+ADR 072 makes schema/release skew a reported fact, never a boot refusal. How
+the previous image behaves on a forward-migrated database depends on the image:
+an older published image (before ADR 072) refuses with exit 78 and a REFUSED
+line; an image carrying ADR 072 boots, skips the migration it does not own and
+serves the newer schema. The harness PROBES the predecessor's alignment
+contract (capability-aware, not version-assumed) and asserts the matching
+contract. After that it still proves the documented recovery (FAR-2667): restore
+the verified pre-upgrade snapshot and start the release that owns the database.
 
 Usage (from an extracted compose release directory):
 
@@ -244,10 +246,18 @@ _POSTGRES_USER = "farna_control"
 #: distinguishable from a crash, so the matrix asserts this exact status.
 _EXIT_DATABASE_AHEAD = 78
 
-#: The one-line prefix the startup guard writes when it refuses. That single
+#: The one-line prefix the legacy startup guard writes when it refuses. That single
 #: line must name the database revision, the running release version and the
 #: documented recovery command (backend/src/farna/db/alignment.py::format_refusal).
 _REFUSAL_PREFIX = "REFUSED: database revision "
+
+#: The two predecessor alignment contracts the harness understands (ADR 072):
+#: a pre-ADR-072 published image refuses with exit 78 + REFUSED; an image carrying
+#: ADR 072 reports the distance and serves the newer schema. Detected by probing
+#: the predecessor's live behaviour, never assumed from a version string.
+_ALIGNMENT_CONTRACT_REFUSES = "refuses"
+_ALIGNMENT_CONTRACT_REPORTS = "reports"
+_ALIGNMENT_CONTRACT_NOT_APPLICABLE = "not-applicable"
 
 #: The documented recovery command the guard names (FAR-2659). Mirrored from
 #: ``farna.db.alignment.RECOVERY_COMMAND`` because this harness runs in the
@@ -682,14 +692,15 @@ class Matrix:
         )
 
     # ------------------------------------------------------------------
-    # The documented recovery leg (FAR-2674)
+    # The documented recovery leg (FAR-2674, updated by ADR 072)
     #
-    # Under the agreed upgrade contract (FAR-2659) migrations are forward-only:
-    # putting the PREVIOUS image back on a database a NEWER release migrated is
-    # an invalid state the startup guard refuses, so the only documented
-    # recovery is restoring the verified pre-upgrade snapshot (FAR-2667) and
-    # starting the release that owns the database. Each helper below asserts one
-    # link of that chain against real published images and real container state.
+    # ADR 072 makes schema/release skew a reported fact, not a boot refusal:
+    # a predecessor carrying ADR 072 boots on the forward-migrated database,
+    # skips the migration it does not own and serves; a pre-ADR-072 image
+    # refuses with exit 78. The harness probes the predecessor's contract and
+    # asserts the matching behaviour. It still proves the documented recovery
+    # (FAR-2667): restore the verified pre-upgrade snapshot and start the
+    # release that owns the database.
     # ------------------------------------------------------------------
 
     def _record_assertion(self, name: str, detail: str, *, outcome: str) -> None:
@@ -753,7 +764,7 @@ class Matrix:
         result = self.compose("app-running-check", self.new_tag, "ps", "--status", "running", "--services")
         running = {line.strip() for line in result.stdout.splitlines() if line.strip()}
         if _APP_SERVICE in running:
-            raise ValidationError(f"the bad release is still running ({_APP_SERVICE}); the stack must be down with the database migrated forward before the guard refusal and the restore are asserted")
+            raise ValidationError(f"the bad release is still running ({_APP_SERVICE}); the stack must be down with the database migrated forward before the alignment check and the restore are asserted")
 
     def _assert_upgrade_snapshot(self, upgrade_logs: CommandResult) -> str | None:
         """Require the new release's verified snapshot and its documented restore line.
@@ -833,10 +844,11 @@ class Matrix:
     def _predecessor_ships_alignment_guard(self) -> bool:
         """Does the predecessor image carry the FAR-2659 startup guard?
 
-        Recorded as evidence either way: the refusal assertion can only be made
-        against an image that ships the guard, and the first image that does is
-        bundle-v0.3.330. A probe that fails for any OTHER reason is a hard
-        failure - an undecidable capability must never pass as "not applicable".
+        Recorded as evidence either way: the alignment-contract assertion can
+        only be made against an image that ships the guard, and the first image
+        that does is bundle-v0.3.330. A probe that fails for any OTHER reason is
+        a hard failure - an undecidable capability must never pass as "not
+        applicable".
         """
         result = self.compose(
             "predecessor-alignment-guard-probe",
@@ -858,11 +870,45 @@ class Matrix:
         if "No module named 'farna.db.alignment'" in text:
             self._record_assertion(
                 "guard-refusal-assertion",
-                "the predecessor image predates the database alignment guard (no farna.db.alignment), so a refusal cannot be asserted for this release pair",
+                "the predecessor image predates the database alignment guard (no farna.db.alignment), so no alignment contract can be asserted for this release pair",
                 outcome="guard-refusal-not-applicable",
             )
             return False
         raise ValidationError(f"could not determine whether the predecessor image ships the database alignment guard: 'import farna.db.alignment' exited {result.returncode}: {_tail_excerpt(text)}")
+
+    def _predecessor_alignment_contract(self) -> str:
+        """Which alignment contract the predecessor image implements (capability probe).
+
+        Runs the predecessor's DEFAULT alignment mode read-only against the live
+        database: a pre-ADR-072 image refuses with exit 78 + a REFUSED line; an
+        image carrying ADR 072 reports the release distance and exits 0. This is
+        capability-aware so the harness still validates older published images.
+        """
+        if not self._predecessor_ships_alignment_guard():
+            return _ALIGNMENT_CONTRACT_NOT_APPLICABLE
+        probe = self.compose(
+            "predecessor-alignment-contract-probe",
+            self.old_tag,
+            "run",
+            "--rm",
+            "-T",
+            "--no-deps",
+            "--entrypoint",
+            "python",
+            _APP_SERVICE,
+            "-m",
+            "farna.db.alignment",
+            expected="captured",
+        )
+        text = f"{probe.stdout}\n{probe.stderr}"
+        if probe.returncode == _EXIT_DATABASE_AHEAD:
+            refused = [line.strip() for line in text.splitlines() if line.strip().startswith(_REFUSAL_PREFIX)]
+            if len(refused) != 1:
+                raise ValidationError(f"the predecessor alignment contract probe exited {_EXIT_DATABASE_AHEAD} without exactly one {_REFUSAL_PREFIX!r}... line, so it cannot be classified as the legacy refusal contract. Last lines: {_tail_excerpt(text)}")
+            return _ALIGNMENT_CONTRACT_REFUSES
+        if probe.returncode == 0:
+            return _ALIGNMENT_CONTRACT_REPORTS
+        raise ValidationError(f"could not determine the predecessor's alignment contract: 'python -m farna.db.alignment' exited {probe.returncode}: {_tail_excerpt(text)}")
 
     def _predecessor_version(self) -> str:
         """The version the predecessor image reports for itself."""
@@ -920,6 +966,22 @@ class Matrix:
         )
         return message
 
+    def _assert_predecessor_serves(self, *, predecessor_version: str, revisions_after: tuple[str, ...]) -> None:
+        """ADR 072: the previous image boots and serves the newer database.
+
+        The image must become ready (HTTP 200) and must NOT run a migration it
+        does not own: the database revisions stay at the newer release's values.
+        """
+        self.compose("predecessor-on-newer-database", self.old_tag, "up", "-d", "--remove-orphans")
+        self.ready("predecessor-ready", expected=True)
+        self._assert_revisions_unchanged("database-revisions-after-alignment-check", revisions_after)
+        self._record_assertion(
+            "alignment-serves-assertion",
+            f"predecessor farna-control {predecessor_version} booted on the forward-migrated database, "
+            f"readiness HTTP 200, database revisions unchanged ({', '.join(revisions_after)}); ADR 072 Decisions 1/3",
+            outcome="serves",
+        )
+
     def _helper_env(self, *, tag: str | None = None) -> dict[str, str]:
         """Environment for the shipped bundle helpers.
 
@@ -971,7 +1033,7 @@ class Matrix:
             env=self._helper_env(),
         )
 
-    def _describe_result(self, *, recovery_required: bool, guard_refused: bool) -> str:
+    def _describe_result(self, *, recovery_required: bool, guard_refused: bool, alignment_served: bool = False) -> str:
         """One line a reader can trust about what this run actually proved."""
         steps = [
             "clean-install",
@@ -981,6 +1043,8 @@ class Matrix:
         ]
         if guard_refused:
             steps.append(f"guard refusal (exit {_EXIT_DATABASE_AHEAD})")
+        if alignment_served:
+            steps.append("previous release served the newer schema (ADR 072)")
         if recovery_required:
             steps.append("restore pre-upgrade snapshot")
         steps.append("previous release ready with pre-upgrade data")
@@ -1390,20 +1454,29 @@ class Matrix:
         self._assert_failed_upgrade_startup_failure(child_logs, failed_container_logs)
 
         # 2. Simulate a bad release: stop it, leaving the stack DOWN with the
-        #    database migrated forward - the state the previous image must
-        #    refuse and the documented recovery must resolve.
+        #    database migrated forward - the state the alignment contract and
+        #    the documented recovery must resolve.
         self.compose("bad-release-stop", self.new_tag, "stop", _APP_SERVICE)
         self._assert_app_stopped()
         recovery_required = self._recovery_required(revisions_before, revisions_after, snapshot)
 
-        # 3. The startup guard refuses the previous image on the newer database.
+        # 3. Probe the predecessor's alignment contract and assert the matching
+        #    ADR 072 behaviour: a legacy image refuses with exit 78; a reporter
+        #    image boots, skips its migration and serves the newer schema.
         guard_refused = False
-        if recovery_required and self._predecessor_ships_alignment_guard():
-            predecessor_version = self._predecessor_version()
-            self._assert_guard_refusal(predecessor_version=predecessor_version, revisions_after=revisions_after)
-            # The guard is read-only: it must have refused BEFORE migrating.
-            self._assert_revisions_unchanged("database-revisions-after-guard-refusal", revisions_after)
-            guard_refused = True
+        alignment_served = False
+        if recovery_required:
+            contract = self._predecessor_alignment_contract()
+            if contract != _ALIGNMENT_CONTRACT_NOT_APPLICABLE:
+                predecessor_version = self._predecessor_version()
+                if contract == _ALIGNMENT_CONTRACT_REFUSES:
+                    self._assert_guard_refusal(predecessor_version=predecessor_version, revisions_after=revisions_after)
+                    # The guard is read-only: it must have refused BEFORE migrating.
+                    self._assert_revisions_unchanged("database-revisions-after-guard-refusal", revisions_after)
+                    guard_refused = True
+                else:
+                    self._assert_predecessor_serves(predecessor_version=predecessor_version, revisions_after=revisions_after)
+                    alignment_served = True
 
         # 4. Restore the pre-upgrade snapshot the new release took.
         if recovery_required and snapshot is not None:
@@ -1415,7 +1488,7 @@ class Matrix:
         self.ready("rollback-ready", expected=True)
         self._assert_pre_upgrade_row("pre-upgrade-row-after-recovery", after_recovery=True)
         self.compose("rollback-logs", self.old_tag, "logs", "--no-color", "--tail=200", _APP_SERVICE)
-        self.result_line = self._describe_result(recovery_required=recovery_required, guard_refused=guard_refused)
+        self.result_line = self._describe_result(recovery_required=recovery_required, guard_refused=guard_refused, alignment_served=alignment_served)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

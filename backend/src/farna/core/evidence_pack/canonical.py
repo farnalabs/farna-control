@@ -18,12 +18,9 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from farna.canonical_json import canonical_json_bytes
+
 __all__ = ["canonical_json_bytes", "decode_ndjson", "encode_ndjson"]
-
-
-def canonical_json_bytes(payload: Mapping[str, Any]) -> bytes:
-    """Serialise *payload* to the canonical bytes covered by the signature."""
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 def encode_ndjson(records: Iterable[Mapping[str, Any]]) -> bytes:

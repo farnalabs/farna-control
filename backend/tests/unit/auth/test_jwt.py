@@ -38,6 +38,39 @@ def test_create_access_token_and_decode_principal_roundtrip() -> None:
     assert principal.username == "alice"
 
 
+def test_create_access_token_stamps_system_admin_claim() -> None:
+    for is_system_admin in (True, False):
+        token = create_access_token(
+            "alice",
+            _KEY,
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            org_role="admin",
+            is_system_admin=is_system_admin,
+            client_kind="browser",
+        )
+        claims = pyjwt.decode(token, _KEY, algorithms=[_ALGORITHM])
+        assert claims["is_system_admin"] is is_system_admin
+
+
+def test_create_access_token_with_empty_account_id_preserves_empty_claim() -> None:
+    token = create_access_token(
+        "alice",
+        _KEY,
+        organisation_id=_ORG,
+        org_role="admin",
+        client_kind="browser",
+    )
+    claims = pyjwt.decode(token, _KEY, algorithms=[_ALGORITHM])
+    assert not claims["account_id"]
+
+
+def test_create_ws_token_with_empty_account_id_preserves_empty_claim() -> None:
+    token = create_ws_token("alice", _KEY, organisation_id=_ORG, org_role="admin")
+    claims = pyjwt.decode(token, _KEY, algorithms=[_ALGORITHM])
+    assert not claims["account_id"]
+
+
 def test_create_access_token_respects_custom_ttl() -> None:
     token = create_access_token(
         "alice",
@@ -192,6 +225,113 @@ def test_decode_principal_rejects_token_without_account_id() -> None:
     token = pyjwt.encode(claims, _KEY, algorithm=_ALGORITHM)
     with pytest.raises(JWTError, match="account_id"):
         decode_principal(token, _KEY)
+
+
+def test_decode_principal_reads_user_id_fallback() -> None:
+    """A legacy token carrying only ``user_id`` resolves its account from it."""
+    future = int(time.time()) + 3600
+    claims = {
+        "sub": "alice",
+        "org_id": _ORG,
+        "user_id": _ACCOUNT,
+        "org_role": "admin",
+        "iat": future - 3600,
+        "exp": future,
+    }
+    token = pyjwt.encode(claims, _KEY, algorithm=_ALGORITHM)
+    principal = decode_principal(token, _KEY)
+    assert str(principal.account_id) == _ACCOUNT
+
+
+def test_decode_principal_prefers_account_id_over_user_id() -> None:
+    """When both claims exist, ``account_id`` wins over ``user_id``."""
+    other = "99999999-9999-9999-9999-999999999999"
+    future = int(time.time()) + 3600
+    claims = {
+        "sub": "alice",
+        "org_id": _ORG,
+        "account_id": _ACCOUNT,
+        "user_id": other,
+        "org_role": "admin",
+        "iat": future - 3600,
+        "exp": future,
+    }
+    token = pyjwt.encode(claims, _KEY, algorithm=_ALGORITHM)
+    principal = decode_principal(token, _KEY)
+    assert str(principal.account_id) == _ACCOUNT
+
+
+def test_decode_principal_rejects_empty_account_id() -> None:
+    future = int(time.time()) + 3600
+    claims = {
+        "sub": "alice",
+        "org_id": _ORG,
+        "account_id": "",
+        "org_role": "admin",
+        "iat": future - 3600,
+        "exp": future,
+    }
+    token = pyjwt.encode(claims, _KEY, algorithm=_ALGORITHM)
+    with pytest.raises(JWTError, match="account_id"):
+        decode_principal(token, _KEY)
+
+
+def test_decode_principal_rejects_missing_user_id_and_account_id() -> None:
+    future = int(time.time()) + 3600
+    claims = {
+        "sub": "alice",
+        "org_id": _ORG,
+        "org_role": "admin",
+        "iat": future - 3600,
+        "exp": future,
+    }
+    token = pyjwt.encode(claims, _KEY, algorithm=_ALGORITHM)
+    with pytest.raises(JWTError, match="account_id"):
+        decode_principal(token, _KEY)
+
+
+@pytest.mark.parametrize(
+    "org_id_value",
+    ["", 123, "not-a-uuid"],
+)
+def test_parse_org_id_unparseable_values_return_none_and_warn(org_id_value: object, caplog: pytest.LogCaptureFixture) -> None:
+    """Empty, non-string and malformed org_id values parse to None and warn."""
+    from farna.auth.jwt import _parse_org_id
+
+    with caplog.at_level("WARNING", logger="farna.auth.jwt"):
+        assert _parse_org_id(org_id_value) is None
+    assert "jwt.malformed_org_id" in caplog.messages
+
+
+def test_parse_org_id_none_returns_none_without_warning(caplog: pytest.LogCaptureFixture) -> None:
+    from farna.auth.jwt import _parse_org_id
+
+    with caplog.at_level("WARNING", logger="farna.auth.jwt"):
+        assert _parse_org_id(None) is None
+    assert "jwt.malformed_org_id" not in caplog.messages
+
+
+def test_parse_org_id_string_warns_when_uuid_is_none(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty string bypasses parsing (parsed stays None) but still warns."""
+    from farna.auth.jwt import _parse_org_id
+
+    def _fake_uuid(value: str) -> None:
+        return None
+
+    monkeypatch.setattr("farna.auth.jwt.uuid.UUID", _fake_uuid)
+    with caplog.at_level("WARNING", logger="farna.auth.jwt"):
+        assert _parse_org_id("") is None
+    assert "jwt.malformed_org_id" in caplog.messages
+
+
+def test_parse_org_id_valid_uuid_returns_uuid_without_warning(caplog: pytest.LogCaptureFixture) -> None:
+    import uuid
+
+    from farna.auth.jwt import _parse_org_id
+
+    with caplog.at_level("WARNING", logger="farna.auth.jwt"):
+        assert _parse_org_id(_ORG) == uuid.UUID(_ORG)
+    assert "jwt.malformed_org_id" not in caplog.messages
 
 
 # ---------------------------------------------------------------------------

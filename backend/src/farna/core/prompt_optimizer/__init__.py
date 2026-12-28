@@ -1,4 +1,4 @@
-"""PromptOptimizer — analyses eval failures and suggests prompt improvements via LLM."""
+"""PromptOptimizer — analyses check failures and suggests prompt improvements via LLM."""
 
 import asyncio
 import json
@@ -28,29 +28,29 @@ _RETRY_BASE_DELAY = 1.0
 _RETRY_BACKOFF_MULTIPLIER = 2.0
 _RETRY_JITTER_FACTOR = 0.1
 
-SYSTEM_PROMPT = """You are an expert prompt engineer. Your task is to analyse eval failures
+SYSTEM_PROMPT = """You are an expert prompt engineer. Your task is to analyse check failures
 for an AI agent prompt and suggest concrete improvements.
 
 You will receive:
 1. The current prompt template (with variables in {{mustache}} syntax)
-2. A list of failing eval results, each with:
-   - The eval definition name and type
+2. A list of failing check results, each with:
+   - The check definition name and type
    - Whether it passed/failed
    - The score
    - A detail message describing what went wrong
-   - The eval's configuration
+   - The check's configuration
 
 Analyse the failure patterns and produce a response in this exact JSON format:
 {
   "analysis": "Brief summary of what patterns you see in the failures (2-3 sentences)",
   "suggested_prompt": "The improved prompt template (keep {{mustache}} variables)",
-  "rationale": "Explanation of what changed and why, referencing specific eval failures"
+  "rationale": "Explanation of what changed and why, referencing specific check failures"
 }
 
 Rules:
 - Keep all original {{variable}} placeholders intact unless the failures indicate a schema issue
 - The suggested_prompt should be a complete drop-in replacement
-- Address the specific failure modes seen in the eval results
+- Address the specific failure modes seen in the check results
 - Do NOT remove or add any {{variable}} placeholders
 """
 
@@ -93,46 +93,46 @@ def _ensure_dict(value: Any) -> dict[str, Any]:
 
 def _build_failure_context(
     current_prompt: str,
-    eval_results: list[dict[str, Any]],
-    eval_definitions: dict[str, Any],
+    check_results: list[dict[str, Any]],
+    check_definitions: dict[str, Any],
 ) -> str:
     failures = []
-    for er in eval_results:
+    for er in check_results:
         if not isinstance(er, dict):
-            _log.warning("Skipping non-dict eval result: %s", type(er).__name__)
+            _log.warning("Skipping non-dict check result: %s", type(er).__name__)
             continue
         if er.get("passed"):
             continue
-        eval_id = er.get("eval_id")
-        eval_id_str = str(eval_id) if eval_id is not None else ""
-        edef = eval_definitions.get(eval_id_str, {})
+        check_id = er.get("check_id")
+        check_id_str = str(check_id) if check_id is not None else ""
+        edef = check_definitions.get(check_id_str, {})
         if not isinstance(edef, dict):
-            _log.warning("Skipping non-dict eval definition for %s: got %s", eval_id_str, type(edef).__name__)
+            _log.warning("Skipping non-dict check definition for %s: got %s", check_id_str, type(edef).__name__)
             edef = {}
         failures.append(
             {
-                "eval_name": edef.get("name", _UNKNOWN_LABEL),
-                "eval_type": edef.get("eval_type", _UNKNOWN_LABEL),
+                "check_name": edef.get("name", _UNKNOWN_LABEL),
+                "check_type": edef.get("check_type", _UNKNOWN_LABEL),
                 "passed": er.get("passed", False),
                 "score": er.get("score"),
                 "detail": er.get("detail", ""),
-                "eval_config": _ensure_dict(edef.get("config_json", {})),
+                "check_config": _ensure_dict(edef.get("config_json", {})),
             }
         )
 
     if not failures:
         _log.warning(
-            "No failing evals found in %d results; optimizer will have no failure data",
-            len(eval_results),
+            "No failing checks found in %d results; optimizer will have no failure data",
+            len(check_results),
         )
 
     return f"""<current_prompt>
 {current_prompt}
 </current_prompt>
 
-<failing_evals>
+<failing_checks>
 {json.dumps(failures, indent=2, default=str)}
-</failing_evals>"""
+</failing_checks>"""
 
 
 # Matches a fenced code block with optional json language tag
@@ -195,19 +195,19 @@ class PromptOptimizer:
     async def optimize(
         self,
         current_prompt: str,
-        eval_results: list[dict[str, Any]] | None = None,
-        eval_definitions: dict[str, Any] | None = None,
+        check_results: list[dict[str, Any]] | None = None,
+        check_definitions: dict[str, Any] | None = None,
     ) -> OptimizationResult:
         if current_prompt is None:
             raise ValueError("current_prompt must not be None")
         if not current_prompt.strip():
             raise ValueError("current_prompt must not be empty or whitespace-only")
-        if eval_results is None:
-            eval_results = []
-        if eval_definitions is None:
-            eval_definitions = {}
+        if check_results is None:
+            check_results = []
+        if check_definitions is None:
+            check_definitions = {}
 
-        context = _build_failure_context(current_prompt, eval_results, eval_definitions)
+        context = _build_failure_context(current_prompt, check_results, check_definitions)
 
         messages: list[BaseMessage] = [
             SystemMessage(content=self._system_prompt),

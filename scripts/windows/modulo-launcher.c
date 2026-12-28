@@ -146,7 +146,51 @@ static BOOL append_inherited_env(wchar_t *block, size_t block_len, size_t *used,
  * SSL_CERT_DIR, REQUESTS_CA_BUNDLE, and CURL_CA_BUNDLE. TLS uses the Windows
  * certificate store; the bundled runtime owns every executable search path.
  * Identity and Windows service plumbing remain available to the child.
+ *
+ * Operator-facing FARNA_CONTROL_* settings are forwarded deliberately from
+ * the launching process through the explicit operator_env_allowlist below -
+ * never by copying arbitrary inherited FARNA_CONTROL_* variables. The clean
+ * child environment is intentional: secrets (database URLs, secret/Fernet
+ * keys, admin/demo credentials, USERS, API keys, tokens, licence and signing
+ * material) are NOT forwarded and remain owned by config.env/secrets.json.
+ * FARNA_CONTROL_FIRST_RUN_SETUP is deliberately NOT forwarded either: it is a
+ * default composed into config.env (config_source.compose_config), so a
+ * process export must not outrank the persisted value (FAR-3085).
+ *
+ * Each listed name is optional: absent or empty is skipped, and a present
+ * value keeps the operator's value. The list is kept in lockstep with the
+ * documented configuration reference and its contract tests
+ * (backend/tests/unit/launcher/test_env_contract.py).
  */
+static const wchar_t *const operator_env_allowlist[] = {
+    /* Logging, diagnostics and environment identity. */
+    L"FARNA_CONTROL_LOG_LEVEL",
+    L"FARNA_CONTROL_SLOW_CALLBACK_WARN_MS",
+    L"FARNA_CONTROL_ENV",
+    /* Readiness health-check timeouts and hygiene grading thresholds. */
+    L"FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS",
+    L"FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS",
+    L"FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS",
+    L"FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS",
+    L"FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS",
+    L"FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS",
+    L"FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES",
+    L"FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO",
+    /* Token/session and streaming timeouts. */
+    L"FARNA_CONTROL_WS_TOKEN_TTL_SECONDS",
+    L"FARNA_CONTROL_ACCESS_TOKEN_MINUTES",
+    L"FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS",
+    L"FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS",
+    /* Auth rate-limiting throttle knobs (not the bypass token secret). */
+    L"FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED",
+    L"FARNA_CONTROL_AUTH_MAX_ATTEMPTS",
+    L"FARNA_CONTROL_AUTH_WINDOW_SECONDS",
+    /* Observability configuration. */
+    L"FARNA_CONTROL_TELEMETRY_ENABLED",
+    L"FARNA_CONTROL_OTLP_TRACES_ENDPOINT",
+    L"FARNA_CONTROL_OTEL_SERVICE_NAME"
+};
+
 static BOOL build_clean_environment(const wchar_t *bundle_root, const wchar_t *bundle_bin_dir, const wchar_t *frontend_dist_dir, const wchar_t *python_path, const wchar_t *path_value, wchar_t **environment) {
     static const wchar_t *const inherited_allowlist[] = {
         L"SYSTEMROOT", L"WINDIR", L"TEMP", L"TMP", L"USERPROFILE", L"APPDATA", L"LOCALAPPDATA",
@@ -167,6 +211,12 @@ static BOOL build_clean_environment(const wchar_t *bundle_root, const wchar_t *b
             return FALSE;
         }
     }
+    for (index = 0; index < sizeof(operator_env_allowlist) / sizeof(operator_env_allowlist[0]); index++) {
+        if (!append_inherited_env(block, ENVIRONMENT_BLOCK_LEN, &used, operator_env_allowlist[index], FALSE)) {
+            free(block);
+            return FALSE;
+        }
+    }
     if (!build_path(python_home, MAX_PATH_LEN, bundle_root, L"runtime", L"python") ||
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"PATH", path_value) ||
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"PYTHONPATH", python_path) ||
@@ -179,6 +229,13 @@ static BOOL build_clean_environment(const wchar_t *bundle_root, const wchar_t *b
          * FAR-2554 aligns the NAME only; the Windows bundled payload layout is
          * a separate follow-up. Do not read this as functional alignment. */
         !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_BUNDLED_BIN_DIR", bundle_bin_dir) ||
+        /* FAR-3318: the OS-sandbox executor resolver reads
+         * <install_root>/mxc/<executor> using farna.launcher.env_contract
+         * INSTALL_ROOT_ENV. The installer places the pinned MXC tree at
+         * <bundle>\\mxc (copied from the verified artefact and signed before
+         * packaging), so the launcher states the bundle root as the install
+         * root; the resolver then finds <bundle>\\mxc\\wxc-exec.exe. */
+        !append_environment_entry(block, ENVIRONMENT_BLOCK_LEN, &used, L"FARNA_CONTROL_INSTALL_ROOT", bundle_root) ||
         /* The single-port SPA contract (farna.launcher.env_contract). This is a
          * NEW capability on Windows, not a rename: before FAR-2563 this launcher
          * exported no SPA name at all, so a Windows install never served the
@@ -345,8 +402,6 @@ int wmain(int argc, wchar_t *argv[]) {
     static wchar_t bundle_bin_dir[MAX_PATH_LEN];
     static wchar_t frontend_dist[MAX_PATH_LEN];
     static wchar_t runtime_bin[MAX_PATH_LEN];
-    static wchar_t pg_bin[MAX_PATH_LEN];
-    static wchar_t redis_dir[MAX_PATH_LEN];
     static wchar_t path_value[MAX_PATH_LEN * 4];
     static wchar_t pythonpath[MAX_PATH_LEN * 4];
     static wchar_t python_exe[MAX_PATH_LEN];
@@ -372,16 +427,12 @@ int wmain(int argc, wchar_t *argv[]) {
     if (!build_path(bundle_bin_dir, MAX_PATH_LEN, bundle_root, L"bin", NULL) ||
         !build_path(frontend_dist, MAX_PATH_LEN, bundle_root, L"frontend-dist", NULL) ||
         !build_path(runtime_bin, MAX_PATH_LEN, bundle_root, L"runtime", L"bin") ||
-        !build_path(pg_bin, MAX_PATH_LEN, bundle_root, L"pg", L"bin") ||
-        !build_path(redis_dir, MAX_PATH_LEN, bundle_root, L"redis", NULL) ||
-        wcslen(redis_dir) + 1 + wcslen(pg_bin) + 1 + wcslen(runtime_bin) + 1 > sizeof(path_value) / sizeof(path_value[0]) ||
+        wcslen(bundle_bin_dir) + 1 + wcslen(runtime_bin) + 1 > sizeof(path_value) / sizeof(path_value[0]) ||
         !build_pythonpath(bundle_root, pythonpath, sizeof(pythonpath) / sizeof(pythonpath[0]))) {
         fwprintf(stderr, L"Failed to construct bundle paths\n");
         return 1;
     }
-    wcscpy(path_value, redis_dir);
-    wcscat(path_value, L";");
-    wcscat(path_value, pg_bin);
+    wcscpy(path_value, bundle_bin_dir);
     wcscat(path_value, L";");
     wcscat(path_value, runtime_bin);
     if (!build_path(python_exe, MAX_PATH_LEN, bundle_root, L"runtime", L"bin") || !path_append(python_exe, MAX_PATH_LEN, L"python3.exe") || GetFileAttributesW(python_exe) == INVALID_FILE_ATTRIBUTES) {

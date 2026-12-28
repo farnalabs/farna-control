@@ -12,7 +12,9 @@ This module replaces "0600" with the real Windows primitive:
   ACCESS_ALLOWED ACE for the current user's SID and marks the DACL PROTECTED
   (``SE_DACL_PROTECTED``) so nothing is inherited again. There is no way to
   "inherit back" after the fact, so a later parent-ACL change cannot re-widen
-  the file.
+  the file. It requests an owner change only when the file's current owner
+  differs from the current user, because setting the owner needs WRITE_OWNER
+  even when the SID is unchanged.
 * :func:`verify_owner_only` reads the DACL back and fails CLOSED unless the
   owner is the current user, the DACL is protected, it is not NULL, and every
   ACE grants full control to that owner and nobody else. A widened or
@@ -350,8 +352,31 @@ class _Win32AclApi:
                 entries.append(DaclEntry(sid="", access_mask=0, ace_type=header.AceType))
         return tuple(entries)
 
+    def _read_owner_sid(self, path: str) -> str:
+        """Read just *path*'s owner SID (no DACL) so an owner change is only requested when needed."""
+        ct = self._ctypes
+        owner = ct.c_void_p()
+        sd = ct.c_void_p()
+        rc = self._advapi32.GetNamedSecurityInfoW(
+            path,
+            _SE_FILE_OBJECT,
+            _OWNER_SECURITY_INFORMATION,
+            ct.byref(owner),
+            None,
+            None,
+            None,
+            ct.byref(sd),
+        )
+        if rc != 0:
+            raise WindowsAclError(f"GetNamedSecurityInfoW({path!r}) failed (winerror {rc})")
+        try:
+            return self._sid_to_string(owner.value)
+        finally:
+            self._kernel32.LocalFree(sd)
+
     def set_owner_only_dacl(self, path: str, owner_sid: str) -> None:
         ct = self._ctypes
+        current_owner_sid = self._read_owner_sid(path)
         sid = self._string_to_sid(owner_sid)
         try:
             sid_length = int(self._advapi32.GetLengthSid(sid))
@@ -363,11 +388,19 @@ class _Win32AclApi:
                 raise WindowsAclError(f"InitializeAcl failed (winerror {self._last_error()})")
             if not self._advapi32.AddAccessAllowedAce(acl, _ACL_REVISION, _FILE_ALL_ACCESS, sid):
                 raise WindowsAclError(f"AddAccessAllowedAce failed (winerror {self._last_error()})")
+            # Setting the owner requires WRITE_OWNER (or SeTakeOwnershipPrivilege)
+            # even when the file is already owned by the target user, so only ask
+            # for an owner change when the current owner actually differs.
+            security_info = _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION
+            owner_argument: Any = None
+            if current_owner_sid != owner_sid:
+                security_info |= _OWNER_SECURITY_INFORMATION
+                owner_argument = sid
             rc = self._advapi32.SetNamedSecurityInfoW(
                 path,
                 _SE_FILE_OBJECT,
-                _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
-                sid,
+                security_info,
+                owner_argument,
                 None,
                 acl,
                 None,

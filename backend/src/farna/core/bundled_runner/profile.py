@@ -1,4 +1,4 @@
-"""Bundled Runner shipped template + live drift (FAR-590, D4).
+"""Seeded runner templates + live drift (FAR-590 D4).
 
 The shipped template constants live in the DB layer
 (``farna.db.bundled_runner_template``) so the seeding hook and the
@@ -41,12 +41,15 @@ __all__ = [
 
 
 def template_drift_status(profile_row: Any) -> dict[str, Any]:
-    """Compute template drift LIVE for a seeded Bundled Runner profile row.
+    """Compute template drift LIVE for a seeded runner profile row.
 
     Returns ``{"is_seeded": bool, "drifted": bool, "drifted_fields": [..]}``.
-    Only the template-owned fields are compared. No state to clear, no
-    silent auto-refresh: the Runners page (D5) surfaces per-row "shipped
-    template updated - apply" when ``drifted`` is True.
+    Only seeded runner rows participate: the system-seeded ``runner_docker``
+    row and a ``kubernetes`` row carrying the seeded ``Kubernetes Runner``
+    name (an operator-created Kubernetes profile with another name reports
+    not-seeded and no drift). Only the template-owned fields are compared. No
+    state to clear, no silent auto-refresh: the Runners page (D5) surfaces
+    per-row "shipped template updated - apply" when ``drifted`` is True.
 
     Delegates to the DB-layer pure function (``template_drift_fields``) so
     the drift logic has ONE implementation shared with the crud apply
@@ -57,6 +60,7 @@ def template_drift_status(profile_row: Any) -> dict[str, Any]:
     # digest); an operator-set BYO image in another repository is not drift.
     return template_drift_fields(
         provider_type=getattr(profile_row, "provider_type", None),
+        name=getattr(profile_row, "name", None),
         image_ref=getattr(profile_row, "image_ref", None),
         network_policy=getattr(profile_row, "network_policy", None),
         persistence_policy=getattr(profile_row, "persistence_policy", None),

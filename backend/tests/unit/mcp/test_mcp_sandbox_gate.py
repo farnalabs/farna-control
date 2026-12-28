@@ -120,6 +120,9 @@ class _AgentResult:
     def scalars(self) -> _AgentScalars:
         return _AgentScalars(self._rows)
 
+    def scalar_one_or_none(self) -> object | None:
+        return self._rows[0] if self._rows else None
+
 
 class _GraphWriteSession:
     """Minimal session double for ``_replace_pipeline_graph_txn``.
@@ -142,6 +145,10 @@ class _GraphWriteSession:
             return result
         if "FROM agents" in sql:
             return _AgentResult(self._agent_rows)
+        if "FROM composite_templates" in sql:
+            result = MagicMock()
+            result.all.return_value = []
+            return result
         raise AssertionError(f"unexpected query: {sql}")
 
     def get_bind(self):
@@ -253,6 +260,10 @@ class _TransactionalGraphWriteSession:
             return result
         if "FROM agents" in sql:
             return _AgentResult(self._agent_rows)
+        if "FROM composite_templates" in sql:
+            result = MagicMock()
+            result.all.return_value = []
+            return result
         raise AssertionError(f"unexpected query: {sql}")
 
     def get_bind(self):
@@ -325,6 +336,7 @@ async def test_full_graph_write_rejection_rolls_back_the_agent_row_sync():
         patch("farna.db.crud.pipeline.get_pipeline", AsyncMock(return_value=pipeline_row)),
         patch("farna.db.crud.pipeline.replace_pipeline_graph", AsyncMock()) as replace_mock,
         patch("farna.core.team_visibility.find_connector_team_mismatches", AsyncMock(return_value=[])),
+        patch("farna.core.agent_command_sync.append_published_version", new_callable=AsyncMock) as append_mock,
         pytest.raises(SandboxOverlayValidationError, match="mutually exclusive"),
     ):
         await _replace_pipeline_graph_txn(
@@ -343,6 +355,7 @@ async def test_full_graph_write_rejection_rolls_back_the_agent_row_sync():
     assert session.rolled_back
     assert not session.committed
     assert not agent_row.agent_commands
+    assert append_mock.await_count == 1
     replace_mock.assert_not_awaited()
 
 

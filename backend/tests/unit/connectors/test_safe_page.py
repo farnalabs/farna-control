@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from farna.connectors._safe_page import safe_paging_total, safe_records
+from farna.connectors._safe_page import bounded_page, safe_paging_total, safe_records
 
 KEYS = ["value", "values"]
 
@@ -98,3 +98,18 @@ def test_safe_paging_total_rejects_non_finite_or_unparseable(bad: Any) -> None:
 def test_safe_paging_total_zero_is_kept() -> None:
     """A real zero total is preserved, unlike a missing field."""
     assert safe_paging_total({"count": 0}, "count") == 0
+
+
+def test_bounded_page_slices_with_offset_cursor() -> None:
+    """A digit cursor offsets the slice and a non-digit cursor restarts at 0."""
+    records = [{"path": f"f{i}"} for i in range(5)]
+    assert bounded_page(records, None, 2) == (records[:2], "2")
+    assert bounded_page(records, "2", 2) == (records[2:4], "4")
+    assert bounded_page(records, "not-an-offset", 2) == (records[:2], "2")
+
+
+def test_bounded_page_omits_cursor_on_last_page() -> None:
+    """The final page (including a truncated one) has no next cursor."""
+    records = [{"path": "a"}, {"path": "b"}]
+    assert bounded_page(records, "1", 5) == (records[1:], None)
+    assert bounded_page(records, "2", 2) == ([], None)

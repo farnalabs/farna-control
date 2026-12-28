@@ -1080,9 +1080,12 @@ async def _resolve_lifecycle_map_team_scope_including_deleted(
         ) from None
     # ``Select[Any]`` cast: ``include_soft_deleted``'s ``T: Select[Any]`` bound
     # rejects the concrete ``Select[UUID | None, str]`` a two-column select
-    # infers (SQLAlchemy's type parameters are invariant).
+    # infers (SQLAlchemy's type parameters are invariant). Cast the helper's
+    # result back to the concrete two-column shape so row indexing keeps its
+    # element types.
     scope_stmt = select(LifecycleMap.owner_team_id, LifecycleMap.visibility).where(LifecycleMap.id == obj_id)
-    result = await session.execute(include_soft_deleted(cast(Select[Any], scope_stmt)))
+    scoped_stmt = cast("Select[uuid.UUID | None, str]", include_soft_deleted(cast(Select[Any], scope_stmt)))
+    result = await session.execute(scoped_stmt)
     row = result.first()
     if row is None:
         return None

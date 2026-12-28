@@ -898,5 +898,27 @@ async def test_write_unconfigured_provider_from_hub_raises_value_error(
         await c.write(ConnectorPayload(resource="command", data={"command": "echo hi"}))
 
 
+async def test_unbound_slot_from_resolver_raises_value_error_for_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A composition-root unbound-slot refusal keeps the connector fail-soft ValueError."""
+    from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+    from farna.ports import UnboundSlotError
+
+    class _UnboundResolver:
+        def __call__(self, profile: Any) -> Any:
+            raise UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+    c = ShellConnector(
+        runtime_provider=None,
+        runtime_provider_resolver=_UnboundResolver(),
+        environment_profile_id=uuid.uuid4(),
+    )
+    monkeypatch.setattr(c, "_resolve_profile_from_hub", AsyncMock(return_value=_profile()))
+
+    with pytest.raises(ValueError, match="Runtime provider not configured"):
+        await c.query(ConnectorQuery(resource="file", filters={"path": "/tmp/x.txt"}))
+
+
 def _profile() -> Any:
     return type("P", (), {"provider_type": "runner_docker"})()

@@ -96,7 +96,7 @@ Farna Control separates delivery architecture into four distinct layers:
 | **Execution State** | Non-executable topology | Executable specification | Executing or completed container | Historical data warehouse record | Workflow state label |
 | **Attribution** | Top-level system container | System node reference | Pinned snapshot node reference | Frozen snapshot attribution | External reference key |
 | **Audit Role** | Structural architecture record | Machinery definition | Execution and gate evidence | Aggregated trend evidence | Customer operational record |
-| **Failure Mode** | Topological bottleneck or blind spot | Node crash or eval gate rejection | Process timeout or API error | Missing fact or data loss | Unassigned or blocked task |
+| **Failure Mode** | Topological bottleneck or blind spot | Node crash or check gate rejection | Process timeout or API error | Missing fact or data loss | Unassigned or blocked task |
 
 ---
 
@@ -147,7 +147,7 @@ Node keys remain stable within a revision for import/export and human-readable d
         | pipeline_id (UUID, FK, opt) |     | relationship_type (ENUM)    |
         | connector_instance_id (UUID, FK, opt) | | config_json (JSONB)      |
         | owner_team_id (UUID, FK, opt) |      |                              |
-        | eval_id (UUID, FK, opt)     |      |                              |
+        | check_id (UUID, FK, opt)    |      |                              |
         | external_ref (VARCHAR, opt) |     |                              |
         | capacity_limit (INT, opt)   |     +-----------------------------+
         | config_json (JSONB)         |
@@ -254,7 +254,7 @@ CREATE TABLE system_map_nodes (
     pipeline_id UUID REFERENCES pipelines(id) ON DELETE RESTRICT,
     connector_instance_id UUID REFERENCES connector_instances(id) ON DELETE RESTRICT,
     owner_team_id UUID REFERENCES teams(id) ON DELETE RESTRICT,
-    eval_id UUID REFERENCES evals(id) ON DELETE RESTRICT,
+    check_id UUID REFERENCES checks(id) ON DELETE SET NULL,
     external_ref VARCHAR(255),
     capacity_limit INT,
     config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -440,7 +440,7 @@ released rows before their quiet period ends.
 
 ### 3.4 Constraint and Binding Contract
 
-The initial node binding contract is deliberately relational and small. A node may bind to at most one `pipeline_id`, `connector_instance_id`, `owner_team_id`, or `eval_id`; each populated binding uses the existing primary-key foreign key for that resource. In declarative authoring, `pipeline_ref` is a node's top-level pipeline binding reference, and `owner_team_ref` may be either a map-level reference (the map's owner team) or a node-level reference (for example on a `manual_capability` node). Each authoring reference resolves to its own relational projection before save or publish: a node-level `owner_team_ref` resolves to that node's `owner_team_id`, and a map-level `owner_team_ref` resolves to `system_maps.owner_team_id`. Node-kind-specific properties belong in `config_json`, including the improvement-loop `config_json.action_pipeline_ref` reference that resolves to the loop projection's `action_pipeline_id`. The service transaction must then validate that each resolved resource belongs to the current organization and, for team-scoped maps, that the team is permitted by the map's visibility and row-level security scope. `external_ref` remains the only provider-owned identifier. Guardrail and human-approval configurations are not relational System Map bindings in this revision: controls describe those concepts through `control_type` and validated `config_json` only.
+The initial node binding contract is deliberately relational and small. A node may bind to at most one `pipeline_id`, `connector_instance_id`, `owner_team_id`, or `check_id`; each populated binding uses the existing primary-key foreign key for that resource. In declarative authoring, `pipeline_ref` is a node's top-level pipeline binding reference, and `owner_team_ref` may be either a map-level reference (the map's owner team) or a node-level reference (for example on a `manual_capability` node). Each authoring reference resolves to its own relational projection before save or publish: a node-level `owner_team_ref` resolves to that node's `owner_team_id`, and a map-level `owner_team_ref` resolves to `system_maps.owner_team_id`. Node-kind-specific properties belong in `config_json`, including the improvement-loop `config_json.action_pipeline_ref` reference that resolves to the loop projection's `action_pipeline_id`. The service transaction must then validate that each resolved resource belongs to the current organization and, for team-scoped maps, that the team is permitted by the map's visibility and row-level security scope. `external_ref` remains the only provider-owned identifier. Guardrail and human-approval configurations are not relational System Map bindings in this revision: controls describe those concepts through `control_type` and validated `config_json` only.
 
 #### Deterministic attribution binding schema
 
@@ -568,7 +568,7 @@ The migration is executable in this order: create the new tables and their organ
 | `external_capability` | Represents work executed outside Farna Control (e.g. GitHub Actions, ArgoCD, Jenkins, security scanner). | `provider`, `external_ref`, `execution_mode` | Optional `connector_instance_id` binding for status telemetry. |
 | `manual_capability` | Represents human engineering work (e.g. architectural spikes, design review, manual security audit). | `owner_role`, `service_level.sla_hours` | `owner_team_ref` resolves to the relational `owner_team_id` binding. |
 | `queue` | Represents an intermediate buffer or backlog holding items between capabilities. | `queue_type`, `capacity_limit`, `drain_rate_per_hour` | Capacity is represented directly by `capacity_limit`; no separate slot entity is referenced. |
-| `control` | Represents a deterministic evaluation gate, safety guardrail, or human approval barrier. | `control_type` (gate / guardrail / approval), `pass_threshold`, `fail_action` | Optional `eval_id` binding; guardrail and human-in-the-loop (HITL) references are outside the initial relational binding contract. |
+| `control` | Represents a deterministic evaluation gate, safety guardrail, or human approval barrier. | `control_type` (gate / guardrail / approval), `pass_threshold`, `fail_action` | Optional `check_id` binding; guardrail and human-in-the-loop (HITL) references are outside the initial relational binding contract. |
 | `improvement_loop` | Represents an autonomous sidecar pipeline monitoring system signals and deploying incremental fixes. | Loop configuration (signal, window, action, budget, cooldown, metric) | Bound to `system_map_loop_configs` and an action pipeline. |
 | `system_boundary` | Demarcates an organizational boundary, environment trust zone, or compliance perimeter. | `boundary_type` (network / team / environment), `compliance_scope` | Container grouping via `contains` relationships. |
 
@@ -584,7 +584,7 @@ The initial schemas are:
 | `external_capability` | `provider` (string), `execution_mode` (enum: `webhook`, `poll`, `push`, `manual`) | `telemetry.status_path` (string, max 255), `telemetry.latency_path` (string, max 255) | `connector_instance_id`, `external_ref`, `name`, `node_type` |
 | `manual_capability` | `owner_role` (string), `service_level.sla_hours` (number, greater than 0) | `escalation.channel` (enum: `email`, `chat`, `ticket`, `none`) | `owner_team_id`, `name`, `node_type` |
 | `queue` | `queue_type` (enum: `work`, `artifact`, `approval`, `signal`) | `capacity_limit` (integer, 1 or greater), `drain_rate_per_hour` (number, 0 or greater) | `capacity_limit`, `name`, `node_type` |
-| `control` | `control_type` (enum: `gate`, `guardrail`, `approval`), `fail_action` (enum: `block`, `warn`, `route_to_human`) | `pass_threshold` (number from 0 through 1) is required when `control_type` is `gate` or `guardrail`; absent for `approval` | `eval_id`, `name`, `node_type` |
+| `control` | `control_type` (enum: `gate`, `guardrail`, `approval`), `fail_action` (enum: `block`, `warn`, `route_to_human`) | `pass_threshold` (number from 0 through 1) is required when `control_type` is `gate` or `guardrail`; absent for `approval` | `check_id`, `name`, `node_type` |
 | `improvement_loop` | `target_signal`, `observation_window_seconds`, `config_json.action_pipeline_ref`, `budget_limit_usd`, `max_concurrent_runs`, `cooldown_seconds`, `outcome_metric` | No additional properties in the initial contract | `system_map_loop_configs.action_pipeline_id`, `name`, `node_type` |
 | `system_boundary` | `boundary_type` (enum: `network`, `team`, `environment`) | `compliance_scope` (string, max 255) | `name`, `node_type` |
 
@@ -888,7 +888,7 @@ Before a draft revision can transition to `published`, it must pass these strict
 2. **Acyclic Delivery Flow:** The directed graph of all `flow` relationships must contain zero cycles.
 3. **Control Integrity:** A `controls` relationship must originate from a `control` or `improvement_loop` node.
 4. **Loop Completeness and Safety:** Every `improvement_loop` node must carry a valid configuration in `system_map_loop_configs` with all seven parameters specified: target signal, observation window, action pipeline, positive monthly budget, `max_concurrent_runs >= 1`, cooldown, and outcome metric. Publication rejects missing, non-positive, or non-integer safety values. The loop dispatcher must enforce the published cooldown, budget cap, and concurrency cap again at every admission.
-5. **Relational Binding Resolution and Scope:** Every declared `pipeline_id`, `connector_instance_id`, `owner_team_id`, `eval_id`, and improvement-loop `action_pipeline_id` must resolve unambiguously to an existing, active resource in the current organization and, where applicable, the permitted team scope. UUIDs and exact case-insensitive names are accepted; zero matches, deleted resources, cross-organization resources, or out-of-scope team resources reject publication. More than one name match is an ambiguity error that requires a UUID. A missing optional binding is allowed only when that node kind marks the binding optional; a missing required binding rejects publication.
+5. **Relational Binding Resolution and Scope:** Every declared `pipeline_id`, `connector_instance_id`, `owner_team_id`, `check_id`, and improvement-loop `action_pipeline_id` must resolve unambiguously to an existing, active resource in the current organization and, where applicable, the permitted team scope. UUIDs and exact case-insensitive names are accepted; zero matches, deleted resources, cross-organization resources, or out-of-scope team resources reject publication. More than one name match is an ambiguity error that requires a UUID. A missing optional binding is allowed only when that node kind marks the binding optional; a missing required binding rejects publication.
 6. **Graph and Projection Consistency:** Every resolved binding must be written to the published relational projection, and publication must fail atomically if any resolution, scope check, or projection write fails.
 
 ### 8.3 Visual and Structured Diffing
@@ -985,7 +985,7 @@ When Beta adds `system_maps` support, `farna-control apply` will resolve its aut
 | `owner_team_ref` | `owner_team_id` | Team UUID or exact team name | Resolve within the current organization; the team must be active and permitted by the map's visibility. |
 | `pipeline_ref` | `pipeline_id` | Pipeline UUID or exact pipeline name | Resolve an active, non-deleted pipeline within the current organization and permitted team scope. |
 | `connector_instance_ref` | `connector_instance_id` | Connector UUID or exact connector name | Resolve an existing, non-deleted connector instance within the current organization and permitted team scope; zero or ambiguous matches fail. |
-| `eval_ref` | `eval_id` | Evaluation UUID or exact evaluation name | Resolve an existing evaluation within the current organization and permitted team scope; zero or ambiguous matches fail. |
+| `check_ref` | `check_id` | Check UUID or exact check name | Resolve an existing check within the current organization and permitted team scope; zero or ambiguous matches fail. |
 | `config_json.action_pipeline_ref` | `action_pipeline_id` | Pipeline UUID or exact pipeline name | Resolve an active, non-deleted action pipeline within the current organization and permitted team scope. |
 
 UUIDs are matched by ID. Names are matched exactly after the documented case-insensitive comparison; surrounding whitespace is not significant, but partial names, aliases, and cross-organization names are not accepted. A name that matches zero rows fails the apply. A name that matches more than one row also fails the apply with an ambiguity error and requires the author to use the UUID form. A UUID from another organization, a deleted resource, or a resource outside the permitted team scope fails validation. Apply is atomic: it does not publish a partially resolved graph.

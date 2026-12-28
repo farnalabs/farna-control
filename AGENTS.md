@@ -52,10 +52,30 @@ farna-control/
 
 ## Changed-lines coverage gate (before every backend PR)
 
-CI's merge train enforces 98% line and 98% branch coverage on changed production lines. Measure it locally before opening the PR - from the repo root after `uv sync --frozen` in `backend/`:
+CI's merge train enforces 98% line and 98% branch coverage on changed production lines. Lead with the fast local check (only the selected tests run) - from the repo root after `uv sync --frozen` in `backend/`:
 
 ```
-python3 scripts/check_changed_coverage.py
+python3 scripts/check_changed_coverage.py --modules <changed-module>[,<more>] [--tests <affected-test-path>]
 ```
 
-Full mode runs `tests/unit` with branch coverage and then the same `scripts/run_coverage_gate.py` CI uses, so exit 0 means the gate would pass. Fast iteration check: `--modules core/license --tests tests/unit/core/test_license.py` (only the selected tests run; unselected changed files are unmeasured). Never lower the gate or add `# pragma: no cover`; add tests for the reported uncovered lines or branches.
+Add changed modules or tests with `--modules` / `--tests` until no unmeasured changed lines remain; the fast mode runs the same `scripts/run_coverage_gate.py` changed-lines gate (98% line AND 98% branch). Frontend changes: run the affected Vitest specs with coverage (or `pnpm run test:unit:coverage` when the change is broad) and the changed-lines gate. A docs-only diff, or a diff with no executable lines, is exempt: run `python3 scripts/run_coverage_gate.py --compare-branch origin/main` directly (it reports the exemption; do not pass `--modules`/`--tests`).
+
+Do NOT run the full backend `tests/unit` suite (35-40 min) at pre-push; CI runs it. Full mode (`python3 scripts/check_changed_coverage.py` with no flags) runs `tests/unit` with branch coverage and then the same CI gate, so exit 0 means the gate would pass. Never lower the gate or add `# pragma: no cover`; add tests for the reported uncovered lines or branches.
+
+## Pre-push confirmation checklist
+
+The local pre-push hook `prepush-checklist` prints this checklist and rejects the push until each completed item is confirmed:
+
+1. **tests** - affected tests were run and pass (only the affected test files, NOT the full backend unit suite).
+2. **coverage** - changed-lines coverage passes: 98% line AND 98% branch on changed executable lines (`scripts/run_coverage_gate.py`), or the diff adds no executable lines (the gate reports the exemption).
+3. **reviewed** - the local pre-PR Reviewer gate ran on the committed branch tip and passed with a parseable `Critical: 0 / Major: 0` (qa-reviewer local Mode B / `/pre-pr-review`).
+
+`git push` cannot take custom flags, so push through the wrapper, which sets the confirmation environment for that one push:
+
+```
+python3 scripts/confirmed_push.py --confirm-tests --confirm-coverage --confirm-reviewed <your normal git push arguments>
+```
+
+In local clones the checklist is opt-in: it is enforced only when the marker `.git/info/prepush-checklist-enabled` exists in the clone's common git dir (it resolves through linked worktrees), and prints one skip note (exit 0) when absent. E2B sandbox clones (`HOME=/home/user`) always enforce the checklist without a marker. `bash scripts/setup-dev.sh` creates the marker. For an existing clone, create it from the clone root: `mkdir -p .git/info && printf 'prepush-checklist enabled\n' > .git/info/prepush-checklist-enabled`.
+
+Only pass a confirmation flag for an item you actually completed. Passing a flag without doing the work is a delivery-contract breach and does not make the gate pass. The only accepted exemptions are `merge-conflict` and `deadline-safeguard`, accepted only in an E2B sandbox through `scripts/confirmed_push.py --exempt <reason>`; never set an exemption yourself outside those documented pipeline paths.

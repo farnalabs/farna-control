@@ -226,6 +226,10 @@ def test_org_admin_is_not_told_they_hold_strict_system_admin_keys(app: FastAPI) 
     assert "system.config.manage" not in names
     assert "system.org.manage" not in names
     assert "errors.resolve_instance" not in names
+    # FAR-3418: rotation is a strict system-admin key (excluded); reveal is
+    # org-admin reachable, so an org admin is still told they hold it.
+    assert "admin.rotation.manage" not in names
+    assert "admin.sensitive.manage" in names
     # Not an empty/over-stripped list: the admin bundle the org role DOES hold
     # is still reported in full.
     assert "analytics.query" in names

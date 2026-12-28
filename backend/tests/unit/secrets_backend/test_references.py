@@ -153,7 +153,7 @@ class TestResolveCredential:
 
 
 class TestBackendOrgScopeFlags:
-    """FAR-1640: only the Fernet backend partitions secrets by organisation."""
+    """FAR-1640: Fernet and OpenBao partition secrets by organisation."""
 
     def test_base_and_external_backends_are_not_org_scoped(self) -> None:
         from farna.core.secrets_backend import SecretsBackend
@@ -168,6 +168,11 @@ class TestBackendOrgScopeFlags:
         from farna.core.secrets_backend.fernet import FernetSecretsBackend
 
         assert FernetSecretsBackend.organisation_scoped is True
+
+    def test_openbao_backend_is_org_scoped(self) -> None:
+        from farna.core.secrets_backend.openbao import OpenBaoSecretsBackend
+
+        assert OpenBaoSecretsBackend.organisation_scoped is True
 
 
 class TestMultiOrgExternalBackendGuard:

@@ -23,7 +23,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
+from farna.credential_redaction import redact_secret_values_in_text
 
 _log = logging.getLogger(__name__)
 
@@ -104,8 +104,12 @@ _CODE_DISPATCH_WAIT_TIMEOUT = "dispatch.wait_timeout"
 # route is a pipeline-graph configuration fault: deterministic (a retry
 # re-hits the same wall) and operator-actionable.
 _CODE_ROUTER_NO_MATCH = "router.no_match"
-_CODE_EVAL_BLOCKED = "eval.blocked"
+_CODE_CHECK_BLOCKED = "check.blocked"
 _CODE_CONTRACT_SCHEMA = "contract.schema"
+_CODE_SCRIPT_FAILED = "script.failed"
+_CODE_CONFIG_ERROR = "config.error"
+_CODE_SANDBOX_SPAWN = "sandbox.spawn"
+_CODE_SANDBOX_NETWORK = "sandbox.network"
 _CODE_SANDBOX_RATE_LIMITED = "sandbox.rate_limited"
 _CODE_SANDBOX_QUEUE_TIMEOUT = "sandbox.queue_timeout"
 # FAR-510: the finalize-time downgrade code for a sandbox_agent node whose
@@ -133,6 +137,11 @@ _CODE_SANDBOX_WORKSPACE_INPUTS_DISABLED = "sandbox.workspace_inputs_disabled"
 # raw class name, so without this code the run resolved through
 # ``harness.unknown`` ("Unknown error") with the cause only in the detail.
 _CODE_SANDBOX_DISPATCH_UNBOUND = "sandbox.dispatch_unbound"
+# FAR-3512: a per-node EnvironmentProfile pin no longer matches the live profile
+# runtime digest at dispatch. The executor writes the dotted code directly for
+# this refusal; the raw exception class name is aliased for already-persisted
+# rows and any generic catch that publishes ``type(exc).__name__``.
+_CODE_ENVIRONMENT_PROFILE_PIN_MISMATCH = "environment_profile_pin_mismatch"
 # FAR-2977: air-gap mode refused an E2B sandbox probe (log tail, file
 # read/write/stat/list) for a retained sandbox. A deterministic config/mode
 # refusal raised by node_runner's probe entrypoints as the typed
@@ -140,6 +149,10 @@ _CODE_SANDBOX_DISPATCH_UNBOUND = "sandbox.dispatch_unbound"
 # ``type(exc).__name__``, so this registered code (plus the LEGACY_ALIASES
 # entry below) keeps it out of the ``harness.unknown`` slice.
 _CODE_SANDBOX_PROBE_REFUSED = "sandbox.probe_refused"
+_CODE_EGRESS_PROVIDER_CREDENTIAL = "egress.provider_credential_in_container"
+_CODE_EGRESS_BROKER_UNAVAILABLE = "egress.broker_unavailable"
+_CODE_EGRESS_TOKEN_DENIED = "egress.broker_token_denied"
+_CODE_EGRESS_BINDING_UNSUPPORTED = "egress.broker_binding_unsupported"
 _CODE_CAPACITY_ORG = "capacity.org"
 # FAR-410: a connector write was cancelled mid-send (per-attempt timeout), so
 # the upstream side-effect state is unknowable. This is a DISTINCT terminal
@@ -169,6 +182,11 @@ _CODE_CONNECTOR_AIR_GAP_REFUSED = "connector.air_gap_refused"
 # the class name is what the executor publishes, so it needs this alias.
 _CODE_MODEL_AIR_GAP_REFUSED = "model.air_gap_refused"
 _CODE_SCOPE_VIOLATION = "scope.violation"
+_CODE_BOOTSTRAP_CONTROL_URL_MISSING = "bootstrap.control_url_missing"
+_CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED = "bootstrap.bootstrapper_failed"
+_CODE_AGENT_BUNDLE_UNREACHABLE = "agent_bundle.unreachable"
+_CODE_AGENT_BUNDLE_AUTH_FAILED = "agent_bundle.auth_failed"
+_CODE_AGENT_BUNDLE_INVALID = "agent_bundle.invalid"
 
 
 @dataclass(frozen=True)
@@ -335,7 +353,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     # ``script.schema_failed`` / ``script.no_output`` canonicalize to the
     # existing contract.* codes (one string per failure class) — see
     # LEGACY_ALIASES.
-    "script.failed": ErrorCodeSpec(
+    _CODE_SCRIPT_FAILED: ErrorCodeSpec(
         error_class="script",
         retryable=False,
         alert_severity="critical",
@@ -499,8 +517,9 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         # FAR-2562: still retryable (a provider hiccup or a stream drop can be
         # genuinely transient), but capped at TWO executions — exactly one
         # retry. A no-output death is usually deterministic: the retrying run
-        # re-hits the same wall, and the measured cost was 5 x 600s idle
-        # timeouts (~137 minutes) before the terminal failure. One retry keeps
+        # re-hits the same wall, and the measured cost was about 136.8 minutes
+        # across 5 attempts (about 27 minutes per attempt including provisioning)
+        # before the terminal failure. One retry keeps
         # the recovery path for a real blip and removes ~4 of those attempts.
         #
         # FAR-2929: TWO is the DETERMINISTIC cap. The retry policy raises it by
@@ -511,17 +530,131 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         # ``pipeline_engine.retry_policy`` and never widens any other class.
         max_attempts=2,
     ),
-    "sandbox.spawn": ErrorCodeSpec(
+    _CODE_SANDBOX_SPAWN: ErrorCodeSpec(
         error_class="sandbox",
         retryable=True,
         alert_severity="warning",
-        guidance="Sandbox could not be provisioned.",
+        guidance="Sandbox could not be provisioned or a runtime-provider operation failed (workspace/ref/artefact/SDK/stream capability).",
     ),
-    "sandbox.network": ErrorCodeSpec(
+    _CODE_SANDBOX_NETWORK: ErrorCodeSpec(
         error_class="sandbox",
         retryable=True,
         alert_severity="warning",
         guidance="Sandbox network failure.",
+    ),
+    "bootstrap.manifest_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap manifest is invalid.",
+    ),
+    "bootstrap.token_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch token is missing.",
+    ),
+    _CODE_BOOTSTRAP_CONTROL_URL_MISSING: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch control URL is missing.",
+    ),
+    _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED: ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=True,
+        alert_severity="warning",
+        guidance="Pinned runner bootstrapper failed before harness execution.",
+    ),
+    "bootstrap.digest_mismatch": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="Runner bundle bytes did not match the pinned digest.",
+    ),
+    "bootstrap.control_url_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch control URL is invalid.",
+    ),
+    "bootstrap.runtime_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner image lacks the wrapper, bootstrapper or Node runtime.",
+    ),
+    "bootstrap.version_incompatible": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrapper version is incompatible with the pinned agent contract.",
+    ),
+    "bootstrap.compile_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Pinned runner bootstrapper failed to compile the agent bundle.",
+    ),
+    "bootstrap.check_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrapper check failed against the generated profile.",
+    ),
+    "bootstrap.path_collision": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Generated runner profile collided with an existing path.",
+    ),
+    "bootstrap.source_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap source mode or local source is invalid.",
+    ),
+    "bootstrap.command_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner harness command file is missing or empty.",
+    ),
+    "bootstrap.wrapper_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap wrapper failed without a typed stage error.",
+    ),
+    _CODE_AGENT_BUNDLE_UNREACHABLE: ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=True,
+        alert_severity="warning",
+        guidance="Agent bundle fetch was unreachable or timed out.",
+    ),
+    _CODE_AGENT_BUNDLE_AUTH_FAILED: ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle fetch authentication or grant validation failed.",
+    ),
+    _CODE_AGENT_BUNDLE_INVALID: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle response or manifest identity is invalid.",
+    ),
+    "agent_bundle.too_large": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle exceeded the bounded size or file-count cap.",
+    ),
+    "agent_bundle.digest_mismatch": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="Agent bundle bytes did not match the pinned digest.",
     ),
     _CODE_SANDBOX_RATE_LIMITED: ErrorCodeSpec(
         error_class="sandbox",
@@ -614,6 +747,15 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance=("Environment profile is not dispatch-relevant (inert provider or missing dispatch binding); re-bind the pipeline to a dispatch-capable profile."),
     ),
+    # FAR-3512: a node-pinned EnvironmentProfile changed after the run snapshot
+    # was minted, so dispatch refuses the stale pin. Deterministic config fault:
+    # terminal, never retried; start a new run to re-pin.
+    _CODE_ENVIRONMENT_PROFILE_PIN_MISMATCH: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("Environment profile runtime configuration changed after the snapshot was minted; start a new run to re-pin the profile, or restore the pinned configuration."),
+    ),
     # FAR-2977: air-gap mode refused an E2B sandbox probe for a retained
     # sandbox. A deterministic config/mode refusal — the operator either
     # destroys the retained sandbox or disables air-gap mode — so terminal and
@@ -624,6 +766,30 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="warning",
         guidance=("Air-gap mode refused an E2B sandbox probe (log tail / file read, write, stat or list) for a retained sandbox: the probe would contact the vendor-hosted E2B API, outside the perimeter. Destroy the retained sandbox, or turn air-gap mode off, to probe it."),
+    ),
+    _CODE_EGRESS_PROVIDER_CREDENTIAL: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance=("A provider credential was found in a surface visible to the job container. Remove the credential from the node environment, files or configuration and rely on the per-run broker token."),
+    ),
+    _CODE_EGRESS_BROKER_UNAVAILABLE: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("The egress broker signing key is unavailable, so a per-run broker token cannot be minted. Configure the instance signing key and re-run."),
+    ),
+    _CODE_EGRESS_TOKEN_DENIED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("An egress broker token was denied (run scope, audience or expiry) or a new token could not be minted because the run's key was revoked. Use a valid per-run token, or a live key, for the intended run and audience."),
+    ),
+    _CODE_EGRESS_BINDING_UNSUPPORTED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("A runner binding cannot be mediated through the egress broker (script mode or an unsupported provider endpoint). Bind a supported provider credential or remove the binding."),
     ),
     # --- node guard codes ------------------------------------------------
     _CODE_NODE_TIMEOUT: ErrorCodeSpec(
@@ -967,26 +1133,26 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity=None,
         guidance=("Approval was bound to a revision the run has since left; re-trigger to obtain a fresh gate against the current revision."),
     ),
-    # --- eval codes ------------------------------------------------------
-    _CODE_EVAL_BLOCKED: ErrorCodeSpec(
-        error_class="eval",
+    # --- check codes ------------------------------------------------------
+    _CODE_CHECK_BLOCKED: ErrorCodeSpec(
+        error_class="check",
         retryable=False,
         alert_severity="warning",
-        guidance="Work done, but evals blocked or failed.",
+        guidance="Work done, but checks blocked or failed.",
     ),
-    "eval.failed": ErrorCodeSpec(
-        error_class="eval",
+    "check.failed": ErrorCodeSpec(
+        error_class="check",
         retryable=False,
         alert_severity="warning",
-        guidance="Eval suite failed.",
+        guidance="Check suite failed.",
     ),
     # --- judge codes (ADR 066 D6) -----------------------------------------
     # A judge that produced NO verdict. These are the failed instrument, not a
     # failed check (ADR 066 D18): every quality aggregate excludes
     # ``outcome='error'`` rows from both its denominator and its failure count
-    # through the shared ``non_guardrail_eval_results_clause`` (dashboard,
-    # admin eval dashboard, variant batches, quality report and the compliance
-    # evidence index), as do the suite-run pass rate and the feedback eval-gap
+    # through the shared ``non_guardrail_check_results_clause`` (dashboard,
+    # admin check dashboard, variant batches, quality report and the compliance
+    # evidence index), as do the suite-run pass rate and the feedback check-gap
     # view. The rows stay persisted with a coded reason and a NULL score so the
     # instrument failure remains auditable (a policy gate still fails closed).
     # They are registered here so the first canonicalising consumer renders a
@@ -1016,7 +1182,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         guidance=("The judge definition is misconfigured (missing/unresolvable field or backend); no verdict was produced."),
     ),
     # --- config codes ----------------------------------------------------
-    "config.error": ErrorCodeSpec(
+    _CODE_CONFIG_ERROR: ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
@@ -1089,7 +1255,7 @@ LEGACY_ALIASES: dict[str, str] = {
     # publishes (``type(exc).__name__``) also resolves to its canonical code.
     "script.schema_failed": _CODE_CONTRACT_SCHEMA,
     "script.no_output": "contract.no_output",
-    "ScriptFailedError": "script.failed",
+    "ScriptFailedError": _CODE_SCRIPT_FAILED,
     "ScriptInvalidOutputError": "script.invalid_output",
     "ScriptSideEffectUnknownError": "script.side_effect_unknown",
     "ScriptBudgetKilledError": "script.budget_killed",
@@ -1099,6 +1265,61 @@ LEGACY_ALIASES: dict[str, str] = {
     "TypeError": "harness.state_serialization",
     "NodeCancelledError": "harness.sdk_task_cancelled",
     "SandboxNodeFailedError": _CODE_SANDBOX_NO_OUTPUT_JSON,
+    # Raw runtime-provider exception class names that reach the executor's
+    # generic catch and are canonicalized at the write boundary (the class
+    # name survives in the terminal error_detail). Provision/create faults map
+    # to the sandbox provisioning codes rather than the harness.unknown bucket.
+    "DockerError": _CODE_SANDBOX_SPAWN,
+    "RuntimeProviderError": _CODE_SANDBOX_SPAWN,
+    "LocalWorkspaceProvisioningError": _CODE_SANDBOX_SPAWN,
+    "SandboxExecutorUnavailableError": _CODE_SANDBOX_SPAWN,
+    # The remaining RuntimeProviderError subclasses deliberately resolve to
+    # the same registered runtime-provider code via MRO/alias as the base (one
+    # canonical code rather than collapsing to harness.unknown).
+    "WorkspaceGoneError": _CODE_SANDBOX_SPAWN,
+    "StreamingUnsupportedError": _CODE_SANDBOX_SPAWN,
+    "ArtifactTooLargeError": _CODE_SANDBOX_SPAWN,
+    "SdkMissingError": _CODE_SANDBOX_SPAWN,
+    "UnknownRefError": _CODE_SANDBOX_SPAWN,
+    "RateLimitedError": _CODE_SANDBOX_RATE_LIMITED,
+    "ProvisionTimeoutError": _CODE_SANDBOX_QUEUE_TIMEOUT,
+    "BackendUnreachableError": _CODE_SANDBOX_NETWORK,
+    "ProviderNotConfiguredError": _CODE_CONFIG_ERROR,
+    "UnknownProviderTypeError": _CODE_CONFIG_ERROR,
+    # A provider that cannot enforce a requested control refuses dispatch
+    # the same way the Local tier refusal does — both are terminal
+    # ``sandbox.tier_refused`` stores (node_provider_seams names that code for
+    # the capability refusal).
+    "ProviderCapabilityUnsupportedError": _CODE_SANDBOX_TIER_REFUSED,
+    "ScriptModeError": _CODE_SCRIPT_FAILED,
+    "AgentBundleGrantError": _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED,
+    "agent_bundle_digest_mismatch": "agent_bundle.digest_mismatch",
+    "agent_bundle_bootstrap_failed": _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED,
+    "agent_bundle_bootstrap_timeout": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_control_url_unreachable": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_control_url_missing": _CODE_BOOTSTRAP_CONTROL_URL_MISSING,
+    "agent_bundle_control_url_invalid": "bootstrap.control_url_invalid",
+    "agent_bundle_grant_context_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_grant_mint_failed": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_pin_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_pin_mismatch": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_version_not_published": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_missing": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_terminal": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_attempt_inactive": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_attempt_invalid": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_run_budget_exhausted": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_text_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_budget_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_start_missing": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_run_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_org_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_node_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_version_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_unreachable": _CODE_AGENT_BUNDLE_UNREACHABLE,
+    "agent_bundle_auth_failed": _CODE_AGENT_BUNDLE_AUTH_FAILED,
+    "agent_bundle_invalid": _CODE_AGENT_BUNDLE_INVALID,
+    "agent_bundle_too_large": "agent_bundle.too_large",
     # FAR-296 Phase 4a: E2B concurrent-sandbox rate limits (429 / resource
     # exhausted) are transient. The executor's generic catch publishes the raw
     # exception class name (``SandboxRateLimitedError`` — our retryable wrapper,
@@ -1135,6 +1356,24 @@ LEGACY_ALIASES: dict[str, str] = {
     # cause confined to ``error_detail``. Canonicalizes to its own registered
     # code so analytics buckets it apart from genuinely unclassified failures.
     "SandboxDispatchUnboundError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-3546: workspace allowlist refusals are raised as a typed dispatch
+    # refusal subclass. Preserve their stable code family in run analytics and
+    # the run UI instead of collapsing every removed/unavailable/mis-mapped
+    # folder into harness.unknown.
+    "WorkspaceFolderRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-3512: dispatch-time profile-pin refusal (a SandboxDispatchUnboundError
+    # subclass). Both the canonical dotted code and the raw class name resolve to
+    # the registered code, never harness.unknown.
+    "EnvironmentProfilePinMismatchError": _CODE_ENVIRONMENT_PROFILE_PIN_MISMATCH,
+    "ProviderCredentialLeakError": _CODE_EGRESS_PROVIDER_CREDENTIAL,
+    "EgressBrokerUnavailableError": _CODE_EGRESS_BROKER_UNAVAILABLE,
+    "EgressTokenDeniedError": _CODE_EGRESS_TOKEN_DENIED,
+    # KEYS-04: a new broker token was refused before mint because the run's
+    # key state (revoked key / revoked owner state / revoked grant) denies it.
+    # Shares the token-denied code so analytics buckets the refusal with the
+    # other broker-token denials rather than as harness.unknown.
+    "EgressTokenMintDeniedError": _CODE_EGRESS_TOKEN_DENIED,
+    "EgressBrokerBindingUnsupportedError": _CODE_EGRESS_BINDING_UNSUPPORTED,
     # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
     # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound
     # profile's substrate is not permitted in air-gap mode. The executor's
@@ -1143,6 +1382,7 @@ LEGACY_ALIASES: dict[str, str] = {
     # "Unknown error" just as its parent did before FAR-1558. Shares the parent's
     # canonical code so analytics sorts it with the dispatch-time refusal.
     "AirGapSubstrateRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    "SandboxCapabilityRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
     # FAR-2977: the air-gap probe refusal is a ``RuntimeProviderError`` subclass
     # raised by node_runner's probe entrypoints (log tail, file read/write/stat/
     # list) when a retained sandbox's E2B route would contact the vendor. Same
@@ -1194,17 +1434,17 @@ LEGACY_ALIASES: dict[str, str] = {
     "ProviderUnavailableError": "provider.unavailable",
     "AuthenticationError": "provider.authentication",
     "APIConnectionError": "provider.connection",
-    # Eval. Chunk 5c (FAR-1105) retired the suite-aggregate blocking machinery,
-    # so ``eval_suite_blocked`` is no longer WRITTEN — but runs that completed
-    # before the retirement still carry the raw spelling in ``runs.error_code``,
-    # and this read-/write-time alias is what canonicalizes them. Removing it
-    # would silently reclassify those historical rows as ``harness.unknown``
-    # (and drop them from the ``eval.blocked`` analytics slice), so it is kept
-    # deliberately alongside sibling backward-compat aliases.
-    "eval_blocked": _CODE_EVAL_BLOCKED,
-    "eval_suite_blocked": _CODE_EVAL_BLOCKED,
+    # Check block. ``check.blocked`` is the canonical dotted code written by
+    # the current code; ``check_blocked`` / ``eval_blocked`` /
+    # ``eval_suite_blocked`` are legacy stored spellings (migration 0386 is
+    # expand-only and never rewrites ``error_code``). Every spelling must
+    # canonicalize to ``check.blocked`` so new and historical blocked runs
+    # share the analytics slice and never fall back to ``harness.unknown``.
+    "check_blocked": _CODE_CHECK_BLOCKED,
+    "eval_blocked": _CODE_CHECK_BLOCKED,
+    "eval_suite_blocked": _CODE_CHECK_BLOCKED,
     # Config.
-    "configuration_error": "config.error",
+    "configuration_error": _CODE_CONFIG_ERROR,
     # FAR-1115: agent node with no model backend configured.
     "NodeMissingModelBackendError": "config.missing_model_backend",
     # Capacity.
@@ -1243,6 +1483,18 @@ LEGACY_ALIASES: dict[str, str] = {
     # ``expand_code_variants`` (a filter on either spelling resolves it).
     "model_insufficient_funds": "model.insufficient_funds",
 }
+
+#: Spellings that mean a guardrail/check block: the canonical dotted code and
+#: every raw/legacy stored spelling. The executor now writes the canonical
+#: ``check.blocked``; older rows and raw writers carry ``check_blocked`` /
+#: ``eval_blocked`` / ``eval_suite_blocked`` (expand-only migration 0386 does
+#: not rewrite ``error_code``). Guards comparing the column must accept all.
+CHECK_BLOCKED_RAW_CODES: frozenset[str] = frozenset({"check.blocked", "check_blocked", "eval_blocked", "eval_suite_blocked"})
+
+
+def is_check_blocked_code(code: str | None) -> bool:
+    """True when *code* is a check-blocked error code in any spelling."""
+    return code in CHECK_BLOCKED_RAW_CODES
 
 
 # ---------------------------------------------------------------------------
@@ -1318,11 +1570,12 @@ def map_legacy_code(code: str | None) -> str:
     """Map a (legacy or already-dotted) error code to its canonical dotted code.
 
     Legacy codes are resolved through :data:`LEGACY_ALIASES`; already-dotted
-    registry codes pass through unchanged. Unmapped codes fall back to
-    ``harness.unknown`` (§3.2) so presentation always has a resolvable code —
-    and each FIRST unmapped code per process emits the distinct
-    ``harness.unknown.fallback`` signal carrying the raw name (usually the
-    exception class name analytics canonicalizes away).
+    registry codes pass through unchanged. An unmapped code falls back to
+    ``harness.executor_failed`` when it is shaped like a raw Python exception
+    class name (the same fallback the write boundary uses), or to
+    ``harness.unknown`` otherwise (§3.2) so presentation always has a
+    resolvable code — and each FIRST unmapped code per process emits the
+    distinct ``harness.unknown.fallback`` signal carrying the raw name.
     """
     if not code:
         return _CODE_HARNESS_UNKNOWN
@@ -1332,14 +1585,171 @@ def map_legacy_code(code: str | None) -> str:
     if code in ERROR_CODE_REGISTRY:
         return code
     _emit_unmapped_code_signal(code)
+    if _looks_like_exception_class(code):
+        return _CODE_HARNESS_EXECUTOR_FAILED
     return _CODE_HARNESS_UNKNOWN
+
+
+def resolve_known_error_code(code: str | None) -> str | None:
+    """Resolve a known alias to its canonical dotted code, else return it unchanged.
+
+    Unlike :func:`map_legacy_code` this NEVER collapses an unmapped spelling to
+    ``harness.unknown``: consumers that compare or deduplicate codes (benign
+    signature matching, filters) keep an unknown spelling as itself so two
+    distinct unknown failures cannot be conflated.
+    """
+    if code is None:
+        return None
+    stripped = code.strip()
+    if not stripped:
+        return stripped
+    resolved = LEGACY_ALIASES.get(stripped)
+    if resolved is not None:
+        return resolved
+    return stripped
+
+
+# Delimiters that disqualify a raw spelling from being class-shaped; shared
+# with the analytics SQL predicate so dimension keys and filters agree.
+EXCEPTION_CLASS_DELIMITERS: str = " \t\r\n" + "!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~"
+
+
+def _looks_like_exception_class(code: str) -> bool:
+    """True when *code* is shaped like a raw Python exception class name.
+
+    Mirrored by the analytics SQL predicate (``_raw_exception_class_code_predicate``):
+    a mixed-case identifier with at least one ASCII uppercase and one ASCII
+    lowercase letter and none of the documented delimiter characters.
+    """
+    if not code or any(ch in EXCEPTION_CLASS_DELIMITERS for ch in code):
+        return False
+    return any("A" <= ch <= "Z" for ch in code) and any("a" <= ch <= "z" for ch in code)
+
+
+def _registered_code(value: str) -> str | None:
+    """Resolve *value* through the alias table/registry, else ``None``."""
+    stripped = value.strip()
+    resolved = LEGACY_ALIASES.get(stripped)
+    if resolved is not None:
+        return resolved
+    if stripped in ERROR_CODE_REGISTRY:
+        return stripped
+    return None
+
+
+def exception_error_code(exc: BaseException) -> str:
+    """Canonical dotted code for an exception caught at a write boundary.
+
+    Resolution order: an instance-level ``error_code``, then the exception's
+    MRO from the concrete class up — at each class its OWN ``error_code``
+    attribute before its class-name alias/registry key (so an inherited base
+    default can never mask a subclass that names its own alias), then the
+    executor fallback ``harness.executor_failed``. A raw exception class name
+    is NEVER returned as the code.
+    """
+    instance_attr = getattr(exc, "__dict__", {}).get("error_code")
+    if isinstance(instance_attr, str):
+        code = _registered_code(instance_attr)
+        if code is not None:
+            return code
+    for cls in type(exc).__mro__:
+        own_attr = cls.__dict__.get("error_code")
+        if isinstance(own_attr, str):
+            code = _registered_code(own_attr)
+            if code is not None:
+                return code
+        name = cls.__name__
+        resolved = LEGACY_ALIASES.get(name)
+        if resolved is not None:
+            return resolved
+        if name in ERROR_CODE_REGISTRY:
+            return name
+    return _CODE_HARNESS_EXECUTOR_FAILED
+
+
+def canonicalize_error_code_for_write(
+    code: str | None,
+    *,
+    fallback: str = _CODE_HARNESS_EXECUTOR_FAILED,
+) -> str | None:
+    """Normalize a code before it is written to ``runs.error_code``.
+
+    Known aliases canonicalize to their dotted registry key; raw exception
+    class names never land as the stored code — an unrecognised class-shaped
+    value becomes *fallback* (raw class retained by the caller in detail).
+    Ordinary lowercase legacy/unknown code literals pass through untouched;
+    this includes status-named terminal markers without a dotted taxonomy
+    entry (``budget_exceeded``, ``run_cost_ceiling_exceeded``,
+    ``org_spend_ceiling_exceeded``, ``dual_write_failed``).
+    """
+    if code is None:
+        return None
+    stripped = code.strip()
+    if not stripped:
+        return code
+    resolved = LEGACY_ALIASES.get(stripped)
+    if resolved is not None:
+        return resolved
+    if stripped in ERROR_CODE_REGISTRY:
+        return stripped
+    if _looks_like_exception_class(stripped):
+        return fallback
+    return stripped
+
+
+def canonicalize_error_for_write(
+    code: str | None,
+    detail: str | None,
+) -> tuple[str | None, str | None]:
+    """Canonicalize *code* and retain a raw exception class in *detail*.
+
+    Returns ``(canonical_code, detail)``. When *code* was a raw exception
+    class name that maps to a different canonical code and the class name is
+    absent from *detail*, it is prepended so the raw identifier survives as
+    detail rather than as the code.
+    """
+    if code is None:
+        return None, detail
+    canonical = canonicalize_error_code_for_write(code) or code
+    raw = code.strip()
+    if raw and raw != canonical and raw not in (detail or "") and _looks_like_exception_class(raw):
+        detail = f"{raw}: {detail}" if detail else raw
+    return canonical, detail
+
+
+def map_bootstrap_error_code(code: str | None) -> str:
+    """Map a typed bootstrap/agent-bundle exception code to a registered canonical code.
+
+    Instance-level codes (``AgentBundleGrantError.code`` / wrapper envelopes)
+    are raw strings, not exception class names, so the legacy alias table alone
+    cannot resolve them. Every known code maps to a declared code — never to
+    ``harness.unknown`` — and unknown bootstrap-domain codes fail closed to the
+    generic bootstrap failure code.
+    """
+    if not code:
+        return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
+    if code in ERROR_CODE_REGISTRY:
+        return code
+    if code in LEGACY_ALIASES:
+        return LEGACY_ALIASES[code]
+    if code == "digest_mismatch":
+        return "bootstrap.digest_mismatch"
+    if code == "missing_config":
+        return _CODE_BOOTSTRAP_CONTROL_URL_MISSING
+    if code.startswith("bootstrap."):
+        return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
+    if code.startswith("agent_bundle_"):
+        return LEGACY_ALIASES.get(code, _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED)
+    return _CODE_BOOTSTRAP_BOOTSTRAPPER_FAILED
 
 
 def class_for(code: str | None) -> str:
     """Return the error class tag for a code (``"agent"``, ``"harness"``, ...).
 
-    Unmapped codes resolve through ``harness.unknown`` to the ``harness`` class;
-    ``"unknown"`` is returned only if the registry entry itself is missing.
+    Unmapped lowercase codes resolve through ``harness.unknown`` to the
+    ``harness`` class and unmapped class-shaped codes through
+    ``harness.executor_failed``; ``"unknown"`` is returned only if the
+    resolved registry entry itself is missing.
     """
     canonical = map_legacy_code(code)
     spec = ERROR_CODE_REGISTRY.get(canonical)
@@ -1387,10 +1797,10 @@ def should_notify_terminal_failure(code: str | None) -> bool:
 def expand_code_variants(code: str) -> set[str]:
     """All raw DB values equivalent to *code* (dotted, legacy, or exception class name).
 
-    The API presents canonical dotted codes while ``runs.error_code`` /
-    ``run_daily_facts.error_code`` are written raw (legacy snake_case / class
-    names), so a filter must match every spelling that maps to the same
-    canonical code.
+    The write boundary persists canonical dotted codes, but historical rows
+    (and ``run_daily_facts`` history derived from them before the write
+    canonicalisation) still carry legacy snake_case / class-name spellings, so
+    a filter must match every spelling that maps to the same canonical code.
     """
     canonical = map_legacy_code(code)
     variants = {code, canonical}
@@ -1432,51 +1842,12 @@ def known_error_codes() -> set[str]:
 # still caps every other sanitizer caller (stack traces, context JSON, ...).
 _ERROR_DETAIL_HARD_LIMIT = 5000
 
-# Redaction patterns — char-class-only, NO alternations with nested quantifiers
-# (the codebase's own (a|b)+ ReDoS lesson). Each pattern is a single anchored
-# literal prefix + a flat char class + a flat quantifier, so worst-case work is
-# linear in the (capped) input. The AWS-key and GitHub fine-grained-PAT formats
-# are sourced from the canonical shared list in
-# :mod:`farna.core.secret_patterns` so the secret-format knowledge is never
-# duplicated or drifted across redaction sites.
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]+"),
-    # The body class includes ``-`` so the hyphenated vendor segments match:
-    # after the ``sk-`` prefix the current OpenAI key shapes run
-    # ``sk-proj-…``, ``sk-svcacct-…``, ``sk-None-…`` and OpenRouter runs
-    # ``sk-or-v1-…`` — a plain-alphanumeric body stops at the first hyphen
-    # and would leak those keys unredacted (FAR-613: persisted briefing
-    # content passes through this sanitizer). Short innocuous strings are
-    # unaffected: the 8-char minimum still applies to the whole body.
-    re.compile(r"sk-[A-Za-z0-9-]{8,}"),
-    re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"),
-    re.compile(r"sk_live_[A-Za-z0-9]{8,}"),
-    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
-    re.compile(r"gh[ousr]_[A-Za-z0-9]{20,}"),
-    re.compile(r"glpat-[A-Za-z0-9_-]{8,}"),
-    AWS_ACCESS_KEY_PATTERN,
-    re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
-    # ``r`` (Slack rotateable tokens) aligned with the canonical shared list
-    # in :mod:`farna.core.secret_patterns` (``xox[baprs]-``) — the two
-    # sites had drifted apart and a ``xoxr-`` token escaped this sanitizer.
-    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"://[^:\s@]+:[^@\s]+@"),
-    re.compile(r"secret_[A-Za-z0-9]{16,}"),
-    re.compile(r"npm_[A-Za-z0-9]{20,}"),
-    GITHUB_PAT_PATTERN,
-    # Vendor connector credential formats (FAR-513 defense-in-depth). These
-    # mirror the credential values the vendor connectors hold so a token that
-    # escapes a connector boundary is still caught by the sanitizer even when
-    # the value-based connector redaction was not applied.
-    re.compile(r"lin_api_[A-Za-z0-9]{20,}"),
-    re.compile(r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"),
-    re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"),
-    re.compile(r"u\+[0-9A-Fa-f]{20,}"),
-    re.compile(r"xapp-[A-Za-z0-9-]{10,}"),
-    re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"),
-)
+# Redaction uses the canonical pattern list from
+# :mod:`farna.credential_redaction` via :func:`redact_secret_values_in_text`, so
+# secret-format knowledge (credit-card keys, tokens, Basic auth, ...) is never
+# duplicated or drifted across redaction sites. The sanitizer still strips
+# control chars first and then applies its own whole-match ``<redacted>``
+# marker.
 
 # Hard control characters (NUL, bell, vertical tab, form feed, C0 except
 # \n \t \r, DEL). Printable text, newlines, tabs and carriage returns pass
@@ -1500,9 +1871,7 @@ def sanitize_error_text(text: Any, limit: int | None = _ERROR_DETAIL_HARD_LIMIT)
         text = str(text)
     capped = text if limit is None else text[:limit]
     sanitized = _CONTROL_CHARS.sub("", capped)
-    for pattern in _SECRET_PATTERNS:
-        sanitized = pattern.sub("<redacted>", sanitized)
-    return sanitized
+    return redact_secret_values_in_text(sanitized, "<redacted>")
 
 
 def present_error(code: str | None, detail: Any, limit: int) -> tuple[str | None, str | None]:
@@ -1511,7 +1880,8 @@ def present_error(code: str | None, detail: Any, limit: int) -> tuple[str | None
     * ``code`` is canonicalized to the dotted taxonomy via
       :func:`map_legacy_code` so every read surface presents a resolvable
       dotted code (legacy ``executor_stalled`` → ``agent.stall``, unmapped
-      codes → ``harness.unknown``). ``None`` stays ``None`` — a missing code
+      lowercase codes → ``harness.unknown``, unmapped class-shaped raw codes →
+      ``harness.executor_failed``). ``None`` stays ``None`` — a missing code
       is never turned into ``harness.unknown`` (callers rely on error_code
       being absent).
     * ``detail``: ``None`` → ``None``; otherwise :func:`sanitize_error_text`

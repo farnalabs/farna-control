@@ -139,7 +139,6 @@ class TestBuildSandboxNodeConfigPipelineDefault:
         return _build_sandbox_node_config(
             node_def,
             session_factory=None,
-            single_sandbox_node=False,
             pipeline_stdout_retention_config=pipeline_cfg,
         )
 

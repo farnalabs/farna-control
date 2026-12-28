@@ -232,6 +232,7 @@ class TestCompositePublish:
     def test_publish_sets_version_default(self, client: TestClient) -> None:
         template = _make_template(version="1.0.0")
         with (
+            patch("farna.api.routes.composite_templates.get_composite_template", return_value=template),
             patch("farna.api.routes.composite_templates.update_composite_template", return_value=template),
             patch("farna.api.routes.composite_templates.set_rls_org"),
         ):
@@ -244,6 +245,7 @@ class TestCompositePublish:
     def test_publish_with_custom_version(self, client: TestClient) -> None:
         template = _make_template(version="2.0.0")
         with (
+            patch("farna.api.routes.composite_templates.get_composite_template", return_value=template),
             patch("farna.api.routes.composite_templates.update_composite_template", return_value=template),
             patch("farna.api.routes.composite_templates.set_rls_org"),
         ):
@@ -257,6 +259,7 @@ class TestCompositePublish:
 
     def test_publish_404(self, client: TestClient) -> None:
         with (
+            patch("farna.api.routes.composite_templates.get_composite_template", return_value=None),
             patch("farna.api.routes.composite_templates.update_composite_template", return_value=None),
             patch("farna.api.routes.composite_templates.set_rls_org"),
         ):

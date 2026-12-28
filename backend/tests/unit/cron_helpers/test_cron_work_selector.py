@@ -15,9 +15,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core import cron_helpers
 from farna.core.exceptions import TriggersPausedError
 from farna.core.trigger_engine.work_selector import WorkSelectorConfig
+from farna.ports import UnboundSlotError
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
@@ -371,3 +373,56 @@ class TestMalformedSelectorStampsLastFiredAt:
         log_event.assert_awaited_once()
         advance.assert_awaited_once()
         assert advance.await_args.kwargs["advance_next_fire_at"] is False
+
+
+async def test_work_selector_create_run_unbound_slot_rejects_naming_slot_and_requirement() -> None:
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    create_run = AsyncMock(side_effect=error)
+    with pytest.raises(UnboundSlotError) as exc_info:
+        await _call(
+            in_progress=0,
+            selector=_selector(wip_limit=3),
+            records=_records(1),
+            create_run=create_run,
+        )
+
+    assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    create_run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_work_selector_environment_profile_binding_error_records_typed_skip() -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    trigger = SimpleNamespace(id=_TRIGGER_ID, pipeline_id=_PIPELINE_ID, config_json={}, cron_timezone="UTC")
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    create_run = AsyncMock()
+    with (
+        patch.object(cron_helpers, "_count_active_runs", new=AsyncMock(return_value=0)),
+        patch.object(cron_helpers, "_build_polling_connector", new=AsyncMock(return_value=(MagicMock(), None))),
+        patch.object(cron_helpers, "_run_poll_query", new=AsyncMock(return_value=(_records(1), None))),
+        patch.object(cron_helpers, "_auto_create_snapshot", new=AsyncMock(side_effect=error)),
+        patch.object(cron_helpers, "_log_event", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))) as log_event,
+        patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance,
+        patch("farna.core.trigger_engine.polling._close_polling_resources", new=AsyncMock()),
+        patch("farna.db.crud.run.create_run", new=create_run),
+    ):
+        result = await cron_helpers._fire_cron_work_selector(
+            _session(),
+            trigger=trigger,
+            selector=_selector(wip_limit=2),
+            org_id=_ORG_ID,
+            pipeline_id=_PIPELINE_ID,
+            snapshot_id=None,
+            cron_expression="0 * * * *",
+            advance_next_fire_at=False,
+        )
+    assert result == {
+        "status": "skipped",
+        "reason": "environment_profile_binding_invalid",
+        "error_code": "node_environment_profile_invalid",
+    }
+    create_run.assert_not_awaited()
+    assert log_event.await_args.kwargs["result"] == "validation_failed"
+    advance.assert_awaited_once()

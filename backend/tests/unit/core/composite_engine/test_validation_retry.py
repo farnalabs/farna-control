@@ -5,13 +5,13 @@ import uuid
 import pytest
 
 from farna.core.composite_engine.composite_binding import (
+    CheckDefinitionConfig,
     CompositeValidationError,
-    EvalDefinitionConfig,
     OutputValidation,
     ValidationResult,
 )
 from farna.core.composite_engine.expander import (
-    _validate_model_judge_eval,
+    _validate_model_judge_check,
     execute_composite_with_retry,
     run_output_validation,
 )
@@ -21,7 +21,7 @@ from .conftest import make_node_def as _node_def
 
 
 class TestRunOutputValidation:
-    def test_no_evals_passes(self) -> None:
+    def test_no_checks_passes(self) -> None:
         ov = OutputValidation()
         result = run_output_validation({"key": "value"}, ov)
         assert result.passed
@@ -29,8 +29,8 @@ class TestRunOutputValidation:
 
     def test_regex_match_passes(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="check_positive",
                     type="regex",
@@ -44,8 +44,8 @@ class TestRunOutputValidation:
 
     def test_regex_no_match_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="check_positive",
                     type="regex",
@@ -60,8 +60,8 @@ class TestRunOutputValidation:
 
     def test_regex_missing_field_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="field_check",
                     type="regex",
@@ -74,8 +74,8 @@ class TestRunOutputValidation:
 
     def test_json_schema_valid_passes(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="schema_check",
                     type="json_schema",
@@ -94,8 +94,8 @@ class TestRunOutputValidation:
 
     def test_json_schema_invalid_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="schema_check",
                     type="json_schema",
@@ -115,8 +115,8 @@ class TestRunOutputValidation:
 
     def test_json_schema_field_scope(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="field_schema",
                     type="json_schema",
@@ -138,8 +138,8 @@ class TestRunOutputValidation:
         loudly — never be silently skipped or treated as incomparable.
         """
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="judge",
                     type="model_judge",
@@ -154,10 +154,10 @@ class TestRunOutputValidation:
                 model_judge_callable=lambda output, config: {"passed": True, "detail": "ok"},
             )
 
-    def test_unknown_eval_type_raises(self) -> None:
+    def test_unknown_check_type_raises(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig.model_construct(
+            check_definitions=[
+                CheckDefinitionConfig.model_construct(
                     id="e1",
                     name="bad",
                     type="unknown",
@@ -169,8 +169,8 @@ class TestRunOutputValidation:
 
     def test_regex_non_string_pattern_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="pat",
                     type="regex",
@@ -184,8 +184,8 @@ class TestRunOutputValidation:
 
     def test_regex_missing_pattern_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="pat",
                     type="regex",
@@ -199,8 +199,8 @@ class TestRunOutputValidation:
 
     def test_regex_non_string_field_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="field_check",
                     type="regex",
@@ -214,8 +214,8 @@ class TestRunOutputValidation:
 
     def test_regex_without_field_key_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="field_check",
                     type="regex",
@@ -229,8 +229,8 @@ class TestRunOutputValidation:
 
     def test_regex_ignore_case_flag(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="icase",
                     type="regex",
@@ -243,8 +243,8 @@ class TestRunOutputValidation:
 
     def test_regex_invalid_pattern_reports_error(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="broken",
                     type="regex",
@@ -258,8 +258,8 @@ class TestRunOutputValidation:
 
     def test_json_schema_non_dict_schema_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="bad_schema",
                     type="json_schema",
@@ -273,8 +273,8 @@ class TestRunOutputValidation:
 
     def test_json_schema_field_scope_missing_field_fails(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="field_schema",
                     type="json_schema",
@@ -291,8 +291,8 @@ class TestRunOutputValidation:
 
     def test_json_schema_invalid_schema_definition_reports_error(self) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="bad_definition",
                     type="json_schema",
@@ -311,7 +311,7 @@ class TestRunOutputValidation:
         silently-incomparable path through the private helper.
         """
         with pytest.raises(NotImplementedError, match="ADR 066 D11"):
-            _validate_model_judge_eval("judge", {"rubric": "check"}, {"text": "x"}, None, [])
+            _validate_model_judge_check("judge", {"rubric": "check"}, {"text": "x"}, None, [])
 
 
 class TestExecuteCompositeWithRetry:
@@ -331,8 +331,8 @@ class TestExecuteCompositeWithRetry:
         template = _template()
         node_def = _node_def()
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="check",
                     type="regex",
@@ -358,8 +358,8 @@ class TestExecuteCompositeWithRetry:
             return [{"id": str(uuid.uuid4()), "agent_id": str(uuid.uuid4()), "prompt": "Hello"}]
 
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="check",
                     type="regex",
@@ -371,8 +371,8 @@ class TestExecuteCompositeWithRetry:
         )
 
         results = [
-            ValidationResult(passed=False, failures=["Eval 'check': regex /ok/ did not match field 'status'"]),
-            ValidationResult(passed=False, failures=["Eval 'check': regex /ok/ did not match field 'status'"]),
+            ValidationResult(passed=False, failures=["Check 'check': regex /ok/ did not match field 'status'"]),
+            ValidationResult(passed=False, failures=["Check 'check': regex /ok/ did not match field 'status'"]),
             ValidationResult(passed=True),
         ]
 
@@ -389,8 +389,8 @@ class TestExecuteCompositeWithRetry:
 
     async def test_retry_budget_exhausted_raises(self, patch_expander) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="check",
                     type="regex",
@@ -404,7 +404,7 @@ class TestExecuteCompositeWithRetry:
         def always_fail(mo, ov, ljc=None):
             return ValidationResult(
                 passed=False,
-                failures=["Eval 'check': regex /ok/ did not match field 'status'"],
+                failures=["Check 'check': regex /ok/ did not match field 'status'"],
             )
 
         def fake_expand(nd, ct, pv):
@@ -423,8 +423,8 @@ class TestExecuteCompositeWithRetry:
 
     async def test_block_behaviour_immediate_failure(self, patch_expander) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="block_check",
                     type="regex",
@@ -438,7 +438,7 @@ class TestExecuteCompositeWithRetry:
         def always_fail(mo, ov, ljc=None):
             return ValidationResult(
                 passed=False,
-                failures=["Eval 'block_check': regex /ok/ did not match field 'status'"],
+                failures=["Check 'block_check': regex /ok/ did not match field 'status'"],
             )
 
         with patch_expander(validate=always_fail):
@@ -454,8 +454,8 @@ class TestExecuteCompositeWithRetry:
 
     async def test_warn_behaviour_does_not_retry(self, patch_expander) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="warn_check",
                     type="regex",
@@ -469,7 +469,7 @@ class TestExecuteCompositeWithRetry:
         def always_fail(mo, ov, ljc=None):
             return ValidationResult(
                 passed=False,
-                failures=["Eval 'warn_check': regex /ok/ did not match field 'status'"],
+                failures=["Check 'warn_check': regex /ok/ did not match field 'status'"],
             )
 
         with patch_expander(validate=always_fail):
@@ -482,17 +482,17 @@ class TestExecuteCompositeWithRetry:
             )
             assert result == {"status": "fail"}
 
-    async def test_eval_def_without_matching_failure_is_skipped(self, patch_expander) -> None:
+    async def test_check_def_without_matching_failure_is_skipped(self, patch_expander) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig(
+            check_definitions=[
+                CheckDefinitionConfig(
                     id="e1",
                     name="other_check",
                     type="regex",
                     config={"field": "status", "pattern": "ok"},
                     failure_behaviour="retry",
                 ),
-                EvalDefinitionConfig(
+                CheckDefinitionConfig(
                     id="e2",
                     name="check",
                     type="regex",
@@ -506,7 +506,7 @@ class TestExecuteCompositeWithRetry:
         def always_fail(mo, ov, ljc=None):
             return ValidationResult(
                 passed=False,
-                failures=["Eval 'check': regex /ok/ did not match field 'status'"],
+                failures=["Check 'check': regex /ok/ did not match field 'status'"],
             )
 
         def fake_expand(nd, ct, pv):
@@ -521,10 +521,10 @@ class TestExecuteCompositeWithRetry:
                 output_validation=ov,
             )
 
-    async def test_unmatched_eval_def_with_invalid_behaviour_skipped(self, patch_expander) -> None:
+    async def test_unmatched_check_def_with_invalid_behaviour_skipped(self, patch_expander) -> None:
         ov = OutputValidation(
-            eval_definitions=[
-                EvalDefinitionConfig.model_construct(
+            check_definitions=[
+                CheckDefinitionConfig.model_construct(
                     id="e1",
                     name="check",
                     type="regex",
@@ -538,7 +538,7 @@ class TestExecuteCompositeWithRetry:
         def always_fail(mo, ov, ljc=None):
             return ValidationResult(
                 passed=False,
-                failures=["Eval 'check': regex /ok/ did not match field 'status'"],
+                failures=["Check 'check': regex /ok/ did not match field 'status'"],
             )
 
         def fake_expand(nd, ct, pv):

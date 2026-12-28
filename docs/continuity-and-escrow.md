@@ -31,7 +31,7 @@ Verified properties:
 
 | Capability | Without Farnalabs |
 |---|---|
-| Community tier, pipelines, runs, connectors, evals, HITL, audit | Kept. No license is required. |
+| Community tier, pipelines, runs, connectors, checks, HITL, audit | Kept. No license is required. |
 | Source, local patches, your own fork | Kept. Build from your fork at any time. |
 | A released version after its Change Date | Apache-2.0, per `LICENSE`. |
 | Team tier (SSO, team RBAC, audit viewer) | Not automatic. It needs a license key signed by an anchor you trust. Recoverable by issuing your own key: see [The Team license trust anchor](#the-team-license-trust-anchor). |
@@ -73,8 +73,13 @@ curl -s http://localhost/healthz/ready | python -m json.tool
 
 Notes:
 
-- Server images are built for `linux/amd64` only. On an arm64 host, add
-  `--platform linux/amd64` to the build (and run the image under emulation).
+- Main-branch and versioned release container images are published as
+  multi-architecture manifest indexes covering `linux/amd64` and `linux/arm64`.
+  The release workflow builds each image architecture on a matching native
+  runner, smoke-tests each per-architecture digest, boot-tests the all-in-one
+  image, and combines the digests with `docker buildx imagetools create`; no
+  QEMU emulation is used. The all-in-one Dockerfile also builds natively for
+  both architectures from source, so an arm64 host produces an arm64 image.
 - The build is self-contained: it installs the pinned Python and Node
   dependencies from the repository's lock files. It does not need a Farnalabs
   registry credential, a Farnalabs signing key, or a Farnalabs build secret.

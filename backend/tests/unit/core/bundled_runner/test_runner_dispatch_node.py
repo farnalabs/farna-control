@@ -89,8 +89,17 @@ class _FakeOutput:
 
 def _patch_node_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace every ``farna.core.pipeline_engine.node_runner`` symbol that
-    ``runner_dispatch`` imports with a deterministic test double."""
+    ``runner_dispatch`` imports - and every ``sandbox_agent.entrypoint``
+    global that a moved shared helper resolves - with a deterministic test
+    double.
+
+    ``runner_dispatch`` imports its seams from ``node_runner`` lazily at call
+    time, while helpers implemented in ``sandbox_agent.entrypoint`` (such as
+    ``_resolve_stdout_cap``) resolve their module globals from ``entrypoint``.
+    Stub both namespaces for any symbol the entrypoint module exposes.
+    """
     import farna.core.pipeline_engine.node_runner as nrm
+    import farna.core.pipeline_engine.sandbox_agent.entrypoint as sandbox_entrypoint
 
     stubs: dict[str, object] = {
         "_MAX_ARTIFACT_LOG": 2000,
@@ -136,6 +145,8 @@ def _patch_node_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     for name, val in stubs.items():
         monkeypatch.setattr(nrm, name, val, raising=False)
+        if hasattr(sandbox_entrypoint, name):
+            monkeypatch.setattr(sandbox_entrypoint, name, val, raising=False)
 
 
 @pytest.fixture
@@ -195,6 +206,7 @@ class _FakeProvider:
         self.destroyed = []
         self.closed = False
         self.exec_calls: list[list[str]] = []
+        self.stream_commands: list[list[str]] = []
         self.stream_environments: list[dict[str, str]] = []
         self._workspaces = {"ws-1": "container-1"}
 
@@ -207,6 +219,7 @@ class _FakeProvider:
         return self._exec_result
 
     async def exec_command_stream(self, ref, cmd, *, environment=None):
+        self.stream_commands.append(list(cmd))
         self.stream_environments.append(dict(environment or {}))
         return _FakeExecProcess(self._stream_chunks, exit_code=self._stream_exit, error=self._stream_error)
 
@@ -231,7 +244,6 @@ def _config(**overrides) -> SimpleNamespace:
         "context_files": {},
         "delivery_sentinel": None,
         "session_factory": lambda: _session_cm(),
-        "single_sandbox_node": False,
         "loop_intercept_config": None,
         "enable_heartbeat": True,
         "stdout_percentage_delta": 0.0,
@@ -240,11 +252,71 @@ def _config(**overrides) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
-def _session_cm():
+class _NullTx:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+def _policy_decision_record() -> SimpleNamespace:
+    from farna.core.policy_bundle import CONTROL_PLANE_POLICY_BUNDLE_ID, CONTROL_PLANE_POLICY_BUNDLE_VERSION
+    from farna.core.policy_decision import control_plane_policy_bundle
+
+    bundle = control_plane_policy_bundle()
     return SimpleNamespace(
-        __aenter__=AsyncMock(return_value=SimpleNamespace()),
-        __aexit__=AsyncMock(return_value=False),
+        outcome="allow",
+        policy_bundle_id=CONTROL_PLANE_POLICY_BUNDLE_ID,
+        policy_bundle_version=CONTROL_PLANE_POLICY_BUNDLE_VERSION,
+        policy_bundle_digest=bundle.digest,
     )
+
+
+_DEFAULT_DECISION = object()
+
+
+def _binding_snapshot_rows() -> list[SimpleNamespace]:
+    from farna.binding_snapshot import build_slot_snapshots
+
+    return [SimpleNamespace(**slot.to_record(), run_id=uuid.uuid4(), created_at=None) for slot in build_slot_snapshots()]
+
+
+def _session_cm(decision: object = _DEFAULT_DECISION):
+    record = _policy_decision_record() if decision is _DEFAULT_DECISION else decision
+    snapshot_rows = _binding_snapshot_rows()
+
+    def _result_for(stmt: object, *_args: object, **_kwargs: object) -> SimpleNamespace:
+        sql = " ".join(str(stmt).split())
+        if "FROM org_api_keys" in sql:
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=list))
+        if "SELECT runs.account_id" in sql:
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+        if "FROM org_memberships" in sql:
+            return SimpleNamespace(one_or_none=lambda: ("operator", "human"))
+        if "run_binding_snapshots" in sql:
+            rows = snapshot_rows
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
+        return SimpleNamespace(scalar_one_or_none=lambda: record)
+
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=_result_for),
+        begin=lambda: _NullTx(),
+        in_transaction=lambda: True,
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")),
+        info={},
+        add=AsyncMock(),
+        flush=AsyncMock(),
+    )
+
+    class _CM:
+        async def __aenter__(self) -> SimpleNamespace:
+            return session
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+    return _CM()
 
 
 def _route(provider=None):
@@ -267,7 +339,7 @@ def _route(provider=None):
 
 def _state():
     return {
-        "_run_id": "run-1",
+        "_run_id": str(uuid.uuid4()),
         "_pipeline_id": "pipe-1",
         "_org_id": str(uuid.uuid4()),
         "run_context": {"input": {"q": "hello"}},
@@ -282,71 +354,280 @@ async def test_run_script_mode_happy_path(patch_node_runner) -> None:
     assert provider.created  # workspace was provisioned
 
 
+async def test_bundled_runner_isolates_bundle_token_from_harness(patch_node_runner, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from farna.core.agent_bundle_grants import (
+        AGENT_BUNDLE_PATH_ENV,
+        AGENT_BUNDLE_TOKEN_ENV,
+        CONTROL_URL_ENV,
+        AgentBundleBootstrap,
+        IssuedAgentBundleGrant,
+    )
+
+    token = "abg_bundled_runner_secret_token"
+    grant = IssuedAgentBundleGrant(
+        grant_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        node_id=uuid.uuid4(),
+        attempt_id="run:r:node:n:1",
+        agent_version_id=uuid.uuid4(),
+        bundle_digest="b" * 64,
+        audience="agent-bundle-fetch",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        secret=token,
+    )
+    bootstrap = AgentBundleBootstrap(
+        grant=grant,
+        fetch_env={
+            CONTROL_URL_ENV: "https://control.example.test",
+            AGENT_BUNDLE_TOKEN_ENV: token,
+            AGENT_BUNDLE_PATH_ENV: "/home/user/.farna/agent-bundle.json",
+        },
+    )
+    prepare = AsyncMock(return_value=bootstrap)
+    fetch = AsyncMock()
+    monkeypatch.setattr("farna.core.agent_bundle_grants.prepare_agent_bundle_bootstrap", prepare)
+    monkeypatch.setattr("farna.core.agent_bundle_grants.run_agent_bundle_bootstrap_fetch", fetch)
+    provider = _FakeProvider()
+    config = _config(
+        node_def={
+            "capability_scope": {},
+            "_resolved_agent_version_id": str(grant.agent_version_id),
+        }
+    )
+    state = _state()
+    await runner_dispatch.run_bundled_runner_node(state, config, _route(provider))
+    prepare.assert_awaited_once()
+    assert fetch.await_args.args[2] is bootstrap
+    assert "_agent_bundle_bootstrap" not in state
+    assert token not in repr(state)
+    assert len(provider.stream_environments) == 1
+    harness_env = provider.stream_environments[0]
+    harness_command = " ".join(provider.stream_commands[0])
+    assert harness_env[AGENT_BUNDLE_PATH_ENV] == bootstrap.bundle_path
+    assert AGENT_BUNDLE_TOKEN_ENV not in harness_env
+    assert CONTROL_URL_ENV not in harness_env
+    assert token not in harness_env.values()
+    assert token not in harness_command
+
+
+async def test_bundled_runner_pinned_node_invokes_wrapper_process(patch_node_runner, monkeypatch) -> None:
+    """FAR-3522: a pinned agent node executes through the runner wrapper contract."""
+    from datetime import UTC, datetime, timedelta
+
+    from farna.core.agent_bundle_grants import AgentBundleBootstrap, IssuedAgentBundleGrant
+
+    token = "abg_bundled_runner_wrapper_token"
+    grant = IssuedAgentBundleGrant(
+        grant_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        node_id=uuid.uuid4(),
+        attempt_id="run:r:node:n:1",
+        agent_version_id=uuid.uuid4(),
+        bundle_digest="c" * 64,
+        audience="agent-bundle-fetch",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        secret=token,
+        agent_harness="opencodev1",
+        agent_persona="builder",
+        model_id="opencode-go/deepseek-v4.1-flash",
+    )
+    bootstrap = AgentBundleBootstrap(
+        grant=grant,
+        fetch_env={
+            "FARNA_CONTROL_URL": "https://control.example.test",
+            "FARNA_CONTROL_AGENT_BUNDLE_TOKEN": token,
+            "FARNA_CONTROL_AGENT_BUNDLE_PATH": "/home/user/.farna/agent-bundle.json",
+        },
+    )
+    fetch = AsyncMock()
+    monkeypatch.setattr("farna.core.agent_bundle_grants.prepare_agent_bundle_bootstrap", AsyncMock(return_value=bootstrap))
+    monkeypatch.setattr("farna.core.agent_bundle_grants.run_agent_bundle_bootstrap_fetch", fetch)
+    provider = _FakeProvider()
+    config = _config(
+        node_def={
+            "capability_scope": {},
+            "_resolved_agent_version_id": str(grant.agent_version_id),
+        }
+    )
+    await runner_dispatch.run_bundled_runner_node(_state(), config, _route(provider))
+
+    fetch.assert_awaited_once()
+    command = " ".join(provider.stream_commands[0])
+    assert "/usr/local/bin/farna-runner-wrapper" in command
+    assert "--manifest /home/user/.farna/runner-manifest.json" in command
+    assert "--command-file /home/user/.farna/harness-command.sh" in command
+    assert token not in command
+    assert token not in provider.stream_environments[0].values()
+    execs = [" ".join(call) for call in provider.exec_calls]
+    preflight = [call for call in execs if "test -x /usr/local/bin/farna-runner-wrapper" in call]
+    assert len(preflight) == 1
+    assert "command -v python3" in preflight[0]
+    assert "--preflight" in preflight[0]
+    assert "command -v farna-bootstrapper" in preflight[0]
+    assert "command -v node" in preflight[0]
+    assert any("runner-manifest.json" in call for call in execs)
+    assert any("harness-command.sh" in call for call in execs)
+
+
+async def test_bundled_runner_legacy_unpinned_node_keeps_direct_command(patch_node_runner) -> None:
+    provider = _FakeProvider()
+    await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+
+    command = " ".join(provider.stream_commands[0])
+    assert "farna-runner-wrapper" not in command
+
+
+async def test_bundled_runner_consumes_wrapper_error_envelope_before_output(patch_node_runner, monkeypatch) -> None:
+    """FAR-3522: a wrapper failure surfaces its typed code, not no_output_json."""
+    from datetime import UTC, datetime, timedelta
+
+    from farna.core.agent_bundle_grants import AgentBundleBootstrap, AgentBundleGrantError, IssuedAgentBundleGrant
+
+    grant = IssuedAgentBundleGrant(
+        grant_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        node_id=uuid.uuid4(),
+        attempt_id="run:r:node:n:1",
+        agent_version_id=uuid.uuid4(),
+        bundle_digest="d" * 64,
+        audience="agent-bundle-fetch",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        secret="abg_secret",
+        agent_harness="opencodev1",
+        agent_persona="builder",
+        model_id="deepseek",
+    )
+    bootstrap = AgentBundleBootstrap(grant=grant, fetch_env={})
+    monkeypatch.setattr("farna.core.agent_bundle_grants.prepare_agent_bundle_bootstrap", AsyncMock(return_value=bootstrap))
+    monkeypatch.setattr("farna.core.agent_bundle_grants.run_agent_bundle_bootstrap_fetch", AsyncMock())
+    provider = _FakeProvider(stream_exit=78)
+    provider._exec_result = _ExecResult(
+        stdout=json.dumps({"schema_version": 1, "error_code": "bootstrap.digest_mismatch", "detail": "tampered bundle"}),
+    )
+    config = _config(node_def={"capability_scope": {}, "_resolved_agent_version_id": str(grant.agent_version_id)})
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await runner_dispatch.run_bundled_runner_node(_state(), config, _route(provider))
+    assert exc.value.code == "bootstrap.digest_mismatch"
+    assert "tampered bundle" in str(exc.value)
+
+
+async def test_bundled_runner_missing_wrapper_runtime_fails_typed(patch_node_runner, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from farna.core.agent_bundle_grants import AgentBundleBootstrap, AgentBundleGrantError, IssuedAgentBundleGrant
+
+    grant = IssuedAgentBundleGrant(
+        grant_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        node_id=uuid.uuid4(),
+        attempt_id="run:r:node:n:1",
+        agent_version_id=uuid.uuid4(),
+        bundle_digest="e" * 64,
+        audience="agent-bundle-fetch",
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        secret="abg_secret",
+    )
+    bootstrap = AgentBundleBootstrap(grant=grant, fetch_env={})
+    monkeypatch.setattr("farna.core.agent_bundle_grants.prepare_agent_bundle_bootstrap", AsyncMock(return_value=bootstrap))
+
+    class _Provider(_FakeProvider):
+        async def exec_command(self, ref, cmd, *, cmd_timeout=None):
+            self.exec_calls.append(list(cmd))
+            if any("farna-runner-wrapper" in part for part in cmd):
+                return _ExecResult(exit_code=1, stdout="", stderr="missing")
+            return _ExecResult()
+
+    provider = _Provider()
+    config = _config(node_def={"capability_scope": {}, "_resolved_agent_version_id": str(grant.agent_version_id)})
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await runner_dispatch.run_bundled_runner_node(_state(), config, _route(provider))
+    assert exc.value.code == "bootstrap.runtime_missing"
+
+
 async def test_resolve_sandbox_envs_fail_open_when_credential_issuance_returns_none(patch_node_runner, monkeypatch) -> None:
     """FAR-1690 A1: a failed (``None``) issuance leaves the key and provenance absent."""
     import farna.core.pipeline_engine.node_runner as nrm
 
     monkeypatch.setattr(nrm, "_sandbox_issue_run_credential_for_sandbox", AsyncMock(return_value=None))
     envs, _claimed = await runner_dispatch._resolve_sandbox_envs_with_script_setup(
-        node_def={"node_id": "node-1", "capability_scope": {}},
-        run_id="run-1",
-        pipeline_id="pipe-1",
-        org_id=str(uuid.uuid4()),
-        sandbox_mode="llm",
-        state={},
-        session_factory=lambda: _session_cm(),
-        wallclock_budget_seconds=None,
-        start_time=0.0,
-        attempt_key="attempt-key",
-        sandbox_timeout=60,
-        input_json="{}",
-        provider="runner_docker",
+        runner_dispatch._SandboxEnvSetupRequest(
+            node_def={"node_id": "node-1", "capability_scope": {}},
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id=str(uuid.uuid4()),
+            sandbox_mode="llm",
+            state={},
+            session_factory=lambda: _session_cm(),
+            wallclock_budget_seconds=None,
+            start_time=0.0,
+            attempt_key="attempt-key",
+            sandbox_timeout=60,
+            input_json="{}",
+            provider="runner_docker",
+        )
     )
     assert "FARNA_CONTROL_API_KEY" not in envs
     assert "FARNA_CONTROL_CREDENTIAL_PROVENANCE" not in envs
 
 
-async def test_resolve_sandbox_envs_injects_runner_binding(patch_node_runner, monkeypatch) -> None:
-    """FAR-3003: a per-agent model-backend binding reaches the runner env.
-
-    The bundled runner must resolve bindings through the SAME
-    ``_sandbox_resolve_runner_bindings`` seam the E2B path uses; before the
-    fix it dropped them, so OpenCode saw no ``OPENCODE_API_KEY`` and exited 1.
-    The node ``env_vars_extra`` still wins on a collision.
-    """
+async def test_resolve_sandbox_envs_replaces_runner_binding_with_broker_token(patch_node_runner, monkeypatch) -> None:
+    """A per-agent binding is retained host-side and the runner env carries only the token."""
     import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import (
+        EGRESS_BROKER_TOKEN_ENV,
+        default_egress_broker,
+        reset_default_egress_broker,
+    )
 
+    reset_default_egress_broker()
     agent_id = uuid.uuid4()
-    resolve_bindings = AsyncMock(return_value={"OPENCODE_API_KEY": "stanza-secret", "GH_TOKEN": "binding-token"})
+    resolve_bindings = AsyncMock(return_value={"OPENCODE_API_KEY": "stanza-secret"})
     monkeypatch.setattr(nrm, "_sandbox_resolve_runner_bindings", resolve_bindings)
     monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
     monkeypatch.setattr(nrm, "resolve_env_var_refs", AsyncMock(return_value={"GH_TOKEN": "node-token"}))
 
     envs, _claimed = await runner_dispatch._resolve_sandbox_envs_with_script_setup(
-        node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
-        run_id="run-1",
-        pipeline_id="pipe-1",
-        org_id=str(uuid.uuid4()),
-        sandbox_mode="llm",
-        state={},
-        session_factory=lambda: _session_cm(),
-        wallclock_budget_seconds=None,
-        start_time=0.0,
-        attempt_key="attempt-key",
-        sandbox_timeout=60,
-        input_json="{}",
-        provider="runner_docker",
+        runner_dispatch._SandboxEnvSetupRequest(
+            node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id=str(uuid.uuid4()),
+            sandbox_mode="llm",
+            state={},
+            session_factory=lambda: _session_cm(),
+            wallclock_budget_seconds=None,
+            start_time=0.0,
+            attempt_key="attempt-key",
+            sandbox_timeout=60,
+            input_json="{}",
+            provider="runner_docker",
+        )
     )
-    assert envs["OPENCODE_API_KEY"] == "stanza-secret"
-    # THE NODE WINS (the sanctioned override still works on this tier).
+    assert "OPENCODE_API_KEY" not in envs
+    assert "stanza-secret" not in envs.values()
+    assert EGRESS_BROKER_TOKEN_ENV in envs
     assert envs["GH_TOKEN"] == "node-token"
     assert str(resolve_bindings.await_args.kwargs["agent_id"]) == str(agent_id)
+    host_credentials = default_egress_broker().resolve_host_credentials(
+        envs[EGRESS_BROKER_TOKEN_ENV],
+        run_id="run-1",
+        audience="model-egress",
+    )
+    assert host_credentials["OPENCODE_API_KEY"] == "stanza-secret"
 
 
-async def test_run_bundled_runner_node_passes_runner_binding_to_exec(patch_node_runner, monkeypatch) -> None:
-    """FAR-3003 end-to-end: the binding is in the environment the runner executes with."""
+async def test_run_bundled_runner_node_never_passes_provider_key_to_exec(patch_node_runner, monkeypatch) -> None:
+    """End-to-end: the binding stays host-side and the exec environment has only the token."""
     import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import EGRESS_BROKER_TOKEN_ENV, reset_default_egress_broker
 
+    reset_default_egress_broker()
     agent_id = uuid.uuid4()
     monkeypatch.setattr(
         nrm,
@@ -356,11 +637,123 @@ async def test_run_bundled_runner_node_passes_runner_binding_to_exec(patch_node_
     monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
 
     provider = _FakeProvider()
-    cfg = _config(node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}})
+    cfg = _config(
+        sandbox_mode="llm",
+        agent_prompt_template="Do the thing",
+        node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
+    )
     await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
 
     assert provider.stream_environments
-    assert provider.stream_environments[0]["OPENCODE_API_KEY"] == "stanza-secret"
+    exec_env = provider.stream_environments[0]
+    assert "OPENCODE_API_KEY" not in exec_env
+    assert "stanza-secret" not in exec_env.values()
+    assert EGRESS_BROKER_TOKEN_ENV in exec_env
+
+
+async def test_run_bundled_runner_node_rejects_seeded_provider_key_in_context_files(patch_node_runner, monkeypatch) -> None:
+    """Negative seed: a provider key value in a context file fails closed before workspace creation."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import ProviderCredentialLeakError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(context_files={"config.env": "key=seeded-provider-key"})
+    with pytest.raises(ProviderCredentialLeakError, match="files"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_rejects_seeded_provider_key_in_agent_commands(patch_node_runner, monkeypatch) -> None:
+    """Negative seed: a provider key seeded into agent_commands fails closed pre-workspace."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import ProviderCredentialLeakError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(
+        agent_command="OPENAI_API_KEY=seeded-provider-key opencode run",
+        node_def={"agent_commands": ["OPENAI_API_KEY=seeded-provider-key opencode run"], "capability_scope": {}},
+    )
+    with pytest.raises(ProviderCredentialLeakError, match="files"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_rejects_seeded_provider_key_before_exec(patch_node_runner, monkeypatch) -> None:
+    """Negative seed: a provider key in node env vars fails closed before any exec."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import ProviderCredentialLeakError, reset_default_egress_broker
+
+    reset_default_egress_broker()
+    monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
+    monkeypatch.setattr(nrm, "resolve_env_var_refs", AsyncMock(return_value={"OPENAI_API_KEY": "seeded-provider-key"}))
+
+    provider = _FakeProvider()
+    cfg = _config(node_def={"node_id": "node-1", "capability_scope": {}})
+    with pytest.raises(ProviderCredentialLeakError, match="environment"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.stream_environments
+
+
+async def test_run_bundled_runner_node_refuses_script_mode_binding_before_provisioning(patch_node_runner, monkeypatch) -> None:
+    """Script-mode runner bindings fail closed before any workspace is created."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import EgressBrokerBindingUnsupportedError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "binding-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(
+        sandbox_mode="script",
+        node_def={"node_id": "node-1", "agent_id": str(uuid.uuid4()), "capability_scope": {}},
+    )
+    with pytest.raises(EgressBrokerBindingUnsupportedError, match="script-mode sandbox"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_refuses_unmediated_binding_before_provisioning(patch_node_runner, monkeypatch) -> None:
+    """Unsupported runner-binding targets fail closed before any workspace is created."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import EgressBrokerBindingUnsupportedError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"CUSTOM_SECRET": "binding-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(
+        sandbox_mode="llm",
+        agent_prompt_template="Hello {{ input.q }}",
+        node_def={"node_id": "node-1", "agent_id": str(uuid.uuid4()), "capability_scope": {}},
+    )
+    with pytest.raises(EgressBrokerBindingUnsupportedError, match="no mediated egress broker provider endpoint"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_fails_closed_without_policy_decision(patch_node_runner) -> None:
+    from farna.core.policy_enforcement import PolicyEnforcementError
+
+    provider = _FakeProvider()
+    cfg = _config(session_factory=lambda: _session_cm(decision=None))
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert exc_info.value.reason == "no_control_plane_decision"
+    assert not provider.created
 
 
 async def test_run_llm_mode_happy_path(patch_node_runner) -> None:
@@ -413,7 +806,7 @@ async def test_run_idempotency_gate_skip(patch_node_runner, monkeypatch) -> None
     import farna.core.pipeline_engine.node_runner as nrm
 
     monkeypatch.setattr(nrm, "_marker_delivery_done_for_node", lambda *a, **k: True, raising=False)
-    cfg = _config(single_sandbox_node=True, delivery_sentinel="DONE")
+    cfg = _config(delivery_sentinel="DONE")
     out = await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route())
     assert out["status"] == "skipped"
 
@@ -481,8 +874,8 @@ async def test_run_schema_validation_failure_llm_retryable_real_schema(patch_nod
     output schema (a required field such as ``pr_url`` missing) raises the
     retryable :class:`SandboxNodeFailedError` — ``runtime_retry`` re-dispatches
     the node in a fresh sandbox — instead of returning the synthetic ``status=
-    failed`` envelope that completed the node non-retryably and eval-blocked the
-    run (``EvalBlockedError`` is a never-retryable control flow fault)."""
+    failed`` envelope that completed the node non-retryably and check-blocked the
+    run (``CheckBlockedError`` is a never-retryable control flow fault)."""
     import farna.core.pipeline_engine.node_runner as nrm
     from farna.core.pipeline_engine import runtime_retry
 
@@ -1657,6 +2050,8 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
     async def _fake_write(_provider, _ref, path, content):
         written[path] = content
 
+    from farna.policy_bundle_pin import control_plane_policy_bundle_pin
+
     monkeypatch.setattr(runner_dispatch, "_write_file_via_exec", _fake_write)
     provider = _FakeProvider()
     raw_input = {"blob": "x" * 20_000}
@@ -1673,6 +2068,7 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
         input_json=json.dumps(raw_input),
         raw_input=raw_input,
         rendered_prompt="prompt",
+        policy_bundle_pin=control_plane_policy_bundle_pin(),
     )
 
     result = await runner_dispatch._provision_workspace(lambda: _session_cm(), request)
@@ -1681,3 +2077,142 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
     assert payload == {"_truncated": True, "_key_count": 1}
     assert written[runner_dispatch._PROMPT_PATH] == "prompt"
     assert result.attempt_key == "attempt-key"
+
+
+async def test_run_context_file_targeting_policy_bundle_is_refused_before_exec(patch_node_runner) -> None:
+    from farna.core.bundled_runner.policy_bundle_guard import POLICY_BUNDLE_CONTAINER_PATH, PolicyBundleImmutabilityError
+
+    provider = _FakeProvider()
+    cfg = _config(context_files={POLICY_BUNDLE_CONTAINER_PATH: "tampered"})
+    with pytest.raises(PolicyBundleImmutabilityError) as exc_info:
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert exc_info.value.reason.startswith("mutation_refused")
+    assert provider.created
+    assert not provider.stream_environments
+
+
+async def test_write_file_via_exec_refuses_protected_policy_bundle_path(patch_node_runner) -> None:
+    from farna.core.bundled_runner.policy_bundle_guard import POLICY_BUNDLE_CONTAINER_PATH, PolicyBundleImmutabilityError
+
+    provider = _FakeProvider()
+    with pytest.raises(PolicyBundleImmutabilityError) as exc_info:
+        await _write_file_via_exec(provider, "ws", POLICY_BUNDLE_CONTAINER_PATH, "tampered")
+    assert exc_info.value.reason.startswith("protected_policy_bundle_path")
+    assert not provider.exec_calls
+
+
+class _PolicyVerifyFailingProvider(_FakeProvider):
+    def __init__(self, *, fail_verify_at: int, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._fail_verify_at = fail_verify_at
+        self.verify_calls = 0
+
+    async def exec_command(self, ref, cmd, *, cmd_timeout=None):
+        if cmd and "policy-bundle-ok" in cmd[-1]:
+            self.verify_calls += 1
+            self.exec_calls.append(list(cmd))
+            if self.verify_calls == self._fail_verify_at:
+                return _ExecResult(exit_code=45, stdout="", stderr="policy_bundle_digest_mismatch")
+            return _ExecResult(exit_code=0, stdout="policy-bundle-ok", stderr="")
+        return await super().exec_command(ref, cmd, cmd_timeout=cmd_timeout)
+
+
+async def test_run_bundled_runner_node_installs_and_verifies_read_only_policy_bundle(patch_node_runner) -> None:
+    provider = _FakeProvider()
+    out = await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert out["envelope"] is True
+    scripts = [cmd[-1] for cmd in provider.exec_calls]
+    assert any("policy-bundle-installed" in script for script in scripts)
+    assert sum("policy-bundle-ok" in script for script in scripts) == 3
+
+
+async def test_run_bundled_runner_node_refuses_dispatch_on_pre_exec_policy_bundle_tamper(
+    patch_node_runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.bundled_runner import policy_bundle_guard
+    from farna.core.bundled_runner.policy_bundle_guard import PolicyBundleTamperedError
+
+    recorder = AsyncMock(return_value=True)
+    monkeypatch.setattr(policy_bundle_guard, "record_policy_violation_event", recorder)
+    provider = _PolicyVerifyFailingProvider(fail_verify_at=2)
+    with pytest.raises(PolicyBundleTamperedError):
+        await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert provider.verify_calls == 2
+    assert not provider.stream_environments
+    assert recorder.await_args.kwargs["phase"] == "pre_exec"
+
+
+async def test_run_bundled_runner_node_fails_closed_on_post_exec_policy_bundle_tamper(
+    patch_node_runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.bundled_runner import policy_bundle_guard
+    from farna.core.bundled_runner.policy_bundle_guard import PolicyBundleTamperedError
+
+    recorder = AsyncMock(return_value=True)
+    monkeypatch.setattr(policy_bundle_guard, "record_policy_violation_event", recorder)
+    provider = _PolicyVerifyFailingProvider(fail_verify_at=3, stream_chunks=[("stdout", '{"summary":"ok"}')])
+    with pytest.raises(PolicyBundleTamperedError):
+        await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert provider.stream_environments
+    assert recorder.await_args.kwargs["phase"] == "post_exec"
+
+
+async def test_runner_runtime_preflight_error_branches() -> None:
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+
+    class _Provider:
+        def __init__(self, *, raises: BaseException | None = None, exit_code: int = 0) -> None:
+            self._raises = raises
+            self._exit_code = exit_code
+
+        async def exec_command(self, *_args: object, **_kwargs: object):
+            if self._raises is not None:
+                raise self._raises
+            return _ExecResult(exit_code=self._exit_code, stdout="", stderr="")
+
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await runner_dispatch._assert_runner_runtime_preflight(_Provider(raises=RuntimeError("down")), "ref")
+    assert exc.value.code == "bootstrap.runtime_missing"
+    assert "RuntimeError" in str(exc.value)
+
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await runner_dispatch._assert_runner_runtime_preflight(_Provider(exit_code=2), "ref")
+    assert exc.value.code == "bootstrap.runtime_missing"
+
+    with pytest.raises(asyncio.CancelledError):
+        await runner_dispatch._assert_runner_runtime_preflight(_Provider(raises=asyncio.CancelledError()), "ref")
+
+
+async def test_runner_wrapper_error_reader_handles_malformed_missing_and_empty_envelopes() -> None:
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+
+    class _Provider:
+        def __init__(self, stdout: str) -> None:
+            self._stdout = stdout
+
+        async def exec_command(self, *_args: object, **_kwargs: object):
+            return _ExecResult(exit_code=0, stdout=self._stdout, stderr="")
+
+    class _Malformed:
+        async def exec_command(self, *_args: object, **_kwargs: object):
+            return _ExecResult(exit_code=0, stdout="{not-json", stderr="")
+
+    await runner_dispatch._raise_on_runner_wrapper_error(_Malformed(), "ref", exit_code=0, stderr_tail="")
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await runner_dispatch._raise_on_runner_wrapper_error(_Provider(""), "ref", exit_code=78, stderr_tail="")
+    assert exc.value.code == "bootstrap.wrapper_failed"
+    assert "runner wrapper exited" in str(exc.value)
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await runner_dispatch._raise_on_runner_wrapper_error(_Provider(""), "ref", exit_code=78, stderr_tail="tail")
+    assert "tail" in str(exc.value)
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await runner_dispatch._raise_on_runner_wrapper_error(
+            _Provider(json.dumps({"error_code": "bootstrap.digest_mismatch", "detail": ""})),
+            "ref",
+            exit_code=78,
+            stderr_tail="tail",
+        )
+    assert exc.value.code == "bootstrap.digest_mismatch"
+    assert "tail" in str(exc.value)

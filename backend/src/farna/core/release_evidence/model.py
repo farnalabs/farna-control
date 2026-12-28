@@ -24,7 +24,7 @@ from farna.core.release_evidence.range import ReleaseRange
 __all__ = [
     "RELEASE_MANIFEST_KIND",
     "RELEASE_MANIFEST_VERSION",
-    "EvalOutcome",
+    "CheckOutcome",
     "EvidenceGap",
     "RunReference",
     "SignOff",
@@ -62,12 +62,12 @@ class RunReference:
 
 
 @dataclass(frozen=True)
-class EvalOutcome:
-    """One recorded eval result, as the product persisted it."""
+class CheckOutcome:
+    """One recorded check result, as the product persisted it."""
 
     run_id: str | None
-    eval_id: str
-    eval_type: str | None
+    check_id: str
+    check_type: str | None
     outcome: str
     passed: bool
     score: float | None
@@ -76,8 +76,8 @@ class EvalOutcome:
     def to_json(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
-            "eval_id": self.eval_id,
-            "eval_type": self.eval_type,
+            "check_id": self.check_id,
+            "check_type": self.check_type,
             "outcome": self.outcome,
             "passed": self.passed,
             "score": self.score,
@@ -189,13 +189,13 @@ def build_signoff(*, signer_identity: str, signer_emails: Sequence[str], range_:
     )
 
 
-def _evaluation_summary(outcomes: Sequence[EvalOutcome]) -> dict[str, Any]:
+def _evaluation_summary(outcomes: Sequence[CheckOutcome]) -> dict[str, Any]:
     return {
         "ran": len(outcomes),
         "passed": sum(1 for outcome in outcomes if outcome.outcome == "pass"),
         "failed": sum(1 for outcome in outcomes if outcome.outcome == "fail"),
         "errored": sum(1 for outcome in outcomes if outcome.outcome == "error"),
-        "results": [outcome.to_json() for outcome in sorted(outcomes, key=lambda item: (item.run_id or "", item.eval_id, item.outcome))],
+        "results": [outcome.to_json() for outcome in sorted(outcomes, key=lambda item: (item.run_id or "", item.check_id, item.outcome))],
     }
 
 
@@ -206,7 +206,7 @@ def build_release_manifest(
     created_at: str,
     range_: ReleaseRange,
     runs: Sequence[RunReference],
-    eval_outcomes: Sequence[EvalOutcome],
+    check_outcomes: Sequence[CheckOutcome],
     skipped_checks: Sequence[SkippedCheck],
     waivers: Sequence[WaiverRecord],
     gaps: Sequence[EvidenceGap],
@@ -227,7 +227,7 @@ def build_release_manifest(
         "release": range_.to_json(),
         "runs": [run.to_json() for run in sorted(runs, key=lambda item: item.run_id)],
         "negative_evidence": {
-            "evaluations": _evaluation_summary(eval_outcomes),
+            "evaluations": _evaluation_summary(check_outcomes),
             "skipped_checks": [check.to_json() for check in sorted(skipped_checks, key=lambda item: (item.run_id or "", item.name, item.state))],
             "waivers": [waiver.to_json() for waiver in sorted(waivers, key=lambda item: (item.finding_key, item.kind))],
             "gaps": [gap.to_json() for gap in sorted(gaps, key=lambda item: (item.signal, item.detail))],

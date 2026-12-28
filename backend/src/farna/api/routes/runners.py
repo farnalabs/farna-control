@@ -25,6 +25,7 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -39,11 +40,18 @@ from farna.api.constants import (
     MSG_UNEXPECTED_ERROR,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import get_db_session, require_feature, require_permission
+from farna.api.dependencies import (
+    get_db_session,
+    require_feature,
+    require_feature_any_credential,
+    require_permission,
+    require_permission_any_credential,
+)
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.air_gap import air_gap_provider_type_filter
 from farna.core.audit_coverage import audited
+from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.bundled_runner import template_drift_status
 from farna.core.bundled_runner.health_probe import (
     PER_CONTAINER_CPU,
@@ -52,6 +60,21 @@ from farna.core.bundled_runner.health_probe import (
     aggregate_strip_state,
     docker_engine_configured,
     strip_state_for_row,
+)
+from farna.core.runtime_provider import configured_runner_providers
+from farna.core.runtime_provider.process_sandbox import local_runner_status
+from farna.core.workspace_allowlist import (
+    RunnerWorkspaceFolder,
+    WorkspaceFolderAlreadyAllowedError,
+    WorkspaceFolderLimitError,
+    add_runner_workspace_folder,
+    folder_exists_on_disk,
+    list_runner_workspace_folders,
+    remove_runner_workspace_folder,
+)
+from farna.core.workspace_paths import (
+    WorkspacePathValidationError,
+    default_workspace_path,
 )
 from farna.db.crud.environment_profile import (
     apply_bundled_runner_template,
@@ -72,17 +95,34 @@ _log = logging.getLogger(__name__)
 
 _CODE_RUNNERS_STATUS = "runners.status"
 _CODE_RUNNERS_APPLY_TEMPLATE = "runners.apply_template"
+_CODE_RUNNERS_WORKSPACES = "runners.workspaces"
+_MSG_ORGANISATION_NOT_FOUND = "Organisation not found."
 
 #: qa F17: the preflight states are a closed contract — Literal types pin
 #: the wire shape AND the frontend derives its switches from the same union.
 PreflightState = Literal["ok", "exceeds_cpu", "exceeds_mem", "exceeds_cpu_and_mem", "uncapped", "unknown"]
 
+#: FAR-3279: which execution path (if any) can run a sandbox_agent node today.
+#:   - "local_sandboxed": an MXC executor resolved AND its host probe succeeded
+#:     for the CURRENT executor (within the discovery TTL) — the only proven
+#:     state;
+#:   - "local_sandboxed_unproven": an executor resolved but its probe failed
+#:     (never "available"/proven);
+#:   - "engine_configured": no proven local sandbox, but a configured execution
+#:     engine (Docker, Kubernetes runtime provider or E2B) is registered;
+#:   - "no_execution_path": neither a proven local sandbox nor a configured
+#:     execution engine.
+LocalExecutionPath = Literal["local_sandboxed", "local_sandboxed_unproven", "engine_configured", "no_execution_path"]
+
 
 router = APIRouter(
     prefix="/api/v1/runners",
     tags=["runners"],
-    dependencies=[require_feature("environment_profiles")],
 )
+
+
+def _engine_gate_snapshot() -> tuple[bool, tuple[str, ...]]:
+    return docker_engine_configured(), configured_runner_providers()
 
 
 class MachineProbeResponse(BaseModel):
@@ -131,10 +171,12 @@ class ProfileHealthResponse(BaseModel):
     persistence_policy: str
     status: str
     #: Worst-of machine strip state for runner_docker rows; null when no
-    #: probe applies (E2B / local tiers are not engine-probed).
+    #: probe applies (Kubernetes / E2B / local tiers are not Docker-probed).
     health_state: StripState | None = None
-    #: True when the row can dispatch right now (healthy OR an un-probed
-    #: tier); the editor greys/hides rows where this is False.
+    #: True when the row can dispatch right now (Docker healthy; a Kubernetes
+    #: row only when the Kubernetes runtime provider is registered; an
+    #: un-probed non-Kubernetes non-local tier; local only when proven); the
+    #: editor greys/hides rows where this is False.
     available: bool
     placeholder_digest: bool = False
     drift: ProfileDriftResponse = Field(default_factory=ProfileDriftResponse)
@@ -148,16 +190,31 @@ class ProfileHealthResponse(BaseModel):
 
 class RunnersStatusResponse(BaseModel):
     aggregate_state: StripState
-    #: False when this deployment has no Docker engine endpoint at all (no
-    #: ``FARNA_CONTROL_DOCKER_HOST``/``DOCKER_HOST`` and no local socket). The UI
-    #: shows a neutral "not available" state instead of "engine unreachable"
-    #: (FAR-2239); a configured-but-failing engine keeps ``True``.
+    #: Docker-specific: False when this deployment has no Docker engine endpoint
+    #: that would register (no ``FARNA_CONTROL_DOCKER_HOST``/``DOCKER_HOST``
+    #: passing the FAR-1038 TLS gate and import gate). The UI shows a neutral
+    #: "not available" state instead of "engine unreachable" for Docker rows
+    #: (FAR-2239); a configured-but-failing Docker engine keeps ``True``.
     engine_configured: bool = True
+    #: Execution-engine-wide: False when no execution engine at all is
+    #: configured (no Docker endpoint that would register, no Kubernetes
+    #: runtime provider and no E2B key). Distinct from the Docker-specific
+    #: ``engine_configured`` so a Kubernetes- or E2B-only install does not turn
+    #: leftover Docker runner rows red.
+    execution_engine_configured: bool = True
     probe_interval_seconds: int
     staleness_threshold_seconds: int
     machines: list[MachineProbeResponse] = Field(default_factory=list)
     profiles: list[ProfileHealthResponse] = Field(default_factory=list)
     concurrency: ConcurrencyContractResponse
+    #: FAR-3279: the OS-sandboxed local runner's execution-path state, so the
+    #: UI can distinguish "local sandbox proven", "resolved but unproven",
+    #: "Docker engine only" and "no execution path at all" without claiming a
+    #: tier is available when it is not. Optional so older fixtures / clients
+    #: that predate the field keep type-checking; the route always populates it.
+    execution_path: LocalExecutionPath | None = None
+    #: True only when an MXC host probe actually succeeded (never an inference).
+    local_runner_proven: bool | None = None
 
 
 def _preflight(limit_cap: int | None, engine_infos: list[dict[str, Any]]) -> ConcurrencyPreflightResponse:
@@ -211,17 +268,32 @@ def _profile_health(
     profile: EnvironmentProfile,
     worst_state: StripState | None,
     active_workspaces: int = 0,
+    *,
+    local_runner_state: str | None = None,
+    kubernetes_configured: bool = False,
 ) -> ProfileHealthResponse:
     from farna.db.bundled_runner_template import is_placeholder_bundled_runner_image_ref
 
     drift = template_drift_status(profile)
-    is_runner = profile.provider_type == "runner_docker"
+    provider_type = (profile.provider_type or "").strip().lower()
+    is_runner = provider_type == "runner_docker"
+    is_kubernetes = provider_type == "kubernetes"
+    is_local = provider_type == "local"
     state = worst_state if is_runner else None
     placeholder = is_placeholder_bundled_runner_image_ref(profile.image_ref)
-    # Availability: healthy (or an un-probed tier) dispatches; the
-    # placeholder digest can NEVER provision (no registry image exists).
+    # Availability: healthy (or an un-probed non-local non-Kubernetes tier)
+    # dispatches; the placeholder digest can NEVER provision (no registry image
+    # exists). A Kubernetes profile is available ONLY when the Kubernetes
+    # runtime provider is registered (it is never Docker-probed). A local
+    # profile is available ONLY when the shared local-runner status says
+    # "available" (the current executor was probed successfully) — never by
+    # default with no executor.
     if placeholder:
         available = False
+    elif is_local:
+        available = local_runner_state == "available"
+    elif is_kubernetes:
+        available = kubernetes_configured and bool((profile.image_ref or "").strip())
     elif state is None:
         available = True
     else:
@@ -244,7 +316,29 @@ def _profile_health(
     )
 
 
-@router.get("/status")
+async def _list_all_profiles_for_status(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    provider_types: frozenset[str] | None,
+) -> list[EnvironmentProfile]:
+    profiles_page: list[EnvironmentProfile] = []
+    page = 1
+    while True:
+        result_page = await list_environment_profiles(
+            session,
+            org_id=org_id,
+            page=page,
+            page_size=100,
+            provider_types=provider_types,
+        )
+        profiles_page.extend(result_page.items)
+        if page * 100 >= result_page.total or not result_page.items:
+            return profiles_page
+        page += 1
+
+
+@router.get("/status", dependencies=[require_feature("environment_profiles")])
 @handle_db_errors(_CODE_RUNNERS_STATUS)
 async def get_runners_status(
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -271,20 +365,11 @@ async def get_runners_status(
             # choices. The filter rides the query before pagination, so the
             # loop's ``total`` termination condition stays correct.
             provider_types = air_gap_provider_type_filter()
-            profiles_page: list[EnvironmentProfile] = []
-            page = 1
-            while True:
-                result_page = await list_environment_profiles(
-                    session,
-                    org_id=principal.organisation_id,
-                    page=page,
-                    page_size=100,
-                    provider_types=provider_types,
-                )
-                profiles_page.extend(result_page.items)
-                if page * 100 >= result_page.total or not result_page.items:
-                    break
-                page += 1
+            profiles_page = await _list_all_profiles_for_status(
+                session,
+                org_id=principal.organisation_id,
+                provider_types=provider_types,
+            )
             contract = await get_sandbox_concurrency_limit(session, principal.organisation_id)
             # FAR-771: active workspace count = org-scoped running runs with
             # a live runner_docker dispatch marker. Markers carry NO profile
@@ -339,13 +424,37 @@ async def get_runners_status(
     machine_states = [m.state for m in machines]
     aggregate = aggregate_strip_state(machine_states)
 
+    # FAR-3279: resolve the OS-sandboxed local runner through the ONE shared
+    # status function (same vocabulary as `farna-control doctor`). This route
+    # uses the TTL-cached discovery: a fresh successful platform probe of the
+    # CURRENT executor (resolved path + mtime + size) is reused without a
+    # subprocess; a miss/expired/absent entry probes now. "available" is NEVER
+    # reported without a successful probe of the current executor, and another
+    # process's cache is not visible here (the discovery cache is process-local).
+    from farna.core.runtime_provider.process_sandbox import local_runner_status
+
+    local_status = await local_runner_status(use_cache=True)
+
+    docker_configured, configured_providers = await asyncio.to_thread(_engine_gate_snapshot)
+    kubernetes_configured = "kubernetes" in configured_providers
+    execution_engine_configured = docker_configured or kubernetes_configured or "e2b" in configured_providers
+
     # Per-profile health: runner_docker rows inherit the worst-of machine
     # state (per-machine rows collapse per-profile — the profile executes on
     # whichever machine dispatches, so worst-of is the safe display). With
     # NO machine rows at all (the probe never ran) the aggregate reads
     # "stale" — absent cache must NOT read healthy (the strip shows
     # "status unknown", and the profile row shows the same unknown state).
-    profiles = [_profile_health(p, aggregate if p.provider_type == "runner_docker" else None, active_workspaces) for p in profiles_page]
+    profiles = [
+        _profile_health(
+            p,
+            aggregate if p.provider_type == "runner_docker" else None,
+            active_workspaces,
+            local_runner_state=local_status.state,
+            kubernetes_configured=kubernetes_configured,
+        )
+        for p in profiles_page
+    ]
 
     engine_infos = [m.engine_info for m in machines if m.engine_info]
     concurrency = ConcurrencyContractResponse(
@@ -354,21 +463,31 @@ async def get_runners_status(
         preflight=_preflight(contract.cap, engine_infos),
     )
 
-    # FAR-2239 audit: docker_engine_configured() resolves the Docker endpoint
-    # synchronously (docker-context config.json read + json parse, local
-    # socket is_socket() checks) — the same FAR-1439/FAR-1771 class the
-    # health checks off-thread. Move it off the event loop; behaviour is
-    # identical, only no longer a potential stall source.
-    engine_configured = await asyncio.to_thread(docker_engine_configured)
+    # Map the shared status onto the route's execution_path vocabulary:
+    # available+proven -> local_sandboxed; executor resolved but probe failed
+    # -> local_sandboxed_unproven; nothing local -> a configured execution
+    # engine (Docker, Kubernetes or E2B), else no execution path at all.
+    proven = local_status.state == "available"
+    if proven:
+        execution_path: LocalExecutionPath = "local_sandboxed"
+    elif local_status.state == "executor_unusable":
+        execution_path = "local_sandboxed_unproven"
+    elif execution_engine_configured:
+        execution_path = "engine_configured"
+    else:
+        execution_path = "no_execution_path"
 
     return RunnersStatusResponse(
         aggregate_state=aggregate,
-        engine_configured=engine_configured,
+        engine_configured=docker_configured,
+        execution_engine_configured=execution_engine_configured,
         probe_interval_seconds=PROBE_INTERVAL_SECONDS,
         staleness_threshold_seconds=PROBE_STALENESS_THRESHOLD_SECONDS,
         machines=machines,
         profiles=profiles,
         concurrency=concurrency,
+        execution_path=execution_path,
+        local_runner_proven=proven,
     )
 
 
@@ -397,7 +516,10 @@ def _apply_response(p: EnvironmentProfile) -> ApplyTemplateResponse:
 
 @router.post(
     "/profiles/{profile_id}/apply-template",
-    dependencies=[Depends(audited("environment_profile_template_applied", "environment_profile", principal_dep=get_current_tenant_user))],
+    dependencies=[
+        require_feature("environment_profiles"),
+        Depends(audited("environment_profile_template_applied", "environment_profile", principal_dep=get_current_tenant_user)),
+    ],
 )
 @handle_db_errors(_CODE_RUNNERS_APPLY_TEMPLATE)
 async def apply_template(
@@ -437,3 +559,270 @@ async def apply_template(
             detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND + " (or not a seeded template row)",
         )
     return _apply_response(profile)
+
+
+# ---------------------------------------------------------------------------
+# Host workspace folder allowlist for the built-in runner
+# ---------------------------------------------------------------------------
+
+#: Read/capability gate: operators (the floor that configures/run pipelines)
+#: can inspect the path-free allowlist summaries and runner readiness so they
+#: can pick an allowlisted folder for a profile; the admin Runners page also
+#: satisfies it. The resolved absolute host paths stay behind the admin-only
+#: management list endpoint. Mutation reuses the admin-only ``runners.status``
+#: key (the dedicated runners namespace key already classified admin) rather
+#: than inventing a near-colliding permission name.
+_WORKSPACE_READ_PERMISSION = "environment_profile.test"
+_WORKSPACE_MANAGE_PERMISSION = "runners.status"
+
+
+class WorkspaceFolderResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    path: str
+    read_only: bool
+    is_default: bool
+    created_at: str | None = None
+
+
+class WorkspaceFolderCreateRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
+    name: str | None = Field(None, max_length=255)
+    read_only: bool = False
+
+
+class WorkspaceFolderSummary(BaseModel):
+    """Path-free allowlist entry usable by an operator to select a folder."""
+
+    id: uuid.UUID
+    name: str
+    read_only: bool
+    is_default: bool
+    exists_on_disk: bool | None = None
+
+
+class RunnerWorkspaceCapabilityResponse(BaseModel):
+    """Runner readiness + workspace-selection capability for onboarding.
+
+    Non-sensitive only: carries path-free allowlist summaries (id, name and
+    flags — never an absolute host path), so an operator with
+    ``environment_profile.test`` can enumerate an allowlisted folder to select.
+    The admin-gated management list endpoint remains the one place a resolved
+    host path is returned.
+    """
+
+    allowlist_enforced: bool = True
+    local_runner_available: bool
+    local_runner_state: str
+    default_workspace_exists: bool
+    local_supports_read_only: bool = False
+    docker_supports_read_only: bool = True
+    docker_engine_configured: bool
+    workspace_selection_field: str = "config_json.workspace_folder_id"
+    folders: list[WorkspaceFolderSummary] = Field(default_factory=list)
+
+
+class RunnerWorkspaceFoldersResponse(BaseModel):
+    folders: list[WorkspaceFolderResponse]
+    capability: RunnerWorkspaceCapabilityResponse
+
+
+def _workspace_folder_response(folder: RunnerWorkspaceFolder) -> WorkspaceFolderResponse:
+    return WorkspaceFolderResponse(
+        id=folder.id,
+        name=folder.name,
+        path=folder.path,
+        read_only=folder.read_only,
+        is_default=folder.is_default,
+        created_at=folder.created_at,
+    )
+
+
+async def _runner_workspace_capability(folders: list[RunnerWorkspaceFolder]) -> RunnerWorkspaceCapabilityResponse:
+    """Build the onboarding capability read (readiness + path-free folder summaries)."""
+    local_status = await local_runner_status(use_cache=True)
+    default_exists = await asyncio.to_thread(lambda: Path(default_workspace_path()).is_dir())
+    docker_configured, _providers = await asyncio.to_thread(_engine_gate_snapshot)
+    exists_by_id = await asyncio.to_thread(lambda: {folder.id: folder_exists_on_disk(folder) for folder in folders})
+    return RunnerWorkspaceCapabilityResponse(
+        local_runner_available=local_status.state == "available",
+        local_runner_state=local_status.state,
+        default_workspace_exists=default_exists,
+        docker_engine_configured=docker_configured,
+        folders=[
+            WorkspaceFolderSummary(
+                id=folder.id,
+                name=folder.name,
+                read_only=folder.read_only,
+                is_default=folder.is_default,
+                exists_on_disk=exists_by_id[folder.id],
+            )
+            for folder in folders
+        ],
+    )
+
+
+@router.get("/workspaces", dependencies=[require_feature_any_credential("environment_profiles")])
+@handle_db_errors(_CODE_RUNNERS_WORKSPACES)
+async def list_runner_workspace_folders_route(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission_any_credential(_WORKSPACE_MANAGE_PERMISSION)],
+) -> RunnerWorkspaceFoldersResponse:
+    """List the organisation's allowlisted host workspace folders + capability.
+
+    Admin-gated because the response returns resolved absolute host paths;
+    operators read the path-free folder summaries and capability from the
+    capability endpoint instead.
+    """
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            folders = await list_runner_workspace_folders(session, principal.organisation_id)
+    except WorkspacePathValidationError as exc:
+        _log.exception(_CODE_RUNNERS_WORKSPACES)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Default workspace folder configuration is invalid: {exc}") from exc
+    except LookupError as exc:
+        _log.exception(_CODE_RUNNERS_WORKSPACES)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
+    capability = await _runner_workspace_capability(folders)
+    return RunnerWorkspaceFoldersResponse(
+        folders=[_workspace_folder_response(folder) for folder in folders],
+        capability=capability,
+    )
+
+
+@router.get("/workspaces/capability", dependencies=[require_feature_any_credential("environment_profiles")])
+@handle_db_errors(_CODE_RUNNERS_WORKSPACES)
+async def get_runner_workspace_capability(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission_any_credential(_WORKSPACE_READ_PERMISSION)],
+) -> RunnerWorkspaceCapabilityResponse:
+    """Runner readiness, default-folder status and path-free allowlist summaries.
+
+    Non-sensitive only: never returns an absolute host path, so an operator
+    can enumerate an allowlisted folder (id/name/flags) to select for a profile
+    without the admin-only path-returning management list.
+    """
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            folders = await list_runner_workspace_folders(session, principal.organisation_id)
+    except WorkspacePathValidationError as exc:
+        _log.exception(_CODE_RUNNERS_WORKSPACES)
+        # Path-free detail: this endpoint is operator-readable and must never
+        # echo a resolved host path (the raw validation message names it).
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Default workspace folder configuration is invalid ({exc.code}).",
+        ) from exc
+    except LookupError as exc:
+        _log.exception(_CODE_RUNNERS_WORKSPACES)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
+    return await _runner_workspace_capability(folders)
+
+
+@router.post(
+    "/workspaces",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[
+        require_feature("environment_profiles"),
+        Depends(
+            audited(
+                "api_access_post",
+                "runner_workspace_folder",
+                principal_dep=get_current_tenant_user,
+            )
+        ),
+    ],
+)
+@handle_db_errors(_CODE_RUNNERS_WORKSPACES)
+async def add_runner_workspace_folder_route(
+    req: WorkspaceFolderCreateRequest,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_MANAGE_PERMISSION)],
+) -> WorkspaceFolderResponse:
+    """Add one canonical host folder to the runner workspace allowlist (admin)."""
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            folder = await add_runner_workspace_folder(
+                session,
+                principal.organisation_id,
+                path=req.path,
+                name=req.name,
+                read_only=req.read_only,
+            )
+    except WorkspacePathValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except WorkspaceFolderAlreadyAllowedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except WorkspaceFolderLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
+    await append_audit_event_isolated(
+        session,
+        principal,
+        resource_type="runner_workspace_folder",
+        resource_id=folder.id,
+        event_type="runner_workspace_folder_added",
+        payload={
+            "name": folder.name,
+            "read_only": folder.read_only,
+            "is_default": folder.is_default,
+        },
+        log_key="runners.workspace_folder_added_audit_failed",
+    )
+    return _workspace_folder_response(folder)
+
+
+@router.delete(
+    "/workspaces/{folder_id}",
+    dependencies=[
+        require_feature("environment_profiles"),
+        Depends(
+            audited(
+                "api_access_delete",
+                "runner_workspace_folder",
+                principal_dep=get_current_tenant_user,
+            )
+        ),
+    ],
+)
+@handle_db_errors(_CODE_RUNNERS_WORKSPACES)
+async def remove_runner_workspace_folder_route(
+    folder_id: uuid.UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_MANAGE_PERMISSION)],
+) -> WorkspaceFolderResponse:
+    """Remove one folder from the runner workspace allowlist (admin).
+
+    Only the allowlist entry is removed; the host folder and its contents are
+    never deleted.
+    """
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            removed = await remove_runner_workspace_folder(session, principal.organisation_id, folder_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace folder not found in the allowlist.")
+    await append_audit_event_isolated(
+        session,
+        principal,
+        resource_type="runner_workspace_folder",
+        resource_id=removed.id,
+        event_type="runner_workspace_folder_removed",
+        payload={
+            "name": removed.name,
+            "read_only": removed.read_only,
+            "is_default": removed.is_default,
+        },
+        log_key="runners.workspace_folder_removed_audit_failed",
+    )
+    return _workspace_folder_response(removed)

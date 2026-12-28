@@ -311,7 +311,7 @@ async def test_library_read_keeps_own_teams_primitive(
 
 @pytest.fixture
 async def model_backend_session() -> AsyncGenerator[AsyncSession, None]:
-    async for value in _sqlite_session([ModelBackend.__table__]):
+    async for value in _sqlite_session([ModelBackend.__table__, Pipeline.__table__]):
         yield value
 
 

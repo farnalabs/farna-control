@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
 import { setActivePinia, createPinia } from 'pinia'
 import AssistantOnlyView from '../views/AssistantOnlyView.vue'
-import StateTabs from '../components/shared/StateTabs.vue'
 import { useAssistantStore } from '../composables/useAssistantStore'
-import { useAssistantTabsStore } from '../composables/useAssistantTabsStore'
-import { api } from '@/lib/api/client'
-import { usePlanStore } from '@/stores/planStore'
+
+const apiMocks = vi.hoisted(() => ({
+  GET: vi.fn(),
+  POST: vi.fn(),
+  PATCH: vi.fn(() => Promise.resolve({ error: null, data: {} })),
+  DELETE: vi.fn(() => Promise.resolve({ error: null, data: {} })),
+}))
+
+const planStoreMock = vi.hoisted(() => vi.fn())
 
 // These tests cover a signed-in user who may use the assistant.
 vi.mock('../lib/jwt', () => ({
@@ -18,41 +22,28 @@ vi.mock('../lib/jwt', () => ({
 vi.mock('@/lib/api/client', () => ({
   getAccessToken: vi.fn(() => 'mock-token'),
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer mock-token' })),
-  api: {
-    POST: vi.fn(() => Promise.resolve({ error: null, data: { id: 'session-9', session_number: 1 } })),
-    GET: vi.fn(() => Promise.resolve({ error: null, data: { items: [] } })),
-    PATCH: vi.fn(() => Promise.resolve({ error: null, data: {} })),
-    DELETE: vi.fn(() => Promise.resolve({ error: null, data: {} })),
-  },
+  api: apiMocks,
 }))
 
 vi.mock('@/stores/planStore', () => ({
-  usePlanStore: vi.fn(() => ({
-    devMode: true,
-    loaded: true,
-    features: {},
-    fetchPlan: vi.fn(() => Promise.resolve()),
-    featureEnabled: vi.fn(() => true),
-  })),
+  usePlanStore: planStoreMock,
 }))
 
+const CHAT_CAPABLE = {
+  tier: 'chat_only',
+  enabled: true,
+  capabilities: ['chat'],
+  ui_read: false,
+  edits: false,
+}
 
-vi.mock('@/components/assistant/AssistantChat.vue', () => ({
-  default: {
-    name: 'AssistantChat',
-    methods: { disconnect: vi.fn() },
-    template: '<div data-testid="assistant-chat-stub" />',
-  },
-}))
-vi.mock('@/components/assistant/AssistantSkillManager.vue', () => ({
-  default: { name: 'AssistantSkillManager', template: '<div />' },
-}))
-vi.mock('@/components/assistant/AssistantContextSources.vue', () => ({
-  default: { name: 'AssistantContextSources', template: '<div />' },
-}))
-vi.mock('@/components/assistant/AssistantSessionDrawer.vue', () => ({
-  default: { name: 'AssistantSessionDrawer', template: '<div />' },
-}))
+const CAPABILITY_DISABLED = {
+  tier: 'disabled',
+  enabled: false,
+  capabilities: [],
+  ui_read: false,
+  edits: false,
+}
 
 function makeSession(id: string, name: string) {
   return {
@@ -70,324 +61,378 @@ function makeSession(id: string, name: string) {
   }
 }
 
+function makePlanStore(overrides: Record<string, unknown> = {}) {
+  return {
+    devMode: true,
+    loaded: true,
+    features: { assistant: true },
+    fetchPlan: vi.fn(() => Promise.resolve()),
+    featureEnabled: vi.fn((name: string) => name === 'assistant'),
+    ...overrides,
+  }
+}
+
+let capabilitiesResponse: { data?: unknown; error?: unknown }
+let sessionsResponse: { data?: unknown; error?: unknown }
+
+function mockApiGet() {
+  apiMocks.GET.mockImplementation((url: string) => {
+    if (url === '/api/v1/me/assistant/capabilities') {
+      return Promise.resolve(capabilitiesResponse)
+    }
+    return Promise.resolve(sessionsResponse)
+  })
+}
+
+function capabilityRequests() {
+  return apiMocks.GET.mock.calls.filter((call) => call[0] === '/api/v1/me/assistant/capabilities')
+}
+
+function sessionRequests() {
+  return apiMocks.GET.mock.calls.filter((call) => call[0] === '/api/v1/assistant/sessions')
+}
+
 beforeEach(() => {
   localStorage.clear()
   setActivePinia(createPinia())
   vi.restoreAllMocks()
+  apiMocks.GET.mockReset()
+  apiMocks.POST.mockReset()
+  planStoreMock.mockReset()
+  capabilitiesResponse = { error: null, data: CHAT_CAPABLE }
+  sessionsResponse = { error: null, data: { items: [] } }
+  mockApiGet()
+  apiMocks.POST.mockResolvedValue({ error: null, data: makeSession('session-new', 'New') })
+  planStoreMock.mockImplementation(() => makePlanStore())
 })
 
-describe('AssistantOnlyView', () => {
-  it('shows the unavailable state when dev mode is off', async () => {
-    ;(usePlanStore as any).mockReturnValueOnce({
-      devMode: false,
-      loaded: true,
-      features: {},
-      fetchPlan: vi.fn(() => Promise.resolve()),
-      featureEnabled: vi.fn(() => true),
+describe('AssistantOnlyView access gating', () => {
+  it('shows the loading state until the capability check settles', async () => {
+    let resolveCapabilities: (value: { data: unknown; error: null }) => void = () => {}
+    const pending = new Promise<{ data: unknown; error: null }>((resolve) => {
+      resolveCapabilities = resolve
     })
+    apiMocks.GET.mockImplementation((url: string) =>
+      url === '/api/v1/me/assistant/capabilities' ? pending : Promise.resolve(sessionsResponse),
+    )
+
     const wrapper = mount(AssistantOnlyView)
+
+    expect(wrapper.find('[data-testid="assistant-only-loading"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assistant-only-chat"]').exists()).toBe(false)
+
+    resolveCapabilities({ error: null, data: CHAT_CAPABLE })
     await flushPromises()
-    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="assistant-only-view"]').exists()).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(true)
+    })
   })
 
-  it('empty sessions and no active session — does NOT auto-create on mount', async () => {
+  it('blocks the page when the assistant feature flag is off', async () => {
+    const featureEnabled = vi.fn(() => false)
+    planStoreMock.mockImplementationOnce(() => makePlanStore({ featureEnabled }))
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(featureEnabled).toHaveBeenCalledWith('assistant')
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('turned off')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-chat"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-new-conversation"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-chat-input"]').exists()).toBe(false)
+    expect(apiMocks.GET).not.toHaveBeenCalled()
+  })
+
+  it('blocks the page when the capability tier is disabled', async () => {
+    capabilitiesResponse = { error: null, data: CAPABILITY_DISABLED }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(capabilityRequests()).toHaveLength(1)
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('turned off')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-chat"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-new-conversation"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-chat-input"]').exists()).toBe(false)
+  })
+
+  it('fails closed when the capability read errors and recovers through Try again', async () => {
+    capabilitiesResponse = { error: { detail: 'capabilities unavailable' }, data: undefined }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-new-conversation"]').exists()).toBe(false)
+
+    capabilitiesResponse = { error: null, data: CHAT_CAPABLE }
+    await wrapper.find('[data-testid="assistant-only-retry"]').trigger('click')
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(true)
+    })
+    expect(capabilityRequests()).toHaveLength(2)
+  })
+
+  it('fails closed on a malformed capability payload', async () => {
+    capabilitiesResponse = {
+      error: null,
+      data: { tier: 'chat_only', enabled: true, capabilities: 'not-an-array', ui_read: false, edits: false },
+    }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
+  })
+
+  it('shows the check-failed state with Try again when the capability payload is empty and recovers on retry', async () => {
+    capabilitiesResponse = { error: null, data: null }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assistant-only-new-conversation"]').exists()).toBe(false)
+
+    capabilitiesResponse = { error: null, data: CHAT_CAPABLE }
+    await wrapper.find('[data-testid="assistant-only-retry"]').trigger('click')
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(true)
+    })
+    expect(capabilityRequests()).toHaveLength(2)
+  })
+
+  it('shows the check-failed state with Try again when the capability tier is missing', async () => {
+    capabilitiesResponse = {
+      error: null,
+      data: { enabled: true, capabilities: ['chat'], ui_read: false, edits: false },
+    }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
+  })
+
+  it('shows the check-failed state with Try again when the capability tier is not a string', async () => {
+    capabilitiesResponse = {
+      error: null,
+      data: { tier: 42, enabled: true, capabilities: ['chat'], ui_read: false, edits: false },
+    }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
+  })
+
+  it('shows the unavailable state when dev mode is off', async () => {
+    planStoreMock.mockImplementationOnce(() => makePlanStore({ devMode: false }))
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(wrapper.find('[data-testid="assistant-only-view"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('unreleased')
+    expect(apiMocks.GET).not.toHaveBeenCalled()
+  })
+
+  it('stays unavailable when the plan fails to load even if the cached values look permissive', async () => {
+    const fetchPlan = vi.fn(() => Promise.reject(new Error('offline')))
+    planStoreMock.mockImplementationOnce(() => makePlanStore({ loaded: false, devMode: true, fetchPlan }))
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(fetchPlan).toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
+    expect(apiMocks.GET).not.toHaveBeenCalled()
+  })
+
+  it('fetches the plan when it is not loaded and opens the page when the plan permits it', async () => {
+    const plan = makePlanStore({ loaded: false, devMode: false })
+    const fetchPlan = vi.fn(async () => {
+      plan.loaded = true
+      plan.devMode = true
+    })
+    plan.fetchPlan = fetchPlan
+    planStoreMock.mockImplementationOnce(() => plan)
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    expect(fetchPlan).toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(true)
+    })
+  })
+
+  it('returns home from the unavailable state', async () => {
+    planStoreMock.mockImplementationOnce(() => makePlanStore({ featureEnabled: vi.fn(() => false) }))
+    const router = await import('vue-router')
+    const push = router.useRouter().push as unknown as ReturnType<typeof vi.fn>
+    push.mockClear()
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-return-home"]').exists()).toBe(true)
+    })
+    await wrapper.find('[data-testid="assistant-only-return-home"]').trigger('click')
+    expect(push).toHaveBeenCalledWith('/')
+  })
+})
+
+describe('AssistantOnlyView single conversation page', () => {
+  it('shows the empty state with a New conversation action and does not auto-create on mount', async () => {
     const store = useAssistantStore()
-    const createSpy = vi.fn().mockResolvedValue(null)
-    const loadSpy = vi.fn().mockResolvedValue(undefined)
-    store.createSession = createSpy as never
-    store.loadSession = loadSpy as never
+    const createSpy = vi.spyOn(store, 'createSession').mockResolvedValue(null)
+    const loadSpy = vi.spyOn(store, 'loadSession').mockResolvedValue(undefined)
 
     const wrapper = mount(AssistantOnlyView)
     await flushPromises()
 
     expect(createSpy).not.toHaveBeenCalled()
     expect(loadSpy).not.toHaveBeenCalled()
-    // vitest v4 no longer flushes Vue's nextTick DOM patch via flushPromises()
-    // alone; wait for the post-mount reactive render to settle.
     await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(true)
     })
+    expect(wrapper.find('[data-testid="assistant-only-new-conversation"]').exists()).toBe(true)
+    expect(sessionRequests()).toHaveLength(1)
   })
 
-  it('restored activeSessionId present in sessions → loadSession called on mount', async () => {
+  it('renders the chat body with the input and a New conversation action only', async () => {
+    localStorage.setItem('assistant-active-session', 'session-1')
+    sessionsResponse = { error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-chat"]').exists()).toBe(true)
+    })
+    expect(wrapper.find('[data-testid="assistant-chat-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assistant-chat-send"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assistant-only-new-conversation"]').exists()).toBe(true)
+    // No chrome or quality-of-life surfaces on the simplified page.
+    expect(wrapper.find('header').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-return-home"]').exists()).toBe(false)
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-tab-bar"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-subtab-bar"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'AssistantSkillManager' }).exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'AssistantContextSources' }).exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'AssistantSessionDrawer' }).exists()).toBe(false)
+  })
+
+  it('restored activeSessionId present in sessions loads that conversation on mount', async () => {
     localStorage.setItem('assistant-active-session', 'session-1')
     const store = useAssistantStore()
-    const loadSpy = vi.fn().mockResolvedValue(undefined)
-    store.loadSession = loadSpy as never
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } })
+    const loadSpy = vi.spyOn(store, 'loadSession').mockResolvedValue(undefined)
+    sessionsResponse = { error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } }
 
     const wrapper = mount(AssistantOnlyView)
     await flushPromises()
 
     await vi.waitFor(() => {
       expect(loadSpy).toHaveBeenCalledWith('session-1')
-      expect(wrapper.find('[data-testid="assistant-only-tab-bar"]').exists()).toBe(true)
       expect(wrapper.find('[data-testid="assistant-only-chat"]').exists()).toBe(true)
     })
+    expect(wrapper.find('[data-testid="assistant-chat-input"]').exists()).toBe(true)
   })
 
-  it('resumes a tab when the active session changes to a live session with no open tab', async () => {
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [], total: 0 } })
+  it('clears a restored activeSessionId that no longer exists', async () => {
+    localStorage.setItem('assistant-active-session', 'session-gone')
     const store = useAssistantStore()
-    const tabsStore = useAssistantTabsStore()
+    sessionsResponse = { error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } }
 
     const wrapper = mount(AssistantOnlyView)
     await flushPromises()
-
-    store.sessions = [makeSession('session-live', 'Live')] as never
-    await nextTick()
-    const resumeSpy = vi.spyOn(tabsStore, 'resumeTab').mockResolvedValue(undefined)
-    store.activeSessionId = 'session-live'
 
     await vi.waitFor(() => {
-      expect(resumeSpy).toHaveBeenCalledWith('session-live')
+      expect(store.activeSessionId).toBeNull()
+      expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(true)
     })
-    wrapper.unmount()
   })
 
-  it('renders resolved i18n keys for the assistant-only chrome (banner is not a raw key)', async () => {
+  it('starts a new conversation from the New conversation button in the chat', async () => {
     localStorage.setItem('assistant-active-session', 'session-1')
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } })
-
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-
-    const banner = wrapper.find('[data-testid="assistant-only-banner"]')
-    expect(banner.exists()).toBe(true)
-    expect(banner.text()).not.toContain('components.assistant.AssistantOnlyView.banner')
-    expect(banner.text()).toContain('chat-only view')
-  })
-
-  it('returns home from the header button', async () => {
-    const router = await import('vue-router')
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-
-    await wrapper.find('[data-testid="assistant-only-return-home"]').trigger('click')
-    expect(router.useRouter().push).toHaveBeenCalledWith('/')
-  })
-
-  it('starts a fresh tab and resets the selected sub-tab', async () => {
-    const tabsStore = useAssistantTabsStore()
-    const addTabSpy = vi.spyOn(tabsStore, 'addTab').mockResolvedValue(makeSession('session-new', 'New') as never)
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-
-    await wrapper.find('[data-testid="assistant-only-new-tab"]').trigger('click')
-    expect(addTabSpy).toHaveBeenCalledOnce()
-    expect((wrapper.vm as unknown as { subTab: string }).subTab).toBe('chat')
-  })
-
-  it('switches and closes session tabs while disconnecting the chat', async () => {
+    sessionsResponse = { error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } }
     const store = useAssistantStore()
-    store.sessions = [makeSession('session-1', 'Alpha'), makeSession('session-2', 'Beta')] as never
-    store.activeSessionId = 'session-1'
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('session-1', 'Alpha'), makeSession('session-2', 'Beta')], total: 2 } })
-    localStorage.setItem('assistant-active-session', 'session-1')
-    const tabsStore = useAssistantTabsStore()
-    tabsStore.tabs.push(
-      { tabId: 'tab-1', sessionId: 'session-1' },
-      { tabId: 'tab-2', sessionId: 'session-2' },
-    )
-    const resumeSpy = vi.spyOn(tabsStore, 'resumeTab').mockResolvedValue(undefined)
-    const closeSpy = vi.spyOn(tabsStore, 'closeTab')
+    const createSpy = vi.spyOn(store, 'createSession').mockResolvedValue(makeSession('session-new', 'New'))
+
     const wrapper = mount(AssistantOnlyView)
     await flushPromises()
-    await nextTick()
-
-    await wrapper.find('[data-testid="assistant-only-tab-tab-2"]').trigger('click')
-    expect(resumeSpy).toHaveBeenCalledWith('session-2')
-    await wrapper.find('[data-testid="assistant-only-tab-close-tab-2"]').trigger('click')
-    expect(closeSpy).toHaveBeenCalledWith('tab-2')
-  })
-
-  it('changes sub-tabs and supports keyboard navigation', async () => {
-    localStorage.setItem('assistant-active-session', 'session-1')
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } })
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-
-    await wrapper.find('[data-testid="assistant-only-subtab-skills"]').trigger('click')
-    expect((wrapper.vm as unknown as { subTab: string }).subTab).toBe('skills')
-    await wrapper.find('[data-testid="assistant-only-subtab-skills"]').trigger('keydown', { key: 'ArrowRight' })
-    expect((wrapper.vm as unknown as { subTab: string }).subTab).toBe('sources')
-    await wrapper.find('[data-testid="assistant-only-subtab-sources"]').trigger('keydown', { key: 'ArrowLeft' })
-    expect((wrapper.vm as unknown as { subTab: string }).subTab).toBe('skills')
-    await wrapper.find('[data-testid="assistant-only-subtab-skills"]').trigger('keydown', { key: 'End' })
-    expect((wrapper.vm as unknown as { subTab: string }).subTab).toBe('sessions')
-    await wrapper.find('[data-testid="assistant-only-subtab-sessions"]').trigger('keydown', { key: 'Home' })
-    expect((wrapper.vm as unknown as { subTab: string }).subTab).toBe('chat')
-  })
-
-  it('supports session tab keyboard navigation and handles session drawer selection', async () => {
-    localStorage.setItem('assistant-active-session', 'session-1')
-    ;(api.GET as any).mockResolvedValue({
-      error: null,
-      data: { items: [makeSession('session-1', 'Alpha'), makeSession('session-2', 'Beta')], total: 2 },
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-chat"]').exists()).toBe(true)
     })
-    const tabsStore = useAssistantTabsStore()
-    tabsStore.tabs.push(
-      { tabId: 'tab-1', sessionId: 'session-1' },
-      { tabId: 'tab-2', sessionId: 'session-2' },
-    )
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-    await nextTick()
 
-    const tab1 = wrapper.find('[data-testid="assistant-only-tab-tab-1"]')
-    await tab1.trigger('keydown', { key: 'ArrowRight' })
-    expect((wrapper.vm as unknown as { subTab: string }).subTab).toBe('chat')
-    const tab2 = wrapper.find('[data-testid="assistant-only-tab-tab-2"]')
-    await tab2.trigger('keydown', { key: 'ArrowLeft' })
-    await tab1.trigger('keydown', { key: 'End' })
-    await tab2.trigger('keydown', { key: 'Home' })
-
-    const drawer = wrapper.findComponent({ name: 'AssistantSessionDrawer' })
-    drawer.vm.$emit('select-session')
-    await nextTick()
-    expect((wrapper.vm as unknown as { subTab: string }).subTab).toBe('chat')
+    await wrapper.find('[data-testid="assistant-only-new-conversation"]').trigger('click')
+    expect(createSpy).toHaveBeenCalledOnce()
   })
 
-  it('handles clicking the already active tab to switch to the chat view', async () => {
-    localStorage.setItem('assistant-active-session', 'session-1')
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } })
-    const tabsStore = useAssistantTabsStore()
-    tabsStore.tabs.push({ tabId: 'tab-1', sessionId: 'session-1' })
+  it('starts a new conversation from the empty state by creating a session', async () => {
     const wrapper = mount(AssistantOnlyView)
     await flushPromises()
-
-    const vm = wrapper.vm as unknown as { subTab: string }
-    vm.subTab = 'sources'
-    await wrapper.find('[data-testid="assistant-only-tab-tab-1"]').trigger('click')
-    expect(vm.subTab).toBe('chat')
-  })
-
-  it('fetches plan when planStore is not loaded yet', async () => {
-    const fetchPlanMock = vi.fn().mockResolvedValue(undefined)
-    ;(usePlanStore as any).mockReturnValueOnce({
-      devMode: true,
-      loaded: false,
-      features: {},
-      fetchPlan: fetchPlanMock,
-      featureEnabled: vi.fn(() => true),
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(true)
     })
-    mount(AssistantOnlyView)
+
+    await wrapper.find('[data-testid="assistant-only-new-conversation"]').trigger('click')
     await flushPromises()
 
-    expect(fetchPlanMock).toHaveBeenCalled()
-  })
-
-  it('exposes the session and sub-tab bars as StateTabs tablists', async () => {
-    localStorage.setItem('assistant-active-session', 'session-1')
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('session-1', 'Alpha')] } })
-    const tabsStore = useAssistantTabsStore()
-    tabsStore.tabs.push({ tabId: 'tab-1', sessionId: 'session-1' })
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-
-    const sessionBar = wrapper.get('[data-testid="assistant-only-tab-bar"]')
-    // The session tabs carry a per-tab close button, so the tablist keeps its
-    // buttons out of its own subtree and claims them with aria-owns.
-    const sessionTablist = sessionBar.get('[role="tablist"]')
-    expect(sessionTablist.attributes('aria-label')).toBeTruthy()
-    expect(sessionTablist.attributes('aria-owns')).toContain(
-      wrapper.get('[data-testid="assistant-only-tab-tab-1"]').attributes('id'),
-    )
-    expect(sessionTablist.element.contains(wrapper.get('[data-testid="assistant-only-tab-tab-1"]').element)).toBe(false)
-    expect(wrapper.get('[data-testid="assistant-only-tab-tab-1"]').attributes('aria-selected')).toBe('true')
-    expect(wrapper.get('[data-testid="assistant-only-tab-tab-1"]').attributes('tabindex')).toBe('0')
-    expect(wrapper.get('[data-testid="assistant-only-tab-tab-1"]').attributes('aria-controls')).toBe('assistant-only-panel-chat')
-
-    const subBar = wrapper.get('[data-testid="assistant-only-subtab-bar"]')
-    expect(subBar.attributes('role')).toBe('tablist')
-    expect(subBar.attributes('aria-label')).toBeTruthy()
-    expect(subBar.attributes('aria-owns')).toBeUndefined()
-    expect(wrapper.get('[data-testid="assistant-only-subtab-chat"]').attributes('aria-selected')).toBe('true')
-    expect(wrapper.get('[data-testid="assistant-only-subtab-chat"]').attributes('aria-controls')).toBe('assistant-only-panel-chat')
-    expect(wrapper.get('[data-testid="assistant-only-subtab-skills"]').attributes('tabindex')).toBe('-1')
-  })
-
-  it('renders a streaming indicator on the active tab', async () => {
-    localStorage.setItem('assistant-active-session', 'session-1')
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } })
-    const store = useAssistantStore()
-    store.isStreaming = true
-    const tabsStore = useAssistantTabsStore()
-    tabsStore.tabs.push({ tabId: 'tab-1', sessionId: 'session-1' })
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-
-    expect(wrapper.find('.assistant-live-dot').exists()).toBe(true)
-  })
-
-  it('renders a session number or short id when a session has no name', async () => {
-    const store = useAssistantStore()
-    store.sessions = [makeSession('abcdefghijk', '')] as never
-    store.activeSessionId = 'abcdefghijk'
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('abcdefghijk', '')], total: 1 } })
-    localStorage.setItem('assistant-active-session', 'abcdefghijk')
-    const tabsStore = useAssistantTabsStore()
-    tabsStore.tabs.push({ tabId: 'tab-1', sessionId: 'abcdefghijk' })
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-    await nextTick()
-
-    expect(wrapper.find('[data-testid="assistant-only-tab-tab-1"]').text()).toContain('Session #1')
-  })
-
-  it('ignores sub-tab and session-tab ids that are not in the current state', async () => {
-    localStorage.setItem('assistant-active-session', 'session-1')
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [makeSession('session-1', 'Alpha')], total: 1 } })
-    const tabsStore = useAssistantTabsStore()
-    tabsStore.tabs.push({ tabId: 'tab-1', sessionId: 'session-1' })
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-    await nextTick()
-
-    const resumeSpy = vi.spyOn(tabsStore, 'resumeTab').mockResolvedValue(undefined)
-    const closeSpy = vi.spyOn(tabsStore, 'closeTab')
-    const vm = wrapper.vm as unknown as { subTab: string }
-    vm.subTab = 'skills'
-    await nextTick()
-
-    const [sessionBar, subBar] = wrapper.findAllComponents(StateTabs)
-
-    // An unknown sub-tab id is not a declared key, so the selection is ignored.
-    subBar.vm.$emit('update:modelValue', 'not-a-sub-tab')
-    await nextTick()
-    expect(vm.subTab).toBe('skills')
-
-    // An unknown session-tab id matches no open tab, so nothing is resumed.
-    sessionBar.vm.$emit('update:modelValue', 'tab-unknown')
-    await nextTick()
-    expect(resumeSpy).not.toHaveBeenCalled()
-
-    // A close for a tab that has already left the store is ignored.
-    const closeButton = wrapper.get('[data-testid="assistant-only-tab-close-tab-1"]')
-    tabsStore.tabs.splice(0, tabsStore.tabs.length)
-    await closeButton.trigger('click')
-    expect(closeSpy).not.toHaveBeenCalled()
-  })
-
-  it('ignores an unknown sub-tab, session-tab or close id from a caller', async () => {
-    ;(api.GET as any).mockResolvedValue({ error: null, data: { items: [], total: 0 } })
-    const wrapper = mount(AssistantOnlyView)
-    await flushPromises()
-
-    const vm = wrapper.vm as unknown as {
-      subTab: string
-      onSubTabSelected: (id: string) => void
-      onSessionTabSelected: (id: string) => void
-      closeTabById: (id: string) => void
-    }
-
-    vm.onSubTabSelected('not-a-sub-tab')
-    expect(vm.subTab).toBe('chat')
-
-    // Unknown ids must not resume or close anything, and must not throw.
-    vm.onSessionTabSelected('not-a-tab')
-    vm.closeTabById('not-a-tab')
-    wrapper.unmount()
+    expect(apiMocks.POST).toHaveBeenCalledWith('/api/v1/assistant/sessions', expect.anything())
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-chat"]').exists()).toBe(true)
+    })
+    expect(wrapper.find('[data-testid="assistant-chat-input"]').exists()).toBe(true)
   })
 })

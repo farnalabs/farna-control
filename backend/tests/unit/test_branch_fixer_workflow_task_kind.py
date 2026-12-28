@@ -5,7 +5,7 @@ conflict-class work it used to encode ``[phase=merge-conflict]`` INSIDE the
 feedback prose. The Branch Fixer selects its task profile from
 ``input.taskKind``, so those dispatches arrived with no task kind and inherited
 the CI-failure profile - the same defect FAR-2033 fixed for the two
-conflict-class producers in merge-queue.yml, one relay layer out.
+legacy conflict-class producers, one relay layer out.
 
 Only a live scheduled relay tick can prove the field crosses the webhook
 boundary into the receiver, and CI never produces one. These tests are the gate

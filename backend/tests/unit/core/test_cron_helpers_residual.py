@@ -163,7 +163,7 @@ def _make_trigger(**overrides: object) -> MagicMock:
         "config_json": {},
         "cron_timezone": None,
         "run_kind": "run",
-        "eval_suite_id": None,
+        "check_suite_id": None,
     }
     defaults.update(overrides)
     trigger = MagicMock(spec=Trigger)
@@ -862,7 +862,7 @@ async def test_suite_run_trigger_not_suite_run_skips():
 
 
 async def test_suite_run_trigger_paused_skips():
-    trigger = _make_trigger(run_kind="suite_run", eval_suite_id=uuid.uuid4())
+    trigger = _make_trigger(run_kind="suite_run", check_suite_id=uuid.uuid4())
     session = _MockSession([_lock_result(True), _trigger_result(trigger)])
     with (
         patch.object(ch, "_open_factory", return_value=_factory_for(session)),
@@ -874,7 +874,7 @@ async def test_suite_run_trigger_paused_skips():
 
 
 async def test_suite_run_trigger_missing_config_skips():
-    trigger = _make_trigger(run_kind="suite_run", eval_suite_id=uuid.uuid4())
+    trigger = _make_trigger(run_kind="suite_run", check_suite_id=uuid.uuid4())
     session = _MockSession([_lock_result(True), _trigger_result(trigger)])
     with (
         patch.object(ch, "_open_factory", return_value=_factory_for(session)),
@@ -887,7 +887,7 @@ async def test_suite_run_trigger_missing_config_skips():
 async def test_suite_run_trigger_build_skip_propagates():
     trigger = _make_trigger(
         run_kind="suite_run",
-        eval_suite_id=uuid.uuid4(),
+        check_suite_id=uuid.uuid4(),
         config_json={"dataset_id": str(uuid.uuid4()), "model_backend_id": str(uuid.uuid4())},
     )
     session = _MockSession([_lock_result(True), _trigger_result(trigger)])
@@ -912,11 +912,11 @@ async def test_suite_run_trigger_judge_suite_without_backend_skips_at_fire():
     """
     trigger = _make_trigger(
         run_kind="suite_run",
-        eval_suite_id=uuid.uuid4(),
+        check_suite_id=uuid.uuid4(),
         config_json={"dataset_id": str(uuid.uuid4()), "model_backend_id": str(uuid.uuid4())},
     )
     judge_def = MagicMock()
-    judge_def.eval_type = "model_judge"
+    judge_def.check_type = "model_judge"
     backend_none = MagicMock()
     backend_none.first.return_value = None
     session = _MockSession([_lock_result(True), _trigger_result(trigger), backend_none])
@@ -925,7 +925,7 @@ async def test_suite_run_trigger_judge_suite_without_backend_skips_at_fire():
         patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
         patch.object(ch, "_suite_run_fire_gates", new_callable=AsyncMock, return_value=None),
         patch(
-            "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+            "farna.core.check_engine.execute_suite_run.load_suite_definitions",
             return_value=[judge_def],
         ),
         patch.object(ch, "_build_suite_run_or_skip", new_callable=AsyncMock) as build,
@@ -951,13 +951,13 @@ def test_resolve_suite_run_config_invalid_ids():
 
 
 async def test_build_suite_run_empty_dataset_skips():
-    from farna.core.eval_engine.execute_suite_run import SuiteRunEmptyDatasetError
+    from farna.core.check_engine.execute_suite_run import CheckSuiteRunEmptyDatasetError
 
-    trigger = _make_trigger(eval_suite_id=uuid.uuid4())
+    trigger = _make_trigger(check_suite_id=uuid.uuid4())
     session = _MockSession()
     with patch(
-        "farna.core.eval_engine.execute_suite_run.build_suite_run",
-        new=AsyncMock(side_effect=SuiteRunEmptyDatasetError("no rows")),
+        "farna.core.check_engine.execute_suite_run.build_suite_run",
+        new=AsyncMock(side_effect=CheckSuiteRunEmptyDatasetError("no rows")),
     ):
         run, skip = await ch._build_suite_run_or_skip(session, trigger, ORG, uuid.uuid4(), uuid.uuid4(), {}, PIPELINE)
     assert run is None
@@ -966,13 +966,13 @@ async def test_build_suite_run_empty_dataset_skips():
 
 
 async def test_build_suite_run_execution_error_skips():
-    from farna.core.eval_engine.execute_suite_run import SuiteRunExecutionError
+    from farna.core.check_engine.execute_suite_run import CheckSuiteRunExecutionError
 
-    trigger = _make_trigger(eval_suite_id=uuid.uuid4())
+    trigger = _make_trigger(check_suite_id=uuid.uuid4())
     session = _MockSession()
     with patch(
-        "farna.core.eval_engine.execute_suite_run.build_suite_run",
-        new=AsyncMock(side_effect=SuiteRunExecutionError("bad config")),
+        "farna.core.check_engine.execute_suite_run.build_suite_run",
+        new=AsyncMock(side_effect=CheckSuiteRunExecutionError("bad config")),
     ):
         run, skip = await ch._build_suite_run_or_skip(session, trigger, ORG, uuid.uuid4(), uuid.uuid4(), {}, PIPELINE)
     assert run is None
@@ -2248,42 +2248,32 @@ def _reconcile_row(status: str = "running") -> SimpleNamespace:
 
 async def test_reconcile_one_row_recheck_variants():
     row = _reconcile_row()
+    session = _MockSession()
     q = MagicMock()
     q.name = "runs"
-    session = _MockSession()
-    summary: dict[str, Any] = {
-        "scanned": 0,
-        "skipped": 0,
-        "redis_errors": 0,
-        "repaired": 0,
-        "deduped": 0,
-        "capacity_deferred": 0,
-    }
-    # Re-check fails -> return unchanged counter.
+    q.job = AsyncMock(return_value=None)
+    summary = ch._dispatcher_summary()
     with (
         patch.object(ch, "_reconcile_nodeless_repair", new_callable=AsyncMock, return_value=None),
         patch.object(ch, "_reconcile_enqueue_failed", new_callable=AsyncMock, return_value=None),
-        patch.object(ch, "_read_reconcile_job", new_callable=AsyncMock, side_effect=[(None, True), (None, False)]),
     ):
         got = await ch._reconcile_one_row(session, q, _redis(), ORG, row, 20, 0, summary, [], stale_window=600)
     assert got == 0
-    # Re-check finds a job -> skipped.
-    summary2: dict[str, Any] = {
-        "scanned": 0,
-        "skipped": 0,
-        "redis_errors": 0,
-        "repaired": 0,
-        "deduped": 0,
-        "capacity_deferred": 0,
-    }
+    assert q.job.await_count == 1
+    assert summary["node_started_deferred"] == 1
+
+    q_with_job = MagicMock()
+    q_with_job.name = "runs"
+    q_with_job.job = AsyncMock(return_value=object())
+    summary2 = ch._dispatcher_summary()
     with (
         patch.object(ch, "_reconcile_nodeless_repair", new_callable=AsyncMock, return_value=None),
         patch.object(ch, "_reconcile_enqueue_failed", new_callable=AsyncMock, return_value=None),
-        patch.object(ch, "_read_reconcile_job", new_callable=AsyncMock, side_effect=[(None, True), ("job-1", True)]),
     ):
-        got = await ch._reconcile_one_row(session, q, _redis(), ORG, row, 20, 0, summary2, [], stale_window=600)
+        got = await ch._reconcile_one_row(session, q_with_job, _redis(), ORG, row, 20, 0, summary2, [], stale_window=600)
     assert got == 0
     assert summary2["skipped"] == 1
+    assert q_with_job.job.await_count == 1
 
 
 async def test_capacity_defer_pending_run_no_pipeline_false():
@@ -2292,8 +2282,8 @@ async def test_capacity_defer_pending_run_no_pipeline_false():
     # FAR-1025: the pipeline is resolved via execute(select(Pipeline)...), so a
     # missing row must come back as a scalar result yielding None.
     session = _MockSession([_mock_result(scalar_one_or_none=None)])
-    deferred = await ch._capacity_defer_pending_run(session, row, {"capacity_deferred": 0})
-    assert deferred is False
+    outcome = await ch._capacity_defer_pending_run(session, row, {"capacity_deferred": 0})
+    assert outcome == "continue"
 
 
 async def test_re_enqueue_run_gates_on_dispatch_run():

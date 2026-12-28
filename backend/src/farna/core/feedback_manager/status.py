@@ -15,7 +15,7 @@ _AI_HANDLER_TYPES = frozenset(
         "ai_correction_with_human_review",
     }
 )
-_POST_CORRECTION_EVAL_NAME = "post_correction_eval"
+_POST_CORRECTION_CHECK_NAME = "post_correction_check"
 _DEFAULT_PAGE_SIZE = 20
 _MAX_PAGE_SIZE = 100
 

@@ -269,7 +269,7 @@ async def test_unsupported_query_resource(connector):
 
 
 async def test_unsupported_write_resource(connector):
-    payload = ConnectorPayload(resource="branch", data={})
+    payload = ConnectorPayload(resource="unknown", data={})
     with pytest.raises(ValueError, match="Unsupported GitLab write resource"):
         await connector.write(payload)
 

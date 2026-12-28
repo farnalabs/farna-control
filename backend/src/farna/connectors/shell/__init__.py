@@ -30,6 +30,7 @@ from farna.connectors.base import (
     HealthResult,
 )
 from farna.core.runtime_provider import ProviderNotConfiguredError
+from farna.ports import UnboundSlotError
 
 _log = logging.getLogger(__name__)
 
@@ -165,6 +166,7 @@ class ShellConnector(ConnectorBase):
         runtime_provider: ShellRuntimeProvider | None = None,
         allowed_commands: list[str] | None = None,
         runtime_provider_hub: Any | None = None,
+        runtime_provider_resolver: Any | None = None,
         environment_profile_id: uuid.UUID | None = None,
         workspace_lease_id: uuid.UUID | None = None,
         org_id: str | None = None,
@@ -177,6 +179,17 @@ class ShellConnector(ConnectorBase):
         self._runtime_provider = runtime_provider
         self._allowed_commands = frozenset(allowed_commands or [])
         self._runtime_provider_hub = runtime_provider_hub
+        self._runtime_provider_resolver = runtime_provider_resolver
+        if self._runtime_provider_resolver is None and runtime_provider_hub is not None:
+            from functools import partial
+
+            from farna.composition_root.selection import select_execution_environment_provider
+
+            self._runtime_provider_resolver = partial(
+                select_execution_environment_provider,
+                hub=runtime_provider_hub,
+                unbound_error_types=(ProviderNotConfiguredError,),
+            )
         self._environment_profile_id = environment_profile_id
         self._workspace_lease_id = workspace_lease_id
         self._org_id: uuid.UUID | None
@@ -207,7 +220,7 @@ class ShellConnector(ConnectorBase):
         return isinstance(result, dict) and "exit_code" in result and result.get("exit_code") != 0
 
     async def health_check(self) -> HealthResult:
-        if self._runtime_provider is None and self._runtime_provider_hub is None:
+        if self._runtime_provider is None and self._runtime_provider_hub is None and self._runtime_provider_resolver is None:
             return HealthResult(ok=False, detail=_ERR_RUNTIME_NOT_CONFIGURED)
         return HealthResult(ok=True, detail="ShellConnector ready")
 
@@ -258,20 +271,23 @@ class ShellConnector(ConnectorBase):
             )
 
     async def _ensure_runtime_provider(self) -> ShellRuntimeProvider:
-        """Resolve the runtime provider from the hub when not directly configured.
+        """Resolve the runtime provider through the injected composition-root selector.
 
-        Raises ValueError when no provider can be resolved; returns the live
-        provider otherwise.
+        Binding selection is owned by the composition root; the connector
+        receives a selector callable rather than calling the hub itself. Raises
+        ValueError when no provider can be resolved; returns the live provider
+        otherwise.
         """
-        if self._runtime_provider is None and self._runtime_provider_hub is not None and self._environment_profile_id is not None:
+        if self._runtime_provider is None and self._runtime_provider_resolver is not None and self._environment_profile_id is not None:
             profile = await self._resolve_profile_from_hub()
             if profile is not None:
                 try:
-                    self._runtime_provider = self._runtime_provider_hub.resolve(profile)
-                except ProviderNotConfiguredError as exc:
-                    # Error-contract fix: the hub raises ProviderNotConfiguredError,
-                    # but this deprecated connector's fail-soft contract is a
-                    # plain ValueError surfaced as a reported node failure.
+                    self._runtime_provider = self._runtime_provider_resolver(profile)
+                except (ProviderNotConfiguredError, UnboundSlotError) as exc:
+                    # Error-contract fix: selection fails closed naming the
+                    # unbound slot, but this deprecated connector's fail-soft
+                    # contract is a plain ValueError surfaced as a reported node
+                    # failure.
                     raise ValueError(_ERR_RUNTIME_NOT_CONFIGURED) from exc
 
         if self._runtime_provider is None:

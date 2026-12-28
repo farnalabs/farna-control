@@ -149,9 +149,20 @@ requests returning `200` with the correct resource:
 | Filter (exact string form) | Emitted by | Expected result |
 |---|---|---|
 | `userName eq "<email>"` | Okta, Entra | exactly the matching user |
-| `externalId eq "<idp-object-id>"` | Okta, Entra | exactly the matching user/group |
 | `displayName eq "<group name>"` | Okta, Entra | exactly the matching group |
 | `id eq "<uuid>"` | Okta (group membership), Entra | exactly the matching resource |
+| `externalId eq "<idp-object-id>"` | Okta, Entra | exactly the matching user or group |
+| `userName co "<fragment>"` | implementation extension (FAR-3219) | users whose `userName` contains the fragment |
+| `emails.value eq "<email>"` | implementation extension (FAR-3219) | exactly the matching user |
+| `userName eq "<email>" and active eq true` | implementation extension (FAR-3219) | active users matching `userName` |
+
+The comparison grammar is wider than the minimum rows above: the parser accepts
+`eq`, `ne`, `co`, `sw`, `ew` and `pr`, combines them with `and`, `or` and `not`,
+supports parentheses, and exposes `userName`, `displayName`, `emails.value`,
+`active`, `externalId` and `id` on Users (`displayName`, `externalId` and `id`
+on Groups). `externalId` is persisted per organisation on the membership (Users)
+and the team (Groups) and echoed when present. Every supported filter must
+return `200` with the correctly filtered resources, not `400`.
 
 For each supported filter the response's `totalResults` and `Resources[].id`
 are asserted in the fixture, not merely the status code.
@@ -161,11 +172,9 @@ For each **unsupported** filter below the response is `400` with
 `urn:ietf:params:scim:api:messages:2.0:Error` envelope, `scimType` of
 `invalidFilter`, and no resource data:
 
-- `userName co "example"`
-- `emails.value eq "user@example.com"`
 - `name.givenName sw "A"`
 - `meta.lastModified gt "2026-01-01T00:00:00Z"`
-- `userName eq "a" and active eq true`
+- `userName gt "x"` (unsupported operator)
 
 A filter that is accepted but silently ignored (returning unrelated rows or the
 whole page) fails this criterion. A substring `LIKE` over the raw filter string
@@ -208,6 +217,11 @@ them case-insensitively, and rejects an unknown path with `invalidPath`.
 7. A group member PATCH with `{"op": "replace", "path": "members", "value":
    [{"value": "<user-id>"}]}` (Entra form) replaces the membership set exactly,
    adding and removing to match the payload.
+8. A group member PATCH whose entries carry `display` (Okta form) returns `200`
+   and the `display` value is ignored.
+9. A path-less `replace` whose value object carries the group's own `id` with a
+   new `displayName` (Okta form) returns `200` and renames the group; a
+   different `id` returns `400` with `scimType` `mutability`.
 
 **Evidence artefact.** `patch-conformance.json` fixture plus
 `patch-conformance-checklist.md`, one row per operation form, naming the request
@@ -226,17 +240,20 @@ reversible semantics. An operator ban is never silently lifted by a re-push.
    `GET /scim/v2/Users/{id}` returns `404` with a SCIM error envelope. The
    deleted user is absent from a `GET /Users?filter=userName eq "<email>"`
    listing.
-2. `PATCH active=false` returns `200`; `GET` shows `active` `false`; the user
-   is excluded from active-user reads or is returned with `active` `false`
-   consistently (the same rule on every read path).
+2. `PATCH active=false` returns `200`; a following `GET` returns `200` and
+   shows `active` `false`; the user remains present in `GET /Users` and matches
+   an `active eq false` filter, while `active eq true` excludes it (returned
+   with `active` `false` consistently on every read path; only the DELETE in
+   step 1 makes the resource absent — GET `404` and excluded from the list).
 3. `PATCH active=true` returns the account to `active` `true`, and a login by
    the re-activated user follows the normal SSO path.
 4. After a delete, `POST /Users` with the **same `externalId` and `userName`**
    succeeds (no permanent `409`), and the identity is usable again.
 5. If an operator has banned the account (operator-level ban, not a SCIM
    deactivation), the re-push in step 4 does **not** lift the ban. The response
-   may be `201` or `200`, but a following `GET` and an SSO login attempt both
-   show the account remains blocked.
+   may be `201` or `200`, but a following `GET` shows `active` `false` (the
+   effective active is the global account flag AND a live membership) and an
+   SSO login attempt is refused, so the account remains blocked.
 
 Step 5 is the anti-regression for the re-create path: re-creating a user must
 not be a covert un-ban.
@@ -361,14 +378,16 @@ writes exactly one audit event consistent with the outcome, or changes nothing.
 1. For each successful mutation (`create`, `update`/`PATCH`, `delete` for User
    and Group) exactly one audit event exists with the expected event type
    (`scim_user_created`, `scim_user_updated`, `scim_user_deleted`,
-   `scim_group_created`, `scim_group_updated`, `scim_group_deleted`), the
-   resolved SCIM admin as `actor_user_id`, and a success outcome.
+   `scim_group_created`, `scim_group_updated`, `scim_group_deleted`), machine
+   attribution (`actor_user_id` NULL, `principal_kind` machine, the `scim`
+   channel) and the resource id, with a success outcome.
 2. A mutation the server refuses (unknown user `404`, last-admin `409`,
    invalid PATCH `400`) writes no success event and leaves the resource
    unchanged (a following `GET` equals the pre-mutation `GET`).
 3. The audit row carries no secret, no raw request body and no token.
-4. The audit trail's actor is the same on every event with the same resolved
-   attribution rule, so the provenance is not fabricated.
+4. The audit trail's actor is the same on every event with the same machine
+   attribution (never a fabricated human admin), so the provenance is not
+   fabricated.
 
 **Evidence artefact.** `audit-before-after.sql.txt` (the exact audit query and
 its output before/after the cycle) plus `atomicity.json` holding the

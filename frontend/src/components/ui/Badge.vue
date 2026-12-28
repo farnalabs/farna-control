@@ -7,7 +7,7 @@
   type scale and line height. Only the colour pair differs per variant.
 
   Identity / context chips are a DIFFERENT concept and do not use this
-  primitive: node types, eval markers, dispatch origin and the
+  primitive: node types, check markers, dispatch origin and the
   `badge-context-*` family encode WHAT a thing is (a stable category), not
   whether it is healthy. Their colour must not be collapsed into a semantic
   state.

@@ -12,7 +12,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
@@ -21,6 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_logger.hashing import compute_event_hash
 from farna.core.sanitize_log import sanitise_log_value
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
+from farna.db.crud.run import get_dialect_name
+from farna.db.crud.run_node_outputs import dialect_insert
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -118,8 +121,16 @@ def _apply_filters(
 
 
 async def get_chain_head(session: AsyncSession, org_id: uuid.UUID) -> AuditChainHead | None:
-    """Return the current chain head for an org."""
-    result = await session.execute(select(AuditChainHead).where(AuditChainHead.organisation_id == org_id))
+    """Return the current chain head for an org.
+
+    ``populate_existing=True`` forces SQLAlchemy to overwrite any
+    ``AuditChainHead`` already held in this session's identity map. Without it a
+    second SELECT in the same session (verification retries, or an evidence
+    preload followed by a concurrent append) silently returns the cached
+    pre-append head and verification compares fresh events against a stale head.
+    """
+    statement = select(AuditChainHead).where(AuditChainHead.organisation_id == org_id).execution_options(populate_existing=True)
+    result = await session.execute(statement)
     return result.scalar_one_or_none()
 
 
@@ -136,14 +147,17 @@ async def append_audit_event(
 ) -> AuditEvent:
     """Append a new event to the audit chain, computing the previous hash.
 
-    Uses SELECT ... FOR UPDATE on the chain head to prevent forks from
-    concurrent appends within the same organisation.
+    Ensures the per-org chain head row exists with an atomic INSERT ...
+    ON CONFLICT DO NOTHING (so concurrent first appends cannot race the
+    unique head insert), then locks it with SELECT ... FOR UPDATE to prevent
+    forks from concurrent appends within the same organisation.
 
-    Retries up to APPEND_MAX_RETRIES times if a concurrent transaction creates
-    the chain head between our lock check and our insert (race on the first
-    event for an org), with exponential backoff between attempts.
+    Retries up to APPEND_MAX_RETRIES times on an IntegrityError, with
+    exponential backoff between attempts.
     """
-    resolved_payload = payload_json or {}
+    raw_payload = payload_json or {}
+    scrubbed_payload, _ = scrub_credentials(raw_payload, sentinel=REDACTED_VALUE, scrub_keys=True)
+    resolved_payload = cast(dict[str, Any], scrubbed_payload)
     for attempt in range(APPEND_MAX_RETRIES):
         try:
             return await _append_audit_event_attempt(
@@ -222,12 +236,13 @@ async def _append_audit_event_attempt(
 ) -> AuditEvent:
     """Perform a single attempt to append an audit event inside a nested savepoint.
 
-    Raises IntegrityError (propagated to the caller for retry) when a concurrent
-    transaction created the chain head between the lock and the insert.
+    Raises IntegrityError (propagated to the caller for retry) for any
+    retryable integrity conflict during the attempt.
     """
     async with session.begin_nested():
+        await _ensure_chain_head(session, org_id)
         head = await _get_chain_head_locked(session, org_id)
-        prev_hash = head.last_event_hash if head else None
+        prev_hash = (head.last_event_hash or None) if head else None
 
         event = AuditEvent(
             organisation_id=org_id,
@@ -331,6 +346,45 @@ async def append_audit_event_isolated(
         )
 
 
+async def _dialect_insert(session: AsyncSession) -> Any:
+    """Dialect-appropriate ``INSERT`` factory with ``ON CONFLICT`` support.
+
+    Delegates the bind dance to ``db.crud.run.get_dialect_name`` and the
+    postgres/sqlite guard to ``db.crud.run_node_outputs.dialect_insert`` so
+    this module does not carry another copy of either.
+    """
+    return dialect_insert(await get_dialect_name(session))
+
+
+async def _ensure_chain_head(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Atomically ensure the per-org chain head row exists.
+
+    Concurrent first appends race to create the single per-org head row; a
+    plain INSERT raises UniqueViolationError. ``ON CONFLICT DO NOTHING``
+    absorbs the race: the loser blocks on the winner's uncommitted insert and
+    then either no-ops (winner committed) or inserts its own placeholder
+    (winner rolled back). The subsequent ``SELECT ... FOR UPDATE`` serialises
+    all appends on the row and preserves chain ordering.
+
+    The placeholder has an empty hash and ``event_count=0`` and is updated by
+    the same transaction in ``_update_chain_head`` before commit, so a
+    committed placeholder is never observable.
+    """
+    insert_fn = await _dialect_insert(session)
+    stmt = (
+        insert_fn(AuditChainHead)
+        .values(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            last_event_hash="",
+            last_event_id=None,
+            event_count=0,
+        )
+        .on_conflict_do_nothing(index_elements=["organisation_id"])
+    )
+    await session.execute(stmt)
+
+
 async def _get_chain_head_locked(session: AsyncSession, org_id: uuid.UUID) -> AuditChainHead | None:
     """Return the current chain head for an org, with a row-level lock.
 
@@ -351,6 +405,7 @@ def _make_verify_result(
     chain_head_match: bool | None = None,
     chain_count_mismatch: bool | None = None,
     detail: str | None = None,
+    inconclusive: bool = False,
 ) -> dict[str, Any]:
     return {
         "valid": valid,
@@ -362,7 +417,11 @@ def _make_verify_result(
         "chain_head_match": chain_head_match,
         "chain_count_mismatch": chain_count_mismatch,
         "detail": detail,
+        "inconclusive": inconclusive,
     }
+
+
+_VERIFY_SNAPSHOT_ATTEMPTS = 3
 
 
 async def verify_chain(
@@ -372,6 +431,16 @@ async def verify_chain(
     max_events: int = VERIFY_MAX_EVENTS,
 ) -> dict[str, Any]:
     """Recompute the entire audit chain and report gaps or tampering.
+
+    Read-only: the head is read without a row lock, so verification never
+    blocks an append. The count/events/head reads are separate statements, so
+    an append committing between them can make the head appear ahead of the
+    snapshot; that transient mismatch is retried with fresh reads (the head
+    read refreshes the session identity map) before it is reported. If every
+    attempt observes a DIFFERENT snapshot the result is marked
+    ``inconclusive`` rather than reported as a broken chain; identical mismatch
+    observations across fresh retries are a persistent integrity failure and
+    stay not-valid (never ``inconclusive``).
 
     Returns a dict with:
       - valid: bool — True if the chain is intact within the checked range
@@ -384,21 +453,73 @@ async def verify_chain(
       - chain_count_mismatch: bool | None
       - detail: str | None — human-readable tamper evidence when a break is
         found (expected vs actual previous_hash at the first gap), None otherwise
+      - inconclusive: bool — True when retries were exhausted because the
+        snapshot kept changing between attempts (concurrent appends), so no
+        failure can be honestly attributed to the chain itself; a persistent
+        identical mismatch is not inconclusive
     """
+    result: dict[str, Any] = {}
+    observed: list[tuple[Any, ...]] = []
+    for _attempt in range(_VERIFY_SNAPSHOT_ATTEMPTS):
+        result, retryable = await _verify_chain_once(session, org_id, max_events=max_events)
+        observed.append(_verify_snapshot_signature(result))
+        if not retryable:
+            return result
+    if len(set(observed)) > 1:
+        _log.warning(
+            "verify_chain: snapshot did not stabilise after %d attempts for org=%s — reporting inconclusive",
+            _VERIFY_SNAPSHOT_ATTEMPTS,
+            org_id,
+        )
+        return {**result, "inconclusive": True}
+    _log.warning(
+        "verify_chain: persistent chain-head/count mismatch after %d fresh attempts for org=%s",
+        _VERIFY_SNAPSHOT_ATTEMPTS,
+        org_id,
+    )
+    return result
+
+
+def _verify_snapshot_signature(result: dict[str, Any]) -> tuple[Any, ...]:
+    """Fields that distinguish a racing snapshot from a persistent mismatch.
+
+    Identical observations across every fresh retry mean the mismatch is real;
+    different totals/head results mean concurrent appends invalidated the
+    snapshot, so no chain break can be attributed.
+    """
+    return (
+        result.get("total_events"),
+        result.get("checked_events"),
+        result.get("truncated"),
+        result.get("first_gap_index"),
+        result.get("first_tampered_id"),
+        result.get("chain_head_match"),
+        result.get("chain_count_mismatch"),
+    )
+
+
+async def _verify_chain_once(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    max_events: int,
+) -> tuple[dict[str, Any], bool]:
     count_result = await session.execute(select(func.count(AuditEvent.id)).where(AuditEvent.organisation_id == org_id))
     total_events = count_result.scalar() or 0
 
-    result = await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == org_id).order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc()).limit(max_events))
+    events_stmt = select(AuditEvent).where(AuditEvent.organisation_id == org_id).order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc()).limit(max_events).execution_options(populate_existing=True)
+    result = await session.execute(events_stmt)
     events = list(result.scalars())
 
     if not events:
-        # Degenerate case: count reports events but none were fetched (e.g. a
-        # zero/negative max_events). Must not be reported as a valid chain.
-        return _make_verify_result(
-            total_events=total_events,
-            checked_events=0,
-            truncated=total_events > 0,
-            valid=total_events == 0,
+        return (
+            _make_verify_result(
+                total_events=total_events,
+                checked_events=0,
+                truncated=total_events > 0,
+                valid=total_events == 0,
+            ),
+            False,
         )
 
     truncated = len(events) < total_events
@@ -408,14 +529,17 @@ async def verify_chain(
     if gap_index is not None and tampered_id is not None:
         detail = _describe_chain_break(gap_index, tampered_id, expected_hash, stored_hash)
     if gap_index is not None:
-        return _make_verify_result(
-            total_events=total_events,
-            checked_events=gap_index + 1,
-            truncated=truncated,
-            valid=False,
-            first_gap_index=gap_index,
-            first_tampered_id=tampered_id,
-            detail=detail,
+        return (
+            _make_verify_result(
+                total_events=total_events,
+                checked_events=gap_index + 1,
+                truncated=truncated,
+                valid=False,
+                first_gap_index=gap_index,
+                first_tampered_id=tampered_id,
+                detail=detail,
+            ),
+            False,
         )
 
     expected_prev = _compute_event_hash(
@@ -431,7 +555,7 @@ async def verify_chain(
         created_at=events[-1].created_at.isoformat() if events[-1].created_at else "",
     )
 
-    head = await _get_chain_head_locked(session, org_id)
+    head = await get_chain_head(session, org_id)
 
     if head:
         chain_head_match = head.last_event_hash == expected_prev
@@ -442,14 +566,18 @@ async def verify_chain(
 
     no_head_corruption = head is not None or total_events == 0
     valid = not truncated and (chain_head_match is not False) and no_head_corruption and not count_mismatch
+    retryable = count_mismatch is True or (not truncated and chain_head_match is False)
 
-    return _make_verify_result(
-        total_events=total_events,
-        checked_events=len(events),
-        truncated=truncated,
-        valid=valid,
-        chain_head_match=chain_head_match,
-        chain_count_mismatch=count_mismatch,
+    return (
+        _make_verify_result(
+            total_events=total_events,
+            checked_events=len(events),
+            truncated=truncated,
+            valid=valid,
+            chain_head_match=chain_head_match,
+            chain_count_mismatch=count_mismatch,
+        ),
+        retryable,
     )
 
 

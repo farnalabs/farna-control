@@ -114,7 +114,7 @@ describe('VariantCompareView', () => {
           error: undefined,
         })
       }
-      if (url === '/api/v1/runs/{run_id}/evals') {
+      if (url === '/api/v1/runs/{run_id}/checks') {
         return Promise.resolve({ data: { items: [] }, error: undefined })
       }
       return Promise.resolve({ data: null, error: undefined })
@@ -166,7 +166,7 @@ describe('VariantCompareView', () => {
     vi.useRealTimers()
   })
 
-  it('renders per-node pass/fail/partial eval badges and scores side by side', async () => {
+  it('renders per-node pass/fail/partial check badges and scores side by side', async () => {
     vi.useFakeTimers()
 
     vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
@@ -194,14 +194,14 @@ describe('VariantCompareView', () => {
           error: undefined,
         })
       }
-      if (url === '/api/v1/runs/{run_id}/evals') {
+      if (url === '/api/v1/runs/{run_id}/checks') {
         return Promise.resolve({
           data: {
             items: [
-              { eval_id: 'e1', node_id: 'node-a', passed: true, score: 0.95 },
-              { eval_id: 'e2', node_id: 'node-b', passed: false, score: 0.3 },
-              { eval_id: 'e3', node_id: 'node-c', passed: true, score: 0.8 },
-              { eval_id: 'e4', node_id: 'node-c', passed: false, score: 0.2 },
+              { check_id: 'e1', node_id: 'node-a', passed: true, score: 0.95 },
+              { check_id: 'e2', node_id: 'node-b', passed: false, score: 0.3 },
+              { check_id: 'e3', node_id: 'node-c', passed: true, score: 0.8 },
+              { check_id: 'e4', node_id: 'node-c', passed: false, score: 0.2 },
             ],
           },
           error: undefined,
@@ -265,9 +265,9 @@ describe('VariantCompareView', () => {
       if (url === '/api/v1/runs/{run_id}/io') {
         return Promise.resolve({ data: { outputs_json: { 'node-a': { summary: 'x' } } }, error: undefined })
       }
-      if (url === '/api/v1/runs/{run_id}/evals') {
+      if (url === '/api/v1/runs/{run_id}/checks') {
         return Promise.resolve({
-          data: { items: [{ eval_id: 'e1', node_id: 'node-a', passed: true, score: 0.99 }] },
+          data: { items: [{ check_id: 'e1', node_id: 'node-a', passed: true, score: 0.99 }] },
           error: undefined,
         })
       }
@@ -327,9 +327,9 @@ describe('VariantCompareView', () => {
       if (url.startsWith('/api/v1/runs/') && url.endsWith('/io')) {
         return Promise.resolve({ data: { outputs_json: { 'node-a': { summary: 'fired' } } }, error: undefined })
       }
-      if (url.startsWith('/api/v1/runs/') && url.endsWith('/evals')) {
+      if (url.startsWith('/api/v1/runs/') && url.endsWith('/checks')) {
         return Promise.resolve({
-          data: { items: [{ eval_id: 'e1', node_id: 'node-a', passed: true, score: 0.9 }] },
+          data: { items: [{ check_id: 'e1', node_id: 'node-a', passed: true, score: 0.9 }] },
           error: undefined,
         })
       }
@@ -361,6 +361,58 @@ describe('VariantCompareView', () => {
     expect(text).toContain('var-a')
     expect(text).toContain('var-b')
     expect(text).toContain('fired')
+    vi.useRealTimers()
+  })
+
+  it('treats a checks response without items as an empty result list', async () => {
+    vi.useFakeTimers()
+
+    window.history.replaceState(
+      {
+        firedRuns: [
+          { run_id: 'fr1', variant_name: 'var-a' },
+          { run_id: 'fr2', variant_name: 'var-b' },
+        ],
+      },
+      '',
+    )
+    hoisted.route.params.batchId = 'g1'
+
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+      if (url === '/api/v1/variant-groups') return Promise.resolve({ data: [groupWithVariants], error: undefined })
+      if (url === '/api/v1/variant-groups/{group_id}') return Promise.resolve({ data: groupWithVariants, error: undefined })
+      if (url.startsWith('/api/v1/runs/') && url.endsWith('/io')) {
+        return Promise.resolve({ data: { outputs_json: { 'node-a': { summary: 'fired' } } }, error: undefined })
+      }
+      if (url.startsWith('/api/v1/runs/') && url.endsWith('/checks')) {
+        return Promise.resolve({ data: {}, error: undefined })
+      }
+      if (url.startsWith('/api/v1/runs/')) {
+        return Promise.resolve({
+          data: { run_id: 'fr1', status: 'complete', total_cost_usd: 0, token_consumption: null },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+
+    const wrapper = mount(VariantCompareView, {
+      global: {
+        stubs: { FeatureGate: { template: '<div><slot /></div>' } },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+    await nextTick()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(2000)
+    await nextTick()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as { runEntries: Map<string, { checkResults: unknown[] }> }
+    expect(vm.runEntries.size).toBe(2)
+    expect(vm.runEntries.get('var-a')?.checkResults).toEqual([])
+    expect(vm.runEntries.get('var-b')?.checkResults).toEqual([])
     vi.useRealTimers()
   })
 
@@ -587,7 +639,7 @@ describe('VariantCompareView', () => {
       totalCostUsd: null,
       tokenConsumption: null,
       nodeOutputs: null,
-      evalResults: [],
+      checkResults: [],
     })
     vm.runningVariants.add('var-a')
 
@@ -672,7 +724,7 @@ describe('VariantCompareView', () => {
       totalCostUsd: null,
       tokenConsumption: null,
       nodeOutputs: null,
-      evalResults: [],
+      checkResults: [],
     })
 
     const poll = vm.pollRunStatus('r1', 'var-a')
@@ -694,10 +746,10 @@ describe('VariantCompareView', () => {
       pipeline_id: 'p1',
       run_count: 4,
       variants: [
-        { name: 'var-a', weight: 0.5, eval_definition_ids: ['e1', 'e2'] },
-        { name: 'var-b', weight: 0.5, eval_definition_ids: ['e2', 'e3'] },
+        { name: 'var-a', weight: 0.5, check_definition_ids: ['e1', 'e2'] },
+        { name: 'var-b', weight: 0.5, check_definition_ids: ['e2', 'e3'] },
       ],
-      degraded_evals: true,
+      degraded_checks: true,
     },
     {
       ...groupWithVariants,
@@ -706,9 +758,9 @@ describe('VariantCompareView', () => {
       pipeline_id: 'p2',
       run_count: 0,
       variants: [
-        { name: 'var-a', weight: 1, eval_definition_ids: ['e1'] },
+        { name: 'var-a', weight: 1, check_definition_ids: ['e1'] },
       ],
-      degraded_evals: false,
+      degraded_checks: false,
     },
   ]
 
@@ -755,17 +807,17 @@ describe('VariantCompareView', () => {
     expect(text).toContain('Group 1')
     expect(text).toContain('Beta pipeline')
     expect(text).toContain('views.variantCompare.columnPipeline')
-    expect(text).toContain('views.variantCompare.columnDeclaredEvals')
+    expect(text).toContain('views.variantCompare.columnDeclaredChecks')
     expect(text).toContain('views.variantCompare.degradedBadge')
 
     const rows = (wrapper.vm as any).groupRows as Array<Record<string, unknown>>
-    // Declared evals counts DISTINCT declared eval ids (e1, e2, e3). It is
+    // Declared checks counts DISTINCT declared check ids (e1, e2, e3). It is
     // explicitly not a score count: the tooltip says so on every cell.
-    expect(rows[0].declared_evals_count).toBe(3)
-    expect(wrapper.find('[title="views.variantCompare.declaredEvalsTooltip"]').exists()).toBe(true)
+    expect(rows[0].declared_checks_count).toBe(3)
+    expect(wrapper.find('[title="views.variantCompare.declaredChecksTooltip"]').exists()).toBe(true)
     expect(rows[0].variants_count).toBe(2)
     expect(rows[0].pipeline).toBe('Alpha pipeline')
-    // FAR-2611: the badge is driven by the group's degraded_evals field coming
+    // FAR-2611: the badge is driven by the group's degraded_checks field coming
     // back from the API, and its tooltip states what the flag actually does.
     expect(rows[0].degraded).toBe(true)
     expect(wrapper.find('[title="views.variantCompare.degradedTooltip"]').exists()).toBe(true)
@@ -942,7 +994,7 @@ describe('VariantCompareView', () => {
       expect(wrapper.find('[data-testid="variant-compare-empty-create"]').exists()).toBe(true)
     })
     expect(wrapper.text()).toContain('views.variantCompare.emptyGroupsTitle')
-    expect(wrapper.text()).toContain('views.variantCompare.explainerEvalsLink')
+    expect(wrapper.text()).toContain('views.variantCompare.explainerChecksLink')
 
     await wrapper.find('[data-testid="variant-compare-empty-create"]').trigger('click')
     await nextTick()
@@ -964,7 +1016,7 @@ describe('VariantCompareView', () => {
         name: 'Group 2',
         pipeline_id: 'p-missing',
         variants: [
-          { name: 'var-a', weight: 1, eval_definition_ids: ['e1', '', 123] },
+          { name: 'var-a', weight: 1, check_definition_ids: ['e1', '', 123] },
         ],
         run_count: 3,
       },
@@ -1003,11 +1055,11 @@ describe('VariantCompareView', () => {
 
     const rows = (wrapper.vm as any).groupRows as Array<Record<string, unknown>>
     const byId = Object.fromEntries(rows.map(row => [row.id, row]))
-    // A null variants list counts as zero variants and zero declared evals.
+    // A null variants list counts as zero variants and zero declared checks.
     expect(byId.g1.variants_count).toBe(0)
-    expect(byId.g1.declared_evals_count).toBe(0)
-    // Only non-empty string eval ids count: the empty string and the number are ignored.
-    expect(byId.g2.declared_evals_count).toBe(1)
+    expect(byId.g1.declared_checks_count).toBe(0)
+    // Only non-empty string check ids count: the empty string and the number are ignored.
+    expect(byId.g2.declared_checks_count).toBe(1)
     // Missing pipeline name falls back to the id; an unknown pipeline keeps its id.
     expect(byId.g1.pipeline).toBe('p1')
     expect(byId.g2.pipeline).toBe('p-missing')

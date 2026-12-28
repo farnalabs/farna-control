@@ -626,3 +626,29 @@ class TestCleanupAuthzParity:
         resp = client.post(self.URL, json={"items": []})
         assert resp.status_code == 200
         assert resp.json() == {"deleted_count": 0, "errors": []}
+
+
+async def test_environment_profile_in_use_returns_structured_error() -> None:
+    from farna.api.routes.admin_housekeeping import _delete_cleanup_item
+    from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+    from farna.db.models.environment_profile import EnvironmentProfile
+
+    exc = EnvironmentProfileInUseError(uuid.uuid4(), ["pipeline:hidden"])
+    eid = str(uuid.uuid4())
+    with patch(
+        "farna.api.routes.admin_housekeeping.delete_one_in_savepoint",
+        new=AsyncMock(side_effect=exc),
+    ):
+        deleted, error = await _delete_cleanup_item(
+            AsyncMock(),
+            EnvironmentProfile,
+            eid,
+            "environment_profiles",
+            _ORG_ID,
+        )
+    assert deleted == 0
+    assert error == {
+        "id": eid,
+        "entity_type": "environment_profiles",
+        "error": "Environment profile is still in use",
+    }

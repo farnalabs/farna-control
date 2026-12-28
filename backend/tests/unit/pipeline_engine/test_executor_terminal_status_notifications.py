@@ -1,6 +1,6 @@
 """Terminal-status notifications wired by FAR-2138.
 
-``run_stalled``, ``budget_exceeded`` and ``eval_blocked`` were declared notifier
+``run_stalled``, ``budget_exceeded`` and ``check_blocked`` were declared notifier
 constants with full in-app render configs but NO ``dispatch_event`` call site, so
 they could never fire — an operator could subscribe to ``run_stalled`` /
 ``budget_exceeded`` (both webhook-subscribable) and never hear anything.
@@ -12,7 +12,7 @@ that dispatch was called:
 * stalled / budget_exceeded are resolved from the COMMITTED run row, so the
   per-agent token budget override applied inside ``finalize_cost`` is observed
   even when the pre-finalize status was something else;
-* eval_blocked is the status+error_code pair ``eval_failed`` / ``eval_blocked``;
+* check_blocked is the status+error_code pair ``check_failed`` / ``check_blocked``;
 * a failure-isolated dispatch never blocks or alters the terminal write.
 
 FAR-2888 adds the hard-stop terminal verdict publish to the same tail. Those
@@ -134,7 +134,7 @@ async def _drive_finalize(
         patch.object(executor, "_load_stored_node_columns", new=AsyncMock(return_value=({}, {}))),
         patch.object(executor, "_run_post_terminal_evidence_probes", new=AsyncMock()),
         patch.object(executor, "_seal_run_teardown", new=AsyncMock()),
-        patch.object(executor, "_record_eval_blocked_audit", new=AsyncMock()),
+        patch.object(executor, "_record_check_blocked_audit", new=AsyncMock()),
         patch.object(executor, "_compensate_blocked_run_best_effort", new=AsyncMock()),
         patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()),
         patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=final_run)),
@@ -224,32 +224,32 @@ async def test_finalize_dispatches_budget_exceeded_read_from_the_committed_row()
 
 
 @pytest.mark.asyncio
-async def test_finalize_dispatches_eval_blocked_for_a_guardrail_blocked_run() -> None:
+async def test_finalize_dispatches_check_blocked_for_a_guardrail_blocked_run() -> None:
     notifier = MagicMock()
     notifier.dispatch_event = AsyncMock()
     executor = _executor_with_notifier(notifier)
     run_id = uuid.uuid4()
-    final_run = _run_row(status="eval_failed", error_code="eval_blocked")
+    final_run = _run_row(status="check_failed", error_code="check_blocked")
 
     await _drive_finalize(
         executor,
         final_run=final_run,
-        final_status="eval_failed",
-        error_code="eval_blocked",
+        final_status="check_failed",
+        error_code="check_blocked",
         run_id=run_id,
     )
 
     assert notifier.dispatch_event.await_count == 1
     kwargs = notifier.dispatch_event.await_args.kwargs
-    assert kwargs["event_type"] == "eval_blocked"
+    assert kwargs["event_type"] == "check_blocked"
     assert kwargs["run_id"] == run_id
     assert kwargs["payload"] == {
         "run_id": str(run_id),
-        "error_code": "eval_blocked",
+        "error_code": "check_blocked",
         "pipeline_name": "My Pipeline",
     }
-    title, body, action_url = _render("eval_blocked", kwargs["payload"])
-    assert title == "Eval blocked — My Pipeline"
+    title, body, action_url = _render("check_blocked", kwargs["payload"])
+    assert title == "Check blocked — My Pipeline"
     assert "My Pipeline" in body
     assert action_url == f"/runs/{run_id}"
 
@@ -271,17 +271,17 @@ async def test_finalize_dispatches_nothing_for_a_completed_run() -> None:
 
 
 @pytest.mark.asyncio
-async def test_finalize_dispatches_nothing_for_a_non_block_eval_failure() -> None:
-    """Only the ``eval_blocked`` pair carries the event — a plain eval failure does not."""
+async def test_finalize_dispatches_nothing_for_a_non_block_check_failure() -> None:
+    """Only the ``check_blocked`` pair carries the event — a plain check failure does not."""
     notifier = MagicMock()
     notifier.dispatch_event = AsyncMock()
     executor = _executor_with_notifier(notifier)
 
     await _drive_finalize(
         executor,
-        final_run=_run_row(status="eval_failed", error_code="eval.failed"),
-        final_status="eval_failed",
-        error_code="eval.failed",
+        final_run=_run_row(status="check_failed", error_code="check.failed"),
+        final_status="check_failed",
+        error_code="check.failed",
     )
 
     notifier.dispatch_event.assert_not_awaited()
@@ -512,10 +512,10 @@ async def test_finalize_publishes_the_terminal_verdict_from_the_frozen_snapshot(
     hub, write = _recording_hub()
     executor = _executor_with_verdict_publisher(snapshot, hub)
     final_run = _run_row(
-        status="eval_failed",
-        error_code="eval_blocked",
+        status="check_failed",
+        error_code="check_blocked",
         input_payload={"repo": "acme/thing", "sha": "deadbeef"},
-        error_detail="eval 'no-secrets' blocked the run",
+        error_detail="check 'no-secrets' blocked the run",
     )
     teardown = AsyncMock()
     log = MagicMock()
@@ -524,8 +524,8 @@ async def test_finalize_publishes_the_terminal_verdict_from_the_frozen_snapshot(
         returned = await _drive_finalize(
             executor,
             final_run=final_run,
-            final_status="eval_failed",
-            error_code="eval_blocked",
+            final_status="check_failed",
+            error_code="check_blocked",
         )
 
     assert returned is final_run
@@ -556,7 +556,7 @@ async def test_finalize_verdict_publish_failure_leaves_the_committed_status_alon
     hub, write = _recording_hub()
     write.side_effect = RuntimeError("connector down")
     executor = _executor_with_verdict_publisher(_verdict_snapshot(instance_id=uuid.uuid4()), hub)
-    final_run = _run_row(status="eval_failed", error_code="eval_blocked", error_detail="blocked")
+    final_run = _run_row(status="check_failed", error_code="check_blocked", error_detail="blocked")
     teardown = AsyncMock()
     log = MagicMock()
 
@@ -564,13 +564,13 @@ async def test_finalize_verdict_publish_failure_leaves_the_committed_status_alon
         returned = await _drive_finalize(
             executor,
             final_run=final_run,
-            final_status="eval_failed",
-            error_code="eval_blocked",
+            final_status="check_failed",
+            error_code="check_blocked",
         )
 
     assert returned is final_run
-    assert final_run.status == "eval_failed"
-    assert final_run.error_code == "eval_blocked"
+    assert final_run.status == "check_failed"
+    assert final_run.error_code == "check_blocked"
     write.assert_awaited_once()
     teardown.assert_awaited_once_with(hub)
     assert log.exception.call_args.args[0] == "pipeline.terminal_verdict_publish_failed"
@@ -586,9 +586,9 @@ async def test_finalize_verdict_publish_skipped_when_not_configured() -> None:
     with _publisher_boundary(teardown=teardown, log=log):
         await _drive_finalize(
             executor,
-            final_run=_run_row(status="eval_failed", error_code="eval_blocked"),
-            final_status="eval_failed",
-            error_code="eval_blocked",
+            final_run=_run_row(status="check_failed", error_code="check_blocked"),
+            final_status="check_failed",
+            error_code="check_blocked",
         )
 
     write.assert_not_awaited()
@@ -611,12 +611,12 @@ async def test_finalize_verdict_publish_logs_and_skips_an_invalid_config() -> No
     with _publisher_boundary(teardown=teardown, log=log):
         returned = await _drive_finalize(
             executor,
-            final_run=_run_row(status="eval_failed", error_code="eval_blocked"),
-            final_status="eval_failed",
-            error_code="eval_blocked",
+            final_run=_run_row(status="check_failed", error_code="check_blocked"),
+            final_status="check_failed",
+            error_code="check_blocked",
         )
 
-    assert returned.status == "eval_failed"
+    assert returned.status == "check_failed"
     write.assert_not_awaited()
     teardown.assert_not_awaited()
     log.error.assert_called_once()
@@ -637,12 +637,12 @@ async def test_finalize_verdict_publish_logs_and_skips_an_unsupported_resource()
     with _publisher_boundary(teardown=teardown, log=log):
         returned = await _drive_finalize(
             executor,
-            final_run=_run_row(status="eval_failed", error_code="eval_blocked"),
-            final_status="eval_failed",
-            error_code="eval_blocked",
+            final_run=_run_row(status="check_failed", error_code="check_blocked"),
+            final_status="check_failed",
+            error_code="check_blocked",
         )
 
-    assert returned.status == "eval_failed"
+    assert returned.status == "check_failed"
     write.assert_not_awaited()
     teardown.assert_not_awaited()
     log.error.assert_called_once()
@@ -651,17 +651,17 @@ async def test_finalize_verdict_publish_logs_and_skips_an_unsupported_resource()
 
 
 @pytest.mark.asyncio
-async def test_finalize_verdict_publish_skipped_for_a_non_blocked_eval_failure() -> None:
-    """Only ``eval_blocked`` publishes — a plain eval failure has no gate to name."""
+async def test_finalize_verdict_publish_skipped_for_a_non_blocked_check_failure() -> None:
+    """Only ``check_blocked`` publishes — a plain check failure has no gate to name."""
     hub, write = _recording_hub()
     executor = _executor_with_verdict_publisher(_verdict_snapshot(instance_id=uuid.uuid4()), hub)
 
     with _publisher_boundary(teardown=AsyncMock(), log=MagicMock()):
         await _drive_finalize(
             executor,
-            final_run=_run_row(status="eval_failed", error_code="eval.failed"),
-            final_status="eval_failed",
-            error_code="eval.failed",
+            final_run=_run_row(status="check_failed", error_code="check.failed"),
+            final_status="check_failed",
+            error_code="check.failed",
         )
 
     write.assert_not_awaited()
@@ -670,7 +670,7 @@ async def test_finalize_verdict_publish_skipped_for_a_non_blocked_eval_failure()
 # ---------------------------------------------------------------------------
 # FAR-2888: a policy-gate pin-mismatch hard stop publishes after its commit
 #
-# The pin check terminalizes the run (``eval_failed`` / ``eval_blocked``) and
+# The pin check terminalizes the run (``check_failed`` / ``check_blocked``) and
 # returns from ``execute`` / ``resume`` BEFORE finalize, so it never reaches the
 # shared finalization tail. The terminal verdict must STILL be published, and
 # only after the terminalizing transaction committed.
@@ -723,8 +723,8 @@ async def test_execute_policy_pin_mismatch_publishes_the_terminal_verdict() -> N
     hub, write = _recording_hub()
     executor = _executor_with_verdict_publisher(snapshot, hub)
     halted = _run_row(
-        status="eval_failed",
-        error_code="eval_blocked",
+        status="check_failed",
+        error_code="check_blocked",
         input_payload={"repo": "acme/thing", "sha": "deadbeef"},
         error_detail="policy gate 'fast-lane' changed since snapshot",
     )
@@ -749,7 +749,7 @@ async def test_execute_policy_pin_mismatch_publish_failure_leaves_committed_stat
     hub, write = _recording_hub()
     write.side_effect = RuntimeError("connector down")
     executor = _executor_with_verdict_publisher(_verdict_snapshot(instance_id=uuid.uuid4()), hub)
-    halted = _run_row(status="eval_failed", error_code="eval_blocked", error_detail="pin mismatch")
+    halted = _run_row(status="check_failed", error_code="check_blocked", error_detail="pin mismatch")
     executor._execute_load_and_validate = AsyncMock(return_value=(MagicMock(), MagicMock(), MagicMock(), {}, {}))  # type: ignore[method-assign]
     executor._execute_policy_gate_pin = AsyncMock(return_value=halted)  # type: ignore[method-assign]
     log = MagicMock()
@@ -758,8 +758,8 @@ async def test_execute_policy_pin_mismatch_publish_failure_leaves_committed_stat
         returned = await executor.execute(run_id=uuid.uuid4(), org_id=_ORG_ID, input_payload={})
 
     assert returned is halted
-    assert returned.status == "eval_failed"
-    assert returned.error_code == "eval_blocked"
+    assert returned.status == "check_failed"
+    assert returned.error_code == "check_blocked"
     write.assert_awaited_once()
     assert log.exception.call_args.args[0] == "pipeline.terminal_verdict_publish_failed"
 
@@ -773,8 +773,8 @@ async def test_resume_policy_pin_mismatch_publishes_after_the_phase_one_commit()
     executor._session_factory = _make_tracking_session_factory(snapshot, committed)  # type: ignore[assignment]
     executor._init_connector_hub = AsyncMock(return_value=hub)  # type: ignore[method-assign]
     halted = _run_row(
-        status="eval_failed",
-        error_code="eval_blocked",
+        status="check_failed",
+        error_code="check_blocked",
         input_payload={},
         error_detail="policy gate 'fast-lane' changed since snapshot",
     )
@@ -815,7 +815,7 @@ async def test_resume_policy_pin_mismatch_publish_failure_leaves_committed_statu
     executor = PipelineExecutor(MagicMock())
     executor._session_factory = _make_tracking_session_factory(snapshot, committed)  # type: ignore[assignment]
     executor._init_connector_hub = AsyncMock(return_value=hub)  # type: ignore[method-assign]
-    halted = _run_row(status="eval_failed", error_code="eval_blocked", error_detail="pin mismatch")
+    halted = _run_row(status="check_failed", error_code="check_blocked", error_detail="pin mismatch")
     executor._resume_load_and_validate = AsyncMock(return_value=(halted, None, None, None))  # type: ignore[method-assign]
     log = MagicMock()
 
@@ -830,7 +830,7 @@ async def test_resume_policy_pin_mismatch_publish_failure_leaves_committed_statu
         )
 
     assert returned is halted
-    assert returned.status == "eval_failed"
-    assert returned.error_code == "eval_blocked"
+    assert returned.status == "check_failed"
+    assert returned.error_code == "check_blocked"
     write.assert_awaited_once()
     assert log.exception.call_args.args[0] == "pipeline.terminal_verdict_publish_failed"

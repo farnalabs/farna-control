@@ -230,8 +230,8 @@ async def test_stall_wins_over_agent_failure(elevation_enabled):
     result, broker = await _run_stream_graph([event])
 
     assert result[0] == "stalled"
-    assert result[1] == "executor_stalled"
-    assert ("run_failed", {"error": "executor_stalled", "detail": "went silent"}) in _run_failed_publishes(broker)
+    assert result[1] == "agent.stall"
+    assert ("run_failed", {"error": "agent.stall", "detail": "went silent"}) in _run_failed_publishes(broker)
 
 
 async def test_elevation_fail_open_on_settings_error(monkeypatch):

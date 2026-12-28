@@ -39,6 +39,12 @@ _EXTERNAL_BACKENDS: dict[str, _ExternalBackendSpec] = {
         class_name="AWSSecretsManagerBackend",
         sdk_patch="farna.core.secrets_backend.aws._boto3",
     ),
+    "openbao": _ExternalBackendSpec(
+        env={"OPENBAO_ADDR": "http://openbao:8200", "OPENBAO_TOKEN": "x"},
+        module="farna.core.secrets_backend.openbao",
+        class_name="OpenBaoSecretsBackend",
+        sdk_patch="farna.core.secrets_backend.openbao._hvac",
+    ),
 }
 
 
@@ -119,6 +125,29 @@ def test_unconfigured_vault_backend_fails_hard_not_silently(
     assert warnings, "expected the factory to warn that VAULT_ADDR is unset"
 
 
+def test_unconfigured_openbao_backend_fails_hard_not_silently(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An OpenBao backend with no OPENBAO_ADDR warns, then fails in its constructor."""
+    with _stub_external_backend(monkeypatch, "openbao"):
+        monkeypatch.delenv("OPENBAO_ADDR", raising=False)
+        with caplog.at_level(logging.WARNING, logger="farna.core.secrets_backend"), pytest.raises(ValueError, match="OPENBAO_ADDR is not set"):
+            create_secrets_backend(fernet_key=_KEY, backend_name="openbao")
+
+    warnings = [record for record in caplog.records if "OPENBAO_ADDR" in record.getMessage()]
+    assert warnings, "expected the factory to warn that OPENBAO_ADDR is unset"
+
+
+def test_openbao_backend_receives_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The factory forwards the session so OpenBao can resolve the org context."""
+    with _stub_external_backend(monkeypatch, "openbao"):
+        session = object()
+        backend = create_secrets_backend(fernet_key=None, session=session, backend_name="openbao")
+
+    assert backend._session is session
+
+
 def test_aws_backend_without_static_credentials_is_not_warned_about(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
@@ -126,7 +155,8 @@ def test_aws_backend_without_static_credentials_is_not_warned_about(
     """AWS resolves credentials through its ambient chain, so no static key is not a misconfiguration.
 
     Warning on every factory call for a legitimately configured AWS deployment
-    is log noise, which is why only Vault has an "unconfigured" signal.
+    is log noise, which is why only Vault and OpenBao have an "unconfigured"
+    signal.
     """
     with _stub_external_backend(monkeypatch, "aws") as expected_cls:
         monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)

@@ -25,6 +25,31 @@ name: "Release: Unified Pipeline"
 # Linux bundle construction remains in bundle-release.yml. The final cross-platform
 # SHA256SUMS and signed manifest are generated here only after the macOS DMG exists,
 # then this workflow pushes the bundle-v* tag and creates the GitHub Release.
+#
+# Release signing secrets are scoped to GitHub Environments (FAR-3432):
+#   pypi                      - PYPI_TOKEN, read only by the publish-pypi jobs.
+#   release                   - the product release signing secrets
+#                               (MINISIGN_SECRET_KEY, AZURE_*, MACOS_*), read by
+#                               the interactive release, bundle, Windows
+#                               installer and macOS installer jobs.
+#   release-automation        - the signing secrets the unattended jobs read
+#                               (release preflight, signing-canary and
+#                               macos-staple-retry); main-only, no required
+#                               reviewers so scheduled runs never await manual
+#                               approval.
+#   verifier-release          - the verifier release signing secrets (MINISIGN,
+#                               AZURE_*, MACOS_*), read by verifier-release.yml
+#                               and the verifier binaries build; main-only, no
+#                               required reviewers.
+#   verifier-release-approval - the verifier release approval gate; main-only
+#                               with required reviewers, no secrets.
+#   verifier-ci               - the unsigned reusable verifier binaries build
+#                               used by PR/push CI (no signing secrets).
+# Required reviewers stay on the interactive release/publish jobs only; the
+# scheduled automation gets a main-branch-restricted environment without them.
+# A reusable-workflow caller job cannot declare `environment`; it passes the
+# secret names (`secrets: inherit` or an explicit mapping) and the called job
+# declares the environment, where the environment secret takes precedence.
 
 "on":
   workflow_dispatch:
@@ -903,12 +928,18 @@ jobs:
   # discovery gate so that every check is evaluated in a single pass. It runs
   # AFTER the exact-commit schema proof above and holds no write permission:
   # the discovery gate must never hold a write token.
+  # FAR-3125: this includes the signing canary precondition - a real signed
+  # release (cut/recut/promote) fails closed unless the latest
+  # signing-canary.yml run on main succeeded; dry-run is exempt.
   # ---------------------------------------------------------------------------
   preflight:
     name: Release Preflight Discovery Gate
     needs: [schema-gate]
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
+    # Read-only discovery gate: main-only without required reviewers so a
+    # dry-run never becomes an approval stop (FAR-3432).
+    environment: release-automation
     permissions:
       contents: read
       # The discovery gate queries the Actions API to prove CI results on the
@@ -1134,10 +1165,18 @@ jobs:
           enable-cache: true
 
       - name: Verify SBOM generation
+        env:
+          # Only a Windows-including release ships the native Windows
+          # components, so the SBOM records them only when the release opts in.
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
         run: |
           # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
           # build scripts run and the one dependency is a verified version.
-          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json
+          windows_arg=""
+          if [ "${INCLUDE_WINDOWS}" = "true" ]; then
+            windows_arg="--include-windows"
+          fi
+          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json $windows_arg
           uv run --no-project --no-sync --no-build python - <<'PY'
           import json, sys
           with open("sbom.json", encoding="utf-8") as f:
@@ -1238,54 +1277,24 @@ jobs:
       bundle_artifact: bundle-artefacts-amd64
 
   # ---------------------------------------------------------------------------
-  # Cut / Recut / Promote: main release logic
+  # Cut / Recut preparation: validation, freeze, exact target and RC tag.
   # ---------------------------------------------------------------------------
-  release:
-    name: Release (${{ inputs.mode }})
-    # resolve-target is a direct need so this job can read the single resolved
-    # target (FAR-2752) from its output, not re-resolve origin/main itself.
+  release-prepare:
+    name: Prepare release (${{ inputs.mode }})
     needs: [preflight, resolve-target]
-    if: inputs.mode != 'dry-run'
+    if: inputs.mode == 'cut' || inputs.mode == 'recut'
     runs-on: ubicloud-standard-2
-    # Covers the bounded 90-minute merge-queue wait plus the bounded 60-minute
-    # schema-freshness proof (FAR-2484 may dispatch a full ci.yml run for the
-    # exact commit and wait for it) plus setup overhead.
     timeout-minutes: 200
     permissions:
       contents: write
       pull-requests: write
       actions: write
-      packages: write
-      id-token: write
-      attestations: write
     outputs:
-      # Bound to the always-run normaliser below rather than an `||` chain over
-      # the conditionally-skipped cut/recut steps. In run 41655117202 the
-      # `||` form handed the macos-installer job an empty rc_tag even though
-      # bundle received the correct one; the explicit step makes the value
-      # single-sourced and observable in the job log.
       rc_tag: ${{ steps.rc-output.outputs.rc_tag }}
-      # FAR-2831: the commit this run froze BEFORE the long schema proof, so the
-      # finalizer can clear an early freeze that never reached a tag. Empty for
-      # recut and for a cut dispatched with freeze=false.
       early_freeze_sha: ${{ steps.early-freeze.outputs.freeze_sha }}
-      # FAR-2752: re-export the single resolved target so publication records
-      # the commit that was actually validated. For cut/recut that is the tagged
-      # commit; for promote it is the validated RC commit, which the GA tag
-      # carries with one CHANGELOG.md metadata commit on top (FAR-3090).
       target_sha: ${{ steps.rc-output.outputs.target_sha }}
       target_pinned: ${{ steps.rc-output.outputs.target_pinned }}
-      ga_tag: ${{ steps.promote.outputs.ga_tag }}
-      all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.resume_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
-      backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.resume_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
-      frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.resume_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
-      # FAR-2853 publishes the runner separately before the remaining images;
-      # resume reuses its proven digest and promote resolves the GA digest.
-      runner_opencode_digest: ${{ steps.publish_runner_image.outputs.runner_opencode_digest || steps.resume_images.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
-      # FAR-3045: the full pinned reference the native bundles bake into their
-      # packaged Bundled Runner template. Empty on a dry-run (no release job),
-      # which is why the rehearsal caller opts out of the pin gate.
-      runner_image_ref: ${{ steps.publish_runner_image.outputs.runner_image_ref || steps.resume_images.outputs.runner_image_ref || steps.retag_images.outputs.runner_image_ref }}
+      publish_sha: ${{ steps.rc-output.outputs.publish_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1469,7 +1478,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           hold_lookup_rc=0
           git ls-remote --exit-code origin refs/heads/release-publication-hold >/dev/null 2>/tmp/release-publication-hold-error || hold_lookup_rc=$?
@@ -1543,7 +1556,7 @@ jobs:
               git push --set-upstream origin "$BRANCH"
               PR_NUMBER="$(gh pr create --repo "${GITHUB_REPOSITORY}" --base main --head "$BRANCH" \
                 --title "chore(release): bump version to ${VERSION}" \
-                --body "Release version bump for ${VERSION}. This PR is created by the unified release workflow and must pass the normal CI, review, and merge-queue gates before the release is cut.")"
+                --body "Release version bump for ${VERSION}. This PR is created by the unified release workflow and must pass the normal CI, review, and merge-pipeline gates before the release is cut.")"
             fi
             PR_NUMBER="${PR_NUMBER##*/}"
             PR_SHA="$(gh pr view "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --json headRefOid --jq '.headRefOid')"
@@ -1679,7 +1692,7 @@ jobs:
       # -----------------------------------------------------------------------
       # FAR-2745 resume: prove, in this job, the exact RC tag the run is reusing.
       # resolve-target already refused every inconsistent combination; this step
-      # re-proves the identity against the release job's own checkout so a
+      # re-proves the identity against the release-prepare job's own checkout so a
       # downstream attestation can never be built from an unproven tag. It
       # creates, moves and deletes nothing: the tag must already exist.
       # -----------------------------------------------------------------------
@@ -1755,7 +1768,7 @@ jobs:
             fail "resume_checkout_failed" "Could not check out the resumed cut commit ${TARGET_SHA}; refusing to publish from any other tree."
           fi
           if [ "$(git rev-parse HEAD)" != "$TARGET_SHA" ]; then
-            fail "resume_checkout_mismatch" "The release job checked out $(git rev-parse HEAD) but the resumed cut commit is ${TARGET_SHA}; refusing to publish the wrong commit."
+            fail "resume_checkout_mismatch" "The release-prepare job checked out $(git rev-parse HEAD) but the resumed cut commit is ${TARGET_SHA}; refusing to publish the wrong commit."
           fi
           echo "::notice::Resume (${MODE}): reusing the existing RC tag ${RC_TAG} at ${TARGET_SHA}. No tag is created, moved or deleted."
           echo "rc_tag=${RC_TAG}" >> "$GITHUB_OUTPUT"
@@ -1798,7 +1811,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           # Fail closed BEFORE freezing if main has already moved past the RC: a
           # freeze at an unpromotable RC would pause every merge for a release
@@ -2320,7 +2337,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           hold_lookup_rc=0
           git ls-remote --exit-code origin refs/heads/release-publication-hold >/dev/null 2>/tmp/release-publication-hold-error || hold_lookup_rc=$?
@@ -2373,7 +2394,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           BASE="v${VERSION}"
 
@@ -2407,7 +2432,7 @@ jobs:
           git tag -a "$RC_TAG" -m "Release candidate $RC_TAG"
           git push origin "$RC_TAG"
 
-          # The freeze signal: merge-queue.yml's freeze-gate pauses while this
+          # The freeze signal: the merge pipeline pauses while this
           # branch exists. Force-move it on recut so the gate always tracks the
           # latest freeze.
           if [ "${{ inputs.freeze }}" = "true" ]; then
@@ -2453,7 +2478,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           hold_lookup_rc=0
           git ls-remote --exit-code origin refs/heads/release-publication-hold >/dev/null 2>/tmp/release-publication-hold-error || hold_lookup_rc=$?
@@ -2565,7 +2594,11 @@ jobs:
             # checkout persists the workflow token as an http extraheader that git
             # sends INSTEAD of the URL credential; clear it for this command.
             marker_git() {
-              GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+              # Authorised marker service (FAR-3477): clears the checkout
+              # http.https://github.com/.extraheader= and pushes/deletes only
+              # release markers under the durable release-coordination lock.
+              RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+                marker git --repo-root . --remote origin -- "$@"
             }
             git branch -f release-freeze HEAD
             marker_git push "$MARKER_REMOTE" refs/heads/release-freeze:refs/heads/release-freeze --force
@@ -2577,8 +2610,723 @@ jobs:
           echo "rc_tag=$RC_TAG" >> "$GITHUB_OUTPUT"
 
       # -----------------------------------------------------------------------
-      # PROMOTE: promote RC to GA + lift freeze
+      # Expose the prepared RC identity to downstream jobs.
       # -----------------------------------------------------------------------
+      - name: Expose release candidate tag
+        id: rc-output
+        if: always()
+        env:
+          MODE: ${{ inputs.mode }}
+          CUT_RC_TAG: ${{ steps.cut.outputs.rc_tag }}
+          RECUT_RC_TAG: ${{ steps.recut.outputs.rc_tag }}
+          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
+          CUT_SHA: ${{ steps.cut.outputs.cut_sha }}
+          RESUME_CUT_SHA: ${{ steps.resume-proof.outputs.cut_sha }}
+          TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
+          TARGET_PINNED: ${{ needs.resolve-target.outputs.target_pinned }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc_tag="${RESUME_RC_TAG:-}${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
+          if [ -z "$rc_tag" ]; then
+            echo "::error::No release candidate tag was produced; refusing to prepare an unspecified publication."
+            exit 1
+          fi
+          echo "rc_tag=${rc_tag}" >> "$GITHUB_OUTPUT"
+          if [ "${MODE:-}" = "cut" ]; then
+            publish_sha="${CUT_SHA:-${RESUME_CUT_SHA:-}}"
+            target_sha="$publish_sha"
+            target_pinned="false"
+          else
+            publish_sha="${TARGET_SHA:-}"
+            target_sha="$publish_sha"
+            target_pinned="${TARGET_PINNED:-}"
+          fi
+          if [ -z "$publish_sha" ]; then
+            echo "::error::No resolved release target commit was produced."
+            exit 1
+          fi
+          {
+            echo "publish_sha=${publish_sha}"
+            echo "target_sha=${target_sha}"
+            echo "target_pinned=${target_pinned}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release candidate tag exposed to dependent jobs: '${rc_tag}' (publish ${publish_sha}, target ${target_sha}, pinned=${target_pinned})"
+
+  build-runner-image:
+    name: Build runner-opencode (${{ matrix.arch }})
+    needs: [release-prepare]
+    if: always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true && needs.release-prepare.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubicloud-standard-2
+            opencode_arch: x64
+            digest_key: runner-opencode-amd64
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            opencode_arch: arm64
+            digest_key: runner-opencode-arm64
+    env:
+      IMAGE_REF: ghcr.io/${{ github.repository }}/runner-opencode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-prepare.outputs.publish_sha }}
+          persist-credentials: false
+      - name: Verify native build runner architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          ACTUAL="$(uname -m)"
+          case "${EXPECTED_ARCH}:${ACTUAL}" in
+            amd64:x86_64) ;;
+            arm64:aarch64|arm64:arm64) ;;
+            *)
+              echo "::error::expected a native ${EXPECTED_ARCH} build runner, got ${ACTUAL}; refusing to build under emulation."
+              exit 1
+              ;;
+          esac
+          echo "Building $IMAGE_REF natively on ${ACTUAL} for $PLATFORM"
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build and push runner-opencode (${{ matrix.arch }}) by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/runner-opencode.Dockerfile
+          platforms: ${{ matrix.platform }}
+          # runner-opencode.Dockerfile defaults OPENCODE_ARCH=x64; every leg
+          # must pass its matching Node/opencode architecture or an arm64
+          # runner downloads and tries to execute the x64 Node tarball.
+          build-args: OPENCODE_ARCH=${{ matrix.opencode_arch }}
+          outputs: type=image,name=${{ env.IMAGE_REF }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=release-runner-opencode-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=release-runner-opencode-${{ matrix.arch }}
+
+      - name: Pull built runner image for smoke checks
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::build-push-action produced an invalid digest for ${IMAGE_REF}: '${DIGEST}'"
+            exit 1
+          fi
+          docker pull "${IMAGE_REF}@${DIGEST}"
+
+      - name: Smoke check — opencode --version
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint opencode "${IMAGE_REF}@${DIGEST}" --version
+
+      - name: Export digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST_KEY: ${{ matrix.digest_key }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::refusing to export an invalid digest for ${IMAGE_REF}: '${DIGEST}'"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/digests"
+          printf '%s\n' "$DIGEST" > "${RUNNER_TEMP}/digests/${DIGEST_KEY}.digest"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-digest-${{ matrix.digest_key }}
+          path: ${{ runner.temp }}/digests/${{ matrix.digest_key }}.digest
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  assemble-runner-image:
+    name: Assemble runner-opencode multi-arch manifest
+    needs: [release-prepare, build-runner-image]
+    if: always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true && needs.release-prepare.result == 'success' && needs.build-runner-image.result == 'success'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      runner_opencode_digest: ${{ steps.publish.outputs.runner_opencode_digest }}
+      runner_image_ref: ${{ steps.publish.outputs.runner_image_ref }}
+    steps:
+      - name: Download runner architecture digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-digest-runner-opencode-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Create and verify runner-opencode multi-arch manifest index
+        id: publish
+        shell: bash
+        env:
+          RC_TAG: ${{ needs.release-prepare.outputs.rc_tag }}
+          IMAGE_REF: ghcr.io/${{ github.repository }}/runner-opencode
+          DIGEST_DIR: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          if [ -z "$RC_TAG" ]; then
+            echo "::error::missing RC tag; refusing to publish an untagged runner manifest."
+            exit 1
+          fi
+          SOURCES=()
+          for ARCH in amd64 arm64; do
+            DIGEST_FILE="${DIGEST_DIR}/runner-opencode-${ARCH}.digest"
+            if [ ! -f "$DIGEST_FILE" ]; then
+              echo "::error::missing ${ARCH} digest for ${IMAGE_REF}; refusing to publish a partial manifest index."
+              exit 1
+            fi
+            DIGEST="$(tr -d '[:space:]' < "$DIGEST_FILE")"
+            if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::invalid ${ARCH} digest for ${IMAGE_REF}: '${DIGEST}'"
+              exit 1
+            fi
+            SOURCES+=("${IMAGE_REF}@${DIGEST}")
+          done
+          docker buildx imagetools create --tag "${IMAGE_REF}:${RC_TAG}" "${SOURCES[@]}"
+          RAW="$(docker buildx imagetools inspect "${IMAGE_REF}:${RC_TAG}" --raw)"
+          if ! printf '%s' "$RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+          ' >/dev/null; then
+            echo "::error::published manifest ${IMAGE_REF}:${RC_TAG} does not contain both linux/amd64 and linux/arm64"
+            printf '%s\n' "$RAW"
+            exit 1
+          fi
+          INDEX_DIGEST="$(docker buildx imagetools inspect "${IMAGE_REF}:${RC_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [[ ! "$INDEX_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::missing or invalid runner-opencode manifest digest for ${IMAGE_REF}:${RC_TAG}: '$INDEX_DIGEST'"
+            exit 1
+          fi
+          echo "runner_opencode_digest=${INDEX_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "runner_image_ref=${IMAGE_REF}@${INDEX_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Published multi-arch runner-opencode manifest: ${IMAGE_REF}:${RC_TAG} (${INDEX_DIGEST})"
+  build-release-images:
+    name: Build ${{ matrix.image }} (${{ matrix.arch }})
+    needs: [release-prepare, assemble-runner-image]
+    if: always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true && needs.release-prepare.result == 'success' && needs.assemble-runner-image.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: all-in-one
+            image_suffix: ""
+            arch: amd64
+            platform: linux/amd64
+            runner: ubicloud-standard-2
+            context: .
+            dockerfile: deploy/docker/Dockerfile.all-in-one
+            timeout_minutes: 45
+            digest_key: all-in-one-amd64
+          - image: all-in-one
+            image_suffix: ""
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: .
+            dockerfile: deploy/docker/Dockerfile.all-in-one
+            timeout_minutes: 45
+            digest_key: all-in-one-arm64
+          - image: backend
+            image_suffix: /backend
+            arch: amd64
+            platform: linux/amd64
+            runner: ubicloud-standard-2
+            context: backend
+            dockerfile: backend/Dockerfile
+            timeout_minutes: 30
+            digest_key: backend-amd64
+          - image: backend
+            image_suffix: /backend
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: backend
+            dockerfile: backend/Dockerfile
+            timeout_minutes: 30
+            digest_key: backend-arm64
+          - image: frontend
+            image_suffix: /frontend
+            arch: amd64
+            platform: linux/amd64
+            runner: ubicloud-standard-2
+            context: frontend
+            dockerfile: frontend/Dockerfile.prod
+            timeout_minutes: 30
+            digest_key: frontend-amd64
+          - image: frontend
+            image_suffix: /frontend
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: frontend
+            dockerfile: frontend/Dockerfile.prod
+            timeout_minutes: 30
+            digest_key: frontend-arm64
+    env:
+      IMAGE_REF: ghcr.io/${{ github.repository }}${{ matrix.image_suffix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-prepare.outputs.publish_sha }}
+          persist-credentials: false
+      - name: Verify native build runner architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          ACTUAL="$(uname -m)"
+          case "${EXPECTED_ARCH}:${ACTUAL}" in
+            amd64:x86_64) ;;
+            arm64:aarch64|arm64:arm64) ;;
+            *)
+              echo "::error::expected a native ${EXPECTED_ARCH} build runner, got ${ACTUAL}; refusing to build under emulation."
+              exit 1
+              ;;
+          esac
+          echo "Building $IMAGE_REF natively on ${ACTUAL} for $PLATFORM"
+      - name: Bake and verify the released runner image reference
+        if: matrix.image != 'frontend'
+        shell: bash
+        env:
+          RUNNER_IMAGE_REF: ${{ needs.assemble-runner-image.outputs.runner_image_ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RUNNER_IMAGE_REF" ]; then
+            echo "::error::missing assembled runner-opencode reference; refusing to build ${IMAGE_REF} without the pinned runner digest."
+            exit 1
+          fi
+          python3 scripts/inject_bundled_runner_image_ref.py \
+            --template backend/src/farna/db/bundled_runner_template.py \
+            --image-ref "$RUNNER_IMAGE_REF"
+          python3 scripts/check_released_runner_image_ref.py
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Resolve previous frontend image
+        if: matrix.image == 'frontend'
+        id: previous
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          PREVIOUS_REF: ghcr.io/${{ github.repository }}/frontend:latest
+        run: |
+          set -euo pipefail
+          RAW="$(docker buildx imagetools inspect "$PREVIOUS_REF" --raw 2>/dev/null || true)"
+          if [ -z "$RAW" ]; then
+            echo "No previous frontend image at ${PREVIOUS_REF}; building standalone (no retained assets)"
+            echo "build_arg=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s' "$RAW" | jq -e 'has("manifests")' >/dev/null 2>&1; then
+            DIGEST="$(printf '%s' "$RAW" | jq -r --arg arch "$TARGET_ARCH" '.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' | head -n1)"
+          elif [ "$TARGET_ARCH" = "amd64" ]; then
+            DIGEST="$(docker buildx imagetools inspect "$PREVIOUS_REF" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          else
+            DIGEST=""
+          fi
+          if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            PREVIOUS_IMAGE="${PREVIOUS_REF%:latest}@${DIGEST}"
+            echo "build_arg=PREVIOUS_FRONTEND_IMAGE=${PREVIOUS_IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "Previous frontend image resolved for linux/${TARGET_ARCH}: ${PREVIOUS_IMAGE}"
+          else
+            echo "No previous linux/${TARGET_ARCH} frontend image at ${PREVIOUS_REF}; building standalone (no retained assets)"
+            echo "build_arg=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push ${{ matrix.image }} (${{ matrix.arch }}) by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
+          build-args: ${{ matrix.image == 'frontend' && steps.previous.outputs.build_arg || '' }}
+          outputs: type=image,name=${{ env.IMAGE_REF }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=release-${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.image }}-${{ matrix.arch }}
+
+      - name: Pull built image for smoke checks
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::build-push-action produced an invalid digest for ${IMAGE_REF}: '${DIGEST}'"
+            exit 1
+          fi
+          docker pull "${IMAGE_REF}@${DIGEST}"
+
+      - name: Smoke check — import farna
+        if: matrix.image != 'frontend'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint python "${IMAGE_REF}@${DIGEST}" -c "import farna; print(farna.__file__)"
+
+      - name: Smoke check — nginx -t (all-in-one)
+        if: matrix.image == 'all-in-one'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint nginx "${IMAGE_REF}@${DIGEST}" -t
+
+      - name: Smoke check — nginx -t (frontend)
+        if: matrix.image == 'frontend'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker run --rm --add-host backend:127.0.0.1 --entrypoint nginx "${IMAGE_REF}@${DIGEST}" -t
+
+      - name: Smoke check — boot all-in-one stack
+        if: matrix.image == 'all-in-one'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SMOKE_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          IMAGE="${IMAGE_REF}@${DIGEST}"
+          SUFFIX="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SMOKE_ARCH}"
+          NETWORK="farna-smoke-net-${SUFFIX}"
+          PG="farna-smoke-pg-${SUFFIX}"
+          REDIS="farna-smoke-redis-${SUFFIX}"
+          APP="farna-smoke-app-${SUFFIX}"
+          HOST_PORT=18080
+          DB_PASSWORD="ci-only-smoke-db-password"
+          LOGS="$(mktemp)"
+          cleanup() {
+            docker rm -f "$APP" "$PG" "$REDIS" >/dev/null 2>&1 || true
+            docker network rm "$NETWORK" >/dev/null 2>&1 || true
+            rm -f "$LOGS"
+          }
+          trap cleanup EXIT
+
+          timeout 300 docker pull postgres:16-alpine >/dev/null
+          timeout 300 docker pull redis:8-alpine >/dev/null
+          timeout 30 docker network create "$NETWORK" >/dev/null
+          timeout 120 docker run -d --name "$PG" --network "$NETWORK" --network-alias postgres \
+            -e POSTGRES_DB=farna_control \
+            -e POSTGRES_USER=farna_control \
+            -e POSTGRES_PASSWORD="$DB_PASSWORD" \
+            postgres:16-alpine >/dev/null
+          timeout 120 docker run -d --name "$REDIS" --network "$NETWORK" --network-alias redis \
+            redis:8-alpine >/dev/null
+
+          echo "Waiting for disposable Postgres and Redis..."
+          for attempt in $(seq 1 60); do
+            if timeout 15 docker exec "$PG" pg_isready -h 127.0.0.1 -p 5432 -U farna_control -d farna_control >/dev/null 2>&1 \
+              && [ "$(timeout 15 docker exec "$REDIS" redis-cli ping 2>/dev/null || true)" = "PONG" ]; then
+              echo "Dependencies ready after ${attempt} attempt(s)"
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              echo "::error::disposable Postgres/Redis did not become ready within the bounded window"
+              timeout 30 docker logs "$PG" || true
+              timeout 30 docker logs "$REDIS" || true
+              exit 1
+            fi
+            sleep 2
+          done
+
+          timeout 120 docker run -d --name "$APP" --network "$NETWORK" \
+            -p "127.0.0.1:${HOST_PORT}:80" \
+            -e DATABASE_URL="postgresql+asyncpg://farna_control_app:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e DATABASE_ADMIN_URL="postgresql+asyncpg://farna_control:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e FARNA_CONTROL_SYSTEM_DATABASE_URL="postgresql+asyncpg://farna_control_system:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e REDIS_URL="redis://redis:6379/0" \
+            -e FARNA_CONTROL_PUBLIC_URL="http://127.0.0.1:${HOST_PORT}" \
+            -e FARNA_CONTROL_ENV=production \
+            -e FARNA_CONTROL_FIRST_RUN_SETUP=1 \
+            -e SECRET_KEY="ci-only-placeholder-secret-key-not-for-production" \
+            -e FERNET_KEY="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" \
+            -e SAQ_AUTH_USERNAME=admin \
+            -e SAQ_AUTH_PASSWORD="ci-only-saq-auth-password" \
+            -e SAQ_WORKER_DB_POOL_SIZE=20 \
+            "$IMAGE" >/dev/null
+
+          echo "Polling http://127.0.0.1:${HOST_PORT}/healthz through the bundled nginx..."
+          HEALTHY=0
+          for attempt in $(seq 1 120); do
+            if [ "$(timeout 15 docker inspect -f '{{.State.Running}}' "$APP" 2>/dev/null || true)" != "true" ]; then
+              echo "::error::all-in-one container exited before serving /healthz"
+              break
+            fi
+            if BODY="$(curl -fsS -m 5 "http://127.0.0.1:${HOST_PORT}/healthz" 2>/dev/null)" \
+              && printf '%s' "$BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+              echo "All-in-one /healthz returned OK after ${attempt} attempt(s): ${BODY}"
+              HEALTHY=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$HEALTHY" -ne 1 ]; then
+            echo "::error::all-in-one image did not reach a serving /healthz state within the bounded window"
+            timeout 30 docker ps -a --filter "name=${APP}" || true
+            timeout 30 docker logs "$APP" 2>&1 || true
+            exit 1
+          fi
+
+          timeout 30 docker logs "$APP" > "$LOGS" 2>&1 || true
+          if ! grep -q "Migrations complete." "$LOGS"; then
+            echo "::error::all-in-one entrypoint did not complete database migrations"
+            cat "$LOGS"
+            exit 1
+          fi
+          if ! grep -q "Starting supervisord..." "$LOGS"; then
+            echo "::error::all-in-one entrypoint did not start supervisord"
+            cat "$LOGS"
+            exit 1
+          fi
+          if [ "$(timeout 15 docker inspect -f '{{.State.Running}}' "$APP")" != "true" ]; then
+            echo "::error::all-in-one container exited after the health probe"
+            cat "$LOGS"
+            exit 1
+          fi
+          echo "All-in-one boot smoke passed for ${SMOKE_ARCH}."
+
+      - name: Export digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST_KEY: ${{ matrix.digest_key }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::refusing to export an invalid digest for ${IMAGE_REF}: '${DIGEST}'"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/digests"
+          printf '%s\n' "$DIGEST" > "${RUNNER_TEMP}/digests/${DIGEST_KEY}.digest"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-digest-${{ matrix.digest_key }}
+          path: ${{ runner.temp }}/digests/${{ matrix.digest_key }}.digest
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  assemble-release-images:
+    name: Assemble release multi-arch manifests
+    needs: [release-prepare, build-release-images]
+    if: always() && (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true && needs.release-prepare.result == 'success' && needs.build-release-images.result == 'success'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      all_in_one_digest: ${{ steps.publish.outputs.all_in_one_digest }}
+      backend_digest: ${{ steps.publish.outputs.backend_digest }}
+      frontend_digest: ${{ steps.publish.outputs.frontend_digest }}
+    steps:
+      - name: Download image architecture digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Create and verify multi-arch release manifest indexes
+        id: publish
+        shell: bash
+        env:
+          RC_TAG: ${{ needs.release-prepare.outputs.rc_tag }}
+          IMAGE_NAMESPACE: ghcr.io/${{ github.repository }}
+          DIGEST_ROOT: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          if [ -z "$RC_TAG" ]; then
+            echo "::error::missing RC tag; refusing to publish untagged release manifests."
+            exit 1
+          fi
+          for img in all-in-one backend frontend; do
+            case "$img" in
+              all-in-one) image_ref="$IMAGE_NAMESPACE"; output_name=all_in_one_digest ;;
+              backend) image_ref="$IMAGE_NAMESPACE/backend"; output_name=backend_digest ;;
+              frontend) image_ref="$IMAGE_NAMESPACE/frontend"; output_name=frontend_digest ;;
+              *)
+                echo "::error::unsupported image key during manifest assembly: $img"
+                exit 1
+                ;;
+            esac
+            SOURCES=()
+            for ARCH in amd64 arm64; do
+              DIGEST_FILE="${DIGEST_ROOT}/${img}-${ARCH}.digest"
+              if [ ! -f "$DIGEST_FILE" ]; then
+                echo "::error::missing ${ARCH} digest for ${image_ref}; refusing to publish a partial manifest index."
+                exit 1
+              fi
+              DIGEST="$(tr -d '[:space:]' < "$DIGEST_FILE")"
+              if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::invalid ${ARCH} digest for ${image_ref}: '${DIGEST}'"
+                exit 1
+              fi
+              SOURCES+=("${image_ref}@${DIGEST}")
+            done
+            docker buildx imagetools create --tag "${image_ref}:${RC_TAG}" "${SOURCES[@]}"
+            RAW="$(docker buildx imagetools inspect "${image_ref}:${RC_TAG}" --raw)"
+            if ! printf '%s' "$RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+            ' >/dev/null; then
+              echo "::error::published manifest ${image_ref}:${RC_TAG} does not contain both linux/amd64 and linux/arm64"
+              printf '%s\n' "$RAW"
+              exit 1
+            fi
+            digest="$(docker buildx imagetools inspect "${image_ref}:${RC_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::missing or invalid digest for ${image_ref}:${RC_TAG}: '$digest'"
+              exit 1
+            fi
+            echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
+            echo "$img=${image_ref}@${digest}"
+          done
+
+  # ---------------------------------------------------------------------------
+  # Release finalisation: verify the assembled multi-arch manifests into the
+  # job's digest outputs, dispatch validation, promote the verified indexes to
+  # GA, and record the always-run rc-output normaliser downstream jobs consume.
+  # ---------------------------------------------------------------------------
+  release:
+    name: Release (${{ inputs.mode }})
+    # resolve-target is a direct need so this job can read the single resolved
+    # target (FAR-2752) from its output, not re-resolve origin/main itself.
+    needs: [preflight, resolve-target, release-prepare, assemble-runner-image, assemble-release-images]
+    if: always() && inputs.mode != 'dry-run' && needs.preflight.result == 'success' && needs.resolve-target.result == 'success' && (inputs.mode == 'promote' || (needs.release-prepare.result == 'success' && (inputs.resume == true || (needs.assemble-runner-image.result == 'success' && needs.assemble-release-images.result == 'success'))))
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 200
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      # Bound to the always-run normaliser below rather than an `||` chain over
+      # the conditionally-skipped cut/recut steps. In run 41655117202 the
+      # `||` form handed the macos-installer job an empty rc_tag even though
+      # bundle received the correct one; the explicit step makes the value
+      # single-sourced and observable in the job log.
+      rc_tag: ${{ steps.rc-output.outputs.rc_tag }}
+      # FAR-2831: the commit this run froze BEFORE the long schema proof, so the
+      # finalizer can clear an early freeze that never reached a tag. Empty for
+      # recut and for a cut dispatched with freeze=false.
+      early_freeze_sha: ${{ needs.release-prepare.outputs.early_freeze_sha }}
+      # FAR-2752: re-export the single resolved target so publication records
+      # the commit that was actually validated. For cut/recut that is the tagged
+      # commit; for promote it is the validated RC commit, which the GA tag
+      # carries with one CHANGELOG.md metadata commit on top (FAR-3090).
+      target_sha: ${{ steps.rc-output.outputs.target_sha }}
+      target_pinned: ${{ steps.rc-output.outputs.target_pinned }}
+      ga_tag: ${{ steps.promote.outputs.ga_tag }}
+      all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.resume_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
+      backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.resume_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
+      frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.resume_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
+      runner_opencode_digest: ${{ steps.publish_runner_image.outputs.runner_opencode_digest || steps.resume_images.outputs.runner_opencode_digest || steps.retag_images.outputs.runner_opencode_digest }}
+      # FAR-3045: the full pinned reference the native bundles bake into their
+      # packaged Bundled Runner template. Empty on a dry-run (no release job),
+      # which is why the rehearsal caller opts out of the pin gate.
+      runner_image_ref: ${{ steps.publish_runner_image.outputs.runner_image_ref || steps.resume_images.outputs.runner_image_ref || steps.retag_images.outputs.runner_image_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure git
+        run: |
+          git config user.name "modulo-release-bot"
+          git config user.email "bot@farna.dev"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Validate version input
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [ -z "$VERSION" ]; then
+            echo "::error::version is required for $MODE"
+            exit 1
+          fi
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::version must be semver X.Y.Z (e.g. 0.1.0); got '$VERSION'"
+            exit 1
+          fi
+
       - name: Promote to GA and lift freeze
         id: promote
         if: inputs.mode == 'promote'
@@ -2609,14 +3357,10 @@ jobs:
             exit 1
           fi
           echo "::add-mask::${RELEASE_MARKER_TOKEN}"
-          # RELEASE_MARKER_REMOTE overrides the push target: the rehearsal harness
-          # points it at a local bare repo; a GHES install or a fork points it at its own host.
-          MARKER_REMOTE="${RELEASE_MARKER_REMOTE:-https://x-access-token:${RELEASE_MARKER_TOKEN}@github.com/${GITHUB_REPOSITORY}.git}"
-          # checkout persists the workflow token as an http extraheader that git sends
-          # INSTEAD of the URL credential; clear it for this one command.
-          marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
-          }
+          # RELEASE_MARKER_REMOTE overrides the push target for the authorised
+          # marker service; the service clears the checkout credential header
+          # (http.https://github.com/.extraheader=) on every protected push.
+          # The marker operations below run under the durable release lock.
           GA_TAG="v${VERSION}"
           BRANCH="release/promote-${VERSION}"
 
@@ -2841,14 +3585,15 @@ jobs:
           fi
 
           # CHANGELOG.md is release metadata and must land through protected
-          # main. The only authorised merger is merge-queue.yml, whose queue job
+          # main. The only authorised merger is the batch merge pipeline, whose merge job
           # runs only while no release-freeze exists and whose TOCTOU guard
           # aborts any tick overlapping a freeze. Holding release-freeze during
           # the PR wait would therefore deadlock promotion: the promote PR could
-          # never merge. Swap the freeze for the temporary
-          # release-publication-hold (which also suppresses stable publication),
-          # then re-establish release-freeze at the exact GA commit once the tag
-          # is pushed.
+          # never merge. After the exact promote PR is created/verified (below),
+          # the durable publication intent and exclusive promote PR hold are
+          # recorded under the coordination lock, the freeze is thawed, and the
+          # lock is released BEFORE waiting for CI/review/merge. release-freeze
+          # is re-established at the exact GA commit once the tag is pushed.
           #
           # Keep the remote branch as the auditable release record; reuse one
           # open PR and refuse a closed duplicate rather than racing a second
@@ -2868,10 +3613,9 @@ jobs:
               exit 1
               ;;
           esac
+          # Local branch only here; the remote hold is pushed under the durable
+          # coordination lock together with the publication intent (below).
           git branch -f release-publication-hold HEAD
-          marker_git push "$MARKER_REMOTE" refs/heads/release-publication-hold:refs/heads/release-publication-hold
-          marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze
-          echo "Swapped release-freeze for release-publication-hold while the promote PR merges."
           git fetch origin --tags
           PREV=""
           # Resolve the changelog base by version order, not ancestry: the
@@ -3043,13 +3787,13 @@ jobs:
              git push --set-upstream origin "$BRANCH"
              PR_NUMBER="$(gh pr create --repo "${GITHUB_REPOSITORY}" --base main --head "$BRANCH" \
                --title "chore(release): promote ${GA_TAG}" \
-               --body "Promote ${LATEST_RC} to ${GA_TAG}. This release metadata PR must pass normal CI, review, and merge-queue gates before GA publication and freeze lift.")"
+               --body "Promote ${LATEST_RC} to ${GA_TAG}. This release metadata PR must pass normal CI, review, and merge-pipeline gates before GA publication and freeze lift.")"
              PR_NUMBER="${PR_NUMBER##*/}"
              fi
            fi
 
           # FAR-3100: the merged-retry path has already passed the metadata PR's
-          # CI, review and merge-queue gates, so it skips the PR drive and wait
+          # CI, review and merge-pipeline gates, so it skips the PR drive and wait
           # below and goes straight to the tagging section.
           if [ "$RETRY_MERGED" != "true" ]; then
            # A reused PR is shared state. Prove that it is still the expected
@@ -3117,6 +3861,20 @@ jobs:
               echo "::error::Promote PR #${PR_NUMBER} head ${METADATA_SHA} changes more than CHANGELOG.md from the validated commit ${RC_SHA} (changed: ${METADATA_FILES:-none}); refusing to publish."
               exit 1
             fi
+
+            # FAR-3477: record the durable publication intent and exclusive
+            # pinned promote PR hold under the coordination lock, then thaw the
+            # freeze and RELEASE the lock before waiting on CI/review/merge.
+            # The lock is never held across the PR wait.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" promote-begin \
+              --repo-root . --remote origin \
+              --owner "release-promote-${GITHUB_RUN_ID:-local}-${VERSION}" \
+              --version "$VERSION" \
+              --target-sha "$RC_SHA" \
+              --promote-pr "$PR_NUMBER" \
+              --promote-head "$PR_SHA" \
+              --hold-ref-sha "$(git rev-parse HEAD)"
+            echo "Recorded durable publication intent and pinned promote PR #${PR_NUMBER}; release lock released before waiting."
 
             # A workflow-created PR does not receive pull_request CI/review events.
            # Explicitly request the normal gates for this exact PR head; only
@@ -3254,15 +4012,25 @@ jobs:
              exit 1
            fi
             # Re-establish the authoritative release-freeze at the exact GA
-            # commit now that the protected merge has landed. Every downstream
-            # GA publication step runs under it, and the finalisation step
+            # commit now that the protected merge has landed. Reacquire the
+            # coordination lock through the authorised service to land the
+            # promotion transaction (or restore the freeze on the merged-retry
+            # path) and clear the temporary hold. Every downstream GA
+            # publication step runs under the freeze, and the finalisation step
             # below is the only place allowed to lift it.
-            git branch -f release-freeze HEAD
-            marker_git push "$MARKER_REMOTE" refs/heads/release-freeze:refs/heads/release-freeze --force
-            # The temporary suppression marker is now redundant with the freeze.
-            if ! marker_git push "$MARKER_REMOTE" --delete refs/heads/release-publication-hold; then
-              echo "::error::Could not remove release-publication-hold after re-establishing release-freeze; refusing a stale suppression marker."
-              exit 1
+            if [ "${RETRY_MERGED:-false}" = "true" ]; then
+              RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" promote-restore \
+                --repo-root . --remote origin \
+                --owner "release-promote-${GITHUB_RUN_ID:-local}-${VERSION}" \
+                --restore-sha "$METADATA_SHA"
+            else
+              RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" promote-complete \
+                --repo-root . --remote origin \
+                --owner "release-promote-${GITHUB_RUN_ID:-local}-${VERSION}" \
+                --version "$VERSION" \
+                --promote-pr "$PR_NUMBER" \
+                --promote-head "$PR_SHA" \
+                --freeze-sha "$METADATA_SHA"
             fi
             echo "GA tag ${GA_TAG} published at ${TAG_SHA} (validated ${RC_SHA} plus CHANGELOG.md; merge ${MERGED_SHA}); release-freeze remains active until all publication steps finish."
 
@@ -3275,216 +4043,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # -----------------------------------------------------------------------
-      # RECUT: publish from the new RC tag, which was created at the single
-      # resolved target commit (origin/main sampled once, or an explicit pin).
-      # -----------------------------------------------------------------------
-      - name: Check out the RC commit for publishing (recut only)
-        if: inputs.mode == 'recut'
-        env:
-          RC_TAG: ${{ steps.recut.outputs.rc_tag }}
-          # FAR-2745: a resumed recut created no tag in this run; the proven
-          # existing tag is the checkout source.
-          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${RESUME_RC_TAG:-${RC_TAG:-}}"
-          if [ -z "$TAG" ]; then
-            echo "::error::No RC tag is available to publish a recut from; refusing to publish an unspecified commit."
-            exit 1
-          fi
-          git checkout --detach "$TAG"
-          echo "Publishing from RC commit $(git rev-parse --short HEAD) tagged ${TAG}"
-
-      # -----------------------------------------------------------------------
-      # Publish container images (cut and recut)
-      # -----------------------------------------------------------------------
-      # FAR-2853: publish the runner image FIRST, resolve its manifest digest,
-      # and bake that digest into the Bundled Runner template constant in this
-      # CI checkout before the all-in-one / backend images are built. Those
-      # images embed BUNDLED_RUNNER_IMAGE_REF; building them before the digest
-      # is known would ship the all-zero placeholder and break every dispatch
-      # on the seeded profile for the whole release.
-      - name: Publish runner image and bake its digest
-        id: publish_runner_image
-        # FAR-2745: a resume reuses the runner image already published at the
-        # existing RC tag (proved by the resume-images step below) and never
-        # rebuilds it. The cut/recut steps that mint RC_TAG are themselves
-        # skipped on a resume, so an unguarded rebuild here would push new
-        # bytes under an empty tag; resume_images supplies the proven digest
-        # to the job outputs instead.
-        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RC_TAG: ${{ steps.cut.outputs.rc_tag || steps.recut.outputs.rc_tag }}
-          REGISTRY_USER: ${{ github.actor }}
-          IMAGE_NAMESPACE: farnalabs/farna-control
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${RC_TAG}"
-          RUNNER_IMAGE_NAME="$IMAGE_NAMESPACE/runner-opencode"
-
-          # Log in to GHCR
-          echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
-
-          echo "Building and pushing runner-opencode with tag $TAG..."
-          docker buildx build \
-            "." \
-            --file "deploy/docker/runner-opencode.Dockerfile" \
-            --platform linux/amd64 \
-            --push \
-            --tag "ghcr.io/$RUNNER_IMAGE_NAME:$TAG" \
-            --cache-from type=gha,scope="runner-opencode" \
-            --cache-to type=gha,mode=max,scope="runner-opencode"
-
-          echo "Smoke check: ghcr.io/$RUNNER_IMAGE_NAME:$TAG"
-          docker run --rm --entrypoint opencode "ghcr.io/$RUNNER_IMAGE_NAME:$TAG" --version
-
-          RUNNER_DIGEST="$(docker buildx imagetools inspect "ghcr.io/$RUNNER_IMAGE_NAME:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')"
-          if [[ ! "$RUNNER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::missing or invalid runner-opencode manifest digest for ghcr.io/$RUNNER_IMAGE_NAME:$TAG: '$RUNNER_DIGEST'"
-            exit 1
-          fi
-          echo "runner_opencode_digest=$RUNNER_DIGEST" >> "$GITHUB_OUTPUT"
-          echo "runner-opencode=ghcr.io/$RUNNER_IMAGE_NAME@$RUNNER_DIGEST"
-
-          # Build-time injection into THIS checkout only. The released image
-          # bakes the real pinned digest; origin/main keeps the placeholder
-          # default (nothing is committed or pushed back). The helper owns the
-          # same regex/validation as the release gate below, so a native bundle
-          # built later from a tag can reuse it without drifting.
-          TEMPLATE_FILE="backend/src/farna/db/bundled_runner_template.py"
-          SHIPPED_REF="ghcr.io/$RUNNER_IMAGE_NAME@$RUNNER_DIGEST"
-          python3 scripts/inject_bundled_runner_image_ref.py \
-            --template "$TEMPLATE_FILE" \
-            --image-ref "$SHIPPED_REF"
-          echo "runner_image_ref=$SHIPPED_REF" >> "$GITHUB_OUTPUT"
-
-          # Release gate: refuse to build/publish the all-in-one and backend
-          # images if the shipped reference is still the placeholder, is not a
-          # @sha256 pin, or does not name the runner-opencode repository.
-          python3 scripts/check_released_runner_image_ref.py
-
-      # -----------------------------------------------------------------------
-      # Publish the remaining images (the runner image and its digest are
-      # already published and baked above).
-      # -----------------------------------------------------------------------
-      - name: Publish container images to GHCR
-        id: publish_images
-        # FAR-2745: a resume reuses the images already published at the existing
-        # RC tag (proved by the resume-images step below) and never rebuilds them.
-        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RC_TAG: ${{ steps.cut.outputs.rc_tag || steps.recut.outputs.rc_tag }}
-          REGISTRY_USER: ${{ github.actor }}
-          IMAGE_NAMESPACE: farnalabs/farna-control
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${RC_TAG}"
-
-          # Log in to GHCR (docker config persists across steps; explicit here
-          # so this step stands alone if reordered).
-          echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
-
-          for img in all-in-one backend frontend; do
-            case "$img" in
-              all-in-one)
-                context="."
-                dockerfile="deploy/docker/Dockerfile.all-in-one"
-                image_name="$IMAGE_NAMESPACE"
-                ;;
-              backend)
-                context="backend"
-                dockerfile="backend/Dockerfile"
-                image_name="$IMAGE_NAMESPACE/backend"
-                ;;
-              frontend)
-                context="frontend"
-                dockerfile="frontend/Dockerfile.prod"
-                image_name="$IMAGE_NAMESPACE/frontend"
-                ;;
-              *)
-                echo "::error::unsupported image key: $img"
-                exit 1
-                ;;
-            esac
-
-            echo "Building and pushing $img with tag $TAG..."
-
-            # The build context is positional; `--context` is a docker global
-            # flag, not a `buildx build` option (it failed with exit 125).
-            docker buildx build \
-              "$context" \
-              --file "$dockerfile" \
-              --platform linux/amd64 \
-              --push \
-              --tag "ghcr.io/$image_name:$TAG" \
-              --cache-from type=gha,scope="$img" \
-              --cache-to type=gha,mode=max,scope="$img"
-
-            # Smoke checks. Each image only runs the checks it can actually
-            # satisfy, and a failure FAILS the job - never `|| true`.
-            IMAGE="ghcr.io/$image_name:$TAG"
-            echo "Smoke check: $IMAGE"
-            case "$img" in
-              all-in-one)
-                docker run --rm --entrypoint python "$IMAGE" -c "import farna; print(farna.__file__)"
-                # deploy/nginx/all-in-one.conf proxies to 127.0.0.1:8000, an IP
-                # literal, so this config test resolves no upstream hostname.
-                docker run --rm --entrypoint nginx "$IMAGE" -t
-                ;;
-              backend)
-                docker run --rm --entrypoint python "$IMAGE" -c "import farna; print(farna.__file__)"
-                ;;
-              frontend)
-                # frontend/Dockerfile.prod bakes a config that proxies to
-                # http://backend:8000. nginx resolves upstream hostnames at
-                # config-test time, so `nginx -t` in a bare container fails with
-                # `host not found in upstream "backend"` even though the config
-                # is valid. --add-host gives the name an address so the test can
-                # run without a compose network - the check still fails the job
-                # on a real config error. publish-images.yml documents the same
-                # workaround.
-                docker run --rm --add-host backend:127.0.0.1 --entrypoint nginx "$IMAGE" -t
-                ;;
-              *)
-                echo "::error::unsupported image key during smoke check: $img"
-                exit 1
-                ;;
-            esac
-          done
-
-          # Resolve the immutable manifest digest for the remaining images.
-          # The tag is only a lookup key; attestations target these digests.
-          for img in all-in-one backend frontend; do
-            case "$img" in
-              all-in-one) image_name="$IMAGE_NAMESPACE"; output_name=all_in_one_digest ;;
-              backend) image_name="$IMAGE_NAMESPACE/backend"; output_name=backend_digest ;;
-              frontend) image_name="$IMAGE_NAMESPACE/frontend"; output_name=frontend_digest ;;
-              *)
-                echo "::error::unsupported image key during digest lookup: $img"
-                exit 1
-                ;;
-            esac
-
-            digest="$(docker buildx imagetools inspect "ghcr.io/$image_name:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')"
-            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::missing or invalid digest for ghcr.io/$image_name:$TAG: $digest"
-              exit 1
-            fi
-            echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
-            echo "$img=ghcr.io/$image_name@$digest"
-           done
-
-      # -----------------------------------------------------------------------
-      # FAR-2745 resume: reuse the images that already exist at the existing RC
-      # tag. A resume must never rebuild the expensive/immutable outputs, so each
-      # image must be present AND its build provenance must verify against the
-      # resolved digest. Anything else fails closed - a missing or unproven image
-      # is never silently rebuilt.
+      # Resume publication from the already-proven RC tag.
       # -----------------------------------------------------------------------
       - name: Reuse the existing RC images after proving them (resume only)
         id: resume_images
@@ -3492,7 +4051,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-          RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
+          RC_TAG: ${{ needs.release-prepare.outputs.rc_tag }}
           REGISTRY_USER: ${{ github.actor }}
           IMAGE_NAMESPACE: farnalabs/farna-control
         shell: bash
@@ -3537,6 +4096,19 @@ jobs:
               echo "::error::Resume found an invalid digest for ${reference}: '${digest}' - refusing to reuse unproven image bytes."
               exit 1
             fi
+            raw_rc=0
+            RAW="$(docker buildx imagetools inspect "$reference" --raw 2>&1)" || raw_rc=$?
+            if [ "$raw_rc" -ne 0 ]; then
+              echo "::error::Resume requires ${reference} to expose a manifest index, but inspecting it failed (exit ${raw_rc}): $(printf '%s' "$RAW" | tr '\n' ' ')"
+              exit 1
+            fi
+            if ! printf '%s' "$RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+            ' >/dev/null; then
+              echo "::error::Resume found ${reference} without both linux/amd64 and linux/arm64; refusing to reuse a single-architecture release image."
+              exit 1
+            fi
             subject="oci://ghcr.io/$image_name@$digest"
             # FAR-2745 (C1): the reused bytes are pinned by the immutable tag and
             # the signer, NOT by a source digest. The digest is read from the
@@ -3565,31 +4137,124 @@ jobs:
       # -----------------------------------------------------------------------
       # FAR-2829: the release flow never deploys the RC. control.farna.dev
       # tracks main, so an RC tag - an ancestor of main - would be a downgrade
-      # there, and the FAR-2659 startup guard correctly refuses it because main
-      # has already migrated the database past the RC's head. Validation does
-      # not need a deployment at all (FAR-2800): rc-validate boots the RC's own
-      # disposable stack and fuzzes that. deploy.yml still accepts
+      # there. Under ADR 072 the alignment guard no longer refuses an older
+      # image on a newer database: it reports the release skew (image behind
+      # the database) and the RC boots and serves without migrating. Validation
+      # does not need a deployment at all (FAR-2800): rc-validate boots the RC's
+      # own disposable stack and fuzzes that. deploy.yml still accepts
       # release_ref/release_sha so a human can deploy a release ref
       # deliberately, but nothing in this workflow invokes it.
+
+      - name: Verify assembled runner-opencode manifest and export digest
+        id: publish_runner_image
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+          RC_TAG: ${{ needs.release-prepare.outputs.rc_tag }}
+          RUNNER_DIGEST: ${{ needs.assemble-runner-image.outputs.runner_opencode_digest }}
+          RUNNER_IMAGE_REF: ${{ needs.assemble-runner-image.outputs.runner_image_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="ghcr.io/farnalabs/farna-control/runner-opencode"
+          if [ -z "$RC_TAG" ]; then
+            echo "::error::missing RC tag for the assembled runner-opencode manifest."
+            exit 1
+          fi
+          if [[ ! "$RUNNER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::invalid assembled runner-opencode digest: '$RUNNER_DIGEST'"
+            exit 1
+          fi
+          if [ "$RUNNER_IMAGE_REF" != "${IMAGE_NAME}@${RUNNER_DIGEST}" ]; then
+            echo "::error::assembled runner-opencode reference '${RUNNER_IMAGE_REF}' does not name ${IMAGE_NAME}@${RUNNER_DIGEST}."
+            exit 1
+          fi
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          RAW="$(docker buildx imagetools inspect "${IMAGE_NAME}:${RC_TAG}" --raw)"
+          if ! printf '%s' "$RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+          ' >/dev/null; then
+            echo "::error::published manifest ${IMAGE_NAME}:${RC_TAG} does not contain both linux/amd64 and linux/arm64"
+            printf '%s\n' "$RAW"
+            exit 1
+          fi
+          PUBLISHED_DIGEST="$(docker buildx imagetools inspect "${IMAGE_NAME}:${RC_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [ "$PUBLISHED_DIGEST" != "$RUNNER_DIGEST" ]; then
+            echo "::error::published runner-opencode manifest digest ${PUBLISHED_DIGEST} does not match the assembled digest ${RUNNER_DIGEST}."
+            exit 1
+          fi
+          echo "runner_opencode_digest=${RUNNER_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "runner_image_ref=${RUNNER_IMAGE_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify assembled container image manifests and export digests
+        id: publish_images
+        if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.resume != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+          RC_TAG: ${{ needs.release-prepare.outputs.rc_tag }}
+          ALL_IN_ONE_DIGEST: ${{ needs.assemble-release-images.outputs.all_in_one_digest }}
+          BACKEND_DIGEST: ${{ needs.assemble-release-images.outputs.backend_digest }}
+          FRONTEND_DIGEST: ${{ needs.assemble-release-images.outputs.frontend_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$RC_TAG" ]; then
+            echo "::error::missing RC tag for the assembled release manifests."
+            exit 1
+          fi
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          declare -A DIGESTS=(
+            [all-in-one]="$ALL_IN_ONE_DIGEST"
+            [backend]="$BACKEND_DIGEST"
+            [frontend]="$FRONTEND_DIGEST"
+          )
+          for img in all-in-one backend frontend; do
+            digest="${DIGESTS[$img]}"
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::invalid assembled digest for $img: '$digest'"
+              exit 1
+            fi
+            case "$img" in
+              all-in-one) image_name="ghcr.io/farnalabs/farna-control"; output_name=all_in_one_digest ;;
+              backend) image_name="ghcr.io/farnalabs/farna-control/backend"; output_name=backend_digest ;;
+              frontend) image_name="ghcr.io/farnalabs/farna-control/frontend"; output_name=frontend_digest ;;
+              *)
+                echo "::error::unsupported image key during publish verification: $img"
+                exit 1
+                ;;
+            esac
+            RAW="$(docker buildx imagetools inspect "${image_name}:${RC_TAG}" --raw)"
+            if ! printf '%s' "$RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+            ' >/dev/null; then
+              echo "::error::published manifest ${image_name}:${RC_TAG} does not contain both linux/amd64 and linux/arm64"
+              printf '%s\n' "$RAW"
+              exit 1
+            fi
+            PUBLISHED_DIGEST="$(docker buildx imagetools inspect "${image_name}:${RC_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            if [ "$PUBLISHED_DIGEST" != "$digest" ]; then
+              echo "::error::published manifest digest ${PUBLISHED_DIGEST} for $img does not match the assembled digest ${digest}"
+              exit 1
+            fi
+            echo "${output_name}=${digest}" >> "$GITHUB_OUTPUT"
+          done
+
       - name: Dispatch rc-validate
         if: inputs.mode == 'cut' || inputs.mode == 'recut'
         env:
           GH_TOKEN: ${{ github.token }}
-          CUT_RC_TAG: ${{ steps.cut.outputs.rc_tag }}
-          RECUT_RC_TAG: ${{ steps.recut.outputs.rc_tag }}
-          # FAR-2745: a resume created no tag in this run; the proven existing
-          # tag is the dispatch identity. Read the three through env and select
-          # in the shell rather than an `||` chain across skipped steps.
-          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
+          RC_TAG: ${{ needs.release-prepare.outputs.rc_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          RC_TAG="${RESUME_RC_TAG:-}${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
           if [ -z "$RC_TAG" ]; then
             echo "::error::No RC tag is available to validate; refusing to dispatch an unspecified release."
             exit 1
           fi
-
           # FAR-2800: validation is independent of any deployment. rc-validate
           # boots the RC's own disposable stack and fuzzes that, so it takes
           # nothing but the tag. Dispatched from main so the CURRENT validation
@@ -3597,12 +4262,8 @@ jobs:
           # artefact under test, which is what lets an already-cut RC be
           # re-validated after a validation-only fix.
           gh workflow run rc-validate.yml --ref main -f rc_tag="${RC_TAG}"
-
           echo "Dispatched rc-validate for ${RC_TAG}."
 
-      # -----------------------------------------------------------------------
-      # Retag container images for GA (promote only)
-      # -----------------------------------------------------------------------
       - name: Retag container images for GA
         id: retag_images
         if: inputs.mode == 'promote'
@@ -3625,25 +4286,43 @@ jobs:
           # Log in to GHCR
           echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
 
+          # Verify every source RC manifest is two-architecture BEFORE any
+          # stable tag is repointed. Checking only after the retag would leave
+          # :latest and vX.Y.Z already moved onto a single-architecture index
+          # when the check fails.
           for img in all-in-one backend frontend runner-opencode; do
             case "$img" in
-              all-in-one)
-                image_name="$IMAGE_NAMESPACE"
+              all-in-one) image_name="$IMAGE_NAMESPACE" ;;
+              backend) image_name="$IMAGE_NAMESPACE/backend" ;;
+              frontend) image_name="$IMAGE_NAMESPACE/frontend" ;;
+              runner-opencode) image_name="$IMAGE_NAMESPACE/runner-opencode" ;;
+              *)
+                echo "::error::unsupported image key during retag preflight: $img"
+                exit 1
                 ;;
-              backend)
-                image_name="$IMAGE_NAMESPACE/backend"
+            esac
+            SOURCE_RAW="$(docker buildx imagetools inspect "ghcr.io/$image_name:$RC_TAG" --raw)"
+            if ! printf '%s' "$SOURCE_RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+            ' >/dev/null; then
+              echo "::error::source RC manifest ghcr.io/$image_name:$RC_TAG does not contain both linux/amd64 and linux/arm64; refusing to retag GA tags"
+              printf '%s\n' "$SOURCE_RAW"
+              exit 1
+            fi
+          done
+
+          for img in all-in-one backend frontend runner-opencode; do
+            case "$img" in
+              all-in-one) image_name="$IMAGE_NAMESPACE" ;;
+              backend) image_name="$IMAGE_NAMESPACE/backend" ;;
+              frontend) image_name="$IMAGE_NAMESPACE/frontend" ;;
+              runner-opencode) image_name="$IMAGE_NAMESPACE/runner-opencode" ;;
+              *)
+                echo "::error::unsupported image key during retag: $img"
+                exit 1
                 ;;
-              frontend)
-                image_name="$IMAGE_NAMESPACE/frontend"
-                ;;
-               runner-opencode)
-                 image_name="$IMAGE_NAMESPACE/runner-opencode"
-                 ;;
-               *)
-                 echo "::error::unsupported image key during retag: $img"
-                 exit 1
-                 ;;
-             esac
+            esac
 
             # Both stable spellings are published: the v-prefixed tag is the one
             # the GA compose bundle pins (matching the RC bundle's own v-prefix
@@ -3651,26 +4330,22 @@ jobs:
             # what the Helm chart's appVersion resolves to.
             echo "Retagging $img ($RC_TAG -> v$VERSION_NUM, $VERSION_NUM, latest)..."
 
-            if docker buildx imagetools create \
+            # imagetools copies the whole manifest index. There is no safe
+            # pull/tag/push fallback: that would drop the non-host architecture
+            # and silently publish a single-architecture stable tag. Fail closed.
+            if ! docker buildx imagetools create \
                 --tag "ghcr.io/$image_name:v$VERSION_NUM" \
                 --tag "ghcr.io/$image_name:$VERSION_NUM" \
                 --tag "ghcr.io/$image_name:latest" \
                 "ghcr.io/$image_name:$RC_TAG"; then
-              echo "Retagged $img via imagetools."
-            else
-              echo "imagetools retag failed; falling back to docker pull/tag/push..."
-              docker pull "ghcr.io/$image_name:$RC_TAG"
-              docker tag "ghcr.io/$image_name:$RC_TAG" "ghcr.io/$image_name:v$VERSION_NUM"
-              docker tag "ghcr.io/$image_name:$RC_TAG" "ghcr.io/$image_name:$VERSION_NUM"
-              docker tag "ghcr.io/$image_name:$RC_TAG" "ghcr.io/$image_name:latest"
-              docker push "ghcr.io/$image_name:v$VERSION_NUM"
-              docker push "ghcr.io/$image_name:$VERSION_NUM"
-              docker push "ghcr.io/$image_name:latest"
-              echo "Retagged $img via docker pull/tag/push."
+              echo "::error::imagetools retag failed for $img; refusing to fall back to a single-architecture pull/tag/push."
+              exit 1
             fi
+            echo "Retagged $img via imagetools."
           done
 
-          # Resolve the GA manifest digest after both stable tags are published.
+          # Resolve the GA manifest digest after both stable tags are published
+          # and verify the retag preserved both architectures.
           for img in all-in-one backend frontend runner-opencode; do
             case "$img" in
               all-in-one) image_name="$IMAGE_NAMESPACE"; output_name=all_in_one_digest ;;
@@ -3683,6 +4358,15 @@ jobs:
                 ;;
             esac
 
+            RAW="$(docker buildx imagetools inspect "ghcr.io/$image_name:$VERSION_NUM" --raw)"
+            if ! printf '%s' "$RAW" | jq -e '
+            [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+            | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+            ' >/dev/null; then
+              echo "::error::retagged GA manifest ghcr.io/$image_name:$VERSION_NUM does not contain both linux/amd64 and linux/arm64"
+              printf '%s\n' "$RAW"
+              exit 1
+            fi
             digest="$(docker buildx imagetools inspect "ghcr.io/$image_name:$VERSION_NUM" --format '{{json .Manifest.Digest}}' | tr -d '"')"
             if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "::error::missing or invalid digest for ghcr.io/$image_name:$VERSION_NUM: $digest"
@@ -3694,10 +4378,6 @@ jobs:
             fi
             echo "$img=ghcr.io/$image_name@$digest"
           done
-
-      # -----------------------------------------------------------------------
-      # Push Helm chart to OCI registry (promote only)
-      # -----------------------------------------------------------------------
       - name: Push Helm chart to OCI registry
 
         if: inputs.mode == 'promote'
@@ -3857,7 +4537,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           GA_TAG="v${VERSION}"
           if [ "${RESUME:-false}" = "true" ]; then
@@ -3934,7 +4618,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           # FAR-2802: a resumed promote may reach this step after a manual or
           # partial lift, so an absent freeze is tolerated. A query error is NOT
@@ -3965,50 +4653,30 @@ jobs:
       # succeeded, macos-installer failed with "rc_tag input is required").
       # Promote mode never sets cut/recut outputs, so it cannot capture a GA
       # value here.
+
       - name: Expose release candidate tag
         id: rc-output
         if: always()
-        shell: bash
         env:
-          MODE: ${{ inputs.mode }}
-          CUT_RC_TAG: ${{ steps.cut.outputs.rc_tag }}
-          RECUT_RC_TAG: ${{ steps.recut.outputs.rc_tag }}
-          # FAR-2745: a resumed run created no tag above; its proven existing RC
-          # tag and exact cut commit are the published identity.
-          RESUME_RC_TAG: ${{ steps.resume-proof.outputs.rc_tag }}
-          CUT_SHA: ${{ steps.cut.outputs.cut_sha }}
-          RESUME_CUT_SHA: ${{ steps.resume-proof.outputs.cut_sha }}
-          TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
-          TARGET_PINNED: ${{ needs.resolve-target.outputs.target_pinned }}
+          RC_TAG: ${{ needs.release-prepare.outputs.rc_tag }}
+          PREPARE_TARGET_SHA: ${{ needs.release-prepare.outputs.target_sha }}
+          PREPARE_TARGET_PINNED: ${{ needs.release-prepare.outputs.target_pinned }}
+          RESOLVED_TARGET_SHA: ${{ needs.resolve-target.outputs.target_sha }}
+          RESOLVED_TARGET_PINNED: ${{ needs.resolve-target.outputs.target_pinned }}
+        shell: bash
         run: |
           set -euo pipefail
-          rc_tag="${RESUME_RC_TAG:-}${CUT_RC_TAG:-}${RECUT_RC_TAG:-}"
-          echo "rc_tag=${rc_tag}" >> "$GITHUB_OUTPUT"
-          # FAR-2752: the published target must be the commit the RC tag actually
-          # points at. `cut` tags the merge commit of its version-bump PR - a
-          # commit that did not exist when resolve-target sampled origin/main - so
-          # for cut the target is the cut step's own merged commit, never the
-          # origin/main sample. A recut (and only a recut) publishes the single
-          # resolved target it validated, which may be pinned. In GA mode the
-          # resolved target is the validated RC commit; the GA tag is the
-          # release-metadata commit built directly on top of it (FAR-3090).
-          if [ "${MODE:-}" = "cut" ]; then
-            cut_sha="${CUT_SHA:-${RESUME_CUT_SHA:-}}"
-            if [ -z "${cut_sha:-}" ]; then
-              echo "::error::cut produced no exact merged commit SHA to record as the release target."
-              exit 1
-            fi
-            target_sha="${cut_sha}"
-            target_pinned="false"
-          else
-            target_sha="${TARGET_SHA:-}"
-            target_pinned="${TARGET_PINNED:-}"
-          fi
+          # cut/recut publish the commit the prepare job tagged; promote has no
+          # prepare job and records the single resolved target (the validated RC
+          # commit).
+          TARGET_SHA="${PREPARE_TARGET_SHA:-$RESOLVED_TARGET_SHA}"
+          TARGET_PINNED="${PREPARE_TARGET_PINNED:-$RESOLVED_TARGET_PINNED}"
           {
-            echo "target_sha=${target_sha}"
-            echo "target_pinned=${target_pinned}"
+            echo "rc_tag=${RC_TAG}"
+            echo "target_sha=${TARGET_SHA}"
+            echo "target_pinned=${TARGET_PINNED}"
           } >> "$GITHUB_OUTPUT"
-          echo "Release candidate tag exposed to dependent jobs: '${rc_tag}' (target ${target_sha}, pinned=${target_pinned})"
+          echo "Release candidate tag exposed to dependent jobs: '${RC_TAG}' (target ${TARGET_SHA}, pinned=${TARGET_PINNED})"
 
   # ---------------------------------------------------------------------------
   # Post-release air-gap verification (FAR-1770)
@@ -4382,8 +5050,11 @@ jobs:
     # outright in resume-artefacts (the cached set is Alpha Linux+macOS only),
     # so the builder must never run on a resume either.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
+    # The payload workflow also calls the pinned MXC reusable build, whose
+    # attestation verification reads Actions run/attestation metadata.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-artifacts.yml
@@ -4400,11 +5071,14 @@ jobs:
     # FAR-2745 (M3): a resume never builds - see windows-native-artifacts.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     # The reusable workflow declares OIDC and attestation permissions for its
-    # non-dry-run signing/attestation jobs. Permissions cannot be elevated
+    # non-dry-run signing/attestation jobs, and actions: read for its
+    # native-artifacts-rehearsal job (which calls windows-artifacts.yml, whose
+    # mxc-build job reads actions). Permissions cannot be elevated
     # across a reusable-workflow boundary, so grant the caller the maximum
     # permissions the called workflow can request.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-installer.yml
@@ -4413,6 +5087,11 @@ jobs:
       rc_tag: ${{ needs.release.outputs.rc_tag }}
       ref: ${{ needs.release.outputs.rc_tag }}
       mode: ${{ inputs.mode }}
+      release_call: true
+      # FAR-3126: the installer build verifies the downloaded payload by this
+      # exact digest (and its build-provenance attestation) before staging it.
+      payload_sha256: ${{ needs.windows-native-artifacts.outputs.payload_sha256 }}
+
     secrets: inherit
 
 
@@ -4437,11 +5116,14 @@ jobs:
       fail-fast: false
       matrix:
         architecture: [arm64, x86_64]
-    # macOS currently declares only contents: read. The structural test derives
-    # this from the called workflow and forces a caller update if macOS ever
-    # adds an attest/OIDC job that requires a stronger permission.
+    # macOS now calls the reusable pinned MXC build (its own attestation job
+    # needs OIDC/attestations/actions reads); the structural test derives this
+    # ceiling from the called workflow and forces a caller update on drift.
     permissions:
       contents: read
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/macos-installer.yml
     with:
       version: ${{ inputs.version }}
@@ -4506,6 +5188,7 @@ jobs:
     # hashing and compose packaging, plus upload of the signed manifest. Do not
     # shrink this back toward the observed download time.
     timeout-minutes: 90
+    environment: release
     permissions:
       contents: read
     steps:
@@ -4739,7 +5422,36 @@ jobs:
               # a single chunk regardless of how large the installers are.
               with path.open("rb") as handle:
                   return hashlib.file_digest(handle, "sha256").hexdigest()
+          # FAR-3126: when Windows is included, embed the installer provenance
+          # manifest (the attested payload digest, the payload manifest's native
+          # digests and the toolchain) in the signed release manifest. Verify the
+          # embedded installer digest against the signed exe's bytes so a release
+          # verifier can prove the installer matches the attested payload inputs.
+          manifest_extras = {}
+          if include_windows:
+              installer_name = f"farna-control-{version}-windows-amd64.exe"
+              windows_manifest_path = root / "windows-installer-manifest.json"
+              if not windows_manifest_path.is_file():
+                  raise SystemExit("include_windows=true but windows-installer-manifest.json is missing from the windows-installer artifact")
+              windows_manifest = json.loads(windows_manifest_path.read_text(encoding="utf-8"))
+              installer_entry = windows_manifest.get("installer") or {}
+              if installer_entry.get("filename") != installer_name:
+                  raise SystemExit(f"windows-installer-manifest.json names installer {installer_entry.get('filename')!r}, expected {installer_name!r}")
+              if installer_entry.get("sha256") != digest(root / installer_name):
+                  raise SystemExit("windows-installer-manifest.json installer sha256 does not match the signed Windows installer bytes")
+              payload_entry = windows_manifest.get("payload") or {}
+              if payload_entry.get("attestation_verified") is not True:
+                  raise SystemExit("windows-installer-manifest.json does not record a verified payload attestation")
+              payload_sha = payload_entry.get("sha256")
+              if not isinstance(payload_sha, str) or len(payload_sha) != 64:
+                  raise SystemExit("windows-installer-manifest.json carries no valid attested payload sha256")
+              if not isinstance(payload_entry.get("manifest"), dict):
+                  raise SystemExit("windows-installer-manifest.json carries no payload manifest digests/toolchain")
+              if windows_manifest.get("version") != version:
+                  raise SystemExit(f"windows-installer-manifest.json version {windows_manifest.get('version')!r} does not match release version {version!r}")
+              manifest_extras["windows_provenance"] = windows_manifest
           body = m.build_release_manifest(release=f"bundle-v{version}", platform="multi-platform", generated_at=os.environ["SOURCE_COMMIT"], components=components, artifacts=[{"name": n, "sha256": digest(root / n), "version": version} for n in names])
+          body.update(manifest_extras)
           payload = json.dumps(body, indent=2, sort_keys=True).encode()
           signing_key = os.environ["MANIFEST_SIGNING_KEY"]
           if len(signing_key) != 64:
@@ -6180,6 +6892,7 @@ jobs:
     # set over the network, so it gets the same generous budget (FAR-2744).
     # Raised from 15 minutes.
     timeout-minutes: 90
+    environment: release
     permissions:
       contents: write
       # FAR-3268: attest the GA compose file artefacts and sign SHA256SUMS.
@@ -6621,14 +7334,14 @@ jobs:
   # wrapper and must never gain a second publisher.
   #
   # FAR-3011: trusted publishing is NOT registered for this repository, so the
-  # OIDC exchange is refused (invalid-publisher). The org API token
-  # (repository secret PYPI_TOKEN) is the working publisher for now. Once a
-  # human registers the PyPI trusted publisher for this repo/workflow and the
-  # `pypi` environment, remove the `password:` parameter and trusted publishing
-  # works again. Until then this job authenticates with the token and produces
-  # NO PEP 740 attestations: with an explicit password the publish action
-  # disables trusted publishing, which attestations require (see the publish
-  # step for details).
+  # OIDC exchange is refused (invalid-publisher). The org API token (the
+  # `pypi` environment secret PYPI_TOKEN) is the working publisher for now.
+  # Once a human registers the PyPI trusted publisher for this repo/workflow
+  # and the `pypi` environment, remove the `password:` parameter and trusted
+  # publishing works again. Until then this job authenticates with the token
+  # and produces NO PEP 740 attestations: with an explicit password the publish
+  # action disables trusted publishing, which attestations require (see the
+  # publish step for details).
   # ---------------------------------------------------------------------------
   publish-pypi:
     name: Publish farna-control to PyPI
@@ -6756,11 +7469,12 @@ jobs:
           esac
 
       - name: Publish farna-control to PyPI
-        # FAR-3011: the org API token (repository secret PYPI_TOKEN) is the
-        # working publisher until a human registers the PyPI trusted publisher
-        # for this repository, workflow and `pypi` environment; the OIDC
-        # exchange fails as invalid-publisher without that registration. Once
-        # the trusted publisher exists, remove `password:` to restore OIDC.
+        # FAR-3011: the org API token (the `pypi` environment secret
+        # PYPI_TOKEN) is the working publisher until a human registers the PyPI
+        # trusted publisher for this repository, workflow and `pypi`
+        # environment; the OIDC exchange fails as invalid-publisher without
+        # that registration. Once the trusted publisher exists, remove
+        # `password:` to restore OIDC.
         # With an explicit password the action sets TRUSTED_PUBLISHING=false and
         # ignores `attestations: true`, so attestations are disabled explicitly
         # (PEP 740 attestations require trusted publishing). Restore
@@ -7168,7 +7882,16 @@ jobs:
       - name: Generate the CycloneDX SBOM
         # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
         # build scripts run and the one dependency is a verified version.
-        run: uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json
+        env:
+          # FAR-3126: native Windows payload components appear in the SBOM only
+          # when the release includes Windows.
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
+        run: |
+          windows_arg=""
+          if [ "${INCLUDE_WINDOWS}" = "true" ]; then
+            windows_arg="--include-windows"
+          fi
+          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json $windows_arg
 
       - name: Verify the SBOM is valid CycloneDX
         shell: bash
@@ -7430,7 +8153,7 @@ jobs:
   # Freeze finalizer (FAR-2316)
   #
   # A failed `cut`/`recut` can strand `release-freeze` and pause EVERY merge:
-  # merge-queue.yml's freeze gate refuses to merge while that branch exists.
+  # The merge pipeline refuses to merge while that branch exists.
   # The decision is made here, in a dedicated job that runs after the whole
   # publication chain, from LIVE ref state - never from an upstream step's
   # outcome. A step inside `release` cannot do this: a step placed before the
@@ -7440,7 +8163,7 @@ jobs:
   # ---------------------------------------------------------------------------
   freeze-cleanup:
     name: Clear release freeze after a failed cut or recut
-    needs: [preflight, release, resume-artefacts, bundle, linux-deb, windows-installer, macos-installer, final-release-manifest, attest-artefacts, publish-release]
+    needs: [preflight, release-prepare, release, resume-artefacts, bundle, linux-deb, windows-installer, macos-installer, final-release-manifest, attest-artefacts, publish-release]
     # `always()` lets this run after a failed publication chain; `failure()`
     # keeps it out of a successful release (where the freeze is deliberate).
     # `needs.preflight.result == 'success'` keeps it out of a run whose
@@ -7462,11 +8185,11 @@ jobs:
           persist-credentials: true
 
       - name: Clear the early release freeze recorded by this run (FAR-2831)
-        if: needs.release.outputs.early_freeze_sha != ''
+        if: needs.release-prepare.outputs.early_freeze_sha != ''
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
-          EARLY_FREEZE_SHA: ${{ needs.release.outputs.early_freeze_sha }}
+          EARLY_FREEZE_SHA: ${{ needs.release-prepare.outputs.early_freeze_sha }}
           RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
         run: |
           set -euo pipefail
@@ -7482,7 +8205,7 @@ jobs:
 
           EARLY_FREEZE_SHA="${EARLY_FREEZE_SHA:-}"
           if [ -z "$EARLY_FREEZE_SHA" ]; then
-            echo "::error::The release job reported no early freeze commit; refusing to treat an unknown commit as this run's freeze."
+            echo "::error::The release-prepare job reported no early freeze commit; refusing to treat an unknown commit as this run's freeze."
             exit 1
           fi
 
@@ -7541,7 +8264,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           if ! marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze; then
             echo "::error::Could not delete refs/heads/release-freeze after a failed cut; the merge queue remains paused."
@@ -7667,7 +8394,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           if ! marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze; then
             echo "::error::Could not delete refs/heads/release-freeze after a failed cut/recut; the merge queue remains paused."

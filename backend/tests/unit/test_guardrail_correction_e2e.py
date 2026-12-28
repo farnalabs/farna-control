@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.feedback_manager import FeedbackManager
 from farna.core.guardrails.correction import (
     CorrectionDefinition,
@@ -85,19 +85,19 @@ def _guardrail(
     detection_type: str = "regex",
     pattern: str = r"(?i)secret[:=]\s*\S+",
     field: str = "body",
-) -> EvalDefinition:
+) -> CheckDefinition:
     config: dict[str, Any] = {
         "interception_point": "input",
         "action": action,
         "detection": {"type": detection_type, "pattern": pattern, "field": field},
     }
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG,
         pipeline_id=uuid.uuid4(),
         node_id="node_a",
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="warn",
     )
@@ -159,8 +159,8 @@ async def _run_scenario(
     *,
     backend: Any,
     correction: CorrectionDefinition,
-    guardrail: EvalDefinition,
-    bound_guardrails: list[EvalDefinition] | None = None,
+    guardrail: CheckDefinition,
+    bound_guardrails: list[CheckDefinition] | None = None,
     session: AsyncMock | None = None,
     node_input: dict[str, Any] | None = None,
     active_corrections: int = 0,
@@ -267,6 +267,24 @@ async def test_e2e_clean_correction_resolves_no_hitl():
     assert outcome["result"]["needs_human_review"] is False
     # Record resolved.
     assert outcome["record"].feedback_status == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_e2e_correction_state_scrubs_credentials_before_persistence():
+    """OBS-02: the produced output recorded in the durable correction_state
+    JSONB column is credential-scrubbed before it is assigned to the record."""
+    guardrail = _guardrail()
+    correction = _correction()
+    seeded = "ghp_" + ("a" * 40)
+    redacted = redact_payload({"body": "secret: hunter2"}, correction.input_redaction_patterns)
+    produced = {"body": "safe now", "api_key": "opaque-api-secret", "note": f"used {seeded}"}
+    backend = _StubCorrectionBackend({_fixture_key(correction, redacted): json.dumps(produced)})
+    outcome = await _run_scenario(backend=backend, correction=correction, guardrail=guardrail)
+    state = outcome["record"].correction_state
+    assert state is not None
+    assert seeded not in str(state)
+    assert "opaque-api-secret" not in str(state)
+    assert state["produced_output"]["api_key"] == "[REDACTED]"
 
 
 # ---------------------------------------------------------------------------

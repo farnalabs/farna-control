@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -43,6 +44,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from farna.db.models.base import ONDELETE_SET_NULL, OrgScoped
+from farna.vocab_compat import StorageStatusType
 
 if TYPE_CHECKING:
     from farna.db.models.pipeline import Pipeline
@@ -67,6 +69,10 @@ class RunDailyFact(OrgScoped):
         Index("ix_run_daily_facts_org_date", "organisation_id", "run_date"),
         # One fact per run — the upsert target of the live writer and backfill.
         Index("uq_run_daily_facts_run_id", "run_id", unique=True),
+        CheckConstraint(
+            "alert_provider IS NULL OR alert_provider IN ('sentry', 'datadog')",
+            name="ck_run_daily_facts_alert_provider",
+        ),
     )
 
     run_id: Mapped[uuid.UUID] = mapped_column(
@@ -81,6 +87,7 @@ class RunDailyFact(OrgScoped):
     pipeline_name: Mapped[str | None] = mapped_column(String(255))
     folder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("pipeline_folders.id", ondelete=ONDELETE_SET_NULL), index=True)
     trigger_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    alert_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # FAR-1141 / ADR-042: the run's execution origin copied from
     # ``Run.execution_origin`` at finalize so the analytics read path NEVER
     # joins ``runs`` (ADR 020) and the marker outlives the 90-day run purge.
@@ -98,7 +105,7 @@ class RunDailyFact(OrgScoped):
         Uuid(),
         comment=("NOT a FK — facts survive the run purge (ADR 020); NULL for manual runs and for pre-FAR-1421 facts"),
     )
-    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[str] = mapped_column(StorageStatusType(30), nullable=False)
     total_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
     total_tokens: Mapped[int | None] = mapped_column(Integer)
     duration_ms: Mapped[int | None] = mapped_column(BigInteger)

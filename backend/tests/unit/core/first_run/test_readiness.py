@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.first_run import readiness as first_run
 from farna.core.first_run.readiness import (
     FIRST_RUN_STEP,
@@ -31,6 +32,7 @@ from farna.core.first_run.readiness import (
     caller_can,
     resolve_runner_readiness,
 )
+from farna.db.bundled_runner_template import BUNDLED_RUNNER_IMAGE_REF
 from farna.db.models.base import Base
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
@@ -44,6 +46,7 @@ _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _SNAPSHOT_ID = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _NOW = datetime(2026, 12, 13, 12, 0, 0, tzinfo=UTC)
+_REAL_KUBERNETES_IMAGE_REF = "ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "1" * 64
 
 _TABLES = [
     ModelBackend.__table__,
@@ -52,6 +55,19 @@ _TABLES = [
     EnvironmentProfile.__table__,
     RunnerProbeCache.__table__,
 ]
+
+_ENGINE_ENV = (
+    "FARNA_CONTROL_E2B_API_KEY",
+    "FARNA_CONTROL_DOCKER_HOST",
+    "DOCKER_HOST",
+    "FARNA_CONTROL_KUBERNETES_ENABLED",
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_engine_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _ENGINE_ENV:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -67,7 +83,7 @@ async def db_session(tmp_path) -> AsyncGenerator[AsyncSession, None]:
 
 @pytest.fixture
 def no_side_facts(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
         return False
 
     async def _no_probe_rows(session: AsyncSession, *, org_id: uuid.UUID) -> list[RunnerProbeCache]:
@@ -128,6 +144,17 @@ def _runner_profile(name: str = "Bundled Runner (Docker)", *, org_id: uuid.UUID 
     )
 
 
+def _kubernetes_runner_profile(*, org_id: uuid.UUID = _ORG_ID, image_ref: str | None = _REAL_KUBERNETES_IMAGE_REF) -> EnvironmentProfile:
+    return EnvironmentProfile(
+        organisation_id=org_id,
+        account_id=_ACCOUNT_ID,
+        name="Kubernetes Runner",
+        provider_type="kubernetes",
+        image_ref=image_ref,
+        visibility="org",
+    )
+
+
 def _probe(*, engine_reachable: bool = True, images_present: bool | None = True, age_seconds: int = 0, machine_id: str = "machine-a") -> RunnerProbeCache:
     return RunnerProbeCache(
         organisation_id=_ORG_ID,
@@ -179,8 +206,9 @@ def test_runner_without_a_docker_endpoint_is_not_ready() -> None:
     readiness = resolve_runner_readiness(engine_configured=False, runner_profiles=[], probe_rows=[], now=_NOW)
     assert readiness.state == "not_ready"
     assert readiness.reason is not None
-    assert "Docker engine" in readiness.reason
+    assert "No execution engine is configured" in readiness.reason
     assert readiness.fix is not None
+    assert "FARNA_CONTROL_KUBERNETES_ENABLED" in readiness.fix
 
 
 def test_runner_without_a_profile_is_not_ready() -> None:
@@ -216,6 +244,104 @@ def test_runner_names_every_profile_sorted() -> None:
     assert readiness.runner == "Alpha Runner, Zeta Runner"
 
 
+def test_runner_names_a_seeded_kubernetes_profile() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=True,
+        runner_profiles=[_kubernetes_runner_profile()],
+        probe_rows=[_probe()],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
+    assert readiness.state == "ready"
+    assert readiness.runner == "Kubernetes Runner"
+    assert readiness.reason is None
+
+
+def test_runner_with_kubernetes_profile_placeholder_image_ref_is_not_ready() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=False,
+        runner_profiles=[_kubernetes_runner_profile(image_ref=BUNDLED_RUNNER_IMAGE_REF)],
+        probe_rows=[],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
+    assert readiness.state == "not_ready"
+    assert readiness.reason == ("The Kubernetes Runner profile still carries the release placeholder image_ref, so it cannot provision a workspace pod.")
+    assert readiness.fix == ("Set the Kubernetes Runner profile's image_ref to a real runner container image on the Runners page, then re-check.")
+
+
+def test_runner_with_kubernetes_profile_missing_image_ref_is_not_ready() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=False,
+        runner_profiles=[_kubernetes_runner_profile(image_ref=None)],
+        probe_rows=[],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
+    assert readiness.state == "not_ready"
+    assert readiness.reason == "The Kubernetes Runner profile declares no image_ref, so it cannot provision a workspace pod."
+    assert readiness.fix is not None
+
+
+def test_runner_uses_a_ready_docker_engine_when_kubernetes_has_no_profile() -> None:
+    # Kubernetes is configured without its seeded Kubernetes Runner profile,
+    # but the Docker engine is configured and its healthy profile is
+    # dispatch-ready: readiness must be ready naming the Docker profile, not
+    # short-circuit to "No Kubernetes Runner profile".
+    readiness = resolve_runner_readiness(
+        engine_configured=True,
+        runner_profiles=[_runner_profile()],
+        probe_rows=[_probe()],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
+    assert readiness.state == "ready"
+    assert readiness.runner == "Bundled Runner (Docker)"
+    assert readiness.reason is None
+
+
+def test_runner_with_kubernetes_configured_without_a_kubernetes_profile_and_no_other_engine_is_not_ready() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=False,
+        runner_profiles=[],
+        probe_rows=[],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
+    assert readiness.state == "not_ready"
+    assert readiness.reason == "No Kubernetes Runner profile exists in this organisation."
+    assert readiness.fix == "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
+
+
+def test_runner_names_only_the_docker_profile_ignoring_a_leftover_kubernetes_profile() -> None:
+    # A leftover (or operator-created) kubernetes profile in the org must not
+    # read as Docker-ready when the Kubernetes provider is unregistered: its
+    # row is unavailable and dispatch fails closed.
+    readiness = resolve_runner_readiness(
+        engine_configured=True,
+        runner_profiles=[_runner_profile(), _kubernetes_runner_profile()],
+        probe_rows=[_probe()],
+        now=_NOW,
+        configured_providers=("runner_docker",),
+    )
+    assert readiness.state == "ready"
+    assert readiness.runner == "Bundled Runner (Docker)"
+    assert readiness.reason is None
+
+
+def test_runner_names_both_profiles_when_both_configured_engines_are_ready() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=True,
+        runner_profiles=[_runner_profile(), _kubernetes_runner_profile()],
+        probe_rows=[_probe()],
+        now=_NOW,
+        configured_providers=("runner_docker", "kubernetes"),
+    )
+    assert readiness.state == "ready"
+    assert readiness.runner == "Bundled Runner (Docker), Kubernetes Runner"
+    assert readiness.reason is None
+
+
 def test_runner_with_a_missing_image_is_not_ready() -> None:
     readiness = resolve_runner_readiness(engine_configured=True, runner_profiles=[_runner_profile()], probe_rows=[_probe(images_present=False)], now=_NOW)
     assert readiness.state == "not_ready"
@@ -235,16 +361,16 @@ def test_runner_readiness_is_never_required_for_the_first_run() -> None:
     assert readiness.required_for_first_run is False
 
 
-async def test_read_onboarding_dismissed_reads_the_org_row() -> None:
+async def test_read_onboarding_dismissed_reads_the_account_row() -> None:
     session = AsyncMock()
     result = MagicMock()
-    result.first.return_value = (True,)
+    result.first.return_value = (uuid.uuid4(),)
     session.execute = AsyncMock(return_value=result)
 
-    assert await first_run.read_onboarding_dismissed(session, _ORG_ID) is True
+    assert await first_run.read_onboarding_dismissed(session, _ORG_ID, _ACCOUNT_ID) is True
     statement = str(session.execute.await_args.args[0])
-    assert "onboarding_progress" in statement
-    assert "dismissed" in statement
+    assert "onboarding_dismissal" in statement
+    assert "account_id" in statement
 
 
 async def test_read_onboarding_dismissed_defaults_to_false_without_a_row() -> None:
@@ -253,11 +379,11 @@ async def test_read_onboarding_dismissed_defaults_to_false_without_a_row() -> No
     result.first.return_value = None
     session.execute = AsyncMock(return_value=result)
 
-    assert await first_run.read_onboarding_dismissed(session, _ORG_ID) is False
+    assert await first_run.read_onboarding_dismissed(session, _ORG_ID, _ACCOUNT_ID) is False
 
 
 async def test_pristine_install_offers_the_actionable_steps(db_session: AsyncSession, no_side_facts: None) -> None:
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.model_backend_configured is False
     assert result.pipeline_exists is False
@@ -270,7 +396,7 @@ async def test_pristine_install_offers_the_actionable_steps(db_session: AsyncSes
 async def test_a_failed_first_run_is_not_a_successful_run(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend(), _pipeline(), _run(status="failed"))
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.pipeline_exists is True
     assert result.successful_terminal_run_exists is False
@@ -280,7 +406,7 @@ async def test_a_failed_first_run_is_not_a_successful_run(db_session: AsyncSessi
 async def test_a_completed_run_is_a_successful_run(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend(), _pipeline(), _run(status="complete"))
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.successful_terminal_run_exists is True
     assert not result.actionable_steps
@@ -288,13 +414,13 @@ async def test_a_completed_run_is_a_successful_run(db_session: AsyncSession, no_
 
 @pytest.mark.parametrize(
     "status",
-    ["failed", "cancelled", "eval_failed", "stalled", "budget_exceeded", "router_no_match", "cost_ceiling_exceeded", "compensation_failed", "rejected"],
-    ids=["failed", "cancelled", "eval-failed", "stalled", "budget-exceeded", "router-no-match", "cost-ceiling-exceeded", "compensation-failed", "rejected"],
+    ["failed", "cancelled", "check_failed", "stalled", "budget_exceeded", "router_no_match", "cost_ceiling_exceeded", "compensation_failed", "rejected"],
+    ids=["failed", "cancelled", "check-failed", "stalled", "budget-exceeded", "router-no-match", "cost-ceiling-exceeded", "compensation-failed", "rejected"],
 )
 async def test_non_successful_terminal_statuses_do_not_count(db_session: AsyncSession, no_side_facts: None, status: str) -> None:
     await _seed(db_session, _pipeline(), _run(status=status))
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.successful_terminal_run_exists is False
 
@@ -302,7 +428,7 @@ async def test_non_successful_terminal_statuses_do_not_count(db_session: AsyncSe
 async def test_an_inactive_model_backend_does_not_count(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend(status="inactive"))
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.model_backend_configured is False
 
@@ -310,7 +436,7 @@ async def test_an_inactive_model_backend_does_not_count(db_session: AsyncSession
 async def test_an_active_model_backend_counts(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend())
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.model_backend_configured is True
     assert MODEL_BACKEND_STEP not in result.actionable_steps
@@ -321,7 +447,7 @@ async def test_an_archived_pipeline_does_not_count(db_session: AsyncSession, no_
     pipeline.archived_at = _NOW
     await _seed(db_session, pipeline)
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.pipeline_exists is False
 
@@ -331,7 +457,7 @@ async def test_a_soft_deleted_pipeline_does_not_count(db_session: AsyncSession, 
     pipeline.deleted_at = _NOW
     await _seed(db_session, pipeline)
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.pipeline_exists is False
 
@@ -345,7 +471,7 @@ async def test_another_orgs_facts_do_not_count(db_session: AsyncSession, no_side
         _run(status="complete", org_id=_OTHER_ORG_ID, pipeline_id=other_pipeline_id),
     )
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.model_backend_configured is False
     assert result.pipeline_exists is False
@@ -354,7 +480,7 @@ async def test_another_orgs_facts_do_not_count(db_session: AsyncSession, no_side
 
 @pytest.mark.parametrize("org_role", ["viewer", "runner"])
 async def test_a_caller_who_cannot_complete_any_step_is_not_shown_the_wizard(db_session: AsyncSession, no_side_facts: None, org_role: str) -> None:
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role=org_role, key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role=org_role, key_grants=None, engine_configured=False)
 
     assert not result.actionable_steps
     assert result.should_show is False
@@ -363,7 +489,7 @@ async def test_a_caller_who_cannot_complete_any_step_is_not_shown_the_wizard(db_
 async def test_a_runner_can_be_offered_the_first_run_once_a_model_backend_and_pipeline_exist(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _model_backend(), _pipeline())
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="runner", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="runner", key_grants=None, engine_configured=False)
 
     assert result.actionable_steps == [FIRST_RUN_STEP]
     assert result.should_show is True
@@ -372,7 +498,7 @@ async def test_a_runner_can_be_offered_the_first_run_once_a_model_backend_and_pi
 async def test_a_runner_is_not_offered_the_first_run_without_a_model_backend(db_session: AsyncSession, no_side_facts: None) -> None:
     await _seed(db_session, _pipeline())
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="runner", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="runner", key_grants=None, engine_configured=False)
 
     assert not result.actionable_steps
     assert result.should_show is False
@@ -384,6 +510,7 @@ async def test_a_grant_narrowed_key_only_gets_the_granted_step(db_session: Async
     result = await build_first_run_readiness(
         db_session,
         org_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
         org_role="admin",
         key_grants=frozenset({"run.trigger"}),
         engine_configured=False,
@@ -393,7 +520,7 @@ async def test_a_grant_narrowed_key_only_gets_the_granted_step(db_session: Async
 
 
 async def test_a_dismissed_wizard_is_not_shown_even_when_actionable(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _dismissed(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    async def _dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
         return True
 
     async def _no_probe_rows(session: AsyncSession, *, org_id: uuid.UUID) -> list[RunnerProbeCache]:
@@ -402,7 +529,7 @@ async def test_a_dismissed_wizard_is_not_shown_even_when_actionable(db_session: 
     monkeypatch.setattr(first_run, "read_onboarding_dismissed", _dismissed)
     monkeypatch.setattr(first_run, "list_runner_probe_cache", _no_probe_rows)
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=False)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False)
 
     assert result.dismissed is True
     assert result.actionable_steps == [MODEL_BACKEND_STEP, PIPELINE_STEP]
@@ -410,7 +537,9 @@ async def test_a_dismissed_wizard_is_not_shown_even_when_actionable(db_session: 
 
 
 async def test_the_builder_reports_a_ready_runner_from_a_fresh_probe(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+
+    async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
         return False
 
     async def _fresh_probe(session: AsyncSession, *, org_id: uuid.UUID) -> list[RunnerProbeCache]:
@@ -420,7 +549,184 @@ async def test_the_builder_reports_a_ready_runner_from_a_fresh_probe(db_session:
     monkeypatch.setattr(first_run, "list_runner_probe_cache", _fresh_probe)
     await _seed(db_session, _runner_profile())
 
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, org_role="admin", key_grants=None, engine_configured=True, now=_NOW)
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=True, now=_NOW)
 
     assert result.runner_readiness.state == "ready"
     assert result.runner_readiness.runner == "Bundled Runner (Docker)"
+
+
+async def test_the_builder_reads_the_seeded_kubernetes_runner_profile(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _kubernetes_runner_profile())
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "ready"
+    assert result.runner_readiness.runner == "Kubernetes Runner"
+    assert result.runner_readiness.reason is None
+    assert result.runner_readiness.fix is None
+
+
+async def test_a_kubernetes_enabled_install_reads_as_engine_configured(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # no_side_facts yields NO Docker probe rows: a Kubernetes-only install is
+    # ready from provider registration + its seeded profile, never from the
+    # Docker probe cache.
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _kubernetes_runner_profile())
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "ready"
+    assert result.runner_readiness.runner == "Kubernetes Runner"
+    assert result.runner_readiness.reason is None
+
+
+async def test_a_kubernetes_enabled_install_without_a_kubernetes_profile_is_not_ready(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _runner_profile())
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason == "No Kubernetes Runner profile exists in this organisation."
+    assert result.runner_readiness.fix == "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
+
+
+async def test_a_kubernetes_enabled_install_with_a_placeholder_image_is_not_ready(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _kubernetes_runner_profile(image_ref=BUNDLED_RUNNER_IMAGE_REF))
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "placeholder" in result.runner_readiness.reason
+    assert result.runner_readiness.fix is not None
+
+
+async def test_an_e2b_configured_install_is_ready_with_the_e2b_runner(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "e2b-test-key")
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "ready"
+    assert result.runner_readiness.runner == "E2B"
+    assert result.runner_readiness.reason is None
+    assert result.runner_readiness.fix is None
+
+
+async def test_an_e2b_provider_module_import_failure_is_not_ready(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Readiness follows the shared registration gate, including importability."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "e2b-test-key")
+    real_import = __import__
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "farna.core.runtime_provider.e2b":
+            raise ImportError("e2b provider dependency missing")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", _fake_import)
+    result = await build_first_run_readiness(
+        db_session,
+        org_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="admin",
+        key_grants=None,
+        engine_configured=False,
+        now=_NOW,
+    )
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "No execution engine is configured" in result.runner_readiness.reason
+
+
+async def test_a_kubernetes_provider_module_import_failure_is_not_ready(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _kubernetes_runner_profile())
+    real_import = __import__
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "farna.core.runtime_provider.k8s":
+            raise ImportError("k8s provider module missing")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", _fake_import)
+    result = await build_first_run_readiness(
+        db_session,
+        org_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="admin",
+        key_grants=None,
+        engine_configured=False,
+        now=_NOW,
+    )
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "No execution engine is configured" in result.runner_readiness.reason
+
+
+async def test_a_docker_provider_module_import_failure_reports_no_engine_not_no_profile(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAR-3490: a Docker endpoint with an unimportable Docker provider module
+    is excluded by the shared gate. The route's ``docker_engine_configured()``
+    delegates to that gate, so under the import failure it reads False and
+    readiness must take the no-engine branch rather than falling through to the
+    no-profile answer."""
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    real_import = __import__
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "farna.core.runtime_provider.docker" or name.startswith("farna.core.runtime_provider.docker."):
+            raise ImportError("docker provider dependency missing")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", _fake_import)
+    engine_configured = docker_engine_configured()
+    assert engine_configured is False
+    result = await build_first_run_readiness(
+        db_session,
+        org_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="admin",
+        key_grants=None,
+        engine_configured=engine_configured,
+        now=_NOW,
+    )
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "No execution engine is configured" in result.runner_readiness.reason
+    assert "No runner profile exists" not in result.runner_readiness.reason

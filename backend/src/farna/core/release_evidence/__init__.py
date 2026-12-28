@@ -21,7 +21,7 @@ from farna.core.release_evidence.export import encode_release_evidence
 from farna.core.release_evidence.model import (
     RELEASE_MANIFEST_KIND,
     RELEASE_MANIFEST_VERSION,
-    EvalOutcome,
+    CheckOutcome,
     EvidenceGap,
     RunReference,
     SignOff,
@@ -44,7 +44,7 @@ from farna.core.release_evidence.verify import ReleaseManifestVerification, veri
 __all__ = [
     "RELEASE_MANIFEST_KIND",
     "RELEASE_MANIFEST_VERSION",
-    "EvalOutcome",
+    "CheckOutcome",
     "EvidenceGap",
     "ReleaseCommit",
     "ReleaseManifestVerification",

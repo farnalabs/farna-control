@@ -148,7 +148,7 @@ def normalize_run_outcome(status: str | None) -> str:
     """Map a committed run status onto the SLI's ``ok`` / ``error`` buckets.
 
     Only a ``complete`` run is ``ok``. Every other committed TERMINAL status
-    (``failed``, ``cancelled``, ``rejected``, ``eval_failed``, ...) counts as
+    (``failed``, ``cancelled``, ``rejected``, ``check_failed``, ...) counts as
     ``error``, because the SLO is "runs that terminated successfully".
     """
     return "ok" if (status or "").strip().lower() in _SUCCESSFUL_RUN_STATUSES else "error"

@@ -338,7 +338,7 @@ trust-anchor caveat) are documented in
       (`backend/src/farna/core/license.py`,
       `backend/src/farna/core/feature_flags.py`,
       `backend/src/farna/api/routes/admin_license.py`, FAR-2153)
-      <!-- behaviour: license-18 | tests: none -->
+      <!-- behaviour: license-18 | tests: backend/tests/unit/core/test_license_persistence.py::test_install_survives_a_restart, backend/tests/unit/core/test_license_persistence.py::test_install_while_running_becomes_visible_without_a_restart, backend/tests/unit/core/test_license_persistence.py::test_removal_deletes_the_persisted_licence_and_falls_back_to_env, backend/tests/unit/core/test_license_persistence.py::test_persisted_install_overrides_the_env_floor, backend/tests/unit/core/test_license_persistence.py::test_parked_successor_survives_a_restart_without_displacing_the_active, backend/tests/unit/core/test_feature_flags_context.py::test_org_license_key_wins, backend/tests/unit/core/test_feature_flags_context.py::test_system_license_used_without_org_key, backend/tests/unit/core/test_feature_flags_context.py::test_env_license_key_used_without_system_license -->
 - [ ] License-driven gating is not applied to EVERY registered `feat-*` surface:
       `require_feature` / `get_plan_context` gate the licensed Team-tier
       surfaces (SSO administration, `/api/v1/teams`, the audit read surfaces
@@ -361,6 +361,15 @@ trust-anchor caveat) are documented in
   cited above.
 
 ## QA History
+
+- 2026-12-20: **Improve Architecture product-map walk**: bound the license-scope
+  durability and precedence behaviour (`license-18`) to its proving tests in
+  `tests/unit/core/test_license_persistence.py` (restart survival, running
+  visibility, persisted-delete fallback, persisted-install-over-env precedence,
+  parked successor) and `tests/unit/core/test_feature_flags_context.py`
+  (org -> persisted system -> env precedence rungs). Cleared its shrink-only
+  baseline entry; the entry remains `partial` only for the tracked
+  universal-gating deferral (`license-19`).
 
 - 2026-11-19: **Improve Architecture product-map walk** - tracked the shipped Stripe operator-alert surface, which neither product-map layer described. The webhook now alerts `ALERT_EMAIL_TO` for every commercially meaningful event (invoice.paid as a sale plus checkout completed/expired, payment-intent action/failure, dispute, refund and early-fraud warning), additively and without changing fulfilment or the response: alerts are queued ahead of fulfilment as never-raising background tasks, test-mode events are skipped via `livemode` with the `sk_live_` account-key fallback, dedup is keyed on the Stripe event id through the shared `core.event_dedup` helper, and a refused `starts_at` on a PAID invoice alerts inline under a bounded timeout (`stripe_webhook.py`, `core/event_dedup.py`, `test_stripe_webhook.py`, `test_event_dedup.py`). Added to the manifest `feat-license` registry and the Behaviors list; status stays `partial` (the manifest's universal-gating deferral is unchanged).
 

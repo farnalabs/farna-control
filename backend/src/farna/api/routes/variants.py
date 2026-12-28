@@ -15,7 +15,7 @@ from farna.api.constants import (
     MSG_RESOURCE_ALREADY_EXISTS,
     MSG_UNEXPECTED_ERROR,
 )
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, pipeline_not_runnable_http
@@ -32,7 +32,7 @@ from farna.db.crud.variant_group import (
     get_coverage_gaps,
     get_prompt_diffs,
     get_variant_group,
-    has_pipeline_default_evals,
+    has_pipeline_default_checks,
     list_variant_groups,
     restore_variant_group,
     run_variant_batch,
@@ -42,6 +42,7 @@ from farna.db.crud.variant_group import (
     validate_batch_ownership,
 )
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.ports import BindingRefusedError, UnboundSlotError
 
 _CODE_VARIANTS_CREATE_GROUP = "variants.create_group"
 _MSG_UNEXPECTED_ERROR_VARIANT_GROUP = "Unexpected error in variant group endpoint"
@@ -74,7 +75,7 @@ class VariantDef(BaseModel):
     name: str
     weight: float = Field(default=1.0, ge=0)
     run_context_overrides: dict[str, Any] = Field(default_factory=dict)
-    eval_definition_ids: list[str | uuid.UUID] = Field(default_factory=list)
+    check_definition_ids: list[str | uuid.UUID] = Field(default_factory=list)
 
 
 class CreateVariantGroupRequest(BaseModel):
@@ -85,7 +86,7 @@ class CreateVariantGroupRequest(BaseModel):
     selection_strategy: Literal["weighted", "single"] = "weighted"
     # ge=1 (FAR-604): 0 would permanently wedge the group's admission.
     max_concurrent_runs: int = Field(default=5, ge=1)
-    degraded_evals: bool = False
+    degraded_checks: bool = False
 
 
 class VariantGroupResponse(BaseModel):
@@ -97,7 +98,7 @@ class VariantGroupResponse(BaseModel):
     selection_strategy: str
     run_count: int
     max_concurrent_runs: int
-    degraded_evals: bool
+    degraded_checks: bool
     created_at: str
     updated_at: str
 
@@ -112,10 +113,10 @@ class RunVariantBatchResponse(BaseModel):
     runs: list[RunVariantResponse]
     count: int
     batch_id: uuid.UUID
-    # Eval-coverage signal (FAR-332 3g) — False when the pipeline has no default
-    # evals, so the frontend can show "no evals → cost/diff only". A warn, not a
+    # Check-coverage signal (FAR-332 3g) — False when the pipeline has no default
+    # checks, so the frontend can show "no checks → cost/diff only". A warn, not a
     # hard block: the batch still fires.
-    has_evals: bool = True
+    has_checks: bool = True
 
 
 class BatchRunCompare(BaseModel):
@@ -126,8 +127,8 @@ class BatchRunCompare(BaseModel):
     variant_name: str
     snapshot_id: uuid.UUID | None = None
     run_context_overrides: dict[str, Any] = Field(default_factory=dict)
-    eval_pass_rate: float | None = None
-    eval_count: int = 0
+    check_pass_rate: float | None = None
+    check_count: int = 0
     total_cost_usd: Any = None
     total_tokens: int | None = None
     # Per-node token breakdown (feat-variants per-token comparison): the
@@ -140,13 +141,13 @@ class BatchRunCompare(BaseModel):
 
 class BatchCompareResponse(BaseModel):
     batch_id: uuid.UUID
-    has_evals: bool = True
+    has_checks: bool = True
     runs: list[BatchRunCompare] = Field(default_factory=list)
 
 
 class CoverageGap(BaseModel):
     variant: dict[str, Any]
-    missing_evals: list[str]
+    missing_checks: list[str]
 
 
 class PromptDiffEntry(BaseModel):
@@ -230,7 +231,7 @@ def _variant_to_response(group: Any) -> dict[str, Any]:
         "selection_strategy": group.selection_strategy,
         "run_count": group.run_count or 0,
         "max_concurrent_runs": group.max_concurrent_runs,
-        "degraded_evals": group.degraded_evals,
+        "degraded_checks": group.degraded_checks,
         "created_at": group.created_at.isoformat() if group.created_at else "",
         "updated_at": group.updated_at.isoformat() if group.updated_at else "",
     }
@@ -267,7 +268,7 @@ async def create_group(
                 description=req.description,
                 selection_strategy=req.selection_strategy,
                 max_concurrent_runs=req.max_concurrent_runs,
-                degraded_evals=req.degraded_evals,
+                degraded_checks=req.degraded_checks,
             )
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_CREATE_GROUP)
@@ -418,7 +419,7 @@ async def update_group(
                 variants=_mint_variant_ids([v.model_dump() for v in req.variants]),
                 selection_strategy=req.selection_strategy,
                 max_concurrent_runs=req.max_concurrent_runs,
-                degraded_evals=req.degraded_evals,
+                degraded_checks=req.degraded_checks,
             )
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_UPDATE_GROUP)
@@ -632,6 +633,8 @@ async def run_variant(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception:
@@ -666,7 +669,7 @@ async def run_batch(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("variant.run"),
 ) -> dict[str, Any]:
-    has_evals = True
+    has_checks = True
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -703,7 +706,7 @@ async def run_batch(
                 account_id=principal.account_id,
             )
             if results is not None and results:
-                has_evals = await has_pipeline_default_evals(session, group.pipeline_id)
+                has_checks = await has_pipeline_default_checks(session, group.pipeline_id)
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_RUN_VARIANT_BATCH)
         raise HTTPException(
@@ -733,6 +736,8 @@ async def run_batch(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception:
@@ -761,7 +766,7 @@ async def run_batch(
         "runs": runs,
         "count": len(runs),
         "batch_id": batch_id,
-        "has_evals": has_evals,
+        "has_checks": has_checks,
     }
 
 
@@ -864,7 +869,7 @@ async def _load_batch_compare_tx(
     principal: TenantPrincipal,
     batch_id: uuid.UUID,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Load a batch's runs by batch_id plus its per-pipeline eval-coverage flag.
+    """Load a batch's runs by batch_id plus its per-pipeline check-coverage flag.
 
     Loads purely by ``batch_id`` — never by a live variant group, so
     soft-deleting the group does not break comparison. Org-scoped (RLS +
@@ -873,13 +878,13 @@ async def _load_batch_compare_tx(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         entries = await get_batch_compare(session, org_id=principal.organisation_id, batch_id=batch_id)
-        has_evals = False
+        has_checks = False
         if entries:
-            # Eval-coverage signal is per-pipeline: derive from the batch's
+            # Check-coverage signal is per-pipeline: derive from the batch's
             # first run's pipeline (all runs in one batch share it).
             first_run = await get_run(session, entries[0]["run_id"], organisation_id=principal.organisation_id)
-            has_evals = first_run is not None and await has_pipeline_default_evals(session, first_run.pipeline_id)
-        return entries, has_evals
+            has_checks = first_run is not None and await has_pipeline_default_checks(session, first_run.pipeline_id)
+        return entries, has_checks
 
 
 def _mask_batch_compare_entry(entry: dict[str, Any]) -> None:
@@ -913,11 +918,11 @@ async def batch_compare(
     Loads a batch's runs purely by ``batch_id`` — never by a live variant group,
     so soft-deleting the group does not break comparison. Org-scoped (RLS +
     explicit organisation_id predicate) so another org's batch_id returns 404.
-    Each run carries its canonical status, eval pass rate, cost, tokens, and the
+    Each run carries its canonical status, check pass rate, cost, tokens, and the
     frozen snapshot/override diff captured at fire time.
     """
     try:
-        entries, has_evals = await _load_batch_compare_tx(session, principal, batch_id)
+        entries, has_checks = await _load_batch_compare_tx(session, principal, batch_id)
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_BATCH_COMPARE)
         raise HTTPException(
@@ -959,4 +964,4 @@ async def batch_compare(
         # never echoes a hostile raw cost and stays bounded for huge graphs.
         entry["node_token_usage"] = _serialize_node_token_usage(entry.get("node_token_usage"))
 
-    return {"batch_id": batch_id, "has_evals": has_evals, "runs": entries}
+    return {"batch_id": batch_id, "has_checks": has_checks, "runs": entries}

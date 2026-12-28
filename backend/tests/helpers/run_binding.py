@@ -1,0 +1,77 @@
+"""Shared test helper: bind a run snapshot to a runnable local installation profile.
+
+``create_run`` rejects any run whose frozen snapshot has no eligible required
+execution-environment binding (ARCH-04), so SQLite-backed tests that exercise
+run creation seed a bound ``local`` profile (the always-registered runtime
+provider) and point the snapshot at it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from farna.db.models.environment_profile import EnvironmentProfile
+
+
+async def seed_bound_local_profile(
+    session: Any,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID | None = None,
+    profile_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Insert a runnable ``local``-provider profile and return its id."""
+    bound_id = profile_id if profile_id is not None else uuid.uuid4()
+    session.add(
+        EnvironmentProfile(
+            id=bound_id,
+            organisation_id=org_id,
+            name=f"bound-local-{bound_id.hex[:12]}",
+            account_id=account_id if account_id is not None else org_id,
+            provider_type="local",
+            visibility="org",
+            capabilities_json=[],
+            config_json={},
+            secret_refs_json=[],
+        )
+    )
+    await session.flush()
+    return bound_id
+
+
+async def bind_snapshot_to_local_profile(
+    session: Any,
+    snapshot: Any,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Create a bound local profile and point *snapshot* at it."""
+    profile_id = await seed_bound_local_profile(session, org_id=org_id, account_id=account_id)
+    snapshot.environment_profile_id = profile_id
+    await session.flush()
+    return profile_id
+
+
+async def insert_local_profile(
+    conn: Any,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    profile_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Insert a runnable ``local``-provider profile via raw SQL (Postgres tests)."""
+    from sqlalchemy import text
+
+    bound_id = profile_id if profile_id is not None else uuid.uuid4()
+    await conn.execute(
+        text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :aid)"),
+        {
+            "id": str(bound_id),
+            "oid": str(org_id),
+            "name": f"bound-local-{bound_id.hex[:12]}",
+            "aid": str(account_id),
+        },
+    )
+    return bound_id

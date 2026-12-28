@@ -999,7 +999,7 @@ class TestResumeRunEdgeCases:
             )
         assert result["status"] == "setup_failed"
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_setup_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
 
     async def test_run_not_found_returns_missing(self) -> None:
         """When load_and_setup returns (None, None), returns missing."""
@@ -1211,7 +1211,7 @@ class TestNodeDeadlineWatchdogSettings:
             )
         assert result == {"status": "failed"}
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+        assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
         # The deadline used IS the settings default (not a dict entry — the
         # dict was empty — and not a hardcoded fallback).
         assert "(0.05s)" in fail.await_args.kwargs["error_detail"]

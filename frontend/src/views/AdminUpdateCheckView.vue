@@ -52,8 +52,9 @@
         :title="$t('views.AdminUpdateCheckView.status_title')"
       >
         <!-- The state headline is the server's own message, rendered verbatim so
-             a disabled or unknown check reads exactly as the server intends
-             ("Update check disabled, latest unknown") and never as "up to date". -->
+             an egress-blocked (disabled) or unknown check reads exactly as the
+             server intends (naming FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED when
+             egress is blocked) and never as "up to date". -->
         <div class="flex flex-wrap items-center gap-2">
           <Badge :variant="stateVariant" data-testid="update-check-state">{{ stateLabel }}</Badge>
           <p class="text-sm font-medium" data-testid="update-check-message">{{ status.message }}</p>
@@ -67,9 +68,15 @@
             </dd>
           </div>
           <div>
+            <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.AdminUpdateCheckView.egress_label') }}</dt>
+            <dd class="mt-0.5 text-sm font-medium" data-testid="update-check-egress-allowed">
+              {{ status.egress_allowed ? $t('views.AdminUpdateCheckView.egress_allowed') : $t('views.AdminUpdateCheckView.egress_blocked') }}
+            </dd>
+          </div>
+          <div>
             <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.AdminUpdateCheckView.enabled_label') }}</dt>
             <dd class="mt-0.5 text-sm font-medium" data-testid="update-check-enabled">
-              {{ status.enabled ? $t('views.AdminUpdateCheckView.enabled') : $t('views.AdminUpdateCheckView.disabled') }}
+              {{ status.auto_check_enabled ? $t('views.AdminUpdateCheckView.enabled') : $t('views.AdminUpdateCheckView.disabled') }}
             </dd>
           </div>
           <div>
@@ -191,8 +198,10 @@
           <form class="space-y-4" @submit.prevent="saveConfig">
             <div>
               <Checkbox
-                v-model="form.enabled"
+                v-model="form.autoCheckEnabled"
                 :label="$t('views.AdminUpdateCheckView.enable_label')"
+                wrapper-class="flex items-center gap-2 text-sm cursor-pointer"
+                control-class="h-4 w-4 rounded border-input"
                 data-testid="update-check-enabled-toggle"
               />
             </div>
@@ -218,10 +227,26 @@
               <Button type="submit" :disabled="busy" data-testid="update-check-save">
                 {{ $t('views.AdminUpdateCheckView.save') }}
               </Button>
-              <Button type="button" variant="secondary" :disabled="busy" data-testid="update-check-run" @click="runCheck">
+              <Button
+                v-if="isSystemAdmin"
+                type="button"
+                variant="secondary"
+                :disabled="busy || !status.egress_allowed"
+                :aria-describedby="!status.egress_allowed ? 'update-check-egress-blocked' : undefined"
+                data-testid="update-check-run"
+                @click="runCheck"
+              >
                 {{ $t('views.AdminUpdateCheckView.run_now') }}
               </Button>
             </div>
+            <p
+              v-if="!status.egress_allowed"
+              id="update-check-egress-blocked"
+              class="text-sm text-muted-foreground"
+              data-testid="update-check-egress-blocked"
+            >
+              {{ $t('views.AdminUpdateCheckView.egress_blocked_hint') }}
+            </p>
           </form>
 
           <form class="mt-6 space-y-4 border-t border-border pt-4" @submit.prevent="importManifest">
@@ -291,6 +316,7 @@ import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import { safeExternalUrl } from '../lib/safeUrl'
+import { useCurrentUser } from '../composables/useCurrentUser'
 import type { components } from '../lib/api/schema'
 
 type UpdateCheckStatus = components['schemas']['UpdateCheckStatusPayload']
@@ -299,6 +325,7 @@ type RenderableAdvisory = Advisory & { href: string | null }
 type ImportBody = components['schemas']['Body_import_update_check_manifest_api_v1_admin_update_check_import_post']
 
 const { t } = useI18n()
+const { isSystemAdmin } = useCurrentUser()
 
 const status = ref<UpdateCheckStatus | null>(null)
 const loading = ref(true)
@@ -311,7 +338,7 @@ const statusAnnouncement = ref('')
 const errorAnnouncement = ref('')
 
 const form = reactive({
-  enabled: false,
+  autoCheckEnabled: false,
   feedUrl: '',
   intervalSeconds: 86400,
 })
@@ -331,7 +358,7 @@ function isForbidden(error: unknown, response?: { status?: number }): boolean {
 }
 
 function syncFormFromStatus(next: UpdateCheckStatus): void {
-  form.enabled = next.enabled
+  form.autoCheckEnabled = next.auto_check_enabled
   form.feedUrl = next.feed_url
   form.intervalSeconds = next.interval_seconds
 }
@@ -385,7 +412,7 @@ async function saveConfig(): Promise<void> {
   try {
     const res = await api.PUT('/api/v1/admin/update-check/config', {
       body: {
-        enabled: form.enabled,
+        auto_check_enabled: form.autoCheckEnabled,
         feed_url: form.feedUrl.trim(),
         interval_seconds: Number(form.intervalSeconds),
       },

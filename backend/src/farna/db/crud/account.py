@@ -33,6 +33,13 @@ _logger = logging.getLogger(__name__)
 # one literal, ONE writer of the block (:func:`set_hitl_email_preference`).
 PREFERENCE_KEY = "hitl_email"
 
+# Key under ``Account.preferences`` holding the per-account sidebar
+# feature-visibility preferences (a map of feature-flag name to ``"hide"`` or
+# ``"show"``; an absent entry means inherit). Stored on the ACCOUNT, not the
+# org membership, so a preference follows the account across organisations.
+# One literal, ONE writer of the block (:func:`set_feature_visibility_preference`).
+FEATURE_VISIBILITY_PREFERENCE_KEY = "feature_visibility"
+
 
 class AccountNotFoundError(LookupError):
     """Raised when a preferences write targets a missing account (404-loud).
@@ -48,9 +55,71 @@ async def get_account_by_email(session: AsyncSession, email: str) -> Account | N
     return result.scalar_one_or_none()
 
 
-async def get_account_by_id(session: AsyncSession, account_id: uuid.UUID) -> Account | None:
-    result = await session.execute(select(Account).where(Account.id == account_id))
+async def get_account_by_id(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> Account | None:
+    statement = select(Account).where(Account.id == account_id)
+    if for_update:
+        statement = statement.execution_options(populate_existing=True).with_for_update()
+    result = await session.execute(statement)
     return result.scalar_one_or_none()
+
+
+async def is_demo_account(session: AsyncSession, account: Account) -> bool:
+    """Positively identify the demo account (shared by the CLI and admin API).
+
+    The demo seed (``farna.db.seed_demo``) identifies its account two ways, and
+    both are reachable from the CLI and the admin API:
+
+    * the configured demo email (``farna.core.demo.demo_login_config`` — the very
+      ``FARNA_CONTROL_DEMO_USER`` value ``_seed_demo_account`` looks up), and
+    * membership in the demo organisation (slug ``demo``), which is where the
+      seed places that account and stays true even after the demo feature is
+      switched off.
+
+    Either marker means the boot seed will force ``is_system_admin`` back off on
+    the next run (``_seed_demo_account``), so granting the flag would be silently
+    reverted — refusing is the honest answer. A demo feature that is disabled
+    seeds nothing, so there is no active demo account to protect in that case;
+    the org-membership marker still catches an account left behind by an earlier
+    enabled seed.
+
+    The demo-org membership probe binds RLS to the demo org; a caller that
+    continues on the same transaction after a ``False`` result must restore its
+    own org scope.
+    """
+    from farna.core.demo import DEMO_ORG_SLUG, demo_login_config
+    from farna.db.models.org_membership import OrgMembership
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_org
+    from farna.settings import get_settings
+
+    email = account.email
+    if email is not None:
+        try:
+            config = demo_login_config(get_settings())
+        except Exception:
+            _logger.warning("db.crud.account.demo_config_read_failed", exc_info=True)
+            config = None
+        if config is not None and email == config[0]:
+            return True
+
+    demo_org_id = (await session.execute(select(Organisation.id).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one_or_none()
+    if demo_org_id is None:
+        return False
+    await set_rls_org(session, demo_org_id)
+    membership = (
+        await session.execute(
+            select(OrgMembership.id).where(
+                OrgMembership.account_id == account.id,
+                OrgMembership.organisation_id == demo_org_id,
+            )
+        )
+    ).first()
+    return membership is not None
 
 
 async def create_account(
@@ -201,6 +270,46 @@ async def set_hitl_email_preference(
         existing = current.get(PREFERENCE_KEY)
         block["pipeline_overrides"] = dict(existing.get("pipeline_overrides", {})) if isinstance(existing, dict) and isinstance(existing.get("pipeline_overrides"), dict) else {}
     merged = {**current, PREFERENCE_KEY: block}
+    account.preferences = merged
+    await session.flush()
+    return merged
+
+
+async def set_feature_visibility_preference(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+    *,
+    flag_name: str,
+    value: str | None,
+) -> dict[str, object]:
+    """Write ONE entry of the account's ``feature_visibility`` preference block.
+
+    The single writer of the per-account ``feature_visibility`` key — a map of
+    feature-flag name to ``"hide"`` or ``"show"``, where absence means inherit.
+    Same write discipline as :func:`set_hitl_email_preference`:
+
+    - row-locked (``FOR UPDATE``) — serialises against every other
+      ``Account.preferences`` writer, so a preference write can never drop a
+      sibling top-level key (``hitl_email``, ``theme``) or another flag's entry;
+    - ``feature_visibility``-only merge — every other top-level preferences key
+      is preserved untouched;
+    - ``value=None`` CLEARS the entry (the caller's ``inherit``), so absence is
+      the stored representation of "no explicit preference";
+    - 404-loud via ``AccountNotFoundError``;
+    - begin-AGNOSTIC — operates inside the caller's transaction and NEVER
+      calls ``begin()``.
+
+    Returns the merged preferences blob.
+    """
+    account = await _get_account_locked(session, account_id)
+    current = account.preferences if isinstance(account.preferences, dict) else {}
+    existing = current.get(FEATURE_VISIBILITY_PREFERENCE_KEY)
+    block: dict[str, object] = dict(existing) if isinstance(existing, dict) else {}
+    if value is None:
+        block.pop(flag_name, None)
+    else:
+        block[flag_name] = value
+    merged = {**current, FEATURE_VISIBILITY_PREFERENCE_KEY: block}
     account.preferences = merged
     await session.flush()
     return merged

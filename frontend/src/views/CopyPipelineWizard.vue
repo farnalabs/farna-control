@@ -166,14 +166,14 @@
 
               <Checkbox
                 id="copypipelinewizard-field-3"
-                v-model="keepEvalConfigs"
+                v-model="keepCheckConfigs"
                 class="flex items-center gap-3 p-3 rounded-lg border border-input hover:bg-accent/50 cursor-pointer"
                 control-class="h-4 w-4"
-                data-testid="copy-wizard-keep-evals"
+                data-testid="copy-wizard-keep-checks"
               >
                 <div>
-                  <p class="text-sm font-medium text-foreground">{{ $t('views.CopyPipelineWizard.keep_eval_configurations') }}</p>
-                  <p class="text-xs text-muted-foreground">{{ $t('views.CopyPipelineWizard.preserve_eval_configs_scoring_criteria_and_threshold_settings_from_the_source_pipeline') }}</p>
+                  <p class="text-sm font-medium text-foreground">{{ $t('views.CopyPipelineWizard.keep_check_configurations') }}</p>
+                  <p class="text-xs text-muted-foreground">{{ $t('views.CopyPipelineWizard.preserve_check_configs_scoring_criteria_and_threshold_settings_from_the_source_pipeline') }}</p>
                 </div>
               </Checkbox>
 
@@ -254,9 +254,9 @@
                   <span :class="copyScope === 'all' ? 'text-foreground' : 'text-muted-foreground'">{{ copyScope === 'all' ? $t('views.CopyPipelineWizard.all_nodes_will_be_copied') : $t('views.CopyPipelineWizard.selected_nodes_only') }}</span>
                 </li>
                 <li class="flex items-center gap-2">
-                  <Check v-if="keepEvalConfigs" :size="14" aria-hidden="true" class="text-success-text" />
+                  <Check v-if="keepCheckConfigs" :size="14" aria-hidden="true" class="text-success-text" />
                   <X v-else :size="14" aria-hidden="true" class="text-muted-foreground" />
-                  <span :class="keepEvalConfigs ? 'text-foreground' : 'text-muted-foreground'">{{ keepEvalConfigs ? $t('views.CopyPipelineWizard.eval_configurations_preserved') : $t('views.CopyPipelineWizard.eval_configurations_excluded') }}</span>
+                  <span :class="keepCheckConfigs ? 'text-foreground' : 'text-muted-foreground'">{{ keepCheckConfigs ? $t('views.CopyPipelineWizard.check_configurations_preserved') : $t('views.CopyPipelineWizard.check_configurations_excluded') }}</span>
                 </li>
                 <li class="flex items-center gap-2">
                   <Check v-if="keepTriggers" :size="14" aria-hidden="true" class="text-success-text" />
@@ -431,7 +431,7 @@ const visibilityFilter = ref<'all' | 'org' | 'team'>('all')
 const pipelineName = ref('')
 const ownership = ref<OwnershipValue>({ owner_team_id: null, visibility: 'org' })
 const copyScope = ref<'all' | 'selected'>('all')
-const keepEvalConfigs = ref(true)
+const keepCheckConfigs = ref(true)
 const keepTriggers = ref(true)
 const shareConnectors = ref(true)
 
@@ -517,7 +517,7 @@ function reset() {
   pipelineName.value = ''
   ownership.value = { owner_team_id: null, visibility: 'org' }
   copyScope.value = 'all'
-  keepEvalConfigs.value = true
+  keepCheckConfigs.value = true
   keepTriggers.value = true
   shareConnectors.value = true
   executing.value = false

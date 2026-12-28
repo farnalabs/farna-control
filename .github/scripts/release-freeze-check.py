@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared release-freeze gate for merge-queue.yml (FAR-1365, FAR-2326).
+"""Shared release-freeze gate for the merge pipeline (FAR-1365, FAR-2326).
 
 Both the entry `freeze-gate` job and the pre-merge TOCTOU re-verify step ask the
 same question -- is the `release-freeze` branch present right now? They previously
@@ -31,7 +31,7 @@ FAR-2326 - why the detail and the `stale` flag exist:
   it, so a failed release can leave the marker in place indefinitely and the
   merge queue silently stops merging. On 2026-11-02/03 the marker survived a
   release that failed 4x on an unrelated CI flag: ~12 hours with 20 approved
-  green PRs waiting, while every merge-queue run still concluded `success`
+  green PRs waiting, while every merge run still concluded `success`
   (the train jobs were skipped). A halted queue must not be indistinguishable
   from a healthy idle one, so the age travels with the verdict.
 
@@ -45,7 +45,7 @@ FAR-2326 - why the detail and the `stale` flag exist:
 
   `stale` is advisory. It NEVER changes the verdict and it NEVER fails a gate:
   a release legitimately holds the freeze for hours, so staleness raises an
-  operator alert (merge-queue-watchdog.yml) instead of opening the gate.
+  operator alert instead of opening the gate.
   Threshold: `FREEZE_MAX_HOURS` (default 4), overridable per call site.
 
 Unit tests: backend/tests/unit/scripts/test_release_freeze_check.py.

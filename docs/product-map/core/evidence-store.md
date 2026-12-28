@@ -6,11 +6,11 @@ code:
   - backend/src/farna/db/models/evidence.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/db/migrations/versions/0351_baseline_rls.py
-  - backend/src/farna/core/eval_engine/evidence_layer.py
-  - backend/src/farna/core/eval_engine/author_warnings.py
+  - backend/src/farna/core/check_engine/evidence_layer.py
+  - backend/src/farna/core/check_engine/author_warnings.py
   - backend/src/farna/core/evidence_retention.py
   - backend/src/farna/api/routes/admin_evidence_retention.py
-  - backend/src/farna/api/routes/evals.py
+  - backend/src/farna/api/routes/checks.py
   - backend/src/farna/core/pipeline_engine/evidence.py
   - backend/src/farna/db/crud/run.py
 unit-tests:
@@ -36,8 +36,8 @@ chunk-9a surfaces built on it: the per-org evidence retention policy and purge
 sweep (FAR-961) and the advisory author warnings for racy/indeterminate evidence
 keys (FAR-957). Evidence rows are key/value facts scoped to a subject
 (`{subject_type, subject_id}`) inside an organization; run nodes, guardrail
-policy gates and evals reference evidence keys at pipeline runtime, so this
-store is the shared substrate the `feat-evals` / `feat-guardrails` surfaces
+policy gates and checks reference evidence keys at pipeline runtime, so this
+store is the shared substrate the `feat-checks` / `feat-guardrails` surfaces
 build on. Infra-only surface - no UI route, so it is tracked here rather than in
 the manifest registry.
 
@@ -47,8 +47,9 @@ the manifest registry.
       subject (`{subject_type, subject_id}`) within an org; the `value` JSONB
       column carries boolean / number / null (indeterminate) facts and
       `producer_type` is CHECK-constrained to the five-value vocabulary
-      `eval` / `policy_gate` / `run` / `system_state` / `derived`
-      (`db/models/evidence.py`)
+      `check` / `policy_gate` / `run` / `system_state` / `derived` (R1 keeps
+      the legacy stored token and `vocab_compat` translates at the ORM boundary;
+      `db/models/evidence.py`)
       <!-- behaviour: evidence-store-01 | tests: none -->
 - [x] RLS org-isolation is enforced by the baseline RLS migration
       (`0351_baseline_rls.py`, with the table in `0350_baseline_schema.py`); the ORM
@@ -61,19 +62,19 @@ the manifest registry.
       consistency) and enforces producer write-authorization via the
       `KEY_NAMESPACE_OWNERSHIP` map (`assert_write_authorisation`); the CHECK
       constraint remains authoritative for the producer-type vocabulary
-      (`core/eval_engine/evidence_layer.py`)
+      (`core/check_engine/evidence_layer.py`)
       <!-- behaviour: evidence-store-03 | tests: none -->
 - [x] First production write path (FAR-1293): `append_evidence()` in
-      `core/eval_engine/evidence_layer.py` is the store's single production
+      `core/check_engine/evidence_layer.py` is the store's single production
       write seam - every producer routes through it, so
       `assert_write_authorisation` runs before any row is added to the session
       and an unowned namespace fails closed with
       `EvidenceWriteAuthorisationError` (no partial write; the row is added to
       the caller's session but not flushed). The first live producer is the
-      guardrail/eval persist seam
-      (`db/crud/run.py::_persist_guardrail_eval_results`), which appends one
-      fact per guardrail eval decision with key `eval_guardrail_<eval_id>`
-      (inside the `eval` producer's owned `eval_` namespace), producer `eval`,
+      guardrail/check persist seam
+      (`db/crud/run.py::_persist_guardrail_check_results`), which appends one
+      fact per guardrail check decision with key `check_guardrail_<check_id>`
+      (inside the `check` producer's owned `check_` namespace), producer `check`,
       subject `run` (so `fetch("run", <run_id>, org)` returns every guardrail
       decision recorded for that run); a refusal propagates out of
       `create_run` and aborts the run's transaction. Pinned at the unit tier
@@ -117,17 +118,17 @@ the manifest registry.
       `batches` / `max_age_days` / `max_rows` (no-op when no meter is wired)
       <!-- behaviour: evidence-store-10 | tests: none -->
 - [x] Advisory author warnings (FAR-957 §3): policy-gate binding
-      (`POST`/`PUT /api/v1/evals/{eval_id}/policy-gate`) runs
-      `check_author_warnings` for the eval's `evidence_key` and the
+      (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`) runs
+      `check_author_warnings` for the check's `evidence_key` and the
       `PolicyGateResponse` carries advisory (never blocking) `warnings` for three
-      conditions - `no_producer` (no guaranteed producer in eval definitions /
+      conditions - `no_producer` (no guaranteed producer in check definitions /
       evidence-producing node config / system-state patterns),
       `temporal_ordering` (producer node runs downstream of the gate's binding
       node, or the binding position is indeterminate) and `recent_undefined` (the
       key produced undefined in recent runs); failure falls back to warnings (the
       safe direction) and a warning never prevents binding
-      (`core/eval_engine/author_warnings.py`, wired from `api/routes/evals.py` -
-      also tracked under `feat-evals`)
+      (`core/check_engine/author_warnings.py`, wired from `api/routes/checks.py` -
+      also tracked under `feat-checks`)
       <!-- behaviour: evidence-store-11 | tests: none -->
 
 ## Known Gaps
@@ -148,7 +149,7 @@ the manifest registry.
 - 2026-10-11: **Improve Architecture product-map walk** - closed the stale
   "no production call site" half of the predicate-language Known Gap left by
   FAR-1293 (PR #1612): the store is no longer write-dormant - the
-  guardrail/eval persist seam appends one `eval_guardrail_<eval_id>` fact per
+  guardrail/check persist seam appends one `check_guardrail_<check_id>` fact per
   decision through the single `append_evidence()` write path with fail-closed
   namespace authorization. Added the ticked behavior plus the
   `db/crud/run.py` and `test_evidence_first_producer.py` citations; the gap
@@ -157,7 +158,7 @@ the manifest registry.
   Status: covered.
 
 - 2026-10-10: **qa-iterate product-map pass** - added the missing citations for
-  the author-warning surface: `api/routes/evals.py` (the `policy-gate` routes and
+  the author-warning surface: `api/routes/checks.py` (the `policy-gate` routes and
   `PolicyGateResponse.warnings`) and
   `tests/unit/core/evidence/test_author_warnings.py`. Clarified in Known Gaps
   that `fetch()` / `map_run_evidence_to_evidence` have no production call site yet
@@ -170,7 +171,7 @@ the manifest registry.
   invisible to Assistant's `search_documentation` indexer and the feature graph.
   Behaviors verified against `db/models/evidence.py`, the baseline schema/RLS
   migrations,
-  `core/eval_engine/evidence_layer.py`, `core/eval_engine/author_warnings.py`,
+  `core/check_engine/evidence_layer.py`, `core/check_engine/author_warnings.py`,
   `core/evidence_retention.py`, `api/routes/admin_evidence_retention.py` and the
   retention / author-warning / deletion-carveout unit + integration suites.
   Status: covered.

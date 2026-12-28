@@ -10,7 +10,8 @@ green, every refusal keeping the swap pointer on the previous release:
   snapshot AND the EMITTED restore command, which is executed VERBATIM
   end-to-end (a real ``ln -sfn`` swap-back plus the real restore CLI),
   restoring the previous version; doctor stays green.
-* downgrade refusal (a db revision ahead of the target's head).
+* readable downgrade (a db revision ahead of the target's head): reported
+  with the release distance and NOT refused (ADR 072 Decisions 1/6).
 * PG-major mismatch refusal (17 vs the data dir's 16).
 * compose->native collation drift: an incompatible cluster (different libc
   family, FAR-672 contract) REFUSES the restore, a compatible-but-older
@@ -26,6 +27,7 @@ and fetch seams are synchronous doubles, so every test is deterministic.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable
 from typing import Any
@@ -259,24 +261,35 @@ def test_previous_release_seeded_then_upgraded_keeps_data_and_doctor_green(tmp_p
 
 
 @requires_posix
-def test_matrix_downgrade_refusal_leaves_previous_instead(tmp_path: Any, monkeypatch: Any, patched_trust_store: Any) -> None:
-    """A DB revision the target never shipped refuses BEFORE any swap."""
+def test_matrix_readable_downgrade_is_reported_not_refused(tmp_path: Any, monkeypatch: Any, patched_trust_store: Any, caplog: pytest.LogCaptureFixture) -> None:
+    """ADR 072 Decisions 1/6: a readable DB revision ahead of the target is
+    reported with its release distance and the upgrade PROCEEDS (no refusal).
+
+    The launcher preflight stays fail-closed only for UNREADABLE state; a
+    readable skew never blocks the swap, so the marker is written and the new
+    bundle boots.
+    """
     plant = _boot_strap_matrix(tmp_path, monkeypatch, recorded_heads=["head-the-target-never-shipped"])
-    boot, _ = _latest_boot_arg_record([])
+    boot, boot_records = _latest_boot_arg_record([])
     staging = tmp_path / "releases"
     staging.mkdir()
     release = _upgrade_release_fixture(staging)
-    with pytest.raises(upgrade_module.UpgradeError, match="DOWNGRADE"):
-        upgrade_module.perform_upgrade(
+    with caplog.at_level(logging.WARNING, logger="farna.launcher.upgrade"):
+        result = upgrade_module.perform_upgrade(
             plant["data_dir"],
             install_root=plant["install_root"],
             target_version="bundle-v1.2.0",
             fetch=_upgrade_fetch_seam(release),
             boot=boot,
         )
-    assert not (plant["data_dir"] / upgrade_module.UPGRADE_MARKER_FILENAME).exists()
+    assert result.previous_version == "1.1.0"
+    assert result.version == "1.2.0"
+    marker_path = plant["data_dir"] / upgrade_module.UPGRADE_MARKER_FILENAME
+    assert marker_path.exists()
     current_link = plant["install_root"] / "current"
-    assert current_link.resolve(strict=True) == (plant["install_root"] / "versions" / "1.1.0").resolve(strict=True)
+    assert current_link.resolve(strict=True) == (plant["install_root"] / "versions" / "1.2.0").resolve(strict=True)
+    assert len(boot_records) == 1
+    assert "upgrade.skew_reported" in caplog.text
     assert run_doctor(plant["data_dir"], probes=_matrix_probes()) == EXIT_HEALTHY
 
 

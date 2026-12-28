@@ -1,0 +1,156 @@
+# Kind/Helm coexistence rehearsal (FAR-3150).
+#
+# This is the Kubernetes-shape coexistence rehearsal: it creates a throwaway
+# kind cluster, installs Postgres and Redis, installs the previous published
+# release through the Helm chart, seeds state, installs the current checkout
+# by default (its backend/frontend images are built locally from this tree) or
+# an explicitly dispatched tag (its published images are pulled) through the
+# chart while N-1 serves, and runs the shared A-D assertions through both
+# Services. It runs on a weekly schedule and on demand; it is not a per-PR
+# check.
+#
+# The uploaded artifact carries matrix.json (machine readable), report.txt
+# (human readable), commands.jsonl, schema-revisions.json and the pre-migration
+# pg_dump. A green run means every assertion matched its expectation.
+name: Kind coexistence rehearsal
+
+on:
+  schedule:
+    # Weekly, Monday 04:43 UTC, ahead of the Compose rehearsal's 05:17 slot.
+    - cron: "43 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "Previous published release tag to pull (blank = newest stable git tag)"
+        required: false
+        default: ""
+      to_tag:
+        description: "Next release image tag, or blank/head to build the current checkout locally (an explicit tag pulls its published images)"
+        required: false
+        default: ""
+      evidence_retention_days:
+        description: "Days to keep the evidence artifact"
+        required: false
+        default: "30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kind-coexistence
+  cancel-in-progress: false
+
+env:
+  KIND_VERSION: v0.33.0
+  KUBECTL_VERSION: v1.36.0
+  HELM_VERSION: v3.21.4
+
+jobs:
+  kind-coexistence:
+    name: Two releases on one database (kind + Helm)
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 90
+    steps:
+      - name: Check out the repository (with tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tags are needed to resolve the previous published stable release.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the previous release and candidate tags
+        id: resolve
+        shell: bash
+        env:
+          INPUT_FROM_TAG: ${{ inputs.from_tag }}
+          INPUT_TO_TAG: ${{ inputs.to_tag }}
+        run: |
+          set -euo pipefail
+          # One resolver for both rehearsal shapes (shared with the Compose leg):
+          # weekly/head picks the newest published stable tag, while an explicit
+          # candidate tag picks the greatest stable tag strictly below its base
+          # version. Tags must have been fetched (fetch-depth: 0 above).
+          python3 scripts/resolve_coexistence_release_tags.py \
+            --from-tag "${INPUT_FROM_TAG:-}" \
+            --to-tag "${INPUT_TO_TAG:-}" \
+            --repo . \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Install helm (pinned)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --proto-redir '=https' -o helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tgz
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+          rm -rf helm.tgz linux-amd64
+          helm version
+
+      - name: Install kind and kubectl (pinned)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          chmod +x ./kubectl && sudo mv ./kubectl /usr/local/bin/kubectl
+          kind version
+          kubectl version --client=true
+
+      - name: Run the kind coexistence rehearsal
+        id: rehearse
+        shell: bash
+        timeout-minutes: 75
+        env:
+          # Pass the resolved tags through the environment, never interpolated
+          # into the shell script (template-injection avoidance).
+          FROM_RELEASE_TAG: ${{ steps.resolve.outputs.from_tag }}
+          TO_RELEASE_TAG: ${{ steps.resolve.outputs.to_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          args=(--from-tag "$FROM_RELEASE_TAG" --evidence-dir evidence)
+          if [ -n "${TO_RELEASE_TAG:-}" ] && [ "$TO_RELEASE_TAG" != "head" ]; then
+            args+=(--to-tag "$TO_RELEASE_TAG")
+          fi
+          python3 deploy/kind/verify_kind_coexistence.py "${args[@]}"
+
+      - name: Upload the evidence artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-coexistence-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: ${{ inputs.evidence_retention_days || 30 }}
+
+      - name: Summarise the matrix
+        if: always()
+        shell: bash
+        env:
+          FROM_RELEASE_TAG: ${{ steps.resolve.outputs.from_tag }}
+          TO_RELEASE_TAG: ${{ steps.resolve.outputs.to_tag }}
+          REHEARSAL_OUTCOME: ${{ steps.rehearse.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Kind coexistence rehearsal"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Previous release | ${FROM_RELEASE_TAG:-unresolved} |"
+            echo "| Next release / candidate | ${TO_RELEASE_TAG:-unresolved} |"
+            echo "| Rehearsal step | ${REHEARSAL_OUTCOME} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f evidence/report.txt ]; then
+            {
+              echo ""
+              echo '```'
+              cat evidence/report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::the rehearsal produced no report.txt; see the artifact and job log"
+          fi

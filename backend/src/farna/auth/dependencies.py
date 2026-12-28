@@ -2,7 +2,7 @@
 
 import logging
 import uuid
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypeVar, cast
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from farna.db.models.api_key import OrgApiKey
 
 _log = logging.getLogger(__name__)
+PrincipalT = TypeVar("PrincipalT", bound=AuthenticatedPrincipal)
 
 _bearer = HTTPBearer()
 _bearer_optional = HTTPBearer(auto_error=False)
@@ -80,7 +81,7 @@ class OrganisationMembershipNotFound(HTTPException):
         )
 
 
-def bind_principal_context[PrincipalT: AuthenticatedPrincipal](
+def bind_principal_context(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     request: Request | None,
     principal: PrincipalT,
 ) -> PrincipalT:
@@ -232,6 +233,19 @@ async def get_current_tenant_user_or_api_key(
     # org context is bound here — same carriers, same moment-as-soon-as-known.
     tenant = await get_current_tenant_user(principal)
     return bind_principal_context(request, tenant)
+
+
+async def get_current_user_or_api_key(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_optional),
+    settings: Settings = Depends(get_settings),
+    request: Request = None,  # type: ignore[assignment]
+) -> AuthenticatedPrincipal:
+    """Principal from either a Bearer JWT (no tenant claim required) or an ``mk_`` org API key."""
+    if credentials is None:
+        raise InvalidToken
+    if credentials.credentials.startswith("mk_"):
+        return await _resolve_api_key_principal(credentials.credentials, settings, request)
+    return await get_current_user(credentials=credentials, settings=settings, request=request)
 
 
 async def _resolve_api_key_principal(

@@ -44,7 +44,8 @@ local socket. The raw socket is an operator override – prefer the proxy.
 
 **Registration matrix**: the Bundled Runner provider (`runner_docker`)
 registers when a Docker endpoint (`FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST`) is
-set. An unrelated `FARNA_CONTROL_RUNNER_*` variable (for example
+set, the endpoint passes the FAR-1038 TLS gate, and the Docker provider module
+imports (`aiodocker` installed). An unrelated `FARNA_CONTROL_RUNNER_*` variable (for example
 `FARNA_CONTROL_RUNNER_MACHINE_ID`) does NOT register it (FAR-996). With no endpoint
 set, it does not register – binding a profile to it then raises a typed
 dispatch error naming `FARNA_CONTROL_DOCKER_HOST` (remediation copy), never a
@@ -78,6 +79,18 @@ The runner Dockerfile installs `opencode-ai` with npm lifecycle scripts
 while still installing the native Linux binary required by the image. The
 package version is pinned by `OPENCODE_VERSION`; do not replace the explicit
 postinstall with a wildcard or a general lifecycle-script enablement.
+
+The same build pins Node `22.22.0` by official-tarball SHA-256 (x64 and arm64),
+installs the remote-source-capable `farna-bootstrapper` from a SHA-256-pinned
+source archive (built during the image build, then pruned to production
+dependencies — no npm runs at container runtime), and installs the runner
+bootstrap wrapper at `/usr/local/bin/farna-runner-wrapper`. The wrapper is the
+only process that reads the isolated fetch environment; it verifies the staged
+bundle digest, generates the harness profile into a run-scoped directory, and
+starts the harness with the fetch-only variables removed. A BYO image without
+the wrapper, bootstrapper or Node fails dispatch closed with
+`bootstrap.runtime_missing`; run `/usr/local/bin/farna-runner-wrapper --preflight`
+inside the image to inspect wrapper/bootstrapper version and supported targets.
 
 At release time the digest is advanced automatically: `release-unified.yml`
 builds and pushes `ghcr.io/farnalabs/farna-control/runner-opencode:<rc-tag>`
@@ -185,40 +198,63 @@ self-build, record the resulting immutable digest in the profile and retain the
 exported archive or mirror as the local source of truth.
 
 Startup re-seeding never rewrites an existing profile row: if the org already
-has a Bundled Runner profile, boot-time seeding leaves it untouched, so
-re-seeding cannot advance a row's digest or policy. Only the Runners page's
-per-row apply action
+has a live profile for a registered provider, boot-time seeding leaves that
+provider's row untouched, so re-seeding cannot advance a row's digest or policy.
+Only the Runners page's per-row apply action
 (`POST /api/v1/runners/profiles/{profile_id}/apply-template`, which runs
-`apply_bundled_runner_template()`) updates a template-owned row. It writes the
-shipped first-party digest and refreshes the template-owned network defaults,
-including setting `network_policy` back to `outbound`, so re-apply the no-egress
-policy after an apply. An operator-owned mirror or self-built reference is left
-unchanged. Apply only when you intend to accept a newly shipped first-party
-digest.
+`apply_bundled_runner_template()`) updates a template-owned row, using that
+row's own provider template (Docker or Kubernetes). It writes the shipped
+first-party digest and refreshes that template's owned fields, including setting
+`network_policy` back to `outbound`, so re-apply the no-egress policy after an
+apply. An operator-owned mirror or self-built reference is left unchanged. Apply
+only when you intend to accept a newly shipped first-party digest.
 
-## 4. The seeded profile
+## 4. The seeded profiles
 
-Every org gets a **"Bundled Runner (Docker)"** environment profile at
-org-creation (owned by the org's admin account). The first tenant org is also
-re-seeded idempotently at API boot, so an install upgraded from a build that
-predates the hook gains the profile. Re-seeding never rewrites an existing
-row. A template change – including an advanced first-party image digest –
-surfaces as drift on any row the template still owns (empty, the placeholder,
-or a first-party runner reference at any digest) and is applied from the
-Runners page; a row the operator has pointed at another repository is never
-touched.
+Seeding is provider-conditional. At org-creation (owned by the org's admin
+account) the boot seed asks the shared runtime-provider registration gate which
+providers this deployment actually registers, and seeds only for those:
 
-Locked property: **`persistence_policy` is `ephemeral`** – the CRUD
-validator rejects `retained`/`cache` for `runner_docker` (dispatch
-re-checks). Runner workspaces are throwaway by design.
+- **"Bundled Runner (Docker)"** (`provider_type` `runner_docker`) when an
+  explicit Docker endpoint (`FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST`) is
+  configured, passes the FAR-1038 TLS gate, and the Docker provider module
+  imports (`aiodocker` installed).
+- **"Kubernetes Runner"** (`provider_type` `kubernetes`) when
+  `FARNA_CONTROL_KUBERNETES_ENABLED` is enabling, the `kubernetes-asyncio`
+  SDK is importable, and the Kubernetes provider module imports.
 
-Template drift is computed live against the shipped constants; the Runners
-page (D5) will surface per-row "shipped template updated - apply". The apply
-action refreshes template-owned fields (provider, hardening, network
-defaults) and rewrites the image reference only while the template still owns
-it (empty, the placeholder, or a first-party runner reference at any digest).
-An operator-set image reference in another repository survives and is not
-reported as drift.
+E2B registers as the profile-less default route with no shipped profile. An
+install with no registered runner provider (a default fresh install) seeds no
+environment profile, and the skip warning names the missing configuration, TLS
+remediation, unimportable provider dependency, or SDK. An E2B-only install
+also seeds no environment profile (E2B needs no profile) and logs no skip
+warning. The first tenant org is also re-seeded idempotently at API boot (an
+install upgraded from a build that predates the hook gains the profile for its
+registered providers). Re-seeding is
+idempotent per provider and never rewrites an existing row. A template change –
+including an advanced first-party image digest – surfaces as drift on any row
+the template still owns (empty, the placeholder, or a first-party runner
+reference at any digest) and is applied from the Runners page; a row the
+operator has pointed at another repository is never touched.
+
+Locked property: for `runner_docker`, **`persistence_policy` is `ephemeral`** –
+the CRUD validator rejects `retained`/`cache` (dispatch re-checks); the
+Kubernetes Runner template also ships `ephemeral`. Runner workspaces are
+throwaway by design.
+
+Template drift is computed live against each provider's own shipped constants
+(template-owned fields and `config_json`); the Runners page (D5) surfaces
+per-row "shipped template updated - apply". Only seeded runner rows participate
+— every `runner_docker` row and the `kubernetes` row named "Kubernetes Runner";
+an operator-created Kubernetes profile with another name keeps its own fields
+and is never drift or apply material (and remains an unused-profile cleanup
+candidate). The apply action resolves the row's own provider template and
+refreshes that provider's template-owned fields
+(`network_policy`, `persistence_policy` and the provider's shipped `config_json`
+keys; never operator-owned name, description, capabilities or secret refs) and
+rewrites the image reference only while the template still owns it (empty, the
+placeholder, or a first-party runner reference at any digest). An operator-set
+image reference in another repository survives and is not reported as drift.
 
 ## 5. What runs where (network shape)
 
@@ -542,3 +578,128 @@ engine's reported `/info` resources (1.0 CPU / 1 GiB per container, worst
 across machines): a cap whose `limit × 1 GiB` exceeds reported memory
 surfaces `exceeds_mem` (analogous for CPU). `uncapped` = no cap set;
 `unknown` = no recent probe result (no engine info cached yet).
+
+## 12. OS-sandboxed local runner (no Docker engine)
+
+A native install without a Docker engine can still dispatch a `sandbox_agent`
+node on the **Local Runner (OS sandbox)** tier. It is OS-process isolation via
+Microsoft Execution Containers (MXC, MIT, v1.0.0), with no VM or hypervisor.
+Docker and E2B remain the recommended defaults for untrusted agent code; the
+local OS sandbox exists for a Docker-less evaluation or workstation install.
+
+### What it enforces and what it does not
+
+- **Filesystem:** only the workspace directory (read-write), a private per-run
+  control directory on host-backed runs (read-write, mode `0700`, outside the
+  selected host folder), a temp directory (read-write), and any explicitly
+  configured read-only tool paths are granted. A write outside those grants is
+  denied by the OS. On an ephemeral workspace the control files live in the
+  workspace as before; on a host-backed run the selected host folder is the
+  code workspace (`/workspace` logical root and command cwd) and contains none
+  of the control artefacts (prompt, input, output.json, agent.log, schemas,
+  bridge/config or bootstrap files), which stay in the private control
+  directory and are removed at teardown — the host folder is never deleted or
+  recursively cleaned. Managed workspace-input destinations are canonicalised
+  with the save-time rules (whitespace trimmed, relative destinations resolved
+  under `/home/user`, dot segments normalised) before mapping, and references
+  to a registered destination resolve after normalising the logical path.
+  Reserved control artefact names (`prompt.md`, `input.json`, `output.json`,
+  `agent.log`, `schemas`, `.farna`, `.git`, `.gitconfig`, `.git-policy`, `.ssh`,
+  `agent_command.sh`, the loop-intercept bridge files and the runner-bundle
+  manifest/command files) are rejected as workspace-input destinations, and the
+  `/home/user` control mapping takes precedence over registered input roots, so
+  a destination cannot shadow a control path. Inputs configured under
+  `/home/user/...` are cloned under `/workspace/...` in the selected host folder
+  and survive teardown there. A file created
+  before the grant (for example the node's `prompt.md`) is readable inside
+  the sandbox — proven against the real executor (FAR-3279).
+- **Network:** **denied by default** via capability-based controls (an empty
+  `processContainer.capabilities`, so no `internetClient`). A profile must set
+  `network_policy: outbound` as an **explicit opt-in** to allow egress; a
+  `none` (or unset) policy is denied and is a supported, dispatchable state.
+  Policy `selected` (a selective allowlist) is **refused** on this tier, never
+  silently dropped. Any unrecognised egress value fails closed.
+- **Environment:** the child receives an explicit allowlist (PATH, HOME,
+  TEMP/TMP, LANG, and on Windows `SYSTEMROOT`/`LOCALAPPDATA`). It never inherits
+  `FERNET_KEY`, `SECRET_KEY`, `DATABASE_URL` or connector/model secrets. The
+  executor process itself (including its discovery probe) gets the same
+  scrubbed launcher environment.
+- **Commands:** node_runner asks the provider how to wrap the command and where
+  its log goes. The provider maps logical paths into the right grant: on an
+  ephemeral workspace `/home/user/...` maps to the workspace; on a host-backed
+  workspace `/home/user/...` (and the log file) maps to the private control
+  directory and `/workspace/...` (plus relative paths / cwd) maps to the
+  selected host folder. Agent-visible paths follow the same mapping on
+  host-backed local runs: schema paths injected into the prompt, the runner
+  manifest `prompt_path`, environment values and the command text (including
+  the loop-intercept bridge and runner-bundle command files) carry the mapped
+  host paths, and an `output.json` written at that mapped control path or
+  relative to the workspace cwd lands in the private control directory and is
+  read back from there. On a Docker host-backed run a cwd-relative
+  `output.json` newly written under `/workspace` is likewise moved into
+  `/home/user/output.json` after a command execution, leaving a pre-existing
+  file or symlink untouched; the Docker file primitives (`read_file`,
+  `write_file`, `list_files`, `get_info`) use a container-exec path that does
+  not probe for or harvest `output.json`, so watchdog log reads cannot claim
+  an in-progress output file. On a host-backed run managed workspace-input
+  destinations under `/home/user/...` are canonicalised and cloned under
+  `/workspace/...` in the selected host folder (surviving teardown there), and
+  references to those registered destinations in the prompt, environment and
+  command text map to the matching `/workspace/...` path; a destination-
+  prefixed reference that normalises outside its destination (for example
+  `/home/user/repo/../other.txt`) normalises and maps to the control path
+  (`/home/user/other.txt`) on both runners. Ephemeral containers keep
+  `/home/user/...` as the workspace root. The command runs in a shell the
+  host actually ships: on Windows the mapped command line is passed directly to
+  `cmd.exe /d /s /c` (no wrapper file is written anywhere — not in the
+  agent-writable workspace, so there is no fixed path a pre-seeded reparse point
+  can redirect and concurrent commands cannot collide); on POSIX `bash -c`
+  (falling back to `/bin/sh -c`). **On Windows the node's `agent_command` must
+  be platform-native** (`cmd.exe`/PowerShell syntax) — POSIX-shell-only
+  commands and the Python-based loop-intercept bridge are not available on the
+  Windows local runner.
+- **Path confinement:** every file primitive and the command wrapper confines
+  each logical path to its own root (the workspace or the private control
+  directory): `..` traversal, absolute host paths and symlinks/junctions
+  resolving outside that root are refused.
+- **Not a VM boundary:** the agent shares the host kernel. Use Docker or E2B
+  when the isolation requirement is a VM or a separate kernel.
+
+### Platform prerequisites
+
+| Host | Prerequisite / caveat |
+|---|---|
+| Windows 11 24H2 (build 26100) | Minimum. The executor selects the `appcontainer-dacl` tier. Run the **one-time, elevated** `wxc-host-prep prepare-system-drive` and `wxc-host-prep prepare-null-device` to grant system-drive metadata and the NUL device; without it, heavier child binaries (e.g. `python.exe`) can fail with `STATUS_DLL_INIT_FAILED`. `cmd.exe` runs without it. Never run host-prep automatically. |
+| Linux | Unprivileged user namespaces (Bubblewrap). Ubuntu 24.04 restricts them via an AppArmor profile that must be relaxed for the executor. |
+| macOS | Seatbelt only (macOS 15+). |
+
+### Executor resolution and fail-closed behaviour
+
+The executor is resolved in this order (shared with the packaging work):
+`FARNA_CONTROL_MXC_EXECUTOR` → `<install_root>/mxc/<platform binary>` → `PATH`,
+where the platform binary is `wxc-exec.exe` (Windows), `lxc-exec` (Linux) or
+`mxc-exec-mac` (macOS). A `local` profile must declare
+`config_json.sandbox.engine = "mxc"`; a profile without one cannot be created
+or saved. At dispatch the executor is discovered using the CLI its pinned
+platform binary actually implements: Windows `wxc-exec --probe` (AppContainer
+capability JSON), Linux `lxc-exec --available-backends` (JSON array, requiring
+a `bubblewrap` backend) plus a trivial sandboxed execution probe through
+`--config`, and macOS `mxc-exec-mac` (which has no probe flag) a trivial
+sandboxed execution probe through `--config`. Support is never claimed from a
+flag the binary rejects; if the executor is missing or any probe fails the run
+**fails closed** with a typed error naming the binary and the remediation
+(`SandboxDispatchUnboundError`). There is no unsandboxed fallback.
+`farna-control doctor` and the Runners status route both consume the same
+shared local-runner status vocabulary: **available** (the current executor's
+real platform probe succeeded, within the discovery TTL), **executor missing**,
+or **executor unusable**. The Runners status carries an
+`execution_path` derived from that status so the UI distinguishes a proven
+local sandbox from an executor that failed its probe ("unproven") and from "no
+execution path at all"; availability/proven is never reported without a
+successful probe of the current executor (resolved path + mtime + size).
+
+The pinned MXC executor is packaged into the native Linux, macOS and Windows
+bundles at `<install_root>/mxc/` (see `deploy/mxc/README.md`); this tier never
+downloads the executor at runtime. The Windows `wxc-host-prep.exe
+prepare-system-drive` / `prepare-null-device` step remains a manual elevated
+action, never run silently by the per-user installer.

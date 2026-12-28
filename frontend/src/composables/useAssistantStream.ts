@@ -12,10 +12,6 @@ export interface ToolCallEvent {
   error?: string
 }
 
-export interface StreamOptions {
-  excludeNavigationTools?: boolean
-}
-
 const FETCH_TIMEOUT_MS = 30000
 
 type AssistantStoreInstance = ReturnType<typeof useAssistantStore>
@@ -39,7 +35,6 @@ function buildStreamStartBody(
   content: string,
   session: ChatSession,
   headers: Record<string, string>,
-  options: StreamOptions,
   pageCtx: PageContext,
 ): Record<string, unknown> {
   return {
@@ -49,8 +44,7 @@ function buildStreamStartBody(
     context_window_tokens: session.context_window_tokens,
     api_key: '',
     mcp_api_key: headers.Authorization?.replace('Bearer ', '') || '',
-    page_context: options.excludeNavigationTools ? undefined : buildPageContext(pageCtx),
-    exclude_navigation_tools: options.excludeNavigationTools || undefined,
+    page_context: buildPageContext(pageCtx),
   }
 }
 
@@ -73,8 +67,11 @@ function dispatchParsedEvent(
   parsed: unknown,
 ): StreamEventOutcome {
   const { store } = ctx
-  if (event === 'token' && (parsed as { token?: unknown }).token) {
-    store.appendToken((parsed as { token: string }).token)
+  if (event === 'token') {
+    const token = (parsed as { token?: unknown }).token
+    if (typeof token === 'string' && token) {
+      store.appendToken(token)
+    }
   } else if (event === 'error') {
     store.error = resolveStreamErrorMessage(parsed)
     return 'break'
@@ -82,19 +79,19 @@ function dispatchParsedEvent(
     return 'break'
   } else if (event === 'tool_call') {
     store.appendToolCall(parsed as ToolCallEvent)
-  } else if (event === 'permission_request') {
-    store.error = 'Unsupported assistant event: permission_request'
-    return 'break'
-  } else if (event === 'ui_command_batch') {
-    ctx.store.error = 'Unsupported assistant event: ui_command_batch'
-    return 'break'
   } else if (event === 'turn_separator') {
     store.appendTurnSeparator(resolveTurnSeparatorLabel(parsed))
   } else if (event === 'abort_summary') {
     store.appendSystemMessage(resolveAbortSummaryText(parsed))
     return 'break'
+  } else if (event === 'ping') {
+    // keepalive, ignore
+    return 'proceed'
+  } else {
+    // Removed UI-driving events and any unknown event fail fast.
+    store.error = `Unsupported assistant event: ${event}`
+    return 'break'
   }
-  // ping — keepalive, ignore
   return 'proceed'
 }
 
@@ -144,7 +141,7 @@ export function useAssistantStream() {
     }
   }
 
-  async function connectStream(sessionId: string, options: StreamOptions = {}) {
+  async function connectStream(sessionId: string) {
     if (connected.value && store.activeSessionId === sessionId) return
     await disconnectStream()
     const seq = ++streamId
@@ -154,14 +151,13 @@ export function useAssistantStream() {
     connected.value = true
     store.isStreaming = true
 
-    const run = runStream(sessionId, options, seq, controller, timeoutId)
+    const run = runStream(sessionId, seq, controller, timeoutId)
     activeStream = run
     return run
   }
 
   async function runStream(
     sessionId: string,
-    options: StreamOptions,
     seq: number,
     controller: AbortController,
     timeoutId: ReturnType<typeof setTimeout>,
@@ -193,7 +189,7 @@ export function useAssistantStream() {
           ...headers,
         },
         body: JSON.stringify(
-          buildStreamStartBody(lastMsg.content, session, headers, options, store.pageContext),
+          buildStreamStartBody(lastMsg.content, session, headers, store.pageContext),
         ),
         signal: controller.signal,
       })

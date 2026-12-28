@@ -357,7 +357,7 @@ def _engine_route(node: dict[str, Any]) -> str:
         patch.object(gc, "make_manual_node_fn", _record("manual")),
         patch.object(gc, "make_sandbox_agent_fn", _record("sandbox_agent")),
     ):
-        gc._make_node_fn(node, timeout=5, session_factory=None, single_sandbox_node=False)
+        gc._make_node_fn(node, timeout=5, session_factory=None)
     return picked[0] if picked else "unrouted"
 
 

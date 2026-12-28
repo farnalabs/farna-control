@@ -4,7 +4,7 @@ Two commands:
 
 * ``release-evidence build`` — build a signed release-evidence manifest for an
   explicit git range (``--from-ref``/``--to-ref``), reading the product's real
-  records (the runs that served the range's tickets, their eval outcomes, their
+  records (the runs that served the range's tickets, their check outcomes, their
   seam-scoped guardrail coverage, and the licence-gate waivers), and sign it with
   the instance's Ed25519 key. The export is the manifest envelope plus signature
   and published key.
@@ -153,7 +153,7 @@ def build(
         created_at=resolved_created_at,
         range_=range_,
         runs=records.runs,
-        eval_outcomes=records.eval_outcomes,
+        check_outcomes=records.check_outcomes,
         skipped_checks=records.skipped_checks,
         waivers=records.waivers,
         gaps=gaps,

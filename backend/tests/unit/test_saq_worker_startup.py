@@ -79,12 +79,16 @@ class TestSettingsWireStartupHook:
             patch.object(sw, "_build_queue", return_value=MagicMock()),
         ):
             settings = sw._base_worker_settings("runs", [])
-        assert settings["startup"] is sw._startup_event_bus_hook
+        assert settings["startup"] == [
+            sw._startup_event_bus_hook,
+            sw._startup_worker_heartbeat_hook,
+            sw._startup_worker_readiness_hook,
+        ]
 
     def test_runs_settings_includes_startup_hook(self) -> None:
-        # FAR-3149: the runs worker carries TWO startup hooks — the event-bus
-        # wiring plus the takeover nudge — so ``startup`` is a list, not the
-        # single base hook.
+        # FAR-3149/FAR-3492: the runs worker carries FOUR startup hooks — the
+        # event-bus wiring, the takeover nudge, the heartbeat refresher and the
+        # opt-in readiness listener — so ``startup`` is a list.
         with (
             patch.object(sw, "get_settings", return_value=_settings()),
             patch.object(sw, "_build_queue", return_value=MagicMock()),
@@ -93,6 +97,8 @@ class TestSettingsWireStartupHook:
         assert settings["startup"] == [
             sw._startup_event_bus_hook,
             sw._startup_takeover_nudge_hook,
+            sw._startup_worker_heartbeat_hook,
+            sw._startup_worker_readiness_hook,
         ]
 
     def test_system_settings_includes_startup_hook(self) -> None:
@@ -101,7 +107,11 @@ class TestSettingsWireStartupHook:
             patch.object(sw, "_build_queue", return_value=MagicMock()),
         ):
             settings = sw.system_settings()
-        assert settings["startup"] is sw._startup_event_bus_hook
+        assert settings["startup"] == [
+            sw._startup_event_bus_hook,
+            sw._startup_worker_heartbeat_hook,
+            sw._startup_worker_readiness_hook,
+        ]
 
     def test_settings_still_build_when_broker_init_would_raise(self) -> None:
         """Broker init raising must not prevent settings construction.
@@ -118,7 +128,11 @@ class TestSettingsWireStartupHook:
             ),
         ):
             settings = sw._base_worker_settings("runs", [])
-        assert settings["startup"] is sw._startup_event_bus_hook
+        assert settings["startup"] == [
+            sw._startup_event_bus_hook,
+            sw._startup_worker_heartbeat_hook,
+            sw._startup_worker_readiness_hook,
+        ]
 
 
 def _team_payload() -> dict[str, Any]:
@@ -853,6 +867,53 @@ class TestRunSystemWebStartupFailure:
         sw._serve_web_until_startup_outcome(web, MagicMock(), MagicMock(), [])
 
         web.run_app.assert_called_once()
+
+    async def test_worker_start_returning_raises_aiohttp_graceful_exit(self) -> None:
+        """FAR-3507: SAQ ``Worker.start`` returns after SIGTERM stops the worker.
+
+        Worker.start installs its own SIGTERM handler (``event.set``) over
+        aiohttp's graceful-exit handler, so without this exit the web app keeps
+        serving forever and the process is SIGKILLed at the grace period
+        (measured 180s). ``_start_system_worker`` must raise aiohttp's
+        ``GracefulExit`` after the worker returns AND disconnect the queue.
+        """
+        from aiohttp.web import GracefulExit
+
+        queue = MagicMock()
+        queue.connect = AsyncMock()
+        queue.disconnect = AsyncMock()
+        worker = MagicMock()
+        worker.queue = queue
+        worker.cron_jobs = []
+        worker.start = AsyncMock(return_value=None)
+        startup_failure: list[Exception] = []
+
+        with pytest.raises(GracefulExit):
+            await sw._start_system_worker(worker, MagicMock(), startup_failure)
+
+        assert not startup_failure
+        queue.connect.assert_awaited_once()
+        queue.disconnect.assert_awaited_once()
+
+    async def test_worker_start_failure_does_not_raise_graceful_exit(self) -> None:
+        """A startup failure still stops the loop and records the failure — it
+        exits non-zero through the existing startup_failure path, not as a
+        clean graceful exit."""
+        queue = MagicMock()
+        queue.connect = AsyncMock()
+        queue.disconnect = AsyncMock()
+        worker = MagicMock()
+        worker.queue = queue
+        worker.cron_jobs = []
+        worker.start = AsyncMock(side_effect=RuntimeError("startup hook refused"))
+        loop = MagicMock()
+        startup_failure: list[Exception] = []
+
+        await sw._start_system_worker(worker, loop, startup_failure)
+
+        assert [type(exc) for exc in startup_failure] == [RuntimeError]
+        loop.stop.assert_called_once()
+        queue.disconnect.assert_awaited_once()
 
     async def test_cooldown_cancelled_error_is_reraised(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A cancellation while setting the cooldown propagates untouched."""

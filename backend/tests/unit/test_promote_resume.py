@@ -357,6 +357,7 @@ def test_release_docs_document_the_resume_dispatch() -> None:
     # The docs must scope the resume to the release job and name re-run-failed-jobs
     # as the recovery path for the downstream publication jobs (FAR-2802 review).
     assert "The resume covers the `release` job, not the downstream publication jobs" in docs
+    assert "`release-prepare` job is cut/recut-only and is skipped for `promote`" in docs
     assert "Re-run failed jobs" in docs
     assert "never read `release-freeze`" in docs
 

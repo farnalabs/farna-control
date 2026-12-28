@@ -75,6 +75,8 @@ const NATIVE_SELECT_ALLOWLIST: Record<string, string> = {
   // added here as '<repo-relative path>': '<why the native control is
   // required>'. Keep this list empty unless the reason is unavoidable — the
   // point of the guard is that a new native dropdown cannot slip in silently.
+  'views/AdminFeaturesView.vue':
+    'FAR-3346: the admin Features page organisation control is specified as a native three-option select (Off / Available / On) so each row costs one tab stop; the header state filter uses the same native select.',
 }
 
 /** A `<select>` element opening tag, in any of its authored spellings. */

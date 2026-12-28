@@ -53,6 +53,14 @@ def release_head() -> str:
     return str(head)
 
 
+def release_head_or_none() -> str | None:
+    """This release's migration head, or ``None`` when the tree cannot be read."""
+    try:
+        return release_head()
+    except SchemaTreeError:
+        return None
+
+
 def migrations_between(current_revision: str) -> tuple[MigrationFile, ...]:
     """The migrations from *current_revision* (exclusive) up to head, in apply order."""
     script_dir = _script_directory()

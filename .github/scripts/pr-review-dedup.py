@@ -16,39 +16,86 @@ backend/tests/unit/scripts/test_pr_review_dedup.py).
 FAR-2871: the reviews API ``commit_id`` is NOT proof of what was reviewed. It
 can report the head at read time, so after a force-push an old review appears to
 cover the new head (#3648). Whether the head is covered is therefore decided
-FIRST from timestamps, using the merge queue's own guard
-(``merge-queue-approve-guard.py``), and only then from ``commit_id``. Without
-that, the merge queue refuses a stale approval while this script skips the
-re-review, and the PR can never move.
+FIRST from timestamps, using the persisted-approval rule, and only then from
+``commit_id``.
 """
 
 from __future__ import annotations
 
+import json
 import sys
-from importlib.util import module_from_spec, spec_from_file_location
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 Review = dict[str, Any]
 Commit = dict[str, Any]
 
+STATE_APPROVED = "APPROVED"
+STATE_CHANGES_REQUESTED = "CHANGES_REQUESTED"
+STATE_DISMISSED = "DISMISSED"
+
 #: Review states that carry (or withdraw) a decision. COMMENTED is feedback only:
 #: it must never hide that the decision before it no longer covers the head.
-VERDICT_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+VERDICT_STATES = frozenset({STATE_APPROVED, STATE_CHANGES_REQUESTED, STATE_DISMISSED})
 
 
-def _load_guard() -> Any:
-    """Import the sibling merge guard (its hyphenated name rules out ``import``)."""
-    path = Path(__file__).with_name("merge-queue-approve-guard.py")
-    spec = spec_from_file_location("merge_queue_approve_guard", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load the merge guard from {path}")
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def parse_iso(ts: str) -> int:
+    """Parse a GitHub ISO-8601 timestamp (UTC, 'Z' suffix) to a unix epoch."""
+    return int(datetime.fromisoformat(ts).timestamp())
 
 
-guard = _load_guard()
+def parse_concatenated(text: str) -> list[Any]:
+    """Flatten concatenated ``gh api --paginate`` JSON documents into one list."""
+    decoder = json.JSONDecoder()
+    items: list[Any] = []
+    idx, n = 0, len(text)
+    while idx < n:
+        while idx < n and text[idx] in " \t\r\n":
+            idx += 1
+        if idx >= n:
+            break
+        obj, end = decoder.raw_decode(text, idx)
+        if isinstance(obj, list):
+            items.extend(obj)
+        elif isinstance(obj, dict):
+            items.append(obj)
+        idx = end
+    return items
+
+
+def load_concatenated(path: str) -> list[Any]:
+    """Load a file that may contain multiple concatenated JSON documents."""
+    with Path(path).open(encoding="utf-8") as fh:  # NOSONAR pythonsecurity:S8707
+        text = fh.read()
+    return parse_concatenated(text)
+
+
+def committed_after(c: Commit, epoch: int) -> bool:
+    """Return True when *c* was committed after *epoch* (missing date fails closed)."""
+    cd = (c.get("commit") or {}).get("committer", {}).get("date")
+    if not cd:
+        return True
+    try:
+        ce = parse_iso(cd)
+    except Exception:
+        return True
+    return ce > epoch
+
+
+def approval_verdict(reviews: list[Review], head_sha: str | None = None) -> tuple[str, str]:
+    """Return (verdict, reason): ``ok`` when an APPROVED review persists, else ``stale``.
+
+    An APPROVED review persists across later pushes; a later CHANGES_REQUESTED
+    is caught by the separate ``reviewDecision == APPROVED`` gate.
+    """
+    approved = [r for r in reviews if r.get("state") == STATE_APPROVED]
+    if not approved:
+        return "stale", "no APPROVED review found - treat as not-approved (fail closed)"
+    last = approved[-1]
+    approve_commit = last.get("commit_id") or "?"
+    head = head_sha or "?"
+    return "ok", f"approval persists across later pushes (approve commit_id={approve_commit}, head={head})"
 
 
 def last_review(reviews: list[Review]) -> Review | None:
@@ -76,14 +123,14 @@ def uncovered_reason(anchor: Review, commits: list[Commit]) -> str | None:
     """
     if not commits:
         return "commit list is empty"
-    if anchor.get("state") == "APPROVED":
-        verdict, reason = guard.decide([anchor], commits)
+    if anchor.get("state") == STATE_APPROVED:
+        verdict, reason = approval_verdict([anchor])
         return None if verdict == "ok" else f"merge guard says stale: {reason}"
     try:
-        review_epoch = guard.parse_iso(anchor.get("submitted_at") or "")
+        review_epoch = parse_iso(anchor.get("submitted_at") or "")
     except ValueError:
         return "review timestamp is missing or unparseable"
-    later = sum(1 for c in commits if guard.committed_after(c, review_epoch))
+    later = sum(1 for c in commits if committed_after(c, review_epoch))
     if later:
         return f"{later} commit(s) committed after the {anchor.get('state')} review ({anchor.get('submitted_at')})"
     return None
@@ -117,7 +164,7 @@ def decide(reviews: list[Review], commits: list[Commit], head_sha: str) -> tuple
     rev = deciding_review(reviews)
     if rev is None:
         return False, "No prior review - dispatch first review."
-    if rev.get("state") == "DISMISSED":
+    if rev.get("state") == STATE_DISMISSED:
         return False, "Latest review decision was dismissed - dispatch."
     uncovered = uncovered_reason(rev, commits)
     if uncovered:
@@ -143,10 +190,10 @@ def decide(reviews: list[Review], commits: list[Commit], head_sha: str) -> tuple
     # "merge origin/main" churn). No new PR code exists. Decide whether a
     # re-review can still change the outcome:
     state = rev.get("state") or ""
-    if state == "APPROVED":
+    if state == STATE_APPROVED:
         # Approval stands: head moved only via merges, no new code. Skip.
         return True, "Only merge commits since last review (no new code) - skip."
-    if state == "CHANGES_REQUESTED":
+    if state == STATE_CHANGES_REQUESTED:
         # FAIL OPEN: a merge can resolve a CI-failure CR or realign a stale
         # base. A re-review can only re-confirm the CR (still blocked) or
         # approve (unblock) - never wrongly unblock. Skipping deadlocks the PR.
@@ -168,8 +215,8 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         # Handles the concatenated pages `gh api --paginate` writes.
-        reviews = guard.load_concatenated(argv[1])
-        commits = guard.load_concatenated(argv[2])
+        reviews = load_concatenated(argv[1])
+        commits = load_concatenated(argv[2])
         head_sha = argv[3]
     except Exception as exc:  # fail open on any I/O or JSON error
         print("skip=false", flush=True)

@@ -3,7 +3,7 @@
 Runs against a real Postgres (testcontainers) via the integration session
 fixtures.  Verifies the six payload columns (C8), the CHECK constraint on
 ``resolved_action`` (C9), the permanent event-identity partial unique index
-``uq_policy_gate_decisions_eval_result_id`` (C10, FAR-1108 chunk 8b — it
+``uq_policy_gate_decisions_check_result_id`` (C10, FAR-1108 chunk 8b — it
 replaced chunk 4's temporary ``ix_tmp_policy_gate_decisions_run_gate_result``),
 and real-asyncpg
 IntegrityError constraint metadata for ``is_policy_gate_decision_fk_error``
@@ -48,29 +48,29 @@ async def _setup_org(engine: AsyncEngine):
     return org_id, acc_id, pipe_id
 
 
-async def _insert_eval(engine, org_id, pipe_id, acc_id, node_id, eval_type="regex"):
-    eval_id = uuid.uuid4()
+async def _insert_check(engine, org_id, pipe_id, acc_id, node_id, check_type="regex"):
+    check_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, account_id, node_id, eval_type, config_json, version) VALUES (:id, :oid, :pid, :aid, :nid, :et, '{}'::json, 1)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, account_id, node_id, check_type, config_json, version) VALUES (:id, :oid, :pid, :aid, :nid, :et, '{}'::json, 1)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipe_id),
                 "aid": str(acc_id),
                 "nid": str(node_id),
-                "et": eval_type,
+                "et": check_type,
             },
         )
-    return eval_id
+    return check_id
 
 
-async def _insert_gate(engine, org_id, eval_id, node_id, action="warn"):
+async def _insert_gate(engine, org_id, check_id, node_id, action="warn"):
     review_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action, version) VALUES (:id, :oid, :eid, :nid, :a, 1)"),
-            {"id": str(review_id), "oid": str(org_id), "eid": str(eval_id), "nid": str(node_id), "a": action},
+            text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, version) VALUES (:id, :oid, :eid, :nid, :a, 1)"),
+            {"id": str(review_id), "oid": str(org_id), "eid": str(check_id), "nid": str(node_id), "a": action},
         )
     return review_id
 
@@ -79,28 +79,28 @@ async def _insert_decision_full(
     engine,
     org_id,
     review_id,
-    eval_id,
+    check_id,
     *,
     resolved_action: str | None = "warn",
     error_detail: str | None = None,
     node_id: uuid.UUID | None = None,
-    eval_result_id: uuid.UUID | None = None,
+    check_result_id: uuid.UUID | None = None,
     run_id: uuid.UUID | None = None,
     gate_version: int = 1,
 ):
     decision_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, eval_id, resolved_action, error_detail, node_id, eval_result_id, run_id, policy_gate_version) VALUES (:id, :oid, :pgid, :eid, :ra, :ed, :nid, :erid, :rid, :gv)"),
+            text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, check_id, resolved_action, error_detail, node_id, check_result_id, run_id, policy_gate_version) VALUES (:id, :oid, :pgid, :eid, :ra, :ed, :nid, :erid, :rid, :gv)"),
             {
                 "id": str(decision_id),
                 "oid": str(org_id),
                 "pgid": str(review_id),
-                "eid": str(eval_id),
+                "eid": str(check_id),
                 "ra": resolved_action,
                 "ed": error_detail,
                 "nid": str(node_id) if node_id else None,
-                "erid": str(eval_result_id) if eval_result_id else None,
+                "erid": str(check_result_id) if check_result_id else None,
                 "rid": str(run_id) if run_id else None,
                 "gv": gate_version,
             },
@@ -108,12 +108,12 @@ async def _insert_decision_full(
     return decision_id
 
 
-async def _setup_eval_and_gate(engine, org_id, acc_id, pipe_id):
-    """Create a valid eval + policy_gate pair; returns (node_id, eval_id, review_id)."""
+async def _setup_check_and_gate(engine, org_id, acc_id, pipe_id):
+    """Create a valid check + policy_gate pair; returns (node_id, check_id, review_id)."""
     node_id = uuid.uuid4()
-    eval_id = await _insert_eval(engine, org_id, pipe_id, acc_id, node_id)
-    review_id = await _insert_gate(engine, org_id, eval_id, node_id)
-    return node_id, eval_id, review_id
+    check_id = await _insert_check(engine, org_id, pipe_id, acc_id, node_id)
+    review_id = await _insert_gate(engine, org_id, check_id, node_id)
+    return node_id, check_id, review_id
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +130,7 @@ class TestC8PayloadColumns:
             "resolved_action",
             "error_detail",
             "node_id",
-            "eval_result_id",
+            "check_result_id",
             "run_id",
             "policy_gate_version",
         }
@@ -139,15 +139,15 @@ class TestC8PayloadColumns:
     @pytest.mark.asyncio
     async def test_payload_row_round_trips(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        node_id, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        node_id, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         node_id = uuid.uuid4()
         did = await _insert_decision_full(
             db_engine,
             org_id,
             review_id,
-            eval_id,
+            check_id,
             resolved_action="continue",
-            error_detail="no_eval_result",
+            error_detail="no_check_result",
             node_id=node_id,
             gate_version=3,
         )
@@ -155,7 +155,7 @@ class TestC8PayloadColumns:
             row = (
                 (
                     await conn.execute(
-                        text("SELECT resolved_action, error_detail, node_id, eval_result_id, run_id, policy_gate_version FROM policy_gate_decisions WHERE id = :id"),
+                        text("SELECT resolved_action, error_detail, node_id, check_result_id, run_id, policy_gate_version FROM policy_gate_decisions WHERE id = :id"),
                         {"id": str(did)},
                     )
                 )
@@ -163,21 +163,21 @@ class TestC8PayloadColumns:
                 .one()
             )
         assert row["resolved_action"] == "continue"
-        assert row["error_detail"] == "no_eval_result"
+        assert row["error_detail"] == "no_check_result"
         assert str(row["node_id"]) == str(node_id)
-        assert row["eval_result_id"] is None
+        assert row["check_result_id"] is None
         assert row["run_id"] is None
         assert row["policy_gate_version"] == 3
 
     @pytest.mark.asyncio
     async def test_defaults_apply_on_insert(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        _, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        _, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         decision_id = uuid.uuid4()
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, eval_id) VALUES (:id, :oid, :pgid, :eid)"),
-                {"id": str(decision_id), "oid": str(org_id), "pgid": str(review_id), "eid": str(eval_id)},
+                text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, check_id) VALUES (:id, :oid, :pgid, :eid)"),
+                {"id": str(decision_id), "oid": str(org_id), "pgid": str(review_id), "eid": str(check_id)},
             )
             row = (
                 (
@@ -203,16 +203,16 @@ class TestC9ResolvedActionCheck:
     @pytest.mark.asyncio
     async def test_invalid_action_rejected(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        _, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        _, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         with pytest.raises(IntegrityError):
-            await _insert_decision_full(db_engine, org_id, review_id, eval_id, resolved_action="explode")
+            await _insert_decision_full(db_engine, org_id, review_id, check_id, resolved_action="explode")
 
     @pytest.mark.asyncio
     async def test_all_vocabulary_values_accepted(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        _, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        _, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         for action in ("continue", "warn", "block", "escalate"):
-            did = await _insert_decision_full(db_engine, org_id, review_id, eval_id, resolved_action=action)
+            did = await _insert_decision_full(db_engine, org_id, review_id, check_id, resolved_action=action)
             assert did is not None
 
     @pytest.mark.asyncio
@@ -232,10 +232,10 @@ class TestC10EventIdentityUniquenessIndex:
     async def test_permanent_index_present_and_unique(self, db_engine: AsyncEngine) -> None:
         async with db_engine.connect() as connection:
             indexes = await connection.run_sync(lambda conn: {ix["name"]: ix for ix in inspect(conn).get_indexes("policy_gate_decisions")})
-        assert "uq_policy_gate_decisions_eval_result_id" in indexes
-        assert indexes["uq_policy_gate_decisions_eval_result_id"]["unique"] is True
-        cols = indexes["uq_policy_gate_decisions_eval_result_id"]["column_names"]
-        assert cols == ["eval_result_id"]
+        assert "uq_policy_gate_decisions_check_result_id" in indexes
+        assert indexes["uq_policy_gate_decisions_check_result_id"]["unique"] is True
+        cols = indexes["uq_policy_gate_decisions_check_result_id"]["column_names"]
+        assert cols == ["check_result_id"]
 
     @pytest.mark.asyncio
     async def test_temporary_bridge_index_is_gone(self, db_engine: AsyncEngine) -> None:
@@ -247,45 +247,45 @@ class TestC10EventIdentityUniquenessIndex:
     @pytest.mark.asyncio
     async def test_identical_run_gate_result_rejected(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        _, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        _, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         run_id = uuid.uuid4()
         er_id = uuid.uuid4()
         await _insert_decision_full(
             db_engine,
             org_id,
             review_id,
-            eval_id,
+            check_id,
             run_id=run_id,
-            eval_result_id=er_id,
+            check_result_id=er_id,
         )
         with pytest.raises(IntegrityError):
             await _insert_decision_full(
                 db_engine,
                 org_id,
                 review_id,
-                eval_id,
+                check_id,
                 run_id=run_id,
-                eval_result_id=er_id,
+                check_result_id=er_id,
             )
 
     @pytest.mark.asyncio
-    async def test_null_eval_result_id_rows_unbounded(self, db_engine: AsyncEngine) -> None:
+    async def test_null_check_result_id_rows_unbounded(self, db_engine: AsyncEngine) -> None:
         """NULLs compare distinct: unlimited custodial rows for the same (run, gate)."""
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        _, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        _, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         run_id = uuid.uuid4()
-        ids = [await _insert_decision_full(db_engine, org_id, review_id, eval_id, run_id=run_id) for _ in range(3)]
+        ids = [await _insert_decision_full(db_engine, org_id, review_id, check_id, run_id=run_id) for _ in range(3)]
         assert len(set(ids)) == 3
 
     @pytest.mark.asyncio
-    async def test_distinct_eval_result_allowed(self, db_engine: AsyncEngine) -> None:
+    async def test_distinct_check_result_allowed(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        _, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        _, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         run_id = uuid.uuid4()
         er_id1 = uuid.uuid4()
         er_id2 = uuid.uuid4()
-        did1 = await _insert_decision_full(db_engine, org_id, review_id, eval_id, run_id=run_id, eval_result_id=er_id1)
-        did2 = await _insert_decision_full(db_engine, org_id, review_id, eval_id, run_id=run_id, eval_result_id=er_id2)
+        did1 = await _insert_decision_full(db_engine, org_id, review_id, check_id, run_id=run_id, check_result_id=er_id1)
+        did2 = await _insert_decision_full(db_engine, org_id, review_id, check_id, run_id=run_id, check_result_id=er_id2)
         # Verify both inserts actually created rows (not just "no exception")
         assert did1 is not None
         assert did2 is not None
@@ -312,8 +312,8 @@ class TestC16RealIntegrityErrorMetadata:
         from farna.db.crud.policy_gate_decision import is_policy_gate_decision_fk_error
 
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        _, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
-        await _insert_decision_full(db_engine, org_id, review_id, eval_id)
+        _, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
+        await _insert_decision_full(db_engine, org_id, review_id, check_id)
         exc = None
         try:
             async with db_engine.begin() as conn:
@@ -354,13 +354,13 @@ class TestC1F1RowExistenceProof:
     @pytest.mark.asyncio
     async def test_decision_row_persists_after_commit(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        node_id, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        node_id, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         run_id = uuid.uuid4()
         decision_id = await _insert_decision_full(
             db_engine,
             org_id,
             review_id,
-            eval_id,
+            check_id,
             resolved_action="block",
             error_detail="test_persistence",
             node_id=node_id,
@@ -399,18 +399,18 @@ class TestC1F1OuterTransactionCommits:
         from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        node_id, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        node_id, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         run_id = uuid.uuid4()
 
         session_factory = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
         async with session_factory() as session, session.begin(), session.begin_nested():
             await session.execute(
-                text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, eval_id, resolved_action, error_detail, node_id, run_id, policy_gate_version) VALUES (:id, :oid, :pgid, :eid, :ra, :ed, :nid, :rid, :gv)"),
+                text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, check_id, resolved_action, error_detail, node_id, run_id, policy_gate_version) VALUES (:id, :oid, :pgid, :eid, :ra, :ed, :nid, :rid, :gv)"),
                 {
                     "id": str(uuid.uuid4()),
                     "oid": str(org_id),
                     "pgid": str(review_id),
-                    "eid": str(eval_id),
+                    "eid": str(check_id),
                     "ra": "warn",
                     "ed": "outer_txn_test",
                     "nid": str(node_id),
@@ -441,21 +441,21 @@ class TestC16F5DecisionStateUnchangedAfterPersistenceFailure:
 
     @pytest.mark.asyncio
     async def test_outcome_identical_before_and_after_persistence_failure(self, db_engine: AsyncEngine) -> None:
-        from farna.core.eval_engine.policy_gate import (
-            EvalPolicySnapshot,
-            EvalResultView,
-            EvalView,
+        from farna.core.check_engine.policy_gate import (
+            CheckPolicySnapshot,
+            CheckResultView,
+            CheckView,
             PolicyGateView,
             build_decision_row,
             resolve_policy_gate,
         )
 
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
-        node_id, eval_id, review_id = await _setup_eval_and_gate(db_engine, org_id, acc_id, pipe_id)
+        node_id, check_id, review_id = await _setup_check_and_gate(db_engine, org_id, acc_id, pipe_id)
         run_id = uuid.uuid4()
         er_id = uuid.uuid4()
 
-        snapshot = EvalPolicySnapshot(
+        snapshot = CheckPolicySnapshot(
             policy_gate=PolicyGateView(
                 id=review_id,
                 organisation_id=org_id,
@@ -463,21 +463,21 @@ class TestC16F5DecisionStateUnchangedAfterPersistenceFailure:
                 node_id=node_id,
                 action="block",
             ),
-            eval=EvalView(
-                id=eval_id,
+            check=CheckView(
+                id=check_id,
                 organisation_id=org_id,
                 node_id=node_id,
-                eval_type="regex",
+                check_type="regex",
                 deleted_at=None,
             ),
-            eval_result=EvalResultView(id=er_id, passed=False),
+            check_result=CheckResultView(id=er_id, passed=False),
         )
 
         # Capture decision state BEFORE persistence attempt
         outcome_before = resolve_policy_gate(snapshot)
         assert outcome_before.action == "block"
         assert outcome_before.result is False
-        assert outcome_before.eval_result_id == er_id
+        assert outcome_before.check_result_id == er_id
         assert outcome_before.error is None
 
         # Build the row to prove the construction is stable
@@ -489,7 +489,7 @@ class TestC16F5DecisionStateUnchangedAfterPersistenceFailure:
         # deliberately broken (no real table for this row in the raw session)
         from contextlib import asynccontextmanager
 
-        from farna.core.pipeline_engine.eval_persist_order import _persist_decision_row
+        from farna.core.pipeline_engine.check_persist_order import _persist_decision_row
 
         @asynccontextmanager
         async def _broken_factory():
@@ -511,7 +511,7 @@ class TestC16F5DecisionStateUnchangedAfterPersistenceFailure:
         # Assert state is IDENTICAL — the wrapper never mutated it
         assert outcome_after.action == outcome_before.action
         assert outcome_after.result == outcome_before.result
-        assert outcome_after.eval_result_id == outcome_before.eval_result_id
+        assert outcome_after.check_result_id == outcome_before.check_result_id
         assert outcome_after.error == outcome_before.error
 
         # Also prove the row construction is deterministic

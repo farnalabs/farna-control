@@ -5,11 +5,14 @@ parent-death signal (only when a parent is declared) and then execs the exact
 SAQ argv, unchanged — including the launcher's ``-B`` (no bytecode) interpreter
 flag, so the re-exec behaves like the original launch. ``os.execvpe`` is
 replaced by a recorder so no real exec happens; the assertions pin the argv, the
-environment and whether the arm call ran.
+environment and whether the arm call ran. On Windows ``os.execv*`` is replaced
+by ``subprocess.call`` with the same argv and environment, and the child's
+return code becomes the wrapper's ``SystemExit`` code.
 """
 
 from __future__ import annotations
 
+import os
 import runpy
 import sys
 from typing import Any
@@ -27,6 +30,17 @@ def _record_exec(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         calls.append({"executable": executable, "argv": argv, "environ": environ})
 
     monkeypatch.setattr(saq_supervised.os, "execvpe", _exec)
+    return calls
+
+
+def _record_subprocess(monkeypatch: pytest.MonkeyPatch, *, returncode: int) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    def _call(argv: list[str], **kwargs: Any) -> int:
+        calls.append({"argv": argv, "kwargs": kwargs})
+        return returncode
+
+    monkeypatch.setattr(saq_supervised.subprocess, "call", _call)
     return calls
 
 
@@ -138,3 +152,33 @@ def test_saq_argv_keeps_the_no_bytecode_flag_and_defaults_to_the_runs_settings_m
     explicit = ["farna.core.saq_worker.runs_settings"]
     expected_explicit = ["/usr/bin/python3", "-B", "-m", "saq", *explicit]
     assert saq_supervised.saq_argv(explicit, executable="/usr/bin/python3") == expected_explicit
+
+
+def test_windows_runs_saq_as_a_child_instead_of_execvpe_and_propagates_the_return_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On Windows: run the exact SAQ argv as a child, never ``os.execvpe`` (FAR-2346)."""
+    monkeypatch.setenv(env_contract.SUPERVISED_PARENT_ENV, "4242")
+    arm_calls: list[int] = []
+    monkeypatch.setattr(
+        parent_liveness,
+        "arm_parent_death_signal_or_exit",
+        lambda expected_parent: arm_calls.append(expected_parent) or True,
+    )
+    monkeypatch.setattr(saq_supervised, "is_windows", lambda: True)
+    monkeypatch.setenv("FARNA_CONTROL_TEST_WINDOWS_CHILD_ENV", "kept")
+    exec_calls = _record_exec(monkeypatch)
+    subprocess_calls = _record_subprocess(monkeypatch, returncode=3)
+
+    with pytest.raises(SystemExit) as excinfo:
+        saq_supervised.main(["farna.core.saq_worker.runs_settings"])
+
+    assert excinfo.value.code == 3
+    assert arm_calls == [4242]
+    assert not exec_calls
+    assert subprocess_calls == [
+        {
+            "argv": [sys.executable, "-B", "-m", "saq", "farna.core.saq_worker.runs_settings"],
+            "kwargs": {"env": dict(os.environ)},
+        }
+    ]

@@ -283,6 +283,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         RateLimitRule(path_prefix="/api/v1/triggers", max_requests=100, window_s=60),
         # PRD §7.18: error ingest — 10/min per session
         RateLimitRule(path_prefix="/api/v1/errors/ingest", max_requests=10, window_s=60),
+        # FAR-3365: pre-auth egress broker proxy — 60/min/IP. The route is
+        # unauthenticated (the broker token travels in the proxied credential
+        # header), so forged-token requests must not reach Fernet decryption,
+        # warning logs, the denied-token metric and the denial ledger unthrottled.
+        RateLimitRule(path_prefix="/api/v1/egress/broker", max_requests=60, window_s=60),
         # PRD §7.18: general MCP tools — 200/min
         RateLimitRule(path_prefix="/mcp", max_requests=200, window_s=60),
         # NOTE: MCP trigger_pipeline tool has a separate 60/min limit enforced

@@ -121,12 +121,15 @@ class ToolRequirement:
 
 
 # Secret-management permission shared by the create/delete/list secret tools.
+_SCOPE_AGENT_LIST = "agent.list"  # nosec B105 — permission scope name, not a credential
+_SCOPE_SNIPPET_LIST = "snippet.list"  # nosec B105 — permission scope name, not a credential
+_SCOPE_SNIPPET_MANAGE = "snippet.manage"  # nosec B105 — permission scope name, not a credential
 _SCOPE_SECRET_MANAGE = "secret.manage"  # nosec B105 — permission scope name, not a credential
 _SCOPE_CONNECTOR_LIST = "connector.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_PARAMETER_SCHEMA_LIST = "parameter_schema.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_HITL_LIST = "hitl.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_PIPELINE_UPDATE = "pipeline.update"  # nosec B105 — permission scope name, not a credential
-_SCOPE_EVAL_LIST = "eval.list"  # nosec B105 — permission scope name, not a credential
+_SCOPE_CHECK_LIST = "check.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_AUDIT_MANAGE = "audit.manage"  # nosec B105 — permission scope name, not a credential
 
 _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
@@ -183,11 +186,11 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "create_model_backend": ToolRequirement("model_backend.create"),
     "update_model_backend": ToolRequirement("model_backend.update"),
     "list_runs": ToolRequirement("run.list"),
-    "get_run_evals": ToolRequirement("run.evals"),
-    "list_eval_definitions": ToolRequirement(_SCOPE_EVAL_LIST),
-    "create_eval_definition": ToolRequirement("eval.definition.create"),
-    "update_eval_definition": ToolRequirement("eval.definition.update"),
-    "delete_eval_definition": ToolRequirement("eval.definition.delete"),
+    "get_run_checks": ToolRequirement("run.checks"),
+    "list_check_definitions": ToolRequirement(_SCOPE_CHECK_LIST),
+    "create_check_definition": ToolRequirement("check.definition.create"),
+    "update_check_definition": ToolRequirement("check.definition.update"),
+    "delete_check_definition": ToolRequirement("check.definition.delete"),
     "list_triggers": ToolRequirement("trigger.list"),
     "get_trigger": ToolRequirement("trigger.list"),
     "update_trigger": ToolRequirement("trigger.update"),
@@ -228,6 +231,8 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # uses the same operator floor as the REST list endpoint.
     "list_api_keys": ToolRequirement("api_key.list"),
     "revoke_api_key": ToolRequirement("api_key.revoke"),
+    "get_orphaned_api_keys": ToolRequirement("api_key.list"),
+    "set_api_key_rotation_policy": ToolRequirement("api_key.update"),
     # FAR-614: the first caller-scoped (``.self``) MCP tools — get/set the
     # CALLER's own HITL email-alert preference. Target = the caller's account
     # by construction; no target parameter exists to misuse.
@@ -239,8 +244,32 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # FAR-695: read/list tools for the build-time entities that previously had
     # MCP write surfaces only. Each maps to the SAME permission key as the
     # corresponding REST route (agent.list / connector.list / etc.).
-    "list_agents": ToolRequirement("agent.list"),
-    "get_agent": ToolRequirement("agent.list"),
+    "list_agents": ToolRequirement(_SCOPE_AGENT_LIST),
+    "get_agent": ToolRequirement(_SCOPE_AGENT_LIST),
+    "list_agent_versions": ToolRequirement(_SCOPE_AGENT_LIST),
+    "get_agent_version": ToolRequirement(_SCOPE_AGENT_LIST),
+    "preview_agent_version": ToolRequirement(_SCOPE_AGENT_LIST),
+    "export_agent_version": ToolRequirement("agent.export"),
+    "create_agent_version": ToolRequirement("agent.update"),
+    "update_agent_version": ToolRequirement("agent.update"),
+    "publish_agent_version": ToolRequirement("agent.publish"),
+    "archive_agent_version": ToolRequirement("agent.publish"),
+    "list_snippets": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "get_snippet": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_snippet_versions": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "get_snippet_version": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_snippet_folders": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_tags": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "create_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "update_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_snippet_version": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "set_snippet_tags": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "update_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_tag": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_tag": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
     "list_connectors": ToolRequirement(_SCOPE_CONNECTOR_LIST),
     "get_connector": ToolRequirement(_SCOPE_CONNECTOR_LIST),
     "list_connector_types": ToolRequirement(_SCOPE_CONNECTOR_LIST),
@@ -264,7 +293,7 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # FAR-696: governance-entity read/list tools. Each maps to the SAME
     # permission key as the corresponding REST route (team.list /
     # user.list / audit.manage / admin.notification.manage /
-    # lifecycle_map.list / plugin.list / sso.manage / eval.list /
+    # lifecycle_map.list / plugin.list / sso.manage / check.list /
     # schema.list / pipeline.list).
     "list_teams": ToolRequirement("team.list"),
     "list_users": ToolRequirement("user.list"),
@@ -282,8 +311,8 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "get_lifecycle_map": ToolRequirement("lifecycle_map.list"),
     "list_plugins": ToolRequirement("plugin.list"),
     "list_sso_providers": ToolRequirement("sso.manage"),
-    "list_eval_suites": ToolRequirement(_SCOPE_EVAL_LIST),
-    "get_eval_suite": ToolRequirement(_SCOPE_EVAL_LIST),
+    "list_check_suites": ToolRequirement(_SCOPE_CHECK_LIST),
+    "get_check_suite": ToolRequirement(_SCOPE_CHECK_LIST),
     "get_schema_versions": ToolRequirement("schema.list"),
     "get_pipeline_diff": ToolRequirement("pipeline.list"),
     # Explicit read-only tools (pinned at viewer via ``resource.read_only``).

@@ -233,7 +233,7 @@ def test_a_hitl_agent_node_with_a_continuous_improvement_role_is_built() -> None
         "role": ROLE_COVERAGE,
         "hitl_config": {},
     }
-    fn = _make_node_fn(node, timeout=5, session_factory=None, single_sandbox_node=False)
+    fn = _make_node_fn(node, timeout=5, session_factory=None)
     assert callable(fn)
 
 

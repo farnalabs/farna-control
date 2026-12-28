@@ -7,7 +7,7 @@ Modules:
 - ``constants`` — shared limits/constants (defaults only; runtime reads flow
   through ``get_settings()`` so an env override moves the boundary everywhere).
 - ``formula`` — the 4-operator (``+ - * /``) stdlib formula tokenizer, parser,
-  evaluator, and ``CostFormulaError``. No eval/exec, no third-party evaluator.
+  evaluator, and ``CostFormulaError``. No check/exec, no third-party evaluator.
 - ``params`` — the param registry (the fixed identifier surface operators may
   reference) and the ``RunCostTelemetry`` builder.
 - ``aggregate`` — ``build_cost_breakdown`` (the single function that computes

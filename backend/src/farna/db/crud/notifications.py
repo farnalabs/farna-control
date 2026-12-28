@@ -63,7 +63,7 @@ def linked_run_id(action_url: str | None) -> uuid.UUID | None:
     """Extract the run UUID from a run deep-link ``action_url``.
 
     Returns ``None`` for a missing/absent URL, a non-run deep link
-    (``/evals``, ``/feedback/inbox``, …) or a template that never resolved
+    (``/checks``, ``/feedback/inbox``, …) or a template that never resolved
     (``/runs/[unknown]``).
     """
     if not action_url:

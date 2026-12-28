@@ -88,7 +88,7 @@ describe('runnerTiers', () => {
 
   it('renders the Local badge for a local profile', () => {
     const wrapper = mount(BadgeHarness, { props: { providerType: 'local' }, global: { plugins: [i18n] } })
-    expect(wrapper.text()).toBe('Local')
+    expect(wrapper.text()).toBe('Local Runner (OS sandbox)')
   })
 
   it('falls back to the raw provider type when no tier matches', () => {

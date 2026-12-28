@@ -3,10 +3,12 @@
 import base64
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 from farna.connectors._egress import egress_ssl_context
+from farna.connectors._safe_page import bounded_page
 from farna.connectors._safe_page import safe_paging_total as _safe_paging_total
 from farna.connectors._safe_page import safe_records as _safe_records
 from farna.connectors.base import (
@@ -17,6 +19,9 @@ from farna.connectors.base import (
     ConnectorType,
     HealthResult,
     health_check_failure,
+    validate_code_source_number,
+    validate_code_source_ref,
+    validate_code_source_segment,
 )
 from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
@@ -140,10 +145,73 @@ class AzureReposConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
+                    all_records = _safe_records(body, "value")
+                    page_records, next_cursor = bounded_page(all_records, q.cursor, q.limit)
                     return ConnectorResult(
-                        records=_safe_records(body, "value"),
+                        records=page_records,
                         total=_safe_paging_total(body, "count"),
+                        next_cursor=next_cursor,
                     )
+                case "repo":
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}",
+                        params={"api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
+                case "ref":
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+                    ref = validate_code_source_ref(q.filters.get("ref", "main"))
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/refs",
+                        params={"filter": f"heads/{ref}", "api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    body = r.json()
+                    exact_name = f"refs/heads/{ref}"
+                    refs = [item for item in _safe_records(body, "value") if item.get("name") == exact_name]
+                    return ConnectorResult(records=refs)
+                case "branches":
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/refs",
+                        params={"filter": "heads/", "api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    body = r.json()
+                    page_records, next_cursor = bounded_page(_safe_records(body, "value"), q.cursor, q.limit)
+                    return ConnectorResult(records=page_records, next_cursor=next_cursor)
+                case "tree":
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+                    ref = validate_code_source_ref(q.filters.get("ref", "main"))
+                    tree_params: dict[str, Any] = {
+                        "recursionLevel": "full",
+                        "versionDescriptor.version": ref,
+                        "api-version": "7.0",
+                    }
+                    if q.filters.get("path") and q.filters["path"] != ".":
+                        tree_params["scopePath"] = q.filters["path"]
+                    r = await client.get(f"/{project}/_apis/git/repositories/{repo}/items", params=tree_params)
+                    r.raise_for_status()
+                    body = r.json()
+                    entries = _safe_records(body, "value")
+                    page_records, next_cursor = bounded_page(entries, q.cursor, q.limit)
+                    return ConnectorResult(records=page_records, total=len(entries), next_cursor=next_cursor)
+                case "pull":
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+                    number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/pullrequests/{number}",
+                        params={"api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
                 case "file":
                     project = q.filters["project"]
                     repo = q.filters["repo"]
@@ -173,9 +241,11 @@ class AzureReposConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
+                    page_records, next_cursor = bounded_page(_safe_records(body, "value"), q.cursor, q.limit)
                     return ConnectorResult(
-                        records=_safe_records(body, "value"),
+                        records=page_records,
                         total=_safe_paging_total(body, "count"),
+                        next_cursor=next_cursor,
                     )
                 case "commits":
                     project = q.filters["project"]
@@ -201,6 +271,33 @@ class AzureReposConnector(ConnectorBase):
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         async with self._client() as client:
             match payload.resource:
+                case "branch":
+                    project = quote(validate_code_source_segment(payload.data["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
+                    source_ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
+                    branch_name = validate_code_source_ref(payload.data["branch"])
+                    refs_r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/refs",
+                        params={"filter": f"heads/{source_ref}", "api-version": "7.0"},
+                    )
+                    refs_r.raise_for_status()
+                    exact_name = f"refs/heads/{source_ref}"
+                    refs = [item for item in _safe_records(refs_r.json(), "value") if item.get("name") == exact_name]
+                    if not refs:
+                        raise ValueError("Azure Repos source ref not found")
+                    source_sha = refs[0].get("objectId", "")
+                    target_ref = "refs/heads/" + branch_name
+                    ref_body = [{"name": target_ref, "oldObjectId": "0" * 40, "newObjectId": source_sha}]
+                    r = await client.post(
+                        f"/{project}/_apis/git/repositories/{repo}/refs",
+                        params={"api-version": "7.0"},
+                        json=ref_body,
+                    )
+                    r.raise_for_status()
+                    branch_result = r.json()
+                    if isinstance(branch_result, dict):
+                        return {str(key): value for key, value in branch_result.items()}
+                    return {"value": branch_result}
                 case "file":
                     project = payload.data["project"]
                     repo = payload.data["repo"]

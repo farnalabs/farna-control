@@ -278,15 +278,37 @@ async def test_compensate_blocked_run_no_hub_writes_summary(audit_patch: Any):
             session,
             run,
             guardrail_block="Guardrail 'secret' blocked: matched credential pattern",
-            blocking_eval_name="secret",
+            blocking_check_name="secret",
         )
     assert summary["blocked"] is True
-    assert summary["blocking_eval_name"] == "secret"
+    assert summary["blocking_check_name"] == "secret"
     assert not summary["executed_nodes"]
     assert not summary["nodes"]
     assert run.blocked_partial_summary == summary
     assert session.flushed
     audit_patch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_compensate_blocked_run_scrubs_credentials_from_summary(audit_patch: Any):
+    """OBS-02: the persisted blocked_partial_summary JSONB scrubs credentials
+    echoed in the guardrail block message before the durable write."""
+    session = _FakeSession()
+    run = _FakeRun()
+    seeded = "ghp_" + ("a" * 40)
+    with patch(
+        "farna.db.crud.run_node_outputs.read_run_outputs",
+        new=AsyncMock(return_value=None),
+    ):
+        summary = await compensate_blocked_run(
+            session,
+            run,
+            guardrail_block=f"Guardrail blocked: leaked {seeded}",
+            blocking_check_name="secret",
+        )
+    assert seeded not in str(summary)
+    assert seeded not in str(run.blocked_partial_summary)
+    assert summary["blocked"] is True
 
 
 @pytest.mark.asyncio
@@ -548,7 +570,7 @@ def test_build_summary_shape():
     summary = comp._build_summary(run, "blocked: pattern", "secret", executed, per_node)
     assert summary == {
         "blocked": True,
-        "blocking_eval_name": "secret",
+        "blocking_check_name": "secret",
         "block_message": "blocked: pattern",
         "run_id": str(run.id),
         "executed_nodes": ["node_a"],
@@ -601,7 +623,7 @@ async def test_is_guardrail_blocked_run_true(session: AsyncSession):
     from farna.core.trigger_engine import is_guardrail_blocked_run
 
     blocked_id = uuid.uuid4()
-    await _seed_run(session, run_id=blocked_id, status="eval_failed", error_code="eval_blocked", run_number=1)
+    await _seed_run(session, run_id=blocked_id, status="check_failed", error_code="check_blocked", run_number=1)
     assert await is_guardrail_blocked_run(session, blocked_id) is True
 
 

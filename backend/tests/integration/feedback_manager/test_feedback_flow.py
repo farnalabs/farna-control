@@ -311,24 +311,28 @@ async def _create_seed_run(
     # Unique per seed: uq_pipelines_org_name — test_link_correction_run seeds
     # TWICE in the same org/session, so a fixed name collides on the second.
     pipeline_name = f"feedback-test-pipeline-{uuid.uuid4().hex[:10]}"
+    from tests.helpers.run_binding import insert_local_profile
+
+    profile_id = await insert_local_profile(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text(
-            "INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json)",
+            "INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json, :profile)",
         ),
         {
             "id": str(pipeline_id),
             "org_id": str(org_id),
             "name": pipeline_name,
             "uid": str(user_id),
+            "profile": str(profile_id),
         },
     )
     await session.execute(
         text(
             "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, snapshot_version, graph_json, "
             "  config_json, account_id, connector_bindings_json, schema_pins_json, "
-            "  prompt_pins_json, model_backend_pins_json, run_context_defaults) "
+            "  prompt_pins_json, model_backend_pins_json, run_context_defaults, environment_profile_id) "
             "VALUES (:id, :pipeline_id, :org_id, 1, :graph, :config, :uid, "
-            "'[]'::json, '[]'::json, '[]'::json, '[]'::json, '{}'::json)",
+            "'[]'::json, '[]'::json, '[]'::json, '[]'::json, '{}'::json, :profile)",
         ),
         {
             "id": str(snapshot_id),
@@ -337,6 +341,7 @@ async def _create_seed_run(
             "graph": '{"nodes": [], "edges": []}',
             "config": "{}",
             "uid": str(user_id),
+            "profile": str(profile_id),
         },
     )
     await session.execute(

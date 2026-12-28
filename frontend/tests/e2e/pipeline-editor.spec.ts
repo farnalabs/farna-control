@@ -1,6 +1,14 @@
 import type { Page } from '@playwright/test'
 import { test, expect, loginAsAdmin } from './setup/fixtures'
 
+// The fit-observer spec injects a counter onto the page's own `window` from an
+// init script, so the property needs to be known to the global Window type.
+declare global {
+  interface Window {
+    __rootRectMeasures: number
+  }
+}
+
 // Structural e2e for /pipelines/:id/editor (FAR-638, batch A). The editor
 // route previously rotted broken with zero coverage (FAR-616/629), so these
 // specs pin the FIXED behaviour: the page loads for an existing pipeline id,
@@ -561,10 +569,10 @@ test.describe('Pipeline Editor mobile', { tag: '@regression' }, () => {
     // so each call == one scheduled re-fit of the editor height pin.
     await page.addInitScript(() => {
       const original = Element.prototype.getBoundingClientRect
-      ;(window as any).__rootRectMeasures = 0
+      ;window.__rootRectMeasures = 0
       Element.prototype.getBoundingClientRect = function (this: Element) {
         if (this.getAttribute('data-testid') === 'pipeline-editor-root') {
-          ;(window as any).__rootRectMeasures += 1
+          ;window.__rootRectMeasures += 1
         }
         return original.call(this)
       }
@@ -578,7 +586,7 @@ test.describe('Pipeline Editor mobile', { tag: '@regression' }, () => {
     await expect(flow).toBeVisible({ timeout: EDITOR_READY_TIMEOUT })
 
     const root = page.getByTestId('pipeline-editor-root')
-    const measures = () => page.evaluate(() => (window as any).__rootRectMeasures as number)
+    const measures = () => page.evaluate(() => window.__rootRectMeasures)
     // Flush any re-fit already scheduled in a rAF before sampling the counter.
     const flushRefits = () =>
       page.evaluate(

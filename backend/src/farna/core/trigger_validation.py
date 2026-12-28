@@ -121,3 +121,14 @@ def validate_trigger_config_keys(
                 '(e.g. {"events": null}).'
             ),
         )
+    if "ticket_to_pr" in config:
+        from farna.core.ticket_to_pr.config import parse_ticket_to_pr_trigger_config
+        from farna.core.ticket_to_pr.service import TicketToPrInputError
+
+        try:
+            parse_ticket_to_pr_trigger_config(config["ticket_to_pr"])
+        except TicketToPrInputError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{context} ticket_to_pr block is invalid: {exc}",
+            ) from exc

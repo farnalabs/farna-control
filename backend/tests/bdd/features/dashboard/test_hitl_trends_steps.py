@@ -2,7 +2,7 @@
 
 Wires the 7 scenarios in ``hitl_trends.feature`` to ``GET /api/v1/dashboard/trends``
 through the shared TestClient + mock-session harness. The endpoint aggregates
-HITL decision volume, rejection-rate trend, eval-pass-rate correlation, and
+HITL decision volume, rejection-rate trend, check-pass-rate correlation, and
 feedback volume; with an empty mock session it returns zero-filled arrays
 aligned to the requested ``days`` range — which is exactly what the feature
 scenarios assert on.
@@ -44,7 +44,7 @@ def _make_mock_session() -> AsyncMock:
     """AsyncSession double whose queries all return empty rows.
 
     ``allow_empty_execute=True`` stubs ``execute`` to an empty result, so the
-    four trends queries (eval, daily run counts, HITL decisions, feedback) all
+    four trends queries (check, daily run counts, HITL decisions, feedback) all
     yield no rows and the endpoint emits zero-filled series.
     """
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
@@ -161,10 +161,10 @@ def _bdd_rejection_trend_shape(request) -> None:
             assert field in entry, f"rejection_trend entry missing '{field}': {entry}"
 
 
-@then("each correlation entry has rejection_rate and eval_pass_rate")
+@then("each correlation entry has rejection_rate and check_pass_rate")
 def _bdd_correlation_shape(request) -> None:
     for entry in _assert_body(request)["correlation"]:
-        for field in ("date", "rejection_rate", "eval_pass_rate"):
+        for field in ("date", "rejection_rate", "check_pass_rate"):
             assert field in entry, f"correlation entry missing '{field}': {entry}"
 
 

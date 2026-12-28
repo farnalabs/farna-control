@@ -1,4 +1,5 @@
 <template>
+  <!-- FAR-3440: retained unmounted with its spec pending a separate cleanup; see docs/product-map/configure/assistant.md. -->
   <div class="assistant-sessions">
     <div class="flex items-center justify-between p-3 border-b">
       <h3

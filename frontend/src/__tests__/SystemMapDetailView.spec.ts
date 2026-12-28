@@ -191,7 +191,7 @@ describe('SystemMapDetailView authoring actions', () => {
     store.activeRevision = { id: 'rev-1', revision_number: 1, status: 'draft' } as never
     store.graph = {
       revision: { id: 'rev-1', revision_number: 1, status: 'draft' },
-      nodes: [{ node_key: 'pipeline-1', node_type: 'pipeline', display_name: 'Pipeline 1', config_json: { label: 'a' }, pipeline_id: 'p-1', connector_instance_id: 'c-1', owner_team_id: null, eval_id: 'e-1', position_x: '10', position_y: '20' }],
+      nodes: [{ node_key: 'pipeline-1', node_type: 'pipeline', display_name: 'Pipeline 1', config_json: { label: 'a' }, pipeline_id: 'p-1', connector_instance_id: 'c-1', owner_team_id: null, check_id: 'e-1', position_x: '10', position_y: '20' }],
       relationships: [{ source_node_key: 'pipeline-1', target_node_key: 'connector-2', relationship_type: 'flow', config_json: { label: 'b' } }],
       loop_configs: [],
     } as never
@@ -248,7 +248,7 @@ describe('SystemMapDetailView authoring actions', () => {
           pipeline_id: 'p-1',
           connector_instance_id: 'c-1',
           owner_team_id: null,
-          eval_id: 'e-1',
+          check_id: 'e-1',
           position_x: '10',
           position_y: '20',
         }],
@@ -653,10 +653,10 @@ describe('SystemMapDetailView authoring actions', () => {
     const config = wrapper.findComponent(DiscoveryConfigPanel)
     expect(config.exists()).toBe(true)
 
-    config.vm.$emit('submit', { modelBackendId: 'backend-1', modelBackendName: 'Primary', evalDefinitionId: 'eval-1', evalName: 'Judge', evalVersion: 2 })
+    config.vm.$emit('submit', { modelBackendId: 'backend-1', modelBackendName: 'Primary', checkDefinitionId: 'check-1', checkName: 'Judge', checkVersion: 2 })
     await flushPromises()
     expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', expect.objectContaining({
-      body: expect.objectContaining({ model_backend_id: 'backend-1', eval_definition_id: 'eval-1' }),
+      body: expect.objectContaining({ model_backend_id: 'backend-1', check_definition_id: 'check-1' }),
     }))
 
     config.vm.$emit('close')
@@ -670,7 +670,7 @@ describe('SystemMapDetailView authoring actions', () => {
     expect(wrapper.findComponent(DiscoveryConfigPanel).exists()).toBe(false)
   })
 
-  it('derives the eval identity without a version when none is supplied', async () => {
+  it('derives the check identity without a version when none is supplied', async () => {
     seed(mockPost)
     const wrapper = mountWithStubs()
     await flushPromises()
@@ -681,7 +681,7 @@ describe('SystemMapDetailView authoring actions', () => {
 
     wrapper.findComponent(HeaderStub).vm.$emit('discover')
     await flushPromises()
-    wrapper.findComponent(DiscoveryConfigPanel).vm.$emit('submit', { evalDefinitionId: 'eval-1', evalName: 'Judge' })
+    wrapper.findComponent(DiscoveryConfigPanel).vm.$emit('submit', { checkDefinitionId: 'check-1', checkName: 'Judge' })
     await flushPromises()
 
     expect(mockPost).toHaveBeenCalledWith('/api/v1/system-maps/discover', expect.objectContaining({
@@ -690,13 +690,13 @@ describe('SystemMapDetailView authoring actions', () => {
     expect(wrapper.findComponent(DiscoveryStub).exists()).toBe(true)
   })
 
-  it('refuses to save AI suggestions until the eval gate passes', async () => {
+  it('refuses to save AI suggestions until the check gate passes', async () => {
     seed(mockPost)
     const wrapper = mountWithStubs()
     await flushPromises()
     mockPost.mockImplementation((path: string) => {
       if (path === '/api/v1/system-maps/discover') {
-        return Promise.resolve({ data: { draft_map_id: 'map-1', inferred_nodes: [], inferred_edges: [], ai_assisted: true, eval_gate_passed: false, eval_gate_verdict: 'blocked' } })
+        return Promise.resolve({ data: { draft_map_id: 'map-1', inferred_nodes: [], inferred_edges: [], ai_assisted: true, check_gate_passed: false, check_gate_verdict: 'blocked' } })
       }
       return Promise.resolve({ data: { id: 'rev-3', revision_number: 3, status: 'draft' } })
     })

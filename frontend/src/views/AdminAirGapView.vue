@@ -121,7 +121,13 @@
         />
       </div>
 
-      <div v-else class="table-wrapper mt-6">
+      <div
+        v-else
+        class="table-wrapper mt-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        role="region"
+        tabindex="0"
+        :aria-label="$t('views.AdminAirGapView.table_caption')"
+      >
         <table class="w-full text-left text-sm" data-testid="air-gap-table">
           <caption class="sr-only">{{ $t('views.AdminAirGapView.table_caption') }}</caption>
           <thead>

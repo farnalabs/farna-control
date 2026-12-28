@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalResult
+from farna.core.check_engine import CheckDefinition, CheckResult
 from farna.core.guardrails.correction import (
     CorrectionConfigError,
     CorrectionDefinition,
@@ -190,12 +190,12 @@ def test_guardrail_binding_redact_blocked():
         model_backend_id="m1",
         revalidation_detector_family=CorrectionDetectorFamily.PII,
     )
-    guardrail = EvalDefinition(
+    guardrail = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         name="g1",
-        eval_type="regex",
+        check_type="regex",
         config={"action": "redact", "detection": {"type": "regex"}},
     )
     with pytest.raises(RedactCorrectBlockedError):
@@ -211,12 +211,12 @@ def test_guardrail_binding_different_family_violation():
         revalidation_detector_family=CorrectionDetectorFamily.REGEX,
         revalidation_config={"pattern": ".*", "field": "output"},
     )
-    guardrail = EvalDefinition(
+    guardrail = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         name="g1",
-        eval_type="regex",
+        check_type="regex",
         config={"detection": {"type": "regex"}},
     )
     with pytest.raises(DifferentFamilyViolationError):
@@ -231,12 +231,12 @@ def test_guardrail_binding_valid():
         model_backend_id="m1",
         revalidation_detector_family=CorrectionDetectorFamily.PII,
     )
-    guardrail = EvalDefinition(
+    guardrail = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         pipeline_id=uuid.uuid4(),
         name="g1",
-        eval_type="regex",
+        check_type="regex",
         config={"detection": {"type": "regex"}},
     )
     assert defn.validate_guardrail_binding(guardrail) is None
@@ -269,25 +269,25 @@ def test_validate_restricted_backend_clean():
 
 
 # ---------------------------------------------------------------------------
-# from_eval_config
+# from_check_config
 # ---------------------------------------------------------------------------
 
 
-def test_from_eval_config_no_correction_block():
+def test_from_check_config_no_correction_block():
     """Missing 'correction' block → CorrectionConfigError."""
     with pytest.raises(CorrectionConfigError, match="no 'correction' block"):
-        CorrectionDefinition.from_eval_config({"other": "key"})
+        CorrectionDefinition.from_check_config({"other": "key"})
 
 
-def test_from_eval_config_invalid_correction_block():
+def test_from_check_config_invalid_correction_block():
     """Invalid correction block -> raises ValidationError for missing fields."""
     with pytest.raises(ValueError, match="validation errors"):
-        CorrectionDefinition.from_eval_config({"correction": {"id": ""}})
+        CorrectionDefinition.from_check_config({"correction": {"id": ""}})
 
 
-def test_from_eval_config_valid():
+def test_from_check_config_valid():
     """Valid correction block → parses correctly."""
-    result = CorrectionDefinition.from_eval_config(
+    result = CorrectionDefinition.from_check_config(
         {
             "correction": {
                 "id": "c1",
@@ -800,7 +800,7 @@ def test_revalidate_pii_passes_when_list_leaves_are_clean():
 async def test_run_different_family_revalidation_routes_regex_family():
     """REGEX family routes through the regex revalidator and inverts its verdict."""
     engine = MagicMock()
-    engine.evaluate.return_value = EvalResult(run_id=uuid.uuid4(), node_id="correction", eval_id=uuid.uuid4(), passed=True)
+    engine.evaluate.return_value = CheckResult(run_id=uuid.uuid4(), node_id="correction", check_id=uuid.uuid4(), passed=True)
     correction = CorrectionDefinition(
         id="c1",
         guardrail_id="g1",

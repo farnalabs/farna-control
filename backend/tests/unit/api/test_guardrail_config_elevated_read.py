@@ -1,6 +1,6 @@
 """Unit tests for the FAR-309 PR A elevated guardrail-config read.
 
-The standard ``GET /api/v1/guardrails/config`` (``eval.list``, viewer-visible)
+The standard ``GET /api/v1/guardrails/config`` (``check.list``, viewer-visible)
 must NOT leak the deny-rule internals — regex patterns, JSON schemas, and
 redaction field paths are masked. The elevated ``GET
 /api/v1/guardrails/config/elevated`` requires ``guardrail.manage`` (admin) and
@@ -172,7 +172,7 @@ def _patch_route_deps(pin: GuardrailPin | None = None) -> Generator[None, None, 
 
 
 def test_standard_read_masks_sensitive_values(runner_client: TestClient) -> None:
-    """The standard read (``eval.list``, viewer-visible) exposes the guardrail
+    """The standard read (``check.list``, viewer-visible) exposes the guardrail
     topology but masks the deny-rule
     internals — the real regex pattern and JSON schema must never appear in the
     returned YAML."""

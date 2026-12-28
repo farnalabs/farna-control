@@ -3,11 +3,11 @@
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
-class EvalDefinitionConfig(BaseModel):
-    """Configuration for a single eval definition used in output validation."""
+class CheckDefinitionConfig(BaseModel):
+    """Configuration for a single check definition used in output validation."""
 
     id: str
     name: str
@@ -19,7 +19,15 @@ class EvalDefinitionConfig(BaseModel):
 class OutputValidation(BaseModel):
     """Configuration for composite output validation."""
 
-    eval_definitions: list[EvalDefinitionConfig] = Field(default_factory=list, max_length=20)
+    # check-rename (Eval->Check): accept the legacy ``eval_definitions`` graph key
+    # from pre-rename stored JSON during the 14-day read-both window.
+    model_config = ConfigDict(populate_by_name=True)
+
+    check_definitions: list[CheckDefinitionConfig] = Field(
+        default_factory=list,
+        max_length=20,
+        validation_alias=AliasChoices("check_definitions", "eval_definitions"),
+    )
     max_validation_retries: int = Field(default=0, ge=0)
 
 

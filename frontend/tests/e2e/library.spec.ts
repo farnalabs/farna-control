@@ -1,4 +1,5 @@
-﻿import { test, expect, loginAsAdmin } from './setup/fixtures'
+﻿import type { ConsoleMessage } from '@playwright/test'
+import { test, expect, loginAsAdmin } from './setup/fixtures'
 import { getTestEnv } from './setup/env'
 
 test.describe('Library Page', () => {
@@ -36,7 +37,7 @@ test.describe('Library Page', () => {
   })
 
   test('loads without ReferenceError crash', { tag: "@regression" }, async ({ page }) => {
-    const logs: any[] = []
+    const logs: ConsoleMessage[] = []
     page.on('console', (msg) => {
       logs.push(msg)
     })

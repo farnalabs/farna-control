@@ -57,6 +57,21 @@ SYSTEM_MAPS_ACCESS_PERMISSION = "system_maps_access"
 SYSTEM_MAPS_READ_PERMISSION = "system_maps.read"
 # Shared by every route module that gates "using the assistant".
 ASSISTANT_USE_PERMISSION = "assistant.use"
+# KEYS-01 / O-03: the dedicated admin override for managing a user-scoped API
+# key owned by a different account. Owner self-management rides the runner
+# floor of api_key.update / api_key.revoke plus the owner match; the general
+# operator/runner roles never hold this key, and the api_key.* namespace keeps
+# it non-delegable to any credential.
+API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
+# Dedicated gates for privileged configuration and secret access. These keys are
+# intentionally separate from the broad system configuration permission so a
+# grant for one privileged surface cannot imply access to another.
+FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
+SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
+SECRET_USE_PERMISSION = "secret.use"
+SNIPPET_LIST_PERMISSION = "snippet.list"
+SNIPPET_MANAGE_PERMISSION = "snippet.manage"
+RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -79,11 +94,15 @@ PERMISSIONS: dict[str, str] = {
     "run.cancel": "runner",
     "run.list": "viewer",
     "run.output": "runner",
-    "run.evals": "runner",
+    "run.checks": "runner",
     "run.status": "viewer",
+    "runs.agent_activity.read": "admin",
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
     "runs.get_run_artifact": "runner",
+    # Workspace rules read surface (RULES-01): read-only compiled rule artefact,
+    # repository source and drift states; viewer-floor read, never a write.
+    "workspace_rules.read": "viewer",
     # FAR-582: the per-node artifact *listing* is a distinct read from the
     # single-artifact download — separate audit code keeps trails readable.
     "runs.list_run_artifacts": "runner",
@@ -134,6 +153,7 @@ PERMISSIONS: dict[str, str] = {
     "system_map.binding.delete": "operator",
     # secrets
     "secret.manage": "operator",
+    SECRET_USE_PERMISSION: "operator",
     # triggers
     "trigger.create": "operator",
     "trigger.update": "operator",
@@ -147,6 +167,7 @@ PERMISSIONS: dict[str, str] = {
     # Listing keys discloses owning-account attribution and is operator-only.
     "api_key.list": "operator",
     "api_key.revoke": "runner",
+    API_KEY_MANAGE_ANY_PERMISSION: "admin",
     # assistant: every route that writes assistant data (chat sessions, messages,
     # personal skills, personal context sources) or calls a model. Reads stay
     # open to any signed-in member.
@@ -196,6 +217,11 @@ PERMISSIONS: dict[str, str] = {
     "agent.update": "operator",
     "agent.delete": "operator",
     "agent.list": "viewer",
+    "agent.publish": "operator",
+    "agent.export": "operator",
+    # snippets
+    "snippet.list": "viewer",
+    "snippet.manage": "operator",
     # schemas
     "schema.create": "operator",
     "schema.update": "operator",
@@ -222,18 +248,18 @@ PERMISSIONS: dict[str, str] = {
     "library.copy": "runner",
     "library.search": "viewer",
     "library.write": "operator",
-    # evals
-    # Eval definitions and results are read-only governance records. Viewer access
+    # checks
+    # Check definitions and results are read-only governance records. Viewer access
     # is intentionally narrower than the runner's execution permissions; the
     # write operations below remain operator-scoped.
-    "eval.list": "viewer",
-    "eval.run": "operator",
-    "eval.definition.create": "operator",
-    "eval.definition.update": "operator",
-    "eval.definition.delete": "operator",
-    # PolicyGate authoring is separate from eval-definition permissions.  Gate
+    "check.list": "viewer",
+    "check.run": "operator",
+    "check.definition.create": "operator",
+    "check.definition.update": "operator",
+    "check.definition.delete": "operator",
+    # PolicyGate authoring is separate from check-definition permissions.  Gate
     # action changes are split so raising enforcement and weakening it can be
-    # granted independently from ordinary eval edits.
+    # granted independently from ordinary check edits.
     "gate.create": "operator",
     "gate.edit": "operator",
     "gate.enforcement.raise": "operator",
@@ -283,7 +309,7 @@ PERMISSIONS: dict[str, str] = {
     "evidence.redaction.manage": "admin",
     # The per-instance compliance evidence index (FAR-2036) is an org-wide
     # audit artefact: it aggregates the audit chain, every run snapshot, every
-    # HITL decision, eval results and autonomy changes for the whole
+    # HITL decision, check results and autonomy changes for the whole
     # organisation, so it is admin-only (like ``audit.manage`` and the signed
     # evidence-pack export, not like the viewer-level ``audit.list`` browse).
     # The key lives in its own ``compliance.`` namespace deliberately: it is
@@ -474,6 +500,14 @@ NON_DELEGABLE_PERMISSIONS: frozenset[str] = frozenset(
         # instance-scope (SYSTEM_ORG_ID sentinel partition) error reads —
         # system-admin only, so never delegable to a credential (FAR-1547).
         "errors.resolve_instance",
+        # FAR-3418: dedicated privileged configuration/secret gates. Both
+        # routes are JWT-only (rotation is strict system-admin; reveal is
+        # system-or-org-admin) and the previous broad ``system.config.manage``
+        # gate was non-delegable by prefix, so these dedicated keys must not
+        # become OAuth scopes or API-key grants in the ``admin.*`` namespace.
+        FERNET_ROTATION_PERMISSION,
+        SENSITIVE_REVEAL_PERMISSION,
+        RUNS_AGENT_ACTIVITY_PERMISSION,
     }
 )
 # Credential lifecycle (api_key.*, oauth.client.*) and system administration
@@ -651,6 +685,55 @@ def assert_org_role(
             actual_role=role,
             reason="insufficient",
         )
+
+
+def effective_permission_denied(
+    role: str | None,
+    grants: frozenset[str] | None,
+    permission: str,
+    *,
+    kill_switch_eligible: bool = True,
+) -> PermissionDenied | None:
+    """Return the accurate denial for a missing effective permission, or ``None``.
+
+    Mirrors ``has_effective_permission`` (grant-set leg first, then the live org
+    role floor) while preserving which leg denied: a grant-set denial carries
+    ``reason="not_granted"``; a role shortfall carries the caller's actual role.
+    """
+    if not grants_permit(grants, permission):
+        return PermissionDenied(
+            permission=permission,
+            required_role=resolve_required(permission),
+            actual_role=None,
+            reason="not_granted",
+        )
+    try:
+        assert_org_role(
+            role,
+            resolve_required(permission),
+            permission,
+            kill_switch_eligible=kill_switch_eligible,
+        )
+    except PermissionDenied as exc:
+        return exc
+    return None
+
+
+def has_effective_permission(
+    role: str | None,
+    grants: frozenset[str] | None,
+    permission: str,
+    *,
+    kill_switch_eligible: bool = True,
+) -> bool:
+    """Return whether ``role`` intersect ``grants`` effectively holds *permission*.
+
+    Fail-closed helper for conditional service-layer gates: the live org role
+    must meet the permission's registry floor AND the credential grant-set (if
+    any) must permit it. Pass ``kill_switch_eligible=False`` for sensitive
+    checks that must not be lifted by the org authz-enforce kill switch.
+    """
+    return effective_permission_denied(role, grants, permission, kill_switch_eligible=kill_switch_eligible) is None
 
 
 def _clamp_role(minted_role: str, live_role: str | None) -> str:

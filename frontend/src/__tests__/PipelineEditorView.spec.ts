@@ -131,30 +131,31 @@ import { spotlight } from '../composables/useSpotlight'
 import { usePlanStore } from '../stores/planStore'
 import { defaultEdgeForm } from '../views/pipelineEditorConstants'
 import type { FolderItem } from '../lib/api/folders'
-import type {
-  CanvasEdgeData,
-  CanvasFlowEdge,
-  CanvasNodeData,
-  CanvasNodeProjection,
-} from '../types/pipeline-graph-projection'
+import type { CanvasFlowEdge, CanvasNodeProjection } from '../types/pipeline-graph-projection'
 import type { ProvenanceMap } from '../utils/graph-layout'
 import type { RetryPolicy } from '../composables/pipelineRetryPolicy'
-import type {
-  AgentRecord,
-  CanvasEdgeClickEvent,
-  CanvasNodeClickEvent,
-  ConnectorRecord,
-  EditorEdge,
-  EditorNode,
-  HitlReviewConfigWire,
-  ModelBackendRecord,
-  ParameterSchemaRecord,
-  ParameterSetRecord,
-  PipelineRecord,
-  SchemaRecord,
-  SnapshotRecord,
+import {
+  isPlainRecord,
+  type CanvasEdgeClickEvent,
+  type CanvasNodeClickEvent,
+  type ModelBackendRecord,
+  type SchemaRecord,
+  type SnapshotRecord,
 } from '../views/pipelineEditorTypes'
 import type { ParameterValueMap } from '../views/parameterValues'
+import {
+  makeEditorVmGuard,
+  requireEditorVm,
+  type AgentFixture,
+  type ConnectorFixture,
+  type FlowEdgeFixture,
+  type FlowNodeFixture,
+  type ParameterSchemaFixture,
+  type ParameterSetFixture,
+  type PipelineFixture,
+  type RawEdgeFixture,
+  type RawNodeFixture,
+} from './helpers/pipelineEditorFixtures'
 
 // FAR-1588: archive/unarchive moved off the legacy untyped `useApi().post`
 // helper onto the typed client, so the spy lives on api.POST.
@@ -189,96 +190,9 @@ interface ArrangeUndoSnapshot {
   provenance: ProvenanceMap
 }
 
-/**
- * A HITL gate config as a spec seeds it. Older payloads carry keys the current
- * schema does not declare (a legacy `approver_team`, an empty `{}`), and the
- * editor must keep tolerating them, so the fixture keeps an open tail.
- */
-type HitlConfigFixture = Partial<HitlReviewConfigWire> & { [extra: string]: unknown }
-
-/**
- * A raw graph node as a spec seeds it.
- *
- * Deliberately wider than the generated wire schema, because the editor must
- * tolerate and preserve payloads that schema does not model: the legacy
- * `agent_command` scalar, `execution_metadata`, a proto-inherited `node_type`
- * (`constructor`/`toString`), a canvas-only `type`, and a partial HITL config.
- */
-interface RawNodeFixture extends Omit<EditorNode, 'node_type' | 'hitl_config'> {
-  node_type?: string
-  hitl_config?: HitlConfigFixture | null
-  agent_command?: string | null
-  execution_metadata?: Record<string, unknown>
-  [extra: string]: unknown
-}
-
-/**
- * A raw graph edge as a spec seeds it: the same licence as
- * {@link RawNodeFixture}. The wire fields are optional because the editor also
- * accepts legacy import shapes (`source`/`target`/`type` aliases only, no
- * `edge_type`), and `source_port`/`target_port` are required by the generated
- * schema but never read by the editor.
- */
-interface RawEdgeFixture
-  extends Omit<
-    EditorEdge,
-    | 'id'
-    | 'source_node_id'
-    | 'target_node_id'
-    | 'edge_type'
-    | 'hitl_review_config'
-    | 'source_port'
-    | 'target_port'
-  > {
-  id: string
-  source_node_id?: string
-  target_node_id?: string
-  edge_type?: string
-  source_port?: string
-  target_port?: string
-  hitl_review_config?: HitlConfigFixture | null
-  default_target?: string | null
-  [extra: string]: unknown
-}
-
-/**
- * A canvas node as a spec seeds it: the id plus the projection fields the case
- * reads. The view always builds a complete {@link CanvasNodeProjection}; specs
- * fill in only the fields they assert on.
- */
-interface FlowNodeFixture extends Partial<Omit<CanvasNodeProjection, 'id' | 'data'>> {
-  id: string
-  data: Partial<CanvasNodeData>
-}
-
-/** Canvas edge as a spec seeds it - same rationale as {@link FlowNodeFixture}. */
-interface FlowEdgeFixture extends Partial<Omit<CanvasFlowEdge, 'id' | 'data'>> {
-  id: string
-  data: Partial<Omit<CanvasEdgeData, 'hitl_review_config'>> & {
-    hitl_review_config?: HitlConfigFixture | null
-  }
-}
-
-/**
- * Catalog fixtures are partial by design: a case seeds just the fields the
- * branch under test reads, and the view's own loaders always supply the rest.
- */
-type AgentFixture = Partial<AgentRecord>
-type ConnectorFixture = Partial<ConnectorRecord>
 type ModelBackendFixture = Partial<ModelBackendRecord>
 type SchemaFixture = Partial<SchemaRecord>
-type ParameterSchemaFixture = Partial<ParameterSchemaRecord>
-type ParameterSetFixture = Partial<ParameterSetRecord>
 type SnapshotFixture = Partial<SnapshotRecord>
-
-/**
- * The pipeline is a partial too - a case seeds the fields its branch reads.
- * `retry_policy` is re-declared nullable because a spec drives the "no policy"
- * branch by clearing it.
- */
-type PipelineFixture = Omit<Partial<PipelineRecord>, 'retry_policy'> & {
-  retry_policy?: Record<string, unknown> | null
-}
 
 interface PipelineEditorVm {
   // graph state
@@ -408,58 +322,39 @@ interface PipelineEditorVm {
   unboundAgentNodeLabels: () => string[]
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
+const isPipelineEditorVm = makeEditorVmGuard<PipelineEditorVm>({
+  keys: ['flowNodes', 'rawNodes', 'pipeline'],
+  functions: ['saveGraph'],
+})
 
-/**
- * Runtime check that the mounted instance carries the setup bindings these
- * specs drive. It asserts presence, not a shape: the binding types above are
- * the view's own, and the compiler governs their use.
- */
-function isPipelineEditorVm(value: unknown): value is PipelineEditorVm {
-  return (
-    isRecord(value) &&
-    'flowNodes' in value &&
-    'rawNodes' in value &&
-    'pipeline' in value &&
-    typeof Reflect.get(value, 'saveGraph') === 'function'
-  )
-}
-
-/** The mounted component instance, typed as the bindings these specs drive. */
 function editorVm(wrapper: { vm: unknown }): PipelineEditorVm {
-  const vm = wrapper.vm
-  if (!isPipelineEditorVm(vm)) {
-    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
-  }
-  return vm
+  return requireEditorVm(wrapper, isPipelineEditorVm)
 }
 
 /** The JSON body of a recorded request; throws when the call carried none. */
 function bodyOf(init: unknown): Record<string, unknown> {
-  const body = isRecord(init) ? init.body : undefined
-  if (!isRecord(body)) throw new Error('recorded request carried no JSON body')
+  const body = isPlainRecord(init) ? init.body : undefined
+  if (!isPlainRecord(body)) throw new Error('recorded request carried no JSON body')
   return body
 }
 
 /** True when the recorded request body carries `field` (no body: false). */
 function bodyHas(init: unknown, field: string): boolean {
-  const body = isRecord(init) ? init.body : undefined
-  return isRecord(body) && field in body
+  const body = isPlainRecord(init) ? init.body : undefined
+  return isPlainRecord(body) && field in body
 }
 
 /** The recorded request body's `field` (no body: undefined). */
 function bodyField(init: unknown, field: string): unknown {
-  const body = isRecord(init) ? init.body : undefined
-  return isRecord(body) ? body[field] : undefined
+  const body = isPlainRecord(init) ? init.body : undefined
+  return isPlainRecord(body) ? body[field] : undefined
 }
 
 /** The recorded request's query params; throws when the call carried none. */
 function queryOf(init: unknown): Record<string, unknown> {
-  const params = isRecord(init) ? init.params : undefined
-  const query = isRecord(params) ? params.query : undefined
-  if (!isRecord(query)) throw new Error('recorded request carried no query params')
+  const params = isPlainRecord(init) ? init.params : undefined
+  const query = isPlainRecord(params) ? params.query : undefined
+  if (!isPlainRecord(query)) throw new Error('recorded request carried no query params')
   return query
 }
 
@@ -470,12 +365,12 @@ interface GraphRequestBody {
 }
 
 function isGraphRequestBody(value: unknown): value is GraphRequestBody {
-  return isRecord(value) && Array.isArray(value.nodes) && Array.isArray(value.edges)
+  return isPlainRecord(value) && Array.isArray(value.nodes) && Array.isArray(value.edges)
 }
 
 /** The saved graph payload of a recorded request; throws when absent. */
 function graphBody(init: unknown): GraphRequestBody {
-  const body = isRecord(init) ? init.body : undefined
+  const body = isPlainRecord(init) ? init.body : undefined
   if (!isGraphRequestBody(body)) throw new Error('recorded request carried no graph body')
   return body
 }
@@ -486,7 +381,7 @@ interface RetryPolicyPatchBody {
 }
 
 function isRetryPolicyPatchBody(value: unknown): value is RetryPolicyPatchBody {
-  return isRecord(value) && 'retry_policy' in value
+  return isPlainRecord(value) && 'retry_policy' in value
 }
 
 /** Mirrors raw graph nodes into the canvas fixtures the layout specs seed. */
@@ -1011,11 +906,11 @@ describe('PipelineEditorView', () => {
     await nextTick()
 
     // Only the events the backend allowlist accepts are offered in the UI.
-    // eval_failed became backend-supported in FAR-503: the API allowlist
+    // check_failed became backend-supported in FAR-503: the API allowlist
     // (_RETRY_POLICY_EVENTS in api/routes/pipelines.py), the graph validator and
     // the executor's retry matching all accept it in lockstep, so the editor
     // offers it as a selectable event.
-    const supportedEvents = ['stall', 'timeout', 'failure', 'eval_failed']
+    const supportedEvents = ['stall', 'timeout', 'failure', 'check_failed']
     for (const event of supportedEvents) {
       const checkbox = wrapper.find(`[data-testid="pipeline-editor-retry-event-${event}"]`)
       expect(checkbox.exists(), `retry event checkbox for ${event}`).toBe(true)
@@ -1023,14 +918,14 @@ describe('PipelineEditorView', () => {
 
     // round-trip: a persisted policy is loaded safely — the allowlist is derived
     // from retryPolicyOptions, so every backend-supported event (including
-    // eval_failed) survives a reload while genuinely unknown values are dropped
+    // check_failed) survives a reload while genuinely unknown values are dropped
     // and the editor never crashes on stale payloads.
     ;editorVm(wrapper).pipeline = {
-      retry_policy: { on: ['eval_failed', 'stall', 'bogus_event'], max_retries: 2 },
+      retry_policy: { on: ['check_failed', 'stall', 'bogus_event'], max_retries: 2 },
     }
     ;editorVm(wrapper).syncRetryPolicyFromPipeline()
     await nextTick()
-    expect(editorVm(wrapper).retryPolicyEvents).toEqual(['eval_failed', 'stall'])
+    expect(editorVm(wrapper).retryPolicyEvents).toEqual(['check_failed', 'stall'])
     expect(editorVm(wrapper).retryPolicyMode).toBe('specific')
     const stallCheckbox = wrapper.find('[data-testid="pipeline-editor-retry-event-stall"]')
     expect((stallCheckbox.element as HTMLInputElement).checked).toBe(true)
@@ -2645,16 +2540,16 @@ describe('PipelineEditorView — edge properties panel', () => {
     wrapper.unmount()
   })
 
-  it('shows the eval condition fields for an eval-condition gate', async () => {
+  it('shows the check condition fields for an check-condition gate', async () => {
     const wrapper = await mountWithEdge(edgeFixture({
       hitl_review_config: {
-        eval_condition: { eval_name: 'quality', threshold: 0.9, operator: 'gte' },
+        check_condition: { check_name: 'quality', threshold: 0.9, operator: 'gte' },
       },
     }))
 
     const panel = wrapper.findAll('aside').find((a) => a.text().includes('Edge Properties'))
-    const evalName = panel!.findAll('input').find((i) => (i.element as HTMLInputElement).value === 'quality')
-    expect(evalName).toBeTruthy()
+    const checkName = panel!.findAll('input').find((i) => (i.element as HTMLInputElement).value === 'quality')
+    expect(checkName).toBeTruthy()
     const threshold = panel!.findAll('input[type="number"]').find((i) => Number((i.element as HTMLInputElement).value) === 0.9)
     expect(threshold).toBeTruthy()
     wrapper.unmount()
@@ -3503,11 +3398,11 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     const patch = vi.mocked(api.PUT).mock.calls[0]
     const savedEdge = graphBody(patch[1]).edges[0]
     expect(savedEdge.hitl_review_config?.condition).toBe('status == "approved"')
-    expect(savedEdge.hitl_review_config?.eval_condition).toBeUndefined()
+    expect(savedEdge.hitl_review_config?.check_condition).toBeUndefined()
     wrapper.unmount()
   })
 
-  it('saveEdgeConfig with eval condition type builds eval_condition in gate config', async () => {
+  it('saveEdgeConfig with check condition type builds check_condition in gate config', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
     const wrapper = mountEditor()
@@ -3533,18 +3428,18 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     vm.onEdgeClick({ edge: { id: 'edge-1' } })
     await nextTick()
 
-    vm.edgeForm.condition_type = 'eval'
-    vm.edgeForm.eval_name = 'quality_check'
-    vm.edgeForm.eval_threshold = 0.9
-    vm.edgeForm.eval_operator = 'gte'
+    vm.edgeForm.condition_type = 'check'
+    vm.edgeForm.check_name = 'quality_check'
+    vm.edgeForm.check_threshold = 0.9
+    vm.edgeForm.check_operator = 'gte'
     await vm.saveEdgeConfig()
     await flushPromises()
     await nextTick()
 
     const patch = vi.mocked(api.PUT).mock.calls[0]
     const savedEdge = graphBody(patch[1]).edges[0]
-    expect(savedEdge.hitl_review_config?.eval_condition).toEqual({
-      eval_name: 'quality_check',
+    expect(savedEdge.hitl_review_config?.check_condition).toEqual({
+      check_name: 'quality_check',
       threshold: 0.9,
       operator: 'gte',
     })
@@ -3552,7 +3447,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     wrapper.unmount()
   })
 
-  it('saveEdgeConfig with condition_type none omits condition and eval_condition', async () => {
+  it('saveEdgeConfig with condition_type none omits condition and check_condition', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
     const wrapper = mountEditor()
@@ -3586,7 +3481,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     const patch = vi.mocked(api.PUT).mock.calls[0]
     const savedEdge = graphBody(patch[1]).edges[0]
     expect(savedEdge.hitl_review_config?.condition).toBeUndefined()
-    expect(savedEdge.hitl_review_config?.eval_condition).toBeUndefined()
+    expect(savedEdge.hitl_review_config?.check_condition).toBeUndefined()
     wrapper.unmount()
   })
 

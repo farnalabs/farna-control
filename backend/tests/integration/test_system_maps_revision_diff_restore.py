@@ -25,8 +25,8 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
-from farna.db.models.eval import Eval
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.system_map import SystemMap, SystemMapRevision
 from farna.db.models.team import Team
@@ -59,7 +59,7 @@ _AXIS_NODE_KEYS = (
     "axis_pipeline_id",
     "axis_connector_instance_id",
     "axis_owner_team_id",
-    "axis_eval_id",
+    "axis_check_id",
     "axis_position_x",
     "axis_position_y",
 )
@@ -86,8 +86,8 @@ class _Seed:
     target_connector_instance_id: uuid.UUID
     team_id: uuid.UUID
     target_team_id: uuid.UUID
-    eval_id: uuid.UUID
-    target_eval_id: uuid.UUID
+    check_id: uuid.UUID
+    target_check_id: uuid.UUID
 
 
 async def _create_pipeline(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID, label: str) -> uuid.UUID:
@@ -130,19 +130,19 @@ async def _create_team(session: AsyncSession, org_id: uuid.UUID, account_id: uui
     return team.id
 
 
-async def _create_eval(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID, pipeline_id: uuid.UUID) -> uuid.UUID:
-    eval_def = Eval(
+async def _create_check(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID, pipeline_id: uuid.UUID) -> uuid.UUID:
+    check_def = Check(
         id=uuid.uuid4(),
         organisation_id=org_id,
         pipeline_id=pipeline_id,
-        name=f"Eval {uuid.uuid4().hex[:8]}",
-        eval_type="regex",
+        name=f"Check {uuid.uuid4().hex[:8]}",
+        check_type="regex",
         config_json={"pattern": "x"},
         account_id=account_id,
     )
-    session.add(eval_def)
+    session.add(check_def)
     await session.flush()
-    return eval_def.id
+    return check_def.id
 
 
 async def _seed_fk_targets(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> _Seed:
@@ -160,8 +160,8 @@ async def _seed_fk_targets(session: AsyncSession, org_id: uuid.UUID, account_id:
         target_connector_instance_id=await _create_connector_instance(session, org_id, account_id),
         team_id=await _create_team(session, org_id, account_id),
         target_team_id=await _create_team(session, org_id, account_id),
-        eval_id=await _create_eval(session, org_id, account_id, pipeline_id),
-        target_eval_id=await _create_eval(session, org_id, account_id, pipeline_id),
+        check_id=await _create_check(session, org_id, account_id, pipeline_id),
+        target_check_id=await _create_check(session, org_id, account_id, pipeline_id),
     )
 
 
@@ -175,7 +175,7 @@ def _node_fields(seed: _Seed, node_key: str, *, node_type: str = "pipeline") -> 
         "pipeline_id": seed.pipeline_id,
         "connector_instance_id": seed.connector_instance_id,
         "owner_team_id": seed.team_id,
-        "eval_id": seed.eval_id,
+        "check_id": seed.check_id,
         "position_x": Decimal("1.00"),
         "position_y": Decimal("2.00"),
     }
@@ -190,7 +190,7 @@ def _axis_node_changes(seed: _Seed) -> dict[str, dict[str, Any]]:
         "axis_pipeline_id": {"pipeline_id": seed.target_pipeline_id},
         "axis_connector_instance_id": {"connector_instance_id": seed.target_connector_instance_id},
         "axis_owner_team_id": {"owner_team_id": seed.target_team_id},
-        "axis_eval_id": {"eval_id": seed.target_eval_id},
+        "axis_check_id": {"check_id": seed.target_check_id},
         "axis_position_x": {"position_x": Decimal("9.00")},
         "axis_position_y": {"position_y": Decimal("8.00")},
     }
@@ -371,7 +371,7 @@ def _node_tuple(node: Any) -> tuple[Any, ...]:
         node.pipeline_id,
         node.connector_instance_id,
         node.owner_team_id,
-        node.eval_id,
+        node.check_id,
         node.position_x,
         node.position_y,
     )
@@ -515,7 +515,7 @@ async def test_restore_published_revision_copies_the_graph_into_a_new_draft(
     assert any(node.pipeline_id is not None for node in source_nodes)
     assert any(node.connector_instance_id is not None for node in source_nodes)
     assert any(node.owner_team_id is not None for node in source_nodes)
-    assert any(node.eval_id is not None for node in source_nodes)
+    assert any(node.check_id is not None for node in source_nodes)
     assert any(node.config_json for node in source_nodes)
     assert any(node.position_x != 0 for node in source_nodes)
     assert any(node.position_y != 0 for node in source_nodes)

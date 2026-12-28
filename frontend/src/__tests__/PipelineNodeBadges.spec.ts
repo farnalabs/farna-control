@@ -104,33 +104,33 @@ describe('PipelineNodeBadges', () => {
     noConfig.unmount()
   })
 
-  it('renders HITL and eval badges from the gate config', () => {
-    const withEval = mountBadges({
+  it('renders HITL and check badges from the gate config', () => {
+    const withCheck = mountBadges({
       node_type: 'hitl',
-      hitl_config: { label: 'Release approval', eval_condition: { eval_name: 'release-suite' } },
+      hitl_config: { label: 'Release approval', check_condition: { check_name: 'release-suite' } },
     })
-    expect(badgeTestIds(withEval)).toEqual([
+    expect(badgeTestIds(withCheck)).toEqual([
       'pipeline-node-semantic-hitl',
-      'pipeline-node-semantic-eval',
+      'pipeline-node-semantic-check',
     ])
-    expect(withEval.get('[data-testid="pipeline-node-semantic-hitl"]').text()).toContain('Release approval')
-    expect(withEval.get('[data-testid="pipeline-node-semantic-eval"]').text()).toContain('release-suite')
+    expect(withCheck.get('[data-testid="pipeline-node-semantic-hitl"]').text()).toContain('Release approval')
+    expect(withCheck.get('[data-testid="pipeline-node-semantic-check"]').text()).toContain('release-suite')
 
-    const withoutEval = mountBadges({ node_type: 'hitl', hitl_config: { label: 'Sign-off' } })
-    expect(badgeTestIds(withoutEval)).toEqual(['pipeline-node-semantic-hitl'])
+    const withoutCheck = mountBadges({ node_type: 'hitl', hitl_config: { label: 'Sign-off' } })
+    expect(badgeTestIds(withoutCheck)).toEqual(['pipeline-node-semantic-hitl'])
 
-    const nonStringEvalName = mountBadges({
+    const nonStringCheckName = mountBadges({
       node_type: 'hitl',
-      hitl_config: { eval_condition: { eval_name: 42 } },
+      hitl_config: { check_condition: { check_name: 42 } },
     })
-    expect(badgeTestIds(nonStringEvalName)).toEqual(['pipeline-node-semantic-hitl'])
-    expect(nonStringEvalName.get('[data-testid="pipeline-node-semantic-hitl"]').findAll('span')).toHaveLength(1)
+    expect(badgeTestIds(nonStringCheckName)).toEqual(['pipeline-node-semantic-hitl'])
+    expect(nonStringCheckName.get('[data-testid="pipeline-node-semantic-hitl"]').findAll('span')).toHaveLength(1)
 
     const noGate = mountBadges({ node_type: 'hitl' })
     expect(badgeTestIds(noGate)).toEqual([])
-    withEval.unmount()
-    withoutEval.unmount()
-    nonStringEvalName.unmount()
+    withCheck.unmount()
+    withoutCheck.unmount()
+    nonStringCheckName.unmount()
     noGate.unmount()
   })
 

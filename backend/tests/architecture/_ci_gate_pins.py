@@ -2,17 +2,17 @@
 
 A *gate-step pin* asserts that a workflow step which runs a blocking check still
 exists, still runs on the PRs it is meant for, and still cannot be made
-advisory. Four pins enforce that shape against two workflows (``ci.yml`` for the
-first three, ``merge-queue.yml`` for the last):
+advisory. Five pins enforce that shape against ``ci.yml``:
 
 - the whole-tree brand scan (``test_workflow_structure``),
+- the repo-wide ticket-id scanner (``test_workflow_structure``),
 - the behaviour-bindings gate (``test_behaviour_bindings``),
 - the product-map consistency scan (``test_product_map_consistency``), and
-- the merge-train repair pass (``test_merge_train_failure_loop``).
+- the ticket-id comment ratchet (``test_ticket_id_comment_gate``).
 
 The FAR-3202 brand guard was the first hardened pin. Its rejection arms are
 generalised here so a fix to one arm lands for every pin at once, instead of
-four copies drifting apart. The brand guard's rejection *semantics* are
+several copies drifting apart. The brand guard's rejection *semantics* are
 preserved (its synthetic-fixture tests are the regression proof); the violation
 wording is generalised so one label fits every gate, so it is not byte-identical
 to the original brand-only strings.
@@ -38,14 +38,12 @@ Rejection arms a gate step can fall into:
   can skip the gate on some PRs.
 
 The job-level ``if:``/``needs:`` and the step-level ``if:`` arms are opt-out for
-a pin whose gate is legitimately conditional (the merge-train repair pass only
-runs on a failed train, for example). Two checks still apply to a conditional
+a pin whose gate is legitimately conditional. Two checks still apply to a conditional
 step: an ``if:`` that is provably CONSTANT (a literal ``true``/``false``, a
 trailing ``&& false``, a trailing ``|| true``) is rejected because it can never
 depend on the run's outcome, and a caller may supply tokens the condition must
-mention (the merge-train pin requires the ``needs.*.result`` signals it relies
-on). The job-level advisory arm and the swallowed-exit checks are never opted
-out.
+mention. The job-level advisory arm and the swallowed-exit checks are never
+opted out.
 
 The no-op check is scoped to the shell statements that carry the gate command
 and the compound terminator that closes the gate's own block, so an auxiliary
@@ -388,8 +386,9 @@ def gate_step_violations(
     if continue_on_error_enabled(job.get("continue-on-error")):
         violations.append(f"  {job_label} is advisory (`continue-on-error: {job.get('continue-on-error')!r}`) - a failing {gate_label} gate would no longer fail the job")
     if require_job_unconditional:
-        if "if" in job:
-            violations.append(f"  {job_label} carries an `if:` ({job.get('if')!r}) - a job-level condition stops the {gate_label} gate running on some PRs")
+        job_if = job.get("if")
+        if job_if is not None:
+            violations.append(f"  {job_label} carries an `if:` ({job_if!r}) - a job-level condition stops the {gate_label} gate running on some PRs")
         if "needs" in job:
             violations.append(f"  {job_label} carries a `needs:` - a skipped dependency would skip the {gate_label} gate")
 
@@ -469,3 +468,39 @@ def gate_step_violations(
         if value in tokens:
             violations.append(f"  the {gate_label} step {detail}")
     return violations
+
+
+#: The CI step that runs the ticket-id comment ratchet (FAR-3255).
+TICKET_ID_COMMENT_RATCHET_SCRIPT = "scripts/run_check_ticket_id_comments.py"
+
+
+def ticket_id_comment_gate_violations(job: Mapping[str, Any]) -> list[str]:
+    """Every way the ticket-id comment ratchet gate can be made non-blocking or unreachable.
+
+    The gate runs as a named step in ci.yml's ``workflow-contract`` job
+    (FAR-3255). That job is legitimately gated on ``current-head-gate`` and
+    needs ``changes`` for its sibling step, so the job-level ``if:``/``needs:``
+    arms are opted out here and the job's own wiring is pinned separately by
+    ``test_ticket_id_comment_gate``. The job-level advisory arm and every
+    step-level arm still apply.
+    """
+    return gate_step_violations(
+        job,
+        gate_label="ticket-id comment ratchet",
+        token=TICKET_ID_COMMENT_RATCHET_SCRIPT,
+        job_label="the `workflow-contract` job",
+        step_condition_consequence="can skip the ticket-id comment ratchet on some PRs",
+        require_job_unconditional=False,
+        required_fragments=[
+            (
+                "uv run --no-build --project backend --no-sync",
+                "does not run against the synced venv via `uv run --no-build --project backend --no-sync`",
+            ),
+        ],
+        required_run_tokens=[
+            (
+                TICKET_ID_COMMENT_RATCHET_SCRIPT,
+                "does not name `scripts/run_check_ticket_id_comments.py` explicitly",
+            ),
+        ],
+    )

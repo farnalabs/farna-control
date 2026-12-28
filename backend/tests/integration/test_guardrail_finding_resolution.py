@@ -1,6 +1,6 @@
 """Integration tests for guardrail finding resolution (FAR-2028).
 
-These tests mirror the eval tests but focus on guardrail-specific scenarios.
+These tests mirror the check tests but focus on guardrail-specific scenarios.
 """
 
 import uuid
@@ -15,8 +15,8 @@ from farna.core.guardrails.finding_resolver import (
     evaluate_mute_policy,
     resolve_finding,
 )
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 
 pytestmark = pytest.mark.integration
 
@@ -34,28 +34,28 @@ class TestGuardrailFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test the full guardrail finding resolution flow."""
-        # Create a guardrail eval definition
-        eval_def = Eval(
+        # Create a guardrail check definition
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="SSN Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={
                 "action": "block",
                 "detection": {"type": "regex", "pattern": "\\d{3}-\\d{2}-\\d{4}", "field": "ssn"},
             },
             account_id=str(test_user),
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
         # Create a guardrail finding
-        finding = EvalResult(
+        finding = CheckResult(
             id=uuid4(),
             organisation_id=test_org,
-            eval_id=eval_def.id,
+            check_id=check_def.id,
             suite_run_id=test_suite_run,
-            eval_definition_version=1,
+            check_definition_version=1,
             passed=True,  # For guardrail regex, passed=True means pattern matched
             outcome="fail",
             score=1.0,
@@ -89,26 +89,26 @@ class TestGuardrailFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test acceptance rate computation for guardrail."""
-        eval_def = Eval(
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="API Key Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "warn"},
             account_id=str(test_user),
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
         # Mix of accepted and dismissed
         for i in range(10):
             resolution = "accepted" if i < 3 else "dismissed"
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=(i < 3),
                 outcome="pass" if i < 3 else "fail",
                 score=0.9 if i < 3 else 0.1,
@@ -120,7 +120,7 @@ class TestGuardrailFindingResolutionIntegration:
 
         rate, total = await compute_acceptance_rate(
             db_session,
-            str(eval_def.id),
+            str(check_def.id),
             test_org,
         )
 
@@ -137,28 +137,28 @@ class TestGuardrailFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test mute policy for guardrail."""
-        eval_def = Eval(
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="Noisy Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "warn"},
             account_id=str(test_user),
             mute_threshold=0.5,
             mute_min_outcomes=5,
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
         # Low acceptance rate
         for i in range(10):
             resolution = "accepted" if i < 1 else "dismissed"
-            finding = EvalResult(
+            finding = CheckResult(
                 id=uuid4(),
                 organisation_id=test_org,
-                eval_id=eval_def.id,
+                check_id=check_def.id,
                 suite_run_id=test_suite_run,
-                eval_definition_version=1,
+                check_definition_version=1,
                 passed=(i < 1),
                 outcome="pass" if i < 1 else "fail",
                 score=0.9 if i < 1 else 0.1,
@@ -168,26 +168,26 @@ class TestGuardrailFindingResolutionIntegration:
             db_session.add(finding)
         await db_session.flush()
 
-        mute_eval = await evaluate_mute_policy(
+        mute_check = await evaluate_mute_policy(
             db_session,
-            str(eval_def.id),
+            str(check_def.id),
             test_org,
         )
 
-        assert mute_eval["should_mute"] is True
-        assert mute_eval["acceptance_rate"] == pytest.approx(0.1)
-        assert mute_eval["total_outcomes"] == 10
+        assert mute_check["should_mute"] is True
+        assert mute_check["acceptance_rate"] == pytest.approx(0.1)
+        assert mute_check["total_outcomes"] == 10
 
         # Apply mute
         result = await apply_mute_policy(
             db_session,
-            str(eval_def.id),
+            str(check_def.id),
             test_org,
             muted_by=str(test_user),
         )
 
         assert result is not None
-        assert eval_def.is_muted is True
+        assert check_def.is_muted is True
 
     @pytest.mark.asyncio
     async def test_guardrail_superseded_resolution(
@@ -199,23 +199,23 @@ class TestGuardrailFindingResolutionIntegration:
         test_suite_run: uuid.UUID,
     ):
         """Test superseded resolution for guardrail."""
-        eval_def = Eval(
+        check_def = Check(
             id=uuid4(),
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             name="Legacy Guardrail",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "block"},
             account_id=str(test_user),
         )
-        db_session.add(eval_def)
+        db_session.add(check_def)
 
-        finding = EvalResult(
+        finding = CheckResult(
             id=uuid4(),
             organisation_id=test_org,
-            eval_id=eval_def.id,
+            check_id=check_def.id,
             suite_run_id=test_suite_run,
-            eval_definition_version=1,
+            check_definition_version=1,
             passed=True,
             outcome="fail",
             score=1.0,

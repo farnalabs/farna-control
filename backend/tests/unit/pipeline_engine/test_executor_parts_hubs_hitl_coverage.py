@@ -494,7 +494,7 @@ def _stream_ctx(*, pipeline_id: uuid.UUID | None, org_id: uuid.UUID | None, brok
         pipeline_id=pipeline_id,
         org_id=org_id,
         node_token_budgets=None,
-        eval_definitions_by_node=None,
+        check_definitions_by_node=None,
         node_type_map=None,
     )
 
@@ -546,7 +546,7 @@ class TestHandleGraphInterrupt:
             patches[3],
             patches[4],
             patches[5],
-            patch.object(executor, "_frozen_gated_eval_modes", return_value=[]),
+            patch.object(executor, "_frozen_gated_check_modes", return_value=[]),
             patch.object(executor, "_create_interrupt_gate", new=AsyncMock(return_value=("P", True))),
             patch("farna.core.pipeline_engine.executor._terminal_failure", return_value=terminal),
         ):
@@ -573,7 +573,7 @@ class TestHandleGraphInterrupt:
             patches[4],
             patches[5],
             patch("farna.core.runner_capacity.mark_runner_dispatch_cleared_at_hitl", clear_marker),
-            patch.object(executor, "_frozen_gated_eval_modes", return_value=[]),
+            patch.object(executor, "_frozen_gated_check_modes", return_value=[]),
             patch.object(executor, "_create_interrupt_gate", new=AsyncMock(return_value=("P", False))),
             patch.object(executor, "_dispatch_hitl_awaiting", new=AsyncMock()),
         ):

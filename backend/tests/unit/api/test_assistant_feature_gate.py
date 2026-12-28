@@ -19,6 +19,7 @@ context are doubled) and prove:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
@@ -29,9 +30,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_plan_context_any_credential
 from farna.api.main import app
-from farna.auth.jwt import CLIENT_KIND_BROWSER, create_access_token
+from farna.api.routes import assistant as assistant_routes
+from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal, create_access_token
 from farna.core.demo import DEMO_ORG_ROLE
 from farna.core.feature_flags import CommunityTier, LicenseKeyTier
 from farna.core.license import LicenseData
@@ -103,6 +105,7 @@ def db() -> Generator[AsyncMock, None, None]:
     # The REAL community plan context: ``assistant`` ships default-OFF, so
     # ``feature_enabled("assistant")`` is False and the router gate must reject.
     app.dependency_overrides[get_plan_context] = lambda: CommunityTier()
+    app.dependency_overrides[get_plan_context_any_credential] = lambda: CommunityTier()
     with (
         patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.assistant.set_rls_user_context", new_callable=AsyncMock),
@@ -116,6 +119,7 @@ def db() -> Generator[AsyncMock, None, None]:
 def _use_plan(plan: Any) -> None:
     """Point the plan-context dependency at ``plan`` for the next request."""
     app.dependency_overrides[get_plan_context] = lambda: plan
+    app.dependency_overrides[get_plan_context_any_credential] = lambda: plan
 
 
 def _request(role: str, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
@@ -337,3 +341,336 @@ def test_viewer_gets_402_on_the_me_assistant_reads_when_the_assistant_is_off(db:
         assert response.status_code == 402, response.text
         assert body["type"].endswith(":feature_required")
         assert body["instance"] == "assistant"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3443: assistant capability tiers
+# ---------------------------------------------------------------------------
+
+
+class _TieredPlan:
+    """Plan context reporting an explicit assistant capability tier."""
+
+    def __init__(self, tier: str, *, assistant_enabled: bool = True) -> None:
+        self._tier = tier
+        self._assistant_enabled = assistant_enabled
+
+    def feature_enabled(self, name: str) -> bool:
+        if name == "assistant":
+            return self._assistant_enabled
+        return True
+
+    def tier(self) -> str:
+        return "team"
+
+    def assistant_capability_tier(self) -> str:
+        return self._tier
+
+
+def test_capabilities_endpoint_is_reachable_when_the_assistant_is_disabled(db: AsyncMock) -> None:
+    """The client can always learn the tier; the route is not feature-gated."""
+    response = _request("viewer", "GET", "/api/v1/me/assistant/capabilities")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "tier": "disabled",
+        "enabled": False,
+        "capabilities": [],
+        "ui_read": False,
+        "edits": False,
+    }
+
+
+def test_capabilities_endpoint_reports_the_reported_tier(db: AsyncMock) -> None:
+    _use_plan(_TieredPlan("ui_read"))
+    response = _request("runner", "GET", "/api/v1/me/assistant/capabilities")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["tier"] == "ui_read"
+    assert body["enabled"] is True
+    assert body["capabilities"] == ["chat", "ui_read"]
+    assert body["ui_read"] is True
+    assert body["edits"] is False
+
+
+def test_capabilities_endpoint_falls_back_to_chat_only_for_all_features_plan(db: AsyncMock) -> None:
+    _use_plan(AllFeaturesPlanContext())
+    response = _request("runner", "GET", "/api/v1/me/assistant/capabilities")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["tier"] == "chat_only"
+    assert body["enabled"] is True
+    assert body["capabilities"] == ["chat"]
+    assert body["ui_read"] is False
+    assert body["edits"] is False
+
+
+def test_capability_chat_gate_denies_with_feature_required_when_tier_disabled(db: AsyncMock) -> None:
+    """A disabled system-wide tier keeps the assistant API closed even if a
+    permissive plan double reports the assistant feature enabled."""
+    _use_plan(_TieredPlan("disabled", assistant_enabled=True))
+    response = _request("runner", "POST", _SESSIONS, _CREATE_SESSION_BODY)
+
+    body = response.json()
+    assert response.status_code == 402, response.text
+    assert body["type"].endswith(":feature_required")
+    assert body["instance"] == "assistant"
+    assert body["status"] == 402
+
+
+def test_require_assistant_capability_denies_higher_capability_with_403() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.assistant import require_assistant_capability
+
+    dependency = require_assistant_capability("edit").dependency
+    with pytest.raises(HTTPException) as exc_info:
+        dependency(plan_ctx=_TieredPlan("chat_only"))
+
+    assert exc_info.value.status_code == 403
+    assert "edit" in exc_info.value.detail
+    assert "chat_only" in exc_info.value.detail
+
+
+def test_require_assistant_capability_non_chat_denial_with_feature_off_is_feature_required() -> None:
+    from farna.api.models.problem import ProblemException
+    from farna.api.routes.assistant import require_assistant_capability
+
+    dependency = require_assistant_capability("edit").dependency
+    with pytest.raises(ProblemException) as exc_info:
+        dependency(plan_ctx=_TieredPlan("chat_only", assistant_enabled=False))
+
+    assert exc_info.value.status_code == 402
+    assert exc_info.value.problem.instance == "assistant"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3443: capability tiers enforced in the assistant stream path
+# ---------------------------------------------------------------------------
+
+
+def _capability_ctx(
+    capabilities: frozenset[str] | None,
+    req: assistant_routes.StreamRequest | None = None,
+) -> assistant_routes._StreamContext:
+    if req is None:
+        req = assistant_routes.StreamRequest(content="hello", provider="openai", model="gpt-4o", api_key="sk")
+    return assistant_routes._StreamContext(
+        _mock_session(),
+        TenantPrincipal(username="u", organisation_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin"),
+        uuid.uuid4(),
+        req,
+        _make_settings(),
+        MagicMock(),
+        capabilities=capabilities,
+    )
+
+
+def _collect(gen: AsyncGenerator[str, None]) -> list[str]:
+    async def _run() -> list[str]:
+        return [event async for event in gen]
+
+    return asyncio.run(_run())
+
+
+def test_build_stream_tools_param_below_ui_read_omits_navigation_and_mcp() -> None:
+    backend = MagicMock()
+    backend.supports_tools = True
+    ctx = _capability_ctx(frozenset({"chat"}))
+    mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
+    with (
+        patch("farna.api.routes.assistant.build_tool_registry", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools),
+    ):
+        result = asyncio.run(assistant_routes._build_stream_tools_param(backend, ctx))
+    assert not result
+
+
+def test_build_stream_tools_param_ui_read_omits_mcp_tools_only() -> None:
+    backend = MagicMock()
+    backend.supports_tools = True
+    ctx = _capability_ctx(frozenset({"chat", "ui_read"}))
+    mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
+    with (
+        patch("farna.api.routes.assistant.build_tool_registry", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools),
+    ):
+        result = asyncio.run(assistant_routes._build_stream_tools_param(backend, ctx))
+    assert result == []
+
+
+def test_build_stream_system_prompt_ignores_page_context_below_ui_read() -> None:
+    req = assistant_routes.StreamRequest(
+        content="hello",
+        provider="openai",
+        model="gpt-4o",
+        api_key="sk",
+        page_context="/pipelines",
+    )
+    ctx = _capability_ctx(frozenset({"chat"}), req=req)
+    loader = MagicMock()
+    loader.build_system_prompt = AsyncMock(return_value="System prompt text")
+    with (
+        patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant.SkillLoader", return_value=loader),
+    ):
+        asyncio.run(assistant_routes._build_stream_system_prompt(ctx))
+    assert loader.build_system_prompt.await_args.kwargs["page_context"] is None
+
+
+def test_build_stream_system_prompt_passes_page_context_at_ui_read() -> None:
+    req = assistant_routes.StreamRequest(
+        content="hello",
+        provider="openai",
+        model="gpt-4o",
+        api_key="sk",
+        page_context="/pipelines",
+    )
+    ctx = _capability_ctx(frozenset({"chat", "ui_read"}), req=req)
+    loader = MagicMock()
+    loader.build_system_prompt = AsyncMock(return_value="System prompt text")
+    with (
+        patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant.SkillLoader", return_value=loader),
+    ):
+        asyncio.run(assistant_routes._build_stream_system_prompt(ctx))
+    assert loader.build_system_prompt.await_args.kwargs["page_context"] == "/pipelines"
+
+
+def test_stream_tool_events_denies_navigation_and_mcp_below_tiers() -> None:
+    from fastapi import HTTPException
+
+    ctx = _capability_ctx(frozenset({"chat"}))
+    results: list[dict[str, Any]] = []
+    with (
+        patch("farna.api.routes.assistant._call_mcp_tool", new_callable=AsyncMock) as call_mcp,
+    ):
+        events = _collect(assistant_routes._stream_tool_events([{"id": "m1", "name": "search", "args": {}}], ctx, results))
+    assert len(events) == 1
+    assert len(results) == 1
+    assert results[0]["success"] is False
+    assert "edits" in results[0]["error"]
+    call_mcp.assert_not_awaited()
+
+    with pytest.raises(HTTPException) as exc_info:
+        _collect(assistant_routes._stream_tool_events([{"id": "n1", "name": "get_manifest", "args": {"path": "/a"}}], ctx, results))
+    assert exc_info.value.status_code == 400
+
+
+def test_stream_context_capabilities_default_to_empty_and_accept_explicit() -> None:
+    default_ctx = _capability_ctx(None)
+    assert not default_ctx.capabilities
+    limited_ctx = _capability_ctx(frozenset({"chat"}))
+    assert limited_ctx.capabilities == frozenset({"chat"})
+
+
+def test_build_stream_tools_param_empty_capabilities_omits_all_tools() -> None:
+    backend = MagicMock()
+    backend.supports_tools = True
+    ctx = _capability_ctx(None)
+    mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
+    with (
+        patch("farna.api.routes.assistant.build_tool_registry", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools),
+    ):
+        result = asyncio.run(assistant_routes._build_stream_tools_param(backend, ctx))
+    assert not result
+
+
+def test_stream_tool_events_denies_all_calls_when_capabilities_empty() -> None:
+    ctx = _capability_ctx(None)
+    tool_calls = [{"id": "m1", "name": "search", "args": {}}]
+    results: list[dict[str, Any]] = []
+    with patch("farna.api.routes.assistant._call_mcp_tool", new_callable=AsyncMock) as call_mcp:
+        events = _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
+    assert len(events) == 1
+    assert all(result["success"] is False for result in results)
+    call_mcp.assert_not_awaited()
+
+
+def test_resolve_stream_capabilities_handles_direct_caller_and_plan() -> None:
+    class _TierPlan:
+        def feature_enabled(self, name: str) -> bool:
+            return True
+
+        def assistant_capability_tier(self) -> str:
+            return "chat_only"
+
+    class _FeatureRaisesPlan:
+        def feature_enabled(self, name: str) -> bool:
+            raise RuntimeError("feature lookup failed")
+
+    class _TierRaisesPlan:
+        def feature_enabled(self, name: str) -> bool:
+            return True
+
+        def assistant_capability_tier(self) -> str:
+            raise RuntimeError("tier lookup failed")
+
+    assert not assistant_routes._resolve_stream_capabilities(None)
+    assert not assistant_routes._resolve_stream_capabilities(object())
+    assert assistant_routes._resolve_stream_capabilities(_TierPlan()) == frozenset({"chat"})
+    assert not assistant_routes._resolve_stream_capabilities(_FeatureRaisesPlan())
+    assert not assistant_routes._resolve_stream_capabilities(_TierRaisesPlan())
+
+    with patch("farna.api.routes.assistant.assistant_capabilities_for_plan", side_effect=RuntimeError("boom")):
+        assert not assistant_routes._resolve_stream_capabilities(_TierPlan())
+
+
+def test_resolve_provider_model_prefers_configured_model_backend() -> None:
+    from farna.core.assistant.config_service import AssistantConfig
+
+    backend_id = uuid.uuid4()
+    configured = MagicMock()
+    configured.provider = "anthropic"
+    configured.model_id = "claude-configured"
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = configured
+    session = _mock_session()
+    session.execute = AsyncMock(return_value=result)
+    principal = TenantPrincipal(username="u", organisation_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin")
+    service = MagicMock()
+    service.get_config = AsyncMock(return_value=AssistantConfig(model_backend_id=backend_id))
+    with patch("farna.api.routes.assistant.AssistantConfigService", return_value=service):
+        provider, model = asyncio.run(assistant_routes._resolve_provider_model(session, principal, None, None))
+    assert (provider, model) == ("anthropic", "claude-configured")
+    assert session.execute.await_count == 1
+
+
+def test_resolve_provider_model_falls_back_when_configured_backend_missing() -> None:
+    from farna.core.assistant.config_service import AssistantConfig
+
+    backend_id = uuid.uuid4()
+    fallback = MagicMock()
+    fallback.provider = "openai"
+    fallback.model_id = "gpt-fallback"
+    configured_result = MagicMock()
+    configured_result.scalar_one_or_none.return_value = None
+    fallback_result = MagicMock()
+    fallback_result.scalar_one_or_none.return_value = fallback
+    session = _mock_session()
+    session.execute = AsyncMock(side_effect=[configured_result, fallback_result])
+    principal = TenantPrincipal(username="u", organisation_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin")
+    service = MagicMock()
+    service.get_config = AsyncMock(return_value=AssistantConfig(model_backend_id=backend_id))
+    with patch("farna.api.routes.assistant.AssistantConfigService", return_value=service):
+        provider, model = asyncio.run(assistant_routes._resolve_provider_model(session, principal, None, None))
+    assert (provider, model) == ("openai", "gpt-fallback")
+    assert session.execute.await_count == 2
+
+
+def test_resolve_provider_model_uses_config_defaults_without_backends() -> None:
+    from farna.core.assistant.config_service import AssistantConfig
+
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    session = _mock_session()
+    session.execute = AsyncMock(return_value=result)
+    principal = TenantPrincipal(username="u", organisation_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin")
+    service = MagicMock()
+    service.get_config = AsyncMock(return_value=AssistantConfig(default_provider="opencode", default_model="deepseek-v4-flash"))
+    with patch("farna.api.routes.assistant.AssistantConfigService", return_value=service):
+        provider, model = asyncio.run(assistant_routes._resolve_provider_model(session, principal, None, None))
+    assert (provider, model) == ("opencode", "deepseek-v4-flash")

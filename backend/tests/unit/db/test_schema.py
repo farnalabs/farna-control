@@ -42,6 +42,18 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # row: every read resolves the parent run under the caller's
         # organisation context first, then filters by ``run_id``.
         "run_events",
+        # observation_captures is an aggregate child of the org-scoped ``runs``
+        # row: every read resolves the parent run under the caller's
+        # organisation context first, then filters by ``run_id``.
+        "observation_captures",
+        # detection_only_outputs (FLOOR-03) is an aggregate child of the
+        # org-scoped ``runs`` row: every read resolves the parent run under the
+        # caller's organisation context first, then filters by ``run_id``.
+        "detection_only_outputs",
+        # run_binding_snapshots (SNAP-01) is an immutable aggregate child of the
+        # org-scoped ``runs`` row: every read resolves the parent run under the
+        # caller's organisation context first, then filters by ``run_id``.
+        "run_binding_snapshots",
         # organisation_cost_state (FAR-1833) is a one-row-per-org child keyed by
         # ``org_id`` (its primary key), not ``organisation_id``, so it is outside
         # the generic organisation_id sweep. It STILL enables its own ``org_id``
@@ -54,6 +66,7 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # before any org context exists, so it carries no organisation_id and
         # deliberately has no RLS.
         "schema_release",
+        "login_lockouts",
     }
 )
 
@@ -70,12 +83,16 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "collection_install_entity",
         "continuous_improvement_coverage",
         "continuous_improvement_findings",
+        "detection_only_outputs",
         "feature_flag_catalog",
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
+        "login_lockouts",
+        "observation_captures",
         "organisation_cost_state",
         "organisations",
+        "run_binding_snapshots",
         "run_events",
         "schema_release",
         "system_audit_events",
@@ -89,6 +106,11 @@ def test_initial_schema_contains_required_tables() -> None:
         "accounts",
         "agents",
         "agent_runner_bindings",
+        "agent_versions",
+        "agent_version_files",
+        "agent_version_mcp_servers",
+        "agent_version_secret_refs",
+        "agent_version_snippets",
         "audit_chain_heads",
         "audit_events",
         "chat_messages",
@@ -102,17 +124,18 @@ def test_initial_schema_contains_required_tables() -> None:
         "continuous_improvement_findings",
         "cost_components",
         "deleted_defaults",
+        "detection_only_outputs",
         "dismissals",
         "environment_profiles",
         "error_events",
         "error_forwarder_configs",
         "error_groups",
         "error_notification_rules",
-        "eval_cases",
-        "eval_datasets",
-        "eval_results",
-        "eval_suites",
-        "evals",
+        "check_cases",
+        "check_datasets",
+        "check_results",
+        "check_suites",
+        "checks",
         "evidence",
         "evidence_redaction_rules",
         "external_agents",
@@ -127,6 +150,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "licence_gate_waivers",
         "lifecycle_maps",
         "lifecycle_map_stages",
+        "login_lockouts",
         "mcp_servers",
         "mcp_setup_tokens",
         "metrics_staging",
@@ -135,10 +159,12 @@ def test_initial_schema_contains_required_tables() -> None:
         "node_categories",
         "node_observations",
         "nodes",
+        "observation_captures",
         "notification_delivery_log",
         "notification_endpoints",
         "notification_preferences",
         "notifications",
+        "onboarding_dismissal",
         "onboarding_progress",
         "oauth_authorization_codes",
         "oauth_clients",
@@ -155,6 +181,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "parameter_sets",
         "pipeline_snapshots",
         "pipelines",
+        "policy_decisions",
         "policy_gate_decisions",
         "policy_gates",
         "primitive_abuse_reports",
@@ -163,6 +190,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "assistant_context_sources",
         "assistant_skills",
         "run_attempts",
+        "run_binding_snapshots",
         "run_daily_facts",
         "run_events",
         "run_evidence",
@@ -170,15 +198,22 @@ def test_initial_schema_contains_required_tables() -> None:
         "runner_probe_cache",
         "runs",
         "scheduled_reports",
+        "agent_bundle_grants",
+        "snapshot_agent_pins",
         "snapshot_schema_pins",
+        "snippet_folders",
+        "snippet_tags",
+        "snippet_versions",
+        "snippets",
         "schema_folders",
         "schema_release",
         "schema_versions",
         "schemas",
         "secrets",
+        "secret_ref_grandfathers",
         "spend_anomalies",
         "sso_providers",
-        "suite_runs",
+        "check_suite_runs",
         "system_audit_events",
         "system_config",
         "system_maps",
@@ -189,8 +224,10 @@ def test_initial_schema_contains_required_tables() -> None:
         "system_map_attribution_bindings",
         "system_map_loop_admission_attempts",
         "system_map_loop_reservations",
+        "tags",
         "team_memberships",
         "teams",
+        "ticket_to_pr_deliveries",
         "tier_catalog",
         "token_families",
         "trigger_event_findings",
@@ -223,7 +260,7 @@ def test_initial_schema_includes_forward_compatible_fields() -> None:
     ):
         assert {"owner_team_id", "visibility"} <= set(tables[name].c.keys())
 
-    assert tables["agents"].c.evals.nullable
+    assert tables["agents"].c.checks.nullable
     assert {
         "id",
         "pipeline_id",

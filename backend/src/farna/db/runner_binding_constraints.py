@@ -24,6 +24,11 @@ import re
 RESERVED_ENV_VARS: frozenset[str] = frozenset(
     {
         "FARNA_CONTROL_API_KEY",
+        "FARNA_CONTROL_URL",
+        "FARNA_CONTROL_AGENT_BUNDLE_TOKEN",
+        "FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID",
+        "FARNA_CONTROL_AGENT_BUNDLE_DIGEST",
+        "FARNA_CONTROL_AGENT_BUNDLE_PATH",
         "FARNA_CONTROL_RUN_ID",
         "FARNA_CONTROL_PIPELINE_ID",
         "FARNA_CONTROL_ORG_ID",
@@ -33,6 +38,8 @@ RESERVED_ENV_VARS: frozenset[str] = frozenset(
         # stamped by the platform, never by a node — reserving it keeps a
         # pipeline from spoofing ``self_minted`` / ``broker_issued``.
         "FARNA_CONTROL_CREDENTIAL_PROVENANCE",
+        "FARNA_CONTROL_EGRESS_BROKER_TOKEN",
+        "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE",
         "FARNA_CONTROL_BRIDGE_ENDPOINT",
         "FARNA_CONTROL_BRIDGE_CONFIG",
         "FARNA_CONTROL_OPENCODE_API_KEY",

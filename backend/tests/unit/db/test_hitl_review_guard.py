@@ -46,7 +46,7 @@ _GATE = {
     "human_only": True,
     "required_team_id": None,
     "condition": None,
-    "eval_condition": None,
+    "check_condition": None,
     "claim_expiry_minutes": 60,
 }
 
@@ -75,11 +75,11 @@ _GATE = {
         ({"condition": None}, {"condition": "expr"}, ["condition"]),
         ({"condition": "a"}, {"condition": "a"}, []),
         (
-            {"eval_condition": {"name": "x", "threshold": 0.8}},
-            {"eval_condition": {"name": "x", "threshold": 0.5}},
-            ["eval_condition"],
+            {"check_condition": {"name": "x", "threshold": 0.8}},
+            {"check_condition": {"name": "x", "threshold": 0.5}},
+            ["check_condition"],
         ),
-        ({"eval_condition": None}, {"eval_condition": {"name": "x"}}, ["eval_condition"]),
+        ({"check_condition": None}, {"check_condition": {"name": "x"}}, ["check_condition"]),
         # claim_expiry_minutes is NOT weakening when shortened: a shorter expiry
         # is stricter — on expiry the claim is reset (run returns to
         # awaiting_human), it never releases the gate or auto-approves the run
@@ -103,8 +103,8 @@ _GATE = {
         "condition_changed",
         "condition_added",
         "condition_unchanged",
-        "eval_threshold_lowered",
-        "eval_added",
+        "check_threshold_lowered",
+        "check_added",
         "expiry_shortened",
         "expiry_lengthened",
         "expiry_unchanged",
@@ -146,7 +146,7 @@ def test_claim_expiry_minutes_field_removed_is_weakening() -> None:
 
 
 def test_condition_weakening_on_human_only_false_edge() -> None:
-    """condition/eval_condition weaken regardless of human_only (node_runner
+    """condition/check_condition weaken regardless of human_only (node_runner
     evaluates them before human_only is consulted — plan §1)."""
     old_cfg = {**_GATE, "human_only": False, "condition": "x == 1"}
     new_cfg = {**_GATE, "human_only": False, "condition": None}

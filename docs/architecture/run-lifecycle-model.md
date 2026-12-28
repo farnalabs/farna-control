@@ -89,7 +89,7 @@ Doing so surfaced a defect in the literal property, not in the code:
 
 - Measured as "reach an all-terminal configuration over every edge except
   cancel/recover", **L1 fails for no variant at all** — not even a capacity-leaking one.
-  Every non-terminal status has a capacity-free edge to a terminal (`fail`, `eval_fail`,
+  Every non-terminal status has a capacity-free edge to a terminal (`fail`, `check_fail`,
   `stall`, a timeout, …), so "all runs terminal" is always one give-up move away. That
   measurement is pinned by `test_literal_l1_cannot_distinguish_the_variants`, which shows a
   leaking variant passing literal L1.

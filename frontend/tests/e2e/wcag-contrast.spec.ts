@@ -73,6 +73,28 @@ function logViolations(label: string, violations: LoggableViolation[]) {
   }
 }
 
+/**
+ * Wait for the Select overlay's enter animation/transition to settle before an
+ * axe scan. PrimeVue fades the teleported overlay in; axe reads computed
+ * colours, so a scan mid-fade blends the muted label ink over the overlay
+ * background (#747c89 on #11161e, 4.3:1) even though the settled palette
+ * clears WCAG AA (#8d97a5 on #11161e).
+ *
+ * Two frames first: Vue adds the transition's enter classes on the frame after
+ * the element is inserted, so an immediate `getAnimations()` can return an
+ * empty list while the animation is about to start.
+ */
+async function waitForSelectOverlaySettled(page: import('@playwright/test').Page) {
+  await page.locator('.p-select-overlay').evaluate(async (el) => {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    )
+    await Promise.all(
+      el.getAnimations().map((animation) => animation.finished.catch(() => undefined)),
+    )
+  })
+}
+
 test.describe('PrimeVue Select overlay WCAG + keyboard nav', { tag: "@regression" }, () => {
   test('open filter-bar-status overlay has no unexpected WCAG AA violations', { tag: "@regression" }, async ({ page, env }) => {
     test.setTimeout(ROUTE_AUDIT_TIMEOUT)
@@ -93,6 +115,7 @@ test.describe('PrimeVue Select overlay WCAG + keyboard nav', { tag: "@regression
     const trigger = page.getByTestId('filter-bar-status')
     await trigger.click()
     await expect(page.locator('[role="listbox"]')).toBeVisible()
+    await waitForSelectOverlaySettled(page)
 
     const results = await new AxeBuilder({ page })
       .withTags(WCAG_TAGS)
@@ -258,6 +281,7 @@ const AUTHENTICATED_ROUTES = [
   '/admin/assistant',
   '/admin/costs', '/admin/costs/limits', '/admin/costs/controls', '/admin/costs/components',
   '/admin/org',
+  '/admin/features',
   '/settings/assistant', '/settings/email', '/settings/guardrails', '/settings/license', '/settings/mcp', '/settings/notifications',
 ] as const
 
@@ -268,7 +292,6 @@ const AUTHENTICATED_ROUTES = [
 // target can mint — staging authenticates as a real non-system org admin and
 // has no in-product way to grant `is_system_admin`.
 const SYSTEM_ADMIN_ROUTES = [
-  '/admin/feature-flags',
   '/admin/system/orgs',
   '/admin/product-analytics',
   '/settings/error-forwarders',
@@ -297,7 +320,7 @@ const LIGHT_AUTHENTICATED_ROUTES = AUTHENTICATED_ROUTES.filter((p) => !LIGHT_EXC
  * rendering the route's subtree) leaves the page as a bare shell: the URL is
  * right and axe sees no violations, so a `pathname` guard alone passes while
  * the actual content never rendered. That is exactly how /admin/feature-flags
- * and /admin/assistant once slipped through (a wrong mock response, not a
+ * (now /admin/features) and /admin/assistant once slipped through (a wrong mock response, not a
  * layout problem). Attach this BEFORE the navigation and assert it is empty
  * afterwards so a crashed render FAILS the route instead of passing vacuously.
  *

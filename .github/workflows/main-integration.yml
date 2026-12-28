@@ -181,7 +181,7 @@ jobs:
           fi
           # commentCreate takes the issue's internal UUID, NOT the human
           # identifier. Resolve "FAR-123" -> UUID first (same lookup as
-          # merge-queue.yml); passing the identifier directly was a permanent
+          # merge pipeline); passing the identifier directly was a permanent
           # GraphQL error, so this notification could never fire.
           ISSUE_ID=$(curl -sS --max-time 15 -X POST "https://api.linear.app/graphql" \
             -H "Content-Type: application/json" \

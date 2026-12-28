@@ -52,6 +52,19 @@
       data-testid="run-detail-evidence-export-message"
       class="empty:sr-only mt-2 block text-sm text-success-text"
     >{{ evidenceExportStatus }}</output>
+    <!-- FAR-3269: after a successful export, point the auditor at the
+         reader-facing verifier walkthrough on farna.dev. -->
+    <p v-if="evidencePackExported" class="mt-2 text-sm">
+      <a
+        href="https://farna.dev/verifier/"
+        data-testid="run-detail-evidence-verify-link"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="text-primary underline hover:text-primary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {{ $t('views.RunDetailView.export_evidence_verify_link') }}
+      </a>
+    </p>
     <p
       role="alert"
       aria-live="assertive"
@@ -70,6 +83,10 @@ import { api } from '@/lib/api/client'
 import { useRunSurfacePermissions } from '@/composables/useRunSurfacePermissions'
 import Button from '@/components/ui/Button.vue'
 
+const props = defineProps<{
+  runId?: string | null
+}>()
+
 const { t } = useI18n()
 const route = useRoute()
 const { canExportEvidencePack } = useRunSurfacePermissions()
@@ -82,6 +99,9 @@ const exportingEvidencePack = ref(false)
 const downloadingVerificationKey = ref(false)
 const evidenceExportStatus = ref('')
 const evidenceExportError = ref('')
+// FAR-3269: true once an evidence pack has downloaded successfully; gates the
+// verify-the-exported-pack link to the farna.dev verifier page.
+const evidencePackExported = ref(false)
 // One operation at a time: either an export or a key download is in flight.
 const evidenceExportBusy = computed(() => exportingEvidencePack.value || downloadingVerificationKey.value)
 
@@ -124,11 +144,12 @@ function isEvidenceSigningFailure(error: unknown): boolean {
 }
 
 async function exportEvidencePack() {
-  const runId = route.params.id as string
+  const runId = props.runId || (route.params.id as string)
   if (!runId || evidenceExportBusy.value) return
   exportingEvidencePack.value = true
   evidenceExportStatus.value = ''
   evidenceExportError.value = ''
+  evidencePackExported.value = false
   try {
     const res = await api.GET('/api/v1/admin/audit/evidence-pack', {
       params: { query: { run_id: runId } },
@@ -148,6 +169,7 @@ async function exportEvidencePack() {
     }
     downloadTextFile(JSON.stringify(res.data, null, 2), 'pack.json', 'application/json')
     evidenceExportStatus.value = t('views.RunDetailView.export_evidence_downloaded')
+    evidencePackExported.value = true
   } catch {
     evidenceExportError.value = t('views.RunDetailView.export_evidence_failed')
   } finally {

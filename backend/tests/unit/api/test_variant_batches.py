@@ -96,8 +96,8 @@ class TestComputeBatchStatus:
     def test_rejected_with_complete_is_partial(self) -> None:
         assert _compute_batch_status(["complete", "rejected"]) == "partial"
 
-    def test_eval_failed_counts_as_failed(self) -> None:
-        assert _compute_batch_status(["complete", "eval_failed"]) == "failed"
+    def test_check_failed_counts_as_failed(self) -> None:
+        assert _compute_batch_status(["complete", "check_failed"]) == "failed"
 
 
 class TestRunToVariantRun:
@@ -114,8 +114,8 @@ class TestRunToVariantRun:
         )
         result = _run_to_variant_run(
             run,
-            eval_stats={run.id: (10, 8)},
-            eval_results=[{"eval_id": "e1", "passed": True, "score": 0.8}],
+            check_stats={run.id: (10, 8)},
+            check_results=[{"check_id": "e1", "passed": True, "score": 0.8}],
             node_outputs={"agent1": {"text": "hello"}},
         )
         assert result["run_id"] == str(run.id)
@@ -126,18 +126,18 @@ class TestRunToVariantRun:
         assert result["total_cost_usd"] == pytest.approx(0.05)
         assert result["total_tokens"] == 5000
         assert result["node_outputs"] == {"agent1": {"text": "hello"}}
-        assert len(result["eval_results"]) == 1
-        assert result["eval_results"][0]["eval_id"] == "e1"
+        assert len(result["check_results"]) == 1
+        assert result["check_results"][0]["check_id"] == "e1"
 
-    def test_maps_pending_run_no_evals(self) -> None:
+    def test_maps_pending_run_no_checks(self) -> None:
         run = _make_run(
             status="pending",
             variant_config_snapshot={"variant_name": "treatment"},
         )
         result = _run_to_variant_run(
             run,
-            eval_stats={},
-            eval_results=[],
+            check_stats={},
+            check_results=[],
             node_outputs=None,
         )
         assert result["run_status"] == "pending"
@@ -149,7 +149,7 @@ class TestRunToVariantRun:
             status="running",
             variant_config_snapshot={},
         )
-        result = _run_to_variant_run(run, eval_stats={}, eval_results=[], node_outputs=None)
+        result = _run_to_variant_run(run, check_stats={}, check_results=[], node_outputs=None)
         assert result["variant_name"] == "unknown"
 
     def test_input_label_from_overrides(self) -> None:
@@ -159,7 +159,7 @@ class TestRunToVariantRun:
                 "run_context_overrides": {"temperature": 0.9, "model": "gpt-4o"},
             },
         )
-        result = _run_to_variant_run(run, eval_stats={}, eval_results=[], node_outputs=None)
+        result = _run_to_variant_run(run, check_stats={}, check_results=[], node_outputs=None)
         assert result["input_label"] is not None
         assert "temperature" in result["input_label"]
 
@@ -168,7 +168,7 @@ class TestRunToVariantRun:
             status="complete",
             variant_config_snapshot={},
         )
-        result = _run_to_variant_run(run, eval_stats={}, eval_results=[], node_outputs=None)
+        result = _run_to_variant_run(run, check_stats={}, check_results=[], node_outputs=None)
         assert result["input_label"] is None
 
     def test_maps_node_token_usage_breakdown(self) -> None:
@@ -179,7 +179,7 @@ class TestRunToVariantRun:
                 "coder": {"input_tokens": 1200, "output_tokens": 3200, "total_tokens": 4400, "cost_usd": 0.108},
             },
         )
-        result = _run_to_variant_run(run, eval_stats={}, eval_results=[], node_outputs=None)
+        result = _run_to_variant_run(run, check_stats={}, check_results=[], node_outputs=None)
         ntu = result["node_token_usage"]
         assert isinstance(ntu, dict)
         assert ntu["planner"]["input_tokens"] == 150
@@ -188,7 +188,7 @@ class TestRunToVariantRun:
 
     def test_maps_node_token_usage_none_when_not_available(self) -> None:
         run = _make_run(status="pending", node_token_usage=None)
-        result = _run_to_variant_run(run, eval_stats={}, eval_results=[], node_outputs=None)
+        result = _run_to_variant_run(run, check_stats={}, check_results=[], node_outputs=None)
         assert result["node_token_usage"] is None
 
 

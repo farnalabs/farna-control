@@ -7,6 +7,7 @@ runtime tests prove they are *wired* — a break-glass admin is denied (403) and
 a normal admin is not (success status).
 """
 
+import logging
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime, timedelta
@@ -20,7 +21,7 @@ from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.settings import Settings, get_settings
-from tests.unit.api.mock_session import configure_rls_preamble
+from tests.unit.api.mock_session import configure_rls_preamble, make_session_scope
 
 _VALID_32 = "a" * 32
 _VALID_FERNET_KEY = "9u9GToDRLOtSKkZGkZlFnXlJpNdIay2y5vUsVC5J0Bk="
@@ -274,6 +275,7 @@ async def test_run_rotation_background_refuses_when_system_role_unprovisioned() 
         patch.object(admin_rotation, "get_settings", return_value=settings),
         patch.object(admin_rotation, "_make_system_session_factory") as factory,
         patch.object(admin_rotation, "rotate_all_encrypted_data", side_effect=fake_rotate),
+        patch.object(admin_rotation, "_record_rotation_failure", new=AsyncMock()) as record_failure,
         patch.object(admin_rotation, "_release_rotation_lock", new=AsyncMock()),
     ):
         await admin_rotation._run_rotation_background(
@@ -286,10 +288,112 @@ async def test_run_rotation_background_refuses_when_system_role_unprovisioned() 
 
     assert rotate_called is False
     factory.assert_not_called()
+    record_failure.assert_awaited_once()
+    failure_kwargs = record_failure.await_args.kwargs
+    assert failure_kwargs["org_id"] == _ORG_ID
+    assert failure_kwargs["actor_user_id"] == _USER_ID
+    assert failure_kwargs["payload"]["error_type"] == "SystemRoleUnprovisioned"
     result = admin_rotation._last_rotation_result
     assert result is not None
     assert result["status"] == "failed"
     assert "FARNA_CONTROL_SYSTEM_DATABASE_URL" in result["error"]
+
+
+def test_rotation_failure_payload_redacts_secrets_and_truncates() -> None:
+    from farna.api.routes.admin_rotation import _MAX_FAILURE_ERROR_CHARS, _rotation_failure_payload
+
+    long_message = f"failure {_VALID_FERNET_KEY} " + ("x" * 600)
+    payload = _rotation_failure_payload(ValueError(long_message), _VALID_FERNET_KEY, "")
+    assert payload["error_type"] == "ValueError"
+    assert _VALID_FERNET_KEY not in payload["error"]
+    assert "[redacted]" in payload["error"]
+    assert len(payload["error"]) == _MAX_FAILURE_ERROR_CHARS
+
+
+async def test_run_rotation_background_records_failed_audit_event(caplog: pytest.LogCaptureFixture) -> None:
+    from farna.api.routes import admin_rotation
+
+    rotate_session = make_session_scope()
+    audit_session = make_session_scope()
+    secret_new = "new-fernet-key-secret"
+    secret_old = "old-fernet-key-secret"
+    settings = Settings(system_database_url="postgresql+asyncpg://localhost/system")
+
+    async def fail_rotation(*args: object, **kwargs: object) -> object:
+        raise RuntimeError(f"boom with {secret_new} and {secret_old}")
+
+    with (
+        caplog.at_level(logging.ERROR, logger="farna.api.routes.admin_rotation"),
+        patch.object(admin_rotation, "get_settings", return_value=settings),
+        patch.object(admin_rotation, "_make_system_session_factory", return_value=lambda: rotate_session),
+        patch("farna.db.session.AsyncSessionLocal", MagicMock(return_value=audit_session)),
+        patch.object(admin_rotation, "rotate_all_encrypted_data", side_effect=fail_rotation),
+        patch.object(admin_rotation, "append_audit_event", new=AsyncMock()) as mock_audit,
+        patch.object(admin_rotation, "_release_rotation_lock", new=AsyncMock()) as mock_release,
+    ):
+        await admin_rotation._run_rotation_background(
+            new_key=secret_new,
+            old_key=secret_old,
+            org_id=_ORG_ID,
+            actor_user_id=_USER_ID,
+            lock_owner="owner-token",
+        )
+
+    assert audit_session.info["org_id"] == _ORG_ID
+    assert "execution_context" not in audit_session.info
+    mock_audit.assert_awaited_once()
+    audit_kwargs = mock_audit.await_args.kwargs
+    assert audit_kwargs["event_type"] == "fernet_key_rotation_failed"
+    assert audit_kwargs["org_id"] == _ORG_ID
+    assert audit_kwargs["actor_user_id"] == _USER_ID
+    assert audit_kwargs["resource_type"] == "encryption"
+    assert audit_kwargs["resource_id"] == _ORG_ID
+    assert audit_kwargs["payload_json"]["error_type"] == "RuntimeError"
+    assert secret_new not in audit_kwargs["payload_json"]["error"]
+    assert secret_old not in audit_kwargs["payload_json"]["error"]
+    assert "[redacted]" in audit_kwargs["payload_json"]["error"]
+    assert admin_rotation._last_rotation_result["status"] == "failed"
+    assert secret_new not in admin_rotation._last_rotation_result["error"]
+    assert secret_old not in admin_rotation._last_rotation_result["error"]
+    assert "rotation.failed" in caplog.text
+    assert secret_new not in caplog.text
+    assert secret_old not in caplog.text
+    mock_release.assert_awaited_once()
+
+
+async def test_rotation_failure_audit_write_error_does_not_mask_failure(caplog: pytest.LogCaptureFixture) -> None:
+    from farna.api.routes import admin_rotation
+
+    rotate_session = make_session_scope()
+    secret = "new-rotation-secret-key"
+    settings = Settings(system_database_url="postgresql+asyncpg://localhost/system")
+
+    async def fail_rotation(*args: object, **kwargs: object) -> object:
+        raise ValueError(f"rotation exploded with {secret}")
+
+    with (
+        caplog.at_level(logging.ERROR, logger="farna.api.routes.admin_rotation"),
+        patch.object(admin_rotation, "get_settings", return_value=settings),
+        patch.object(admin_rotation, "_make_system_session_factory", return_value=lambda: rotate_session),
+        patch("farna.db.session.AsyncSessionLocal", MagicMock(side_effect=RuntimeError("db unavailable"))),
+        patch.object(admin_rotation, "rotate_all_encrypted_data", side_effect=fail_rotation),
+        patch.object(admin_rotation, "_release_rotation_lock", new=AsyncMock()) as mock_release,
+    ):
+        await admin_rotation._run_rotation_background(
+            new_key=secret,
+            old_key="old-key",
+            org_id=_ORG_ID,
+            actor_user_id=_USER_ID,
+            lock_owner="owner-token",
+        )
+
+    assert admin_rotation._last_rotation_result["status"] == "failed"
+    assert "rotation exploded" in admin_rotation._last_rotation_result["error"]
+    assert secret not in admin_rotation._last_rotation_result["error"]
+    assert "rotation.failed" in caplog.text
+    assert "rotation.failed_audit_append_failed" in caplog.text
+    assert secret not in caplog.text
+    mock_release.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

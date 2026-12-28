@@ -41,6 +41,19 @@ def test_workspace_spec_repo_fields_are_first_class() -> None:
     assert spec.repo_ref == "develop"
 
 
+def test_workspace_spec_repr_redacts_secret_values() -> None:
+    """Provider credential values must never appear in dataclass repr/logs."""
+    import uuid
+
+    spec = WorkspaceSpec(
+        environment_profile_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        secret_values=("top-secret-provider-key",),
+    )
+    assert "top-secret-provider-key" not in repr(spec)
+    assert spec.secret_values == ("top-secret-provider-key",)
+
+
 def test_exec_result_fields() -> None:
     result = ExecResult(exit_code=0, stdout="hello", stderr="", duration_ms=42)
     assert result.exit_code == 0

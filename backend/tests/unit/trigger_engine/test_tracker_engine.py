@@ -17,11 +17,13 @@ import hmac
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import DuplicateWebhookError, TriggerEngine
 from farna.core.trigger_engine.tracker_intake import (
     TrackerAuthError,
@@ -31,6 +33,7 @@ from farna.core.trigger_engine.tracker_intake import (
 from farna.db.lifecycle_refs import canonical_work_item_id
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
+from farna.ports import UnboundSlotError
 
 _SECRET = "provider-secret"
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -396,3 +399,57 @@ async def test_a_guardrail_block_refuses_before_dedup_and_snapshot() -> None:
 
     create_run.assert_not_awaited()
     create_snapshot.assert_not_awaited()
+
+
+async def test_tracker_create_run_unbound_slot_propagates_named_refusal() -> None:
+    delivery = _github_delivery()
+    trigger = _make_trigger(delivery.provider)
+    session = _make_session(trigger)
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    create_run = AsyncMock(side_effect=error)
+
+    with _patched_engine(create_run), pytest.raises(UnboundSlotError) as exc_info:
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert not _added_events(session)
+
+
+@pytest.mark.parametrize(
+    ("trigger_type", "trigger_logical_type", "alert_provider", "expected"),
+    [
+        ("agent_signal", "webhook", None, "agent_signal"),
+        (None, "webhook", None, "webhook"),
+        (None, "observability_alert", "sentry", "observability_alert"),
+        ("observability_alert", "observability_alert", "datadog", "observability_alert"),
+    ],
+)
+async def test_log_event_resolves_trigger_type(
+    trigger_type: str | None,
+    trigger_logical_type: str,
+    alert_provider: str | None,
+    expected: str,
+) -> None:
+    trigger = SimpleNamespace(id=uuid.uuid4(), trigger_type=trigger_logical_type, alert_provider=alert_provider)
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+
+    event = await TriggerEngine()._log_event(
+        session,
+        trigger=trigger,
+        org_id=_ORG_ID,
+        payload_hash="hash",
+        result="accepted",
+        trigger_type=trigger_type,
+    )
+
+    assert event.trigger_type == expected
+    if expected == "observability_alert":
+        assert event.stored_trigger_type == "webhook"
+        assert event.alert_provider == alert_provider
+    else:
+        assert event.stored_trigger_type == expected
+    session.add.assert_called_once_with(event)
+    session.flush.assert_awaited_once()

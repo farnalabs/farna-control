@@ -12,8 +12,9 @@ import asyncio
 import json
 import sys
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, ClassVar, Self
+from typing import Any, Self
 
 import pytest
 
@@ -91,24 +92,27 @@ def test_degraded_json_none_and_persisted_record(tmp_path: Path) -> None:
 
 def test_resolve_licence_uses_the_settings_key_when_no_stored_licence(
     monkeypatch: pytest.MonkeyPatch,
+    licence_signer: Callable[[dict[str, Any]], str],
 ) -> None:
     import farna.core.license as licence_module
 
-    class _Licence:
-        tier = "pro"
-        features: ClassVar[list[str]] = ["sso"]
-        expires_at = "2030-01-01"
-        licence_id = "lic_1"
-
     monkeypatch.setattr(licence_module, "get_license", lambda: None)
-    monkeypatch.setattr(licence_module, "verify_license_key", lambda _key: _Licence())
+    key = licence_signer(
+        {
+            "tier": "team",
+            "features": ["sso"],
+            "expires_at": "2999-01-01T00:00:00+00:00",
+            "org_id": "org-support",
+            "licence_id": "lic_1",
+        }
+    )
 
     class _Settings:
-        license_key = "KEY"
+        license_key = key
 
     payload = bundle.resolve_licence(_Settings())
 
-    assert payload["tier"] == "pro"
+    assert payload["tier"] == "team"
     assert payload["licence_id"] == "lic_1"
     assert payload["days_until_expiry"] is not None
     assert payload["state"]

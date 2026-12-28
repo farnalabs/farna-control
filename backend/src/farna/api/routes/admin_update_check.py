@@ -4,15 +4,23 @@ System-admin gated (``system.config.manage``, the same instance-wide config gate
 the SystemConfig admin surface uses). Four operations:
 
 * ``GET  /api/v1/admin/update-check``        — the status payload.
-* ``PUT  /api/v1/admin/update-check/config`` — set enabled / feed URL / interval.
-* ``POST /api/v1/admin/update-check/run``    — run one check now.
+* ``PUT  /api/v1/admin/update-check/config`` — set automatic checks / feed URL / interval.
+* ``POST /api/v1/admin/update-check/run``    — run one manual check now.
 * ``POST /api/v1/admin/update-check/import`` — import a signed manifest (+ optional
   artifact files) for an air-gapped instance.
 
-The status payload NEVER implies "up to date" when the check is disabled or has
-never produced a verified result: ``state`` is ``disabled``/``unknown``,
+``FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED`` is the hard egress ceiling: when
+it is false no HTTP client is constructed on any path and stored config cannot
+override it. ``POST /run`` therefore RAISES a 409 naming that setting rather
+than returning a failure-shaped 200, and the ``audited(...)`` dependency records
+the error outcome. The stored in-app toggle controls AUTOMATIC checks only; a
+manual run is permitted whenever the ceiling allows egress.
+
+The status payload NEVER implies "up to date" when egress is disallowed or no
+verified result exists: ``state`` is ``disabled``/``unknown``,
 ``latest_version`` and ``update_available`` are null, and the message reads
-"Update check disabled, latest unknown". See ``docs/version-notification.md``.
+"Update check disabled" or "no verified latest version". See
+``docs/version-notification.md``.
 """
 
 from __future__ import annotations
@@ -37,7 +45,11 @@ from farna.api.dependencies import (
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.update_check.models import UpdateCheckConfig
-from farna.core.update_check.service import UpdateCheckService, UpdateCheckVerificationError
+from farna.core.update_check.service import (
+    UpdateCheckEgressDisabledError,
+    UpdateCheckService,
+    UpdateCheckVerificationError,
+)
 from farna.core.update_check.store import SessionUpdateCheckStore
 from farna.version import get_version
 
@@ -51,6 +63,24 @@ _UPDATE_CHECK_PERMISSION = PERM_SYSTEM_CONFIG_MANAGE
 _UPDATE_CHECK_READ_PERMISSION = "org.config"
 
 
+class UpdateCheckEgressDisabledHTTPError(HTTPException):
+    """409 raised when a manual check is refused by the egress ceiling.
+
+    Subclassing ``HTTPException`` keeps the passthrough decorators
+    (``handle_db_errors``) re-raising it unchanged, and raising (rather than
+    returning a failure-shaped 200) makes the ``audited(...)`` dependency record
+    ``outcome="error"``.
+    """
+
+    error_code = "update_check.egress_disabled"
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("update_check.egress_disabled: FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false, so the update check is not permitted to make outbound requests"),
+        )
+
+
 class AdvisoryPayload(BaseModel):
     identifier: str
     severity: str
@@ -62,7 +92,8 @@ class AdvisoryPayload(BaseModel):
 
 class UpdateCheckStatusPayload(BaseModel):
     running_version: str
-    enabled: bool
+    egress_allowed: bool
+    auto_check_enabled: bool
     feed_url: str
     interval_seconds: int
     last_check_at: str | None
@@ -80,7 +111,7 @@ class UpdateCheckStatusPayload(BaseModel):
 
 
 class UpdateCheckConfigPayload(BaseModel):
-    enabled: bool
+    auto_check_enabled: bool
     feed_url: str = ""
     interval_seconds: int = Field(default=86400, ge=3600)
 
@@ -130,7 +161,11 @@ async def set_update_check_config(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> UpdateCheckStatusPayload:
     _validate_feed_url(payload.feed_url)
-    config = UpdateCheckConfig(enabled=payload.enabled, feed_url=payload.feed_url, interval_seconds=payload.interval_seconds)
+    config = UpdateCheckConfig(
+        auto_check_enabled=payload.auto_check_enabled,
+        feed_url=payload.feed_url,
+        interval_seconds=payload.interval_seconds,
+    )
     store = SessionUpdateCheckStore(session)
     await store.set_config(config)
     service = UpdateCheckService()
@@ -141,7 +176,10 @@ async def set_update_check_config(
 @router.post(
     "/run",
     dependencies=[Depends(audited("update_check_run", "update_check", principal_dep=resolve_audit_principal))],
-    responses={500: {"description": "Internal Server Error"}},
+    responses={
+        409: {"description": "Update check egress is disabled by FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED"},
+        500: {"description": "Internal Server Error"},
+    },
 )
 @handle_db_errors("admin.update_check.run")
 async def run_update_check(
@@ -150,7 +188,10 @@ async def run_update_check(
 ) -> UpdateCheckStatusPayload:
     store = SessionUpdateCheckStore(session)
     service = UpdateCheckService()
-    current = await service.run_check(store, running_version=get_version())
+    try:
+        current = await service.run_check(store, running_version=get_version())
+    except UpdateCheckEgressDisabledError:
+        raise UpdateCheckEgressDisabledHTTPError from None
     return UpdateCheckStatusPayload(**current.to_dict())
 
 

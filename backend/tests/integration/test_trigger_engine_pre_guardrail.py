@@ -37,7 +37,8 @@ from farna.core.trigger_engine.pre_guardrail import (
     run_pre_trigger_guardrail_pass,
 )
 from farna.db.rls import set_rls_org
-from tests.integration.conftest import EvalFixture, insert_eval
+from tests.helpers.run_binding import insert_local_profile
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
 
@@ -67,15 +68,17 @@ async def intake_rig(
     trigger_id = uuid.uuid4()
     hmac_secret = "whsec_far214_intake_secret"
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
                 "oid": str(test_org),
                 "name": f"FAR-214 Intake Pipeline {pipeline_id.hex[:8]}",
                 "uid": str(test_user),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -83,11 +86,11 @@ async def intake_rig(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
-            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org)},
+            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org), "profile": str(profile_id)},
         )
         await conn.execute(
             text(
@@ -131,16 +134,16 @@ async def _seed_guardrail(
         cfg.update(config)
     guardrail_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
-        # The intake seam's guardrail loader reads ``evals``; seed the row
-        # there directly before it can persist the guardrail's eval_result.
-        await insert_eval(
+        # The intake seam's guardrail loader reads ``checks``; seed the row
+        # there directly before it can persist the guardrail's check_result.
+        await insert_check(
             conn,
-            EvalFixture(
+            CheckFixture(
                 id=guardrail_id,
                 organisation_id=org_id,
                 pipeline_id=pipeline_id,
                 name=name,
-                eval_type="guardrail",
+                check_type="guardrail",
                 account_id=account_id,
                 config=cfg,
             ),
@@ -254,19 +257,19 @@ class TestGuardrailBlockAtIntake:
             stored = (await conn.execute(text("SELECT count(*) FROM webhook_payloads wp JOIN trigger_events te ON te.id = wp.trigger_event_id WHERE te.validation_result = 'guardrail_blocked'"))).scalar_one()
         assert stored == 1
 
-        # Intake has no Run, so it must not manufacture an EvalResult row:
-        # eval_results requires exactly one run_id or suite_run_id. The finding
+        # Intake has no Run, so it must not manufacture an CheckResult row:
+        # check_results requires exactly one run_id or suite_run_id. The finding
         # is represented by the committed TriggerEvent plus generic evidence
         # attached to that event.
         async with db_engine.connect() as conn:
-            eval_result_count = (
+            check_result_count = (
                 await conn.execute(
-                    text("SELECT count(*) FROM eval_results er JOIN evals e ON e.id = er.eval_id WHERE e.pipeline_id = :pid"),
+                    text("SELECT count(*) FROM check_results er JOIN checks e ON e.id = er.check_id WHERE e.pipeline_id = :pid"),
                     {"pid": str(intake_rig["pipeline_id"])},
                 )
             ).scalar_one()
             evidence = (await conn.execute(text("SELECT value, subject_type, subject_id FROM evidence WHERE subject_type = 'trigger_event'"))).fetchall()
-        assert eval_result_count == 0
+        assert check_result_count == 0
         assert len(evidence) == 1
         assert evidence[0].subject_type == "trigger_event"
         assert evidence[0].subject_id
@@ -537,13 +540,15 @@ class TestGuardrailRLSScoping:
                 text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"),
                 {"id": str(other_org), "name": "FAR-214 Org B", "slug": f"orgb-{other_org.hex[:8]}"},
             )
+            other_profile = await insert_local_profile(conn, org_id=other_org, account_id=test_user)
             await conn.execute(
-                text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)"),
+                text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile)"),
                 {
                     "id": str(other_pipeline),
                     "oid": str(other_org),
                     "name": "FAR-214 Org B Pipeline",
                     "uid": str(test_user),
+                    "profile": str(other_profile),
                 },
             )
             await conn.execute(
@@ -551,11 +556,11 @@ class TestGuardrailRLSScoping:
                     "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                     "snapshot_version, graph_json, connector_bindings_json, "
                     "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                    "run_context_defaults, config_json) "
+                    "run_context_defaults, config_json, environment_profile_id) "
                     "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
-                    "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)"
+                    "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)"
                 ),
-                {"id": str(other_snapshot), "pid": str(other_pipeline), "oid": str(other_org)},
+                {"id": str(other_snapshot), "pid": str(other_pipeline), "oid": str(other_org), "profile": str(other_profile)},
             )
             await conn.execute(
                 text("INSERT INTO triggers (name, id, organisation_id, pipeline_id, trigger_type, active, max_concurrent_runs, config_json, account_id) VALUES (gen_random_uuid()::text, :id, :oid, :pid, 'webhook', true, 5, (:config)::json, :uid)"),

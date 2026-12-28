@@ -24,6 +24,7 @@ from typing import Any, Self, cast
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
+from farna._types import _DICT_STR_ANY
 from farna.connectors._rate_bucket import SharedBudgetUnavailableError
 from farna.connectors.asana import AsanaConnector
 from farna.connectors.azure_key_vault import AzureKeyVaultConnector
@@ -49,6 +50,16 @@ from farna.connectors.bitbucket import BitbucketConnector
 from farna.connectors.buildkite import BuildkiteConnector
 from farna.connectors.ci_runner import CIRunnerBase, GitHubActionsCIRunner, GitLabCIRunner, WoodpeckerCIRunner
 from farna.connectors.circleci import CircleCIConnector
+from farna.connectors.code_source import (
+    CodeSource,
+    CodeSourceAdapter,
+    CodeSourceList,
+    CodeSourceOperationParams,
+    capabilities_for_connector,
+    capability_for_operation,
+    native_terminology,
+    provider_for_connector,
+)
 from farna.connectors.codeclimate import CodeClimateConnector
 from farna.connectors.confluence import ConfluenceConnector
 from farna.connectors.datadog import DatadogConnector
@@ -94,6 +105,17 @@ logger = logging.getLogger(__name__)
 _SAMPLE_LIMIT: int = 200
 _SKIP_SUMMARY_LIMIT: int = 2000
 _OTEL_ATTR_CONNECTOR_RESOURCE = "connector.resource"
+
+
+def _code_source_list_payload(result: CodeSourceList) -> dict[str, Any]:
+    return {
+        "provider": result.provider.value,
+        "items": result.items,
+        "next_cursor": result.next_cursor,
+        "limit": result.limit,
+    }
+
+
 _LOCALHOST_8080: str = "http://localhost:8080"
 _LOCALHOST_3000: str = "http://localhost:3000"
 _LOCALHOST_5678: str = "http://localhost:5678"
@@ -136,6 +158,47 @@ class ConnectorDecryptError(ValueError):
     def __init__(self, connector_id: uuid.UUID) -> None:
         super().__init__(f"Failed to decrypt credentials for connector {connector_id}")
         self.connector_id = connector_id
+
+
+def decrypt_connector_ciphertext(ci: ConnectorInstance, *, fernet_key: str | None = None) -> str:
+    ciphertext = getattr(ci, "credentials_ciphertext", None)
+    if not (ciphertext and isinstance(ciphertext, bytes) and ciphertext != b""):
+        return "{}"
+    try:
+        from cryptography.fernet import Fernet
+
+        key = fernet_key
+        if key is None:
+            from farna.settings import get_settings
+
+            key = get_settings().fernet_key
+        plaintext = Fernet(key.encode()).decrypt(ciphertext).decode("utf-8")
+        try:
+            parsed_plain = json.loads(plaintext)
+        except json.JSONDecodeError:
+            parsed_plain = None
+        if isinstance(parsed_plain, dict):
+            return plaintext
+        cred_key = _bare_credential_key(ci.connector_type_id)
+        return json.dumps({cred_key: plaintext})
+    except Exception:
+        logger.warning("Failed to decrypt credentials_ciphertext for connector %s", ci.id, exc_info=True)
+        raise ConnectorDecryptError(ci.id) from None
+
+
+async def fetch_connector_raw_credentials(
+    ci: ConnectorInstance,
+    *,
+    secrets_backend: SecretsBackend,
+    fernet_key: str | None = None,
+) -> str | None:
+    try:
+        return await asyncio.wait_for(
+            secrets_backend.get_secret(str(ci.id)),
+            timeout=30.0,
+        )
+    except KeyError:
+        return decrypt_connector_ciphertext(ci, fernet_key=fernet_key)
 
 
 class AirGapConnectorRefusedError(ValueError):
@@ -580,48 +643,7 @@ class ConnectorHub:
 
     async def _fetch_raw_credentials(self, ci: ConnectorInstance) -> str | None:
         """Fetch the raw credential text: secrets backend first, ciphertext column on KeyError."""
-        try:
-            return await asyncio.wait_for(
-                self._secrets_backend.get_secret(str(ci.id)),
-                timeout=30.0,
-            )
-        except KeyError:
-            return self._decrypt_ciphertext_credentials(ci)
-
-    def _decrypt_ciphertext_credentials(self, ci: ConnectorInstance) -> str:
-        """FAR-496 read-side heal: decrypt the ``credentials_ciphertext`` column fallback.
-
-        A JSON dict in the ciphertext is used as-is (REST auth_mode/token/
-        api_key/...); a bare scalar is wrapped under the connector type's own
-        single credential key (see ``_bare_credential_key``), falling back to
-        the legacy single api_key wrapper for unlisted types — so token-keyed
-        types (github, linear, slack, ...) heal instead of failing with
-        "Missing credential key 'token'". No ciphertext (or a non-bytes /
-        empty value) yields ``"{}"``. A decrypt/parse failure logs and raises
-        :class:`ConnectorDecryptError` — it never silently degrades.
-        """
-        ciphertext = getattr(ci, "credentials_ciphertext", None)
-        if not (ciphertext and isinstance(ciphertext, bytes) and ciphertext != b""):
-            return "{}"
-        try:
-            from cryptography.fernet import Fernet
-
-            from farna.settings import get_settings
-
-            _settings = get_settings()
-            f = Fernet(_settings.fernet_key.encode())
-            plaintext = f.decrypt(ciphertext).decode("utf-8")
-            try:
-                parsed_plain = json.loads(plaintext)
-            except json.JSONDecodeError:
-                parsed_plain = None
-            if isinstance(parsed_plain, dict):
-                return plaintext
-            cred_key = _bare_credential_key(ci.connector_type_id)
-            return json.dumps({cred_key: plaintext})
-        except Exception:
-            logger.warning("Failed to decrypt credentials_ciphertext for connector %s", ci.id, exc_info=True)
-            raise ConnectorDecryptError(ci.id) from None
+        return await fetch_connector_raw_credentials(ci, secrets_backend=self._secrets_backend)
 
     def _register_connector(self, ci: ConnectorInstance, creds: dict[str, Any]) -> None:
         """Bind a redactor, build + wrap the connector, and store it with its ACL."""
@@ -753,6 +775,131 @@ class ConnectorHub:
         result = await connector.query(query)
         return result.records
 
+    def code_source_descriptor(self, connector_id: uuid.UUID) -> dict[str, Any]:
+        """Return the code-source provider, declared capabilities and UI terms."""
+        connector = self.get(connector_id)
+        provider = provider_for_connector(connector.connector_type)
+        return {
+            "provider": provider.value,
+            "capabilities": sorted(capability.value for capability in capabilities_for_connector(connector.connector_type)),
+            "terminology": native_terminology(provider),
+        }
+
+    async def code_source_repositories(
+        self,
+        connector_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+        owner: str | None = None,
+    ) -> CodeSourceList:
+        connector = self.get(connector_id)
+        provider = provider_for_connector(connector.connector_type)
+        return await CodeSourceAdapter(connector, provider, owner=owner).list_repositories(
+            limit=limit,
+            cursor=cursor,
+            owner=owner,
+        )
+
+    async def code_source_branches(
+        self,
+        connector_id: uuid.UUID,
+        *,
+        repository: str,
+        owner: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> CodeSourceList:
+        connector = self.get(connector_id)
+        provider = provider_for_connector(connector.connector_type)
+        return await CodeSourceAdapter(connector, provider, owner=owner, repository=repository).list_branches(
+            repository=repository,
+            owner=owner,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    async def code_source_pull_requests(
+        self,
+        connector_id: uuid.UUID,
+        *,
+        repository: str,
+        owner: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> CodeSourceList:
+        connector = self.get(connector_id)
+        provider = provider_for_connector(connector.connector_type)
+        return await CodeSourceAdapter(connector, provider, owner=owner, repository=repository).list_open_pull_requests(
+            repository=repository,
+            owner=owner,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    async def code_source_operation(
+        self,
+        connector_id: uuid.UUID,
+        operation: str,
+        params: CodeSourceOperationParams,
+    ) -> dict[str, Any]:
+        """Run one provider-neutral code-source operation through the connector."""
+        connector = self.get(connector_id)
+        provider = provider_for_connector(connector.connector_type)
+        source = CodeSource(
+            provider=provider,
+            repository=params.repository,
+            owner=params.owner,
+            workspace=params.workspace,
+            ref=params.ref,
+            subfolder=params.subfolder,
+            capabilities=capabilities_for_connector(connector.connector_type),
+        )
+        capability = capability_for_operation(operation)
+        if capability is not None:
+            source.require(capability)
+        adapter = CodeSourceAdapter(
+            connector,
+            provider,
+            owner=source.owner,
+            repository=source.repository,
+            workspace=source.workspace,
+        )
+        match operation:
+            case "get_repository":
+                return await adapter.get_repository(owner=source.owner, repository=source.repository)
+            case "resolve_ref":
+                return await adapter.resolve_ref(source.ref, owner=source.owner, repository=source.repository)
+            case "read_file":
+                return await adapter.read_file(params.path or "", ref=source.ref, owner=source.owner, repository=source.repository)
+            case "list_files":
+                return _code_source_list_payload(
+                    await adapter.list_files(ref=source.ref, subfolder=source.subfolder, owner=source.owner, repository=source.repository, limit=params.limit, cursor=params.cursor),
+                )
+            case "get_pull_request":
+                return await adapter.get_pull_request(params.number or "", owner=source.owner, repository=source.repository)
+            case "create_branch":
+                return await adapter.create_branch(params.branch or "", from_ref=params.from_ref, owner=source.owner, repository=source.repository)
+            case "push_branch":
+                return await adapter.push_branch(params.branch or "", params.path or "", params.content, message=params.message, owner=source.owner, repository=source.repository)
+            case "create_pull_request":
+                return await adapter.create_pull_request(
+                    params.title,
+                    params.source_branch,
+                    params.target_branch,
+                    description=params.description,
+                    owner=source.owner,
+                    repository=source.repository,
+                )
+            case "post_pull_request_review":
+                return await adapter.post_pull_request_review(params.number or "", params.decision, body=params.body, owner=source.owner, repository=source.repository)
+            case "tracker_read":
+                return _code_source_list_payload(
+                    await adapter.tracker_read(owner=source.owner, repository=source.repository, limit=params.limit, cursor=params.cursor),
+                )
+            case _:
+                raise ValueError(f"unsupported code-source operation: {operation!r}")
+
     @property
     def connector_ids(self) -> frozenset[uuid.UUID]:
         return frozenset(self._connectors)
@@ -860,11 +1007,24 @@ class _TracedConnector(ConnectorBase):
 
         filter_payload_for_injection(payload)
         return cast(
-            "dict[str, Any]",
+            _DICT_STR_ANY,
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.write",
                 "write",
                 self._inner.write,
+                payload,
+                extra_attrs={_OTEL_ATTR_CONNECTOR_RESOURCE: payload.resource},
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["write"],
+            ),
+        )
+
+    async def write_code_source(self, payload: ConnectorPayload) -> dict[str, Any]:
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.write_code_source",
+                "write_code_source",
+                self._inner.write_code_source,
                 payload,
                 extra_attrs={_OTEL_ATTR_CONNECTOR_RESOURCE: payload.resource},
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["write"],
@@ -958,6 +1118,114 @@ class _TracedConnector(ConnectorBase):
             ),
         )
 
+    async def resolve(self, issue_ref: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker issue resolution."""
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.resolve",
+                "resolve",
+                inner.resolve,
+                issue_ref,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["resolve"],
+            ),
+        )
+
+    async def get_ticket(self, ticket_id: str) -> Any:
+        """Traced + ACL-gated tracker ticket read."""
+        inner = cast("Any", self._inner)
+        return await self._run_with_tracing(
+            f"connector.{self._inner.connector_type}.get_ticket",
+            "get_ticket",
+            inner.get_ticket,
+            ticket_id,
+            acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_ticket"],
+        )
+
+    async def list_tickets(self, filter: Any = None) -> list[Any]:
+        """Traced + ACL-gated tracker ticket listing."""
+        inner = cast("Any", self._inner)
+        return cast(
+            "list[Any]",
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.list_tickets",
+                "list_tickets",
+                inner.list_tickets,
+                filter,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["list_tickets"],
+            ),
+        )
+
+    async def update_status(self, issue_ref: str, status: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker status update."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="tracker.update_status", data={"issue_ref": issue_ref, "status": status}))
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.update_status",
+                "update_status",
+                inner.update_status,
+                issue_ref,
+                status,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["update_status"],
+            ),
+        )
+
+    async def comment(self, issue_ref: str, body: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker comment write."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="tracker.comment", data={"issue_ref": issue_ref, "body": body}))
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.comment",
+                "comment",
+                inner.comment,
+                issue_ref,
+                body,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["comment"],
+            ),
+        )
+
+    async def create_branch(self, owner_repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
+        """Traced + ACL-gated source-host branch creation."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="source_host.create_branch", data={"owner_repo": owner_repo, "branch": branch, "from_ref": from_ref}))
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.create_branch",
+                "create_branch",
+                inner.create_branch,
+                owner_repo,
+                branch,
+                from_ref=from_ref,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["create_branch"],
+            ),
+        )
+
+    async def get_repository(self, owner_repo: str) -> dict[str, Any]:
+        """Traced + ACL-gated source-host repository read."""
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.get_repository",
+                "get_repository",
+                inner.get_repository,
+                owner_repo,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_repository"],
+            ),
+        )
+
     async def compensate(
         self,
         operation: CompensationOperation,
@@ -1043,13 +1311,16 @@ def _definition_single_credential_types() -> tuple[frozenset[str], dict[str, str
         if not type_id or type_id in family_labels:
             continue
         fields = definition.get("credential_fields") or {}
-        if len(fields) != 1:
-            continue  # multi-field (jira/confluence/rest/datadog/jenkins)
-        key = next(iter(fields))
-        if key == "token":
+        if len(fields) == 1:
+            key = next(iter(fields))
+            if key == "token":
+                token_types.add(type_id)
+            else:
+                overrides[type_id] = key
+            continue
+        required_keys = [key for key, spec in fields.items() if bool((spec or {}).get("required", False))]
+        if required_keys == ["token"]:
             token_types.add(type_id)
-        elif key != "api_key":
-            overrides[type_id] = key  # single non-default token name (e.g. bot_token)
     return frozenset(token_types), overrides
 
 
@@ -1119,6 +1390,10 @@ def _get_cred(creds: dict[str, Any], key: str, type_id: str) -> Any:
         return creds[key]
     except KeyError:
         raise ValueError(f"Missing credential key {key!r} for connector type {type_id!r}") from None
+
+
+def _webhook_signing_secret(creds: dict[str, Any]) -> str:
+    return str(creds.get("webhook_signing_secret") or "")
 
 
 def _require_config(config: dict[str, Any] | None, key: str, label: str) -> str:
@@ -1387,12 +1662,14 @@ def _build_connector(
                 api_key=_get_cred(creds, "api_key", type_id),
                 app_key=_get_cred(creds, "application_key", type_id),
                 site=config.get("site", "us"),
+                webhook_signing_secret=_webhook_signing_secret(creds),
             )
         case "sentry":
             return SentryConnector(
                 token=_get_cred(creds, "token", type_id),
                 organization=config.get("organization", ""),
                 base_url=config.get("base_url", "https://sentry.io"),
+                webhook_signing_secret=_webhook_signing_secret(creds),
             )
         case "pagerduty":
             return PagerDutyConnector(token=_get_cred(creds, "token", type_id))

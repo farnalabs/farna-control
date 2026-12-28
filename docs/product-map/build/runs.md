@@ -22,10 +22,27 @@ code:
   - backend/src/farna/db/models/run_node_outputs.py
   - backend/src/farna/core/pipeline_engine/executor.py
   - frontend/src/components/runs/RunAttemptHistory.vue
+  - backend/src/farna/core/run_field_provenance.py
+  - backend/src/farna/core/evidence_pack/run_record.py
+  - backend/src/farna/core/release_evidence/collect.py
+  - frontend/src/components/runs/RunAgentProvenance.vue
+  - frontend/src/components/runs/agentProvenance.ts
+  - frontend/src/views/AgentVersionView.vue
+  - backend/src/farna/api/routes/agent_versions.py
   - backend/src/farna/core/line_diff.py
+  - backend/src/farna/core/run_not_proven.py
+  - backend/src/farna/core/governance_posture.py
+  - frontend/src/components/runs/governancePosture.ts
   - backend/src/farna/core/cost_controller
   - frontend/src/utils/runUtils.ts
   - frontend/src/lib/api/runs.ts
+  - frontend/src/components/runs/RunNotProven.vue
+  - frontend/src/components/runs/AgentActivityRecord.vue
+  - frontend/src/views/RunAgentActivityView.vue
+  - backend/src/farna/capture/activity.py
+  - backend/src/farna/api/routes/agent_activity.py
+  - backend/src/farna/db/crud/observation_capture.py
+  - frontend/src/views/RunDetailView.vue
 unit-tests:
   - backend/tests/unit/api/test_runs_endpoint.py
   - backend/tests/unit/api/test_runs_rerun_endpoint.py
@@ -46,8 +63,28 @@ unit-tests:
   - backend/tests/unit/core/test_per_node_completion.py
   - backend/tests/unit/db/test_migration_0337_per_node_completion.py
   - frontend/src/__tests__/RunAttemptHistory.spec.ts
+  - backend/tests/unit/core/test_run_agent_provenance.py
+  - backend/tests/unit/api/test_runs_agent_provenance.py
+  - backend/tests/integration/test_run_agent_provenance_e2e.py
+  - frontend/src/__tests__/RunAgentProvenance.spec.ts
+  - frontend/src/__tests__/RunDetailAgentProvenance.spec.ts
+  - frontend/src/__tests__/AgentVersionView.spec.ts
+  - backend/tests/unit/api/test_agent_version_read_endpoint.py
   - backend/tests/unit/api/test_run_start_team_gate.py
   - backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py
+  - backend/tests/unit/core/test_run_not_proven.py
+  - backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py
+  - frontend/src/__tests__/RunDetailNotProven.spec.ts
+  - backend/tests/unit/core/test_agent_activity_capture_scope.py
+  - backend/tests/unit/api/test_agent_activity_endpoint.py
+  - backend/tests/architecture/test_agent_activity_copy.py
+  - backend/tests/architecture/test_agent_activity_permission_matrix.py
+  - backend/tests/integration/test_observation_capture.py
+  - frontend/src/__tests__/RunAgentActivityView.spec.ts
+  - backend/tests/unit/core/test_governance_posture.py
+  - backend/tests/unit/mcp/test_mcp_governance_posture.py
+  - frontend/src/__tests__/RunGovernancePosture.spec.ts
+  - frontend/src/__tests__/RunDetailGovernancePosture.spec.ts
 bdd:
   - backend/tests/bdd/features/errors
   - backend/tests/bdd/features/pipelines/run_lifecycle.feature
@@ -86,7 +123,7 @@ A non-terminal run is in exactly one class: `queued` (`pending`), `in_flight`
 (`running`, `claimed`), `recovering` (`unknown`, holds its slot but is not fresh
 work) or `parked` (`awaiting_human`, `hitl_parked`). A terminal status has no
 outgoing transition except a declared `reopens_terminal` operator-recovery edge
-(only `failed` / `eval_failed` may be re-opened, and only back into `running` /
+(only `failed` / `check_failed` may be re-opened, and only back into `running` /
 `pending`); every non-terminal status has at least one.
 
 Every entry into execution is capacity-admitted against the pipeline's
@@ -255,15 +292,16 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       <!-- behaviour: runs-16 | tests: backend/tests/unit/pipeline_engine/test_run_classification.py -->
 - [x] Business-expected run outcomes (FAR-707): a pipeline may declare explicit
       benign signatures (`benign_signatures` JSON column on `pipelines`, migration
-      0296 – a list of `{"error_code": "<exact runs.error_code>", "error_detail_contains":
+      0296 – a list of `{"error_code": "<canonical runs.error_code spelling>", "error_detail_contains":
       "<case-insensitive substring, optional>"}` entries) via
       `PATCH /api/v1/pipelines/{id}`, whose wire validation is STRICT: a non-list
       value, a missing/non-string `error_code`, a non-string detail, or any key
       outside the accepted pair is a 422 (a typo'd key must never silently widen
       a signature to match any detail); `null` clears the config. At
-      terminalization a countable failure (`failed` / `eval_failed` / `stalled` /
+      terminalization a countable failure (`failed` / `check_failed` / `stalled` /
       `compensation_failed`) whose `(error_code, error_detail)` matches a
-      signature classifies `benign` (reason `benign_outcome`) INSTEAD of
+      signature (the code comparison canonicalises legacy and raw exception-class
+      spellings to the same dotted code) classifies `benign` (reason `benign_outcome`) INSTEAD of
       `no_delivery` – checked only in that branch, so `excluded` / `delivered` /
       non-terminal verdicts are never re-routed by a signature. A pipeline with
       no signatures (NULL / `[]`) classifies identically to the pre-FAR-707
@@ -479,12 +517,58 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       events, agent signals) are unaffected. HITL decisions keep their own claim
       authorization
       <!-- behaviour: runs-29 | tests: backend/tests/unit/api/test_run_start_team_gate.py::test_non_member_cannot_start_a_run_on_a_team_private_pipeline, backend/tests/unit/api/test_run_start_team_gate.py::test_run_start_stays_allowed, backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py::test_trigger_pipeline_by_non_member_of_team_private_pipeline_is_refused -->
+- [x] Run detail and the signed evidence-pack run record expose Farna Agent
+      pin provenance for the run's frozen snapshot (FAR-3530). `RunResponse.agent_provenance`
+      carries three separate blocks: `pins` are derived snapshot facts from
+      `agent_pins_json` and `environment_profile_pins_json` (agent name/id,
+      exact version id/version_no, parent version, `resolved_digest`,
+      `bundle_digest`, harness, model class/id, bootstrapper requirement/target,
+      effective environment profile id/scope/digest, capabilities and
+      snippet/file/MCP summaries with no secret references or values);
+      `observed` holds run status/error code, the typed bootstrap failure code
+      and stage (`agent_bundle.*` fetch stage vs `bootstrap.*` bootstrap stage)
+      plus observed runner exit codes from stored node telemetry; `reported`
+      holds the agent's own `output.json` status/summary/PR URL with author
+      `agent`, masked for secret values, and is never styled as observed. The
+      evidence `run-record.json` carries the same derived pins and run-level
+      observed facts (run status, error code and bootstrap failure; the
+      evidence path loads neither node telemetry nor outputs so
+      `exit_codes` and `reported.outputs` are empty there; the block is
+      omitted when the run has no pins) and canonicalises
+      bootstrap-domain error codes while keeping legacy/non-bootstrap codes
+      verbatim (pin-less records omit the `agent_provenance` block), verifies offline, and
+      the release-evidence collector hashes that same pinned record. The run detail "Dispatched with" card
+      renders the three classes with distinct provenance badges, links to the
+      viewer-permitted Agent Version read view
+      (`/agents/:id/version?version=<agent_version_id>`, `agent.list`) when the
+      caller holds `agent.list`, shows the exact pinned version id, and shows
+      typed bootstrap/mismatch failures and stages (`RunAgentProvenance.vue`,
+      `AgentVersionView.vue`, `AgentVersionView.spec.ts`; the read view reads
+      the existing viewer-level `GET /api/v1/agents/{agent_id}/versions/{version_id}`
+      and renders only its immutable version metadata fields)
+      (`test_run_agent_provenance.py`, `test_runs_agent_provenance.py`,
+      `test_agent_version_read_endpoint.py`,
+      `test_run_agent_provenance_e2e.py`, `test_collect.py`,
+      `RunAgentProvenance.spec.ts`, `RunDetailAgentProvenance.spec.ts`)
+      <!-- behaviour: runs-31 | tests: backend/tests/unit/core/test_run_agent_provenance.py::test_derived_pin_carries_resolved_metadata_and_pin_summaries, backend/tests/unit/core/test_run_agent_provenance.py::test_pin_allowlist_never_leaks_secret_references_or_values, backend/tests/unit/core/test_run_agent_provenance.py::test_observed_bootstrap_failure_is_derived_from_run_error_code, backend/tests/unit/core/test_run_agent_provenance.py::test_reported_block_carries_agent_output_fields, backend/tests/integration/test_run_agent_provenance_e2e.py::test_failed_bootstrap_run_provenance_in_detail_and_evidence, frontend/src/__tests__/RunAgentProvenance.spec.ts::renders derived observed and reported provenance in separate blocks, frontend/src/__tests__/RunAgentProvenance.spec.ts::never styles agent reported output as observed, frontend/src/__tests__/RunDetailAgentProvenance.spec.ts::renders the dispatched with provenance card from run detail -->
 - _Output Diff (`/runs/diff`, `POST /runs/diff`, `core/line_diff.py`) deferred from the
   MVP nav (hidden via `visibility: unreleased`). Behavior detail removed for the
   MVP cut – restore from git history when re-enabling. See FAR-542._
+- [x] A run summary and its compliance evidence export carry a first-class NOT PROVEN field listing what the run did not cover or verify: every seam-coverage statement resolved from the persisted record whose state is not enforced (with its recorded reason, including synthesized missing or malformed coverage), a legacy row with no recorded seam coverage as an explicit unrecorded-coverage entry rather than full coverage, and every reported or unavailable per-field provenance fact; the list is deterministic (`[]` only when the composer finds nothing uncovered or unverified — in Alpha `runtime_loop` is always `not_applicable`, so a stored run normally reports at least that entry), is additive on `RunResponse` and the signed `run-record.json` (an omitted `RunResponse` field stays `null`, never collapsed to `[]`), and run detail renders the items with an explicit empty state for `[]` and a distinct unavailable state when the field is absent or null (`backend/src/farna/core/run_not_proven.py`, `backend/src/farna/core/evidence_pack/run_record.py`, `backend/src/farna/api/routes/runs.py`, `frontend/src/components/runs/RunNotProven.vue`, `frontend/src/views/RunDetailView.vue`; `test_run_not_proven.py`, `test_runs_endpoint.py`, `test_run_record_extra_file.py`, `RunDetailNotProven.spec.ts`)
+      <!-- behaviour: runs-30 | tests: backend/tests/unit/core/test_run_not_proven.py::test_compose_not_proven_is_empty_when_nothing_is_uncovered_or_unverified, backend/tests/unit/core/test_run_not_proven.py::test_compose_not_proven_lists_non_enforced_seams_in_order, backend/tests/unit/core/test_run_not_proven.py::test_compose_not_proven_reports_legacy_coverage_and_unverified_fields, backend/tests/unit/core/test_run_not_proven.py::test_build_run_not_proven_reads_persisted_coverage_and_provenance, backend/tests/unit/core/test_run_not_proven.py::test_build_run_not_proven_reports_missing_coverage_on_legacy_row, backend/tests/unit/api/test_runs_endpoint.py::test_run_detail_not_proven_lists_uncovered_items_and_keeps_existing_fields, backend/tests/unit/api/test_runs_endpoint.py::test_run_detail_not_proven_reports_missing_coverage_for_legacy_run, backend/tests/unit/api/test_runs_endpoint.py::test_run_response_not_proven_absence_is_not_collapsed_to_empty_list, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_carries_not_proven_and_keeps_existing_fields, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_reports_missing_seam_coverage_as_not_proven, frontend/src/__tests__/RunDetailNotProven.spec.ts::renders every not proven item the run did not cover or verify, frontend/src/__tests__/RunDetailNotProven.spec.ts::renders an explicit empty state when there is nothing to report, frontend/src/__tests__/RunDetailNotProven.spec.ts::renders an unavailable state when the field is missing rather than claiming nothing -->
+- [x] The metadata-only Agent activity view reads `GET /api/v1/runs/{run_id}/agent-activity` behind the dedicated non-delegable `runs.agent_activity.read` permission key (admin floor; viewer, runner and operator denied): the shared org-scoped run loader resolves missing or out-of-scope runs to 404, stored `observation_captures` rows are re-validated through the closed capture allowlist on read and grouped into configuration snapshots, governance events, tool-call and model-call metadata, approvals and policy decisions (a stored capture-degraded row or any non-allowlisted, forbidden or malformed field is withheld with empty fields and marks the view capture-degraded, never emitted), capability deltas come from the run's frozen binding snapshot rows (a failed capability-delta read surfaces as unavailable, distinct from no deltas recorded), and the response is metadata and configuration only with no raw capture store (today run creation writes only the configuration snapshot capture; the other allowlisted classes are rendered when recorded and have no production writer yet)
+      <!-- behaviour: runs-32 | tests: backend/tests/unit/core/test_agent_activity_capture_scope.py::test_agent_activity_capture_scope_rejects_non_allowlisted_raw_fields, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_returns_only_allowlisted_metadata_and_configuration, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_permission_is_dedicated_admin_and_non_delegable -->
+- [x] The `/runs/:id/activity` route renders `RunAgentActivityView.vue` with a linked entry from run detail (`run-detail-agent-activity-link`, admin only): loading, error-with-retry and empty states, a metadata-and-configuration-only scope card, a capture-degraded warning naming affected capture classes, per-section record cards with provenance labels and allowlisted fields, withheld degraded records, and frozen capability deltas; interface copy never uses the excluded phrase "see every internals" or any equivalent raw-internals claim, enforced by the copy/architecture check
+      <!-- behaviour: runs-33 | tests: backend/tests/architecture/test_agent_activity_copy.py::test_agent_activity_interface_copy_has_no_raw_internals_claim, backend/tests/architecture/test_agent_activity_copy.py::test_raw_internals_detector_flags_excluded_phrase_and_equivalents, frontend/src/__tests__/RunAgentActivityView.spec.ts::renders only allowlisted metadata sections with provenance and capture-degraded state -->
+- [x] The redacted operator view's dedicated permission key is enforced as a role and key matrix and every privileged view read is attributable (OBS-04): only the dedicated non-delegable `runs.agent_activity.read` key admits the view (the admin role passes; viewer, runner and operator are denied; no general read key or credential grant set implies it), the route declares that key as its only permission tag, the manifest route requires that permission with no general role fallback, a stored credential in an allowlisted capture field is withheld and the view marked capture-degraded so a seeded credential is absent from the rendered response, and every successful view read records a `run_agent_activity_viewed` audit event naming the acting account and the run (fail-closed: an audit append failure refuses the view)
+      <!-- behaviour: runs-34 | tests: backend/tests/architecture/test_agent_activity_permission_matrix.py::test_role_matrix_allows_only_admin_for_the_dedicated_key, backend/tests/architecture/test_agent_activity_permission_matrix.py::test_agent_activity_route_is_gated_only_by_the_dedicated_key, backend/tests/architecture/test_agent_activity_permission_matrix.py::test_manifest_route_requires_only_the_dedicated_permission, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_access_is_attributed_to_the_actor_and_run, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_view_is_refused_when_audit_append_fails, backend/tests/unit/core/test_agent_activity_capture_scope.py::test_agent_activity_projection_withholds_stored_credential_and_marks_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_agent_activity_view_shows_no_seeded_credentials -->
+
+- Run detail, the MCP run status and the signed evidence-pack run record carry a read-time `governance_posture` record composed by one shared composer from the frozen snapshot-pin provenance and the rendered binding snapshot (no persistence, write path or migration) (FAR-1706). Every field is its own provenance-typed `ProvenanceRecord` (observed / derived with a named method / reported with an author / unavailable with a reason) so no aggregate projection collapses a class and filters compare the per-fact typed fields: `credential_scope` exposes the frozen agent connector grants and bound connector surfaces (registry-gated agents carry no grant), `run_scope` exposes the granted connector types, bound connector instance ids and registry-gated agent ids, `launched_config_verification` carries the frozen snapshot pins and binding snapshot identity with a `consistent` / `mismatch` / `unverifiable` state (never a fabricated verified state), and `egress_posture` resolves the frozen environment profile network policy and runtime tier through the FAR-1690 typed posture resolver while stating that node-level egress overrides are not part of the binding snapshot. `requested_target` is `unavailable` because ADR 055 records no `authorized_targets` run-fact on this release, and `node_start_conformance_revalidation` is `unavailable` because node-start re-validation writes run-scoped audit events and no outcome on the run-record read contract; the run-detail card renders each field with its provenance class and method/reason qualifier (`backend/src/farna/core/governance_posture.py`, `backend/src/farna/api/routes/runs.py`, `backend/src/farna/api/mcp_tools/runs.py`, `backend/src/farna/core/evidence_pack/run_record.py`, `frontend/src/components/runs/governancePosture.ts`, `frontend/src/views/RunDetailView.vue`; `test_governance_posture.py`, `test_mcp_governance_posture.py`, `test_runs_agent_provenance.py`, `test_runs_endpoint.py`, `test_run_record_extra_file.py`, `RunGovernancePosture.spec.ts`, `RunDetailGovernancePosture.spec.ts`)
+      Tests: backend/tests/unit/core/test_governance_posture.py::test_absent_sources_produce_honest_unavailable_fields_and_no_fake_verified_state, backend/tests/unit/core/test_governance_posture.py::test_credential_scope_derived_from_frozen_binding_snapshot, backend/tests/unit/core/test_governance_posture.py::test_run_scope_aggregates_grants_bound_ids_and_gated_agents_as_per_fact_fields, backend/tests/unit/core/test_governance_posture.py::test_launched_config_verification_is_consistent_when_pins_and_binding_agree, backend/tests/unit/core/test_governance_posture.py::test_launched_config_verification_mismatch_when_binding_snapshot_belongs_to_other_run, backend/tests/unit/core/test_governance_posture.py::test_egress_posture_uses_far_1690_typed_enum_for_restrictive_profile, backend/tests/unit/core/test_governance_posture.py::test_serialized_posture_round_trips_as_per_field_provenance_records, backend/tests/unit/mcp/test_mcp_governance_posture.py::test_load_governance_posture_reads_frozen_snapshot_and_binding_records, backend/tests/unit/mcp/test_mcp_governance_posture.py::test_load_governance_posture_logs_and_degrades_when_the_frozen_read_fails, backend/tests/unit/api/test_runs_agent_provenance.py::test_build_run_response_exposes_governance_posture_from_frozen_records, backend/tests/unit/api/test_runs_endpoint.py::test_get_run_carries_the_read_time_governance_posture, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_carries_governance_posture_from_frozen_inputs, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_governance_posture_matches_the_shared_composer, frontend/src/__tests__/RunGovernancePosture.spec.ts::builds per-field rows with distinct provenance classes and qualifiers, frontend/src/__tests__/RunDetailGovernancePosture.spec.ts::renders the governance posture card from the run response
 
 ## Known Gaps
 
+- **Allowlisted capture writers beyond configuration snapshots:** run creation records only the allowlisted `configuration_snapshot` capture today; governance events, tool-call and model-call metadata, approvals and policy decisions render in the Agent activity view when recorded (and are covered by seeded capture tests) but no production writer emits them yet.
 - **No PRD section reference** – the run execution/detail surfaces have no single PRD
   section mapped in code or ADRs.
 - **Wasm/Sandbox surfaces are split** – workspace leases/events live here, but the
@@ -493,6 +577,7 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
 
 ## QA History
 
+- 2026-12-27: Added the per-run read-time governance posture record (FAR-1706) composed from the frozen snapshot pins and binding snapshot, surfaced on run detail, MCP run status and the signed evidence-pack run record, with per-field provenance types and honest unavailable records for the absent authorized_targets fact and the unpersisted node-start conformance re-validation outcome.
 - 2026-12-04: **Improve Architecture product-map walk** - bound `runs-27` to the
   `RunAttemptHistory.spec.ts` node tests (ordered attempts and terminal reasons,
   open-attempt state, unavailable/retry handling, truncation disclosure and the

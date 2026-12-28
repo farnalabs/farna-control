@@ -4,9 +4,10 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Collection
 from typing import Any
 
-from sqlalchemy import ARRAY, Text, TextClause, bindparam, select, text
+from sqlalchemy import ARRAY, Text, TextClause, bindparam, func, select, text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -232,12 +233,28 @@ async def list_organisations(
     *,
     limit: int = 100,
     offset: int = 0,
+    exclude_ids: Collection[uuid.UUID] = (),
 ) -> list[Organisation]:
+    stmt = select(Organisation).order_by(Organisation.created_at.desc(), Organisation.id)
+    if exclude_ids:
+        stmt = stmt.where(Organisation.id.notin_(exclude_ids))
     try:
-        result = await session.execute(select(Organisation).order_by(Organisation.created_at.desc()).offset(offset).limit(limit))
+        result = await session.execute(stmt.offset(offset).limit(limit))
         return list(result.scalars().all())
     except ProgrammingError:
         return []
+
+
+async def count_organisations(
+    session: AsyncSession,
+    *,
+    exclude_ids: Collection[uuid.UUID] = (),
+) -> int:
+    stmt = select(func.count()).select_from(Organisation)
+    if exclude_ids:
+        stmt = stmt.where(Organisation.id.notin_(exclude_ids))
+    result = await session.execute(stmt)
+    return int(result.scalar() or 0)
 
 
 async def delete_organisation(
@@ -252,6 +269,7 @@ async def delete_organisation(
     # still references a live org backend would abort the hard org delete.
     # Delete the binding rows explicitly FIRST so teardown is unconditional.
     from farna.db.crud.agent_runner_binding import delete_org_binding_rows
+    from farna.db.crud.agent_version import purge_org_agent_data, purge_org_snippet_data
     from farna.db.crud.policy_gate_decision import purge_org_decision_records
 
     await set_rls_org(session, org_id)
@@ -259,11 +277,13 @@ async def delete_organisation(
     await delete_org_binding_rows(session, org_id)
 
     # FAR-1102: purge governance decision records BEFORE the hard-delete.
-    # The RESTRICT FK chain (pipelines -> evals -> policy_gates ->
+    # The RESTRICT FK chain (pipelines -> checks -> policy_gates ->
     # policy_gate_decisions) means hard-deleting the org with decision rows
     # present raises IntegrityError → raw 500.  Shared helper with Path 3
     # (org_deletion.py confirm_org_deletion).
     await purge_org_decision_records(session, org_id)
+    await purge_org_agent_data(session, org_id=org_id)
+    await purge_org_snippet_data(session, org_id=org_id)
 
     await session.delete(org)
     await session.flush()

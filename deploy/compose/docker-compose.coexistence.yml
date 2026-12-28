@@ -4,10 +4,10 @@
 # Unlike deploy/compose/docker-compose.prod.yml, this file runs TWO copies of
 # the all-in-one application image -- a previous release (`from-app`) and a next
 # release (`to-app`) -- against ONE Postgres and ONE Redis, on two different
-# host ports. It is the falsifier for the zero-downtime claim: the window in
-# which a previous release and the next release both serve the same database is
-# exactly the window a rolling upgrade passes through, and nothing else tests
-# it.
+# host ports. It exercises the window in which a previous release and the next
+# release both serve the same database -- the window a rolling upgrade passes
+# through -- and nothing else tests that path.
+# Zero-downtime upgrades are deferred design work (PKG-10), not a Beta or v1 supported shape.
 #
 # This is a test/rehearsal stack, never a supported deployment shape. It
 # deliberately:
@@ -35,8 +35,9 @@ x-app-environment: &app-environment
   # api/main.py's lifespan migration runner.
   DATABASE_ADMIN_URL: postgresql+asyncpg://farna_control:${FARNA_CONTROL_DB_PASSWORD:?FARNA_CONTROL_DB_PASSWORD is required}@postgres:5432/farna_control
   # The BYPASSRLS system role URL the system worker's crons need; readiness
-  # reports `dispatcher_reconcile: unavailable` (and the backend never becomes
-  # ready) without it. See the prod compose block for the full rationale.
+  # reports `dispatcher_reconcile: unavailable` after the post-start warm-up grace
+  # (and the backend then remains non-ready) without it. See the prod compose block for
+  # the full rationale.
   FARNA_CONTROL_SYSTEM_DATABASE_URL: postgresql+asyncpg://farna_control_system:${FARNA_CONTROL_DB_PASSWORD:?FARNA_CONTROL_DB_PASSWORD is required}@postgres:5432/farna_control
   # Settings.redis_url -- the SHARED queue + event bus.
   REDIS_URL: redis://redis:6379/0
@@ -68,6 +69,12 @@ x-app-service: &app-service
     redis:
       condition: service_healthy
   restart: unless-stopped
+  # FAR-3135: both app copies are the all-in-one image (supervisord over the
+  # API + nginx + THREE SAQ worker processes: two runs workers + the system
+  # worker, FAR-3543). The container stop window must exceed the sequential
+  # supervisord stop budget (3 x 120s workers + 35s API + 10s nginx = 405s
+  # worst case), so it matches deploy/compose/docker-compose.prod.yml's 420s.
+  stop_grace_period: 420s
 
 services:
   postgres:

@@ -1,11 +1,11 @@
 """Guardrail finding resolution logic (FAR-2028).
 
-Re-exports and wraps the eval finding resolver for guardrail-specific usage.
-Guardrails are eval definitions with eval_type='guardrail', so they share
+Re-exports and wraps the check finding resolver for guardrail-specific usage.
+Guardrails are check definitions with check_type='guardrail', so they share
 the same resolution and mute policy logic.
 """
 
-from farna.core.eval.finding_resolver import (
+from farna.core.checks.finding_resolver import (
     RESOLUTION_VALUES,
     FindingResolutionError,
     apply_mute_policy,

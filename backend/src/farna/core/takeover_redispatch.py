@@ -74,14 +74,10 @@ _NUDGE_REDIS_POOL_SIZE = 2
 def system_queue_name(runs_queue: str | None = None) -> str:
     """The system worker's queue name — single source for every call site.
 
-    Matches ``health._configured_queues`` (``runs_queue.replace("runs",
-    "system")``) so the readiness gate checks the queue the worker actually
-    listens on. Falls back to ``"system"`` for a runs queue name without
-    ``"runs"`` (a custom deployment name).
-
-    *runs_queue* is an explicit override (``saq_worker`` passes its own
-    settings read so the worker's settings seam stays the one source); omitted,
-    it is read here.
+    Used by the SAQ worker, the health readiness gate and the liveness
+    watchdog. Falls back to ``"system"`` for a runs queue name without
+    ``"runs"`` (a custom deployment name). *runs_queue* is an explicit
+    override for callers that already read settings; omitted, it is read here.
     """
     resolved = runs_queue if runs_queue is not None else get_settings().saq_runs_queue
     return resolved.replace("runs", "system") if "runs" in resolved else "system"

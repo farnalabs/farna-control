@@ -80,12 +80,48 @@ describe('AdminAirGapView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="air-gap-state"]').text()).toContain('Air-gap mode is enabled')
-    expect(wrapper.findAll('[data-testid="air-gap-row"]')).toHaveLength(8)
-    expect(wrapper.text()).toContain('Forge')
-    expect(wrapper.text()).toContain('Continuous integration')
-    expect(wrapper.text()).toContain('gitea')
-    expect(wrapper.text()).toContain('sonarqube')
-    expect(wrapper.text()).toContain('ollama')
+
+    const expectedCategories = [
+      { label: 'Forge', available: ['gitea', 'gitlab'], gap: null },
+      { label: 'Continuous integration', available: ['jenkins', 'teamcity', 'woodpecker'], gap: null },
+      { label: 'Issue tracking', available: ['jira', 'plane', 'youtrack'], gap: null },
+      { label: 'Code quality', available: ['sonarqube'], gap: null },
+      {
+        label: 'Secrets',
+        available: [],
+        gap: 'No standalone in-perimeter secrets connector type exists yet.',
+      },
+      { label: 'Observability', available: ['grafana'], gap: null },
+      { label: 'Model providers', available: ['ollama', 'vllm'], gap: null },
+      {
+        label: 'Notifications',
+        available: [],
+        gap: 'No in-perimeter notification connector type exists in this registry.',
+      },
+    ]
+
+    const rows = wrapper.findAll('[data-testid="air-gap-row"]')
+    expect(rows).toHaveLength(expectedCategories.length)
+    expect(rows.map((row) => row.get('[data-testid="air-gap-category"]').text())).toEqual(
+      expectedCategories.map(({ label }) => label),
+    )
+
+    for (const [index, expected] of expectedCategories.entries()) {
+      const row = rows[index]
+      const available = row.get('[data-testid="air-gap-available"]')
+      if (expected.available.length > 0) {
+        expect(available.findAll('li').map((entry) => entry.text())).toEqual(expected.available)
+      } else {
+        expect(available.text()).toBe('None available')
+      }
+      const statusText = row.get('[data-testid="air-gap-status"]').text()
+      if (expected.gap) {
+        expect(statusText).toContain('Known gap')
+        expect(statusText).toContain(expected.gap)
+      } else {
+        expect(statusText).toBe('Available')
+      }
+    }
   })
 
   it('shows an explicit gap reason for a category with no in-perimeter entry', async () => {
@@ -130,7 +166,8 @@ describe('AdminAirGapView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="air-gap-category"]').text()).toBe('mystery-category')
-    expect(wrapper.get('[data-testid="air-gap-available"]').text()).toContain('mystery-entry')
+    expect(wrapper.get('[data-testid="air-gap-available"] li').text()).toBe('mystery-entry')
+    expect(wrapper.get('[data-testid="air-gap-status"]').text()).toBe('Available')
   })
 
   it('reports the disabled state from the readiness payload', async () => {
@@ -181,6 +218,18 @@ describe('AdminAirGapView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="air-gap-mode-live"]').text()).toContain('Air-gap mode is enabled')
+  })
+
+  it('makes the scrollable table wrapper a keyboard-reachable named region', async () => {
+    resolveGet(readinessPayload)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const region = wrapper.get('.table-wrapper')
+    expect(region.attributes('tabindex')).toBe('0')
+    expect(region.attributes('role')).toBe('region')
+    expect(region.attributes('aria-label')).toBe('Air-gap readiness by registration category')
   })
 
   it('exposes table caption and scoped column and row headers', async () => {

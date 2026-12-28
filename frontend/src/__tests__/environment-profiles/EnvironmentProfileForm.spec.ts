@@ -5,16 +5,21 @@ import { nextTick } from 'vue'
 
 const routeState = vi.hoisted(() => ({ params: {} as Record<string, string> }))
 
-const { getMock, postMock, putMock, delMock, routerPush } = vi.hoisted(() => ({
+const { getMock, postMock, putMock, delMock, routerPush, apiGetMock } = vi.hoisted(() => ({
   getMock: vi.fn(),
   postMock: vi.fn(),
   putMock: vi.fn(),
   delMock: vi.fn(),
   routerPush: vi.fn(),
+  apiGetMock: vi.fn(),
 }))
 
 vi.mock('../../composables/useApi', () => ({
   useApi: () => ({ get: getMock, post: postMock, put: putMock, delete: delMock, patch: vi.fn() }),
+}))
+
+vi.mock('../../lib/api/client', () => ({
+  api: { GET: apiGetMock },
 }))
 
 vi.mock('vue-router', () => ({
@@ -36,6 +41,54 @@ vi.mock('vue-router', () => ({
 
 import EnvironmentProfileForm from '../../views/environment-profiles/EnvironmentProfileForm.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
+import { ApiError } from '../../lib/api/apiError'
+
+const WORKSPACE_FOLDER = {
+  id: '11111111-1111-1111-1111-111111111111',
+  name: 'Default workspace',
+  read_only: false,
+  is_default: true,
+  exists_on_disk: true,
+}
+
+const OTHER_WORKSPACE_FOLDER = {
+  id: '22222222-2222-2222-2222-222222222222',
+  name: 'Project folder',
+  read_only: false,
+  is_default: false,
+  exists_on_disk: true,
+}
+
+const READ_ONLY_WORKSPACE_FOLDER = {
+  id: '33333333-3333-3333-3333-333333333333',
+  name: 'Read-only reference',
+  read_only: true,
+  is_default: false,
+  exists_on_disk: true,
+}
+
+const MISSING_WORKSPACE_FOLDER = {
+  id: '44444444-4444-4444-4444-444444444444',
+  name: 'Missing folder',
+  read_only: false,
+  is_default: false,
+  exists_on_disk: false,
+}
+
+function capabilityPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    allowlist_enforced: true,
+    local_runner_available: true,
+    local_runner_state: 'available',
+    default_workspace_exists: true,
+    local_supports_read_only: false,
+    docker_supports_read_only: true,
+    docker_engine_configured: true,
+    workspace_selection_field: 'config_json.workspace_folder_id',
+    folders: [WORKSPACE_FOLDER, OTHER_WORKSPACE_FOLDER, READ_ONLY_WORKSPACE_FOLDER, MISSING_WORKSPACE_FOLDER],
+    ...overrides,
+  }
+}
 
 function fullProfile(over: Record<string, unknown> = {}) {
   return {
@@ -69,6 +122,11 @@ async function flush() {
   await flushPromises()
   await nextTick()
 }
+
+beforeEach(() => {
+  apiGetMock.mockReset()
+  apiGetMock.mockResolvedValue({ data: capabilityPayload(), error: null })
+})
 
 describe('EnvironmentProfileForm — create mode', () => {
   beforeEach(() => {
@@ -205,12 +263,34 @@ describe('EnvironmentProfileForm — create mode', () => {
     expect(providerSelect).toBeTruthy()
 
     const options = providerSelect!.props('options') as Array<{ value: string; label: string }>
-    expect(options.map((o) => o.value)).toEqual(['local_docker', 'e2b', 'kubernetes'])
+    // FAR-3279 adds the OS-sandboxed local runner (no Docker engine) ahead of
+    // the Docker/E2B/Kubernetes options.
+    expect(options.map((o) => o.value)).toEqual(['local', 'local_docker', 'e2b', 'kubernetes'])
     expect(options.map((o) => o.label)).toEqual([
+      'Local Runner (OS sandbox)',
       'Bundled Runner (Docker)',
       'External Runner (E2B)',
       'External Runner (Kubernetes)',
     ])
+  })
+
+  it('local provider defaults network_policy to none (deny-by-default) and posts the mxc sandbox', async () => {
+    postMock.mockResolvedValue(fullProfile({ name: 'local-runner', provider_type: 'local' }))
+    const wrapper = mountForm()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { form: { provider_type: string; network_policy: string } }
+    vm.form.provider_type = 'local'
+    await nextTick()
+    expect(vm.form.network_policy).toBe('none')
+
+    await wrapper.find('[data-testid="envprofile-form-name"]').setValue('local-runner')
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = postMock.mock.calls[0]
+    expect(payload.network_policy).toBe('none')
+    expect(payload.config_json).toEqual({ sandbox: { engine: 'mxc' } })
   })
 
   it('labels the provider select and links its dynamic tier hint via aria-describedby', async () => {
@@ -385,6 +465,31 @@ describe('EnvironmentProfileForm — edit mode', () => {
     expect(payload.name).toBe('Renamed')
     expect(payload.provider_type).toBe('e2b')
     expect(routerPush).toHaveBeenCalledWith('/environment-profiles')
+  })
+
+  it('edit: local save merges the sandbox engine and preserves stored config_json keys', async () => {
+    const localProfile = fullProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { timeout_seconds: 900, memory_mb: 2048, sandbox: { engine: 'mxc', extra_option: true } },
+    })
+    getMock.mockResolvedValue(localProfile)
+    putMock.mockResolvedValue(localProfile)
+    const wrapper = mountForm()
+    await flush()
+
+    await wrapper.find('[data-testid="envprofile-form-name"]').setValue('Local Renamed')
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.network_policy).toBe('none')
+    expect(payload.config_json).toEqual({
+      timeout_seconds: 900,
+      memory_mb: 2048,
+      sandbox: { engine: 'mxc', extra_option: true },
+    })
   })
 
   it('edit: echoes the loaded team-scoped visibility instead of flipping it to org', async () => {
@@ -723,5 +828,310 @@ describe('EnvironmentProfileForm — BYO image path and digest pinning (FAR-1779
     const describedBy = input.attributes('aria-describedby') ?? ''
     expect(describedBy).toContain('envprofile-form-image-help')
     expect(describedBy).toContain('envprofile-form-image-state')
+  })
+})
+
+describe('EnvironmentProfileForm — workspace folder selector', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    routeState.params = {}
+  })
+
+  async function mountWithProvider(provider: string) {
+    const wrapper = mountForm()
+    await flush()
+    const vm = wrapper.vm as unknown as { form: { provider_type: string } }
+    vm.form.provider_type = provider
+    await flush()
+    return wrapper
+  }
+
+  async function mountEditProfile(profile: Record<string, unknown>) {
+    routeState.params = { id: 'prof-1' }
+    getMock.mockResolvedValue(fullProfile(profile))
+    const wrapper = mountForm()
+    await flush()
+    return wrapper
+  }
+
+  async function chooseFolder(wrapper: ReturnType<typeof mountForm>, folderId: string) {
+    const input = wrapper.find(`input[type="radio"][value="${folderId}"]`)
+    expect(input.exists()).toBe(true)
+    await input.trigger('change')
+    await nextTick()
+  }
+
+  it('loads capability once for a supporting provider and renders the folder list', async () => {
+    const wrapper = await mountWithProvider('local')
+
+    expect(apiGetMock).toHaveBeenCalledTimes(1)
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/runners/workspaces/capability')
+    expect(wrapper.find('[data-testid="workspace-folder-selector"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Default workspace')
+    expect(wrapper.text()).toContain('Project folder')
+  })
+
+  it('surfaces a 403 capability error and retries the load', async () => {
+    apiGetMock.mockReset()
+    apiGetMock.mockResolvedValueOnce({
+      error: {
+        type: 'about:blank',
+        title: 'Forbidden',
+        status: 403,
+        detail: 'Insufficient scope for environment_profile.test',
+      },
+      response: { status: 403 },
+    })
+    const wrapper = await mountWithProvider('local')
+    const error = wrapper.find('[data-testid="workspace-folder-load-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('Insufficient scope for environment_profile.test')
+
+    apiGetMock.mockResolvedValueOnce({ data: capabilityPayload(), error: null })
+    await wrapper.find('[data-testid="workspace-folder-retry"]').trigger('click')
+    await flush()
+
+    expect(apiGetMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="workspace-folder-load-error"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Default workspace')
+  })
+
+  it('renders the empty-list state when no folders are allowlisted', async () => {
+    apiGetMock.mockResolvedValue({ data: capabilityPayload({ folders: [] }), error: null })
+    const wrapper = await mountWithProvider('local')
+    expect(wrapper.find('[data-testid="workspace-folder-empty"]').exists()).toBe(true)
+  })
+
+  it('offers the selector only for supporting providers and does not reload on provider switching', async () => {
+    const wrapper = await mountWithProvider('local')
+    expect(wrapper.find('[data-testid="workspace-folder-selector"]').exists()).toBe(true)
+
+    const vm = wrapper.vm as unknown as { form: { provider_type: string } }
+    vm.form.provider_type = 'e2b'
+    await flush()
+    expect(wrapper.find('[data-testid="workspace-folder-selector"]').exists()).toBe(false)
+
+    vm.form.provider_type = 'local'
+    await flush()
+    expect(wrapper.find('[data-testid="workspace-folder-selector"]').exists()).toBe(true)
+    expect(apiGetMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('create: persists workspace_folder_id alongside the local sandbox config', async () => {
+    postMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountWithProvider('local')
+    await wrapper.find('[data-testid="envprofile-form-name"]').setValue('local-workspace')
+    await chooseFolder(wrapper, OTHER_WORKSPACE_FOLDER.id)
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(postMock).toHaveBeenCalledTimes(1)
+    const [, payload] = postMock.mock.calls[0]
+    expect(payload.config_json).toEqual({
+      sandbox: { engine: 'mxc' },
+      workspace_folder_id: OTHER_WORKSPACE_FOLDER.id,
+    })
+    expect(wrapper.find('[data-testid="workspace-folder-selected"]').text()).toContain('Project folder')
+  })
+
+  it('edit: preserves stored config keys and the selected workspace folder on local save', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: {
+        timeout_seconds: 900,
+        memory_mb: 2048,
+        sandbox: { engine: 'mxc', extra_option: true },
+        workspace_folder_id: WORKSPACE_FOLDER.id,
+      },
+    })
+    expect(wrapper.find('[data-testid="workspace-folder-selected"]').text()).toContain('Default workspace')
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.config_json).toEqual({
+      timeout_seconds: 900,
+      memory_mb: 2048,
+      sandbox: { engine: 'mxc', extra_option: true },
+      workspace_folder_id: WORKSPACE_FOLDER.id,
+    })
+  })
+
+  it('edit: clears workspace_folder_id while preserving other stored config keys', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: {
+        timeout_seconds: 900,
+        sandbox: { engine: 'mxc' },
+        workspace_folder_id: WORKSPACE_FOLDER.id,
+      },
+    })
+    const noneInput = wrapper.find('input[type="radio"][value=""]')
+    await noneInput.trigger('change')
+    await nextTick()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.config_json).toEqual({
+      timeout_seconds: 900,
+      sandbox: { engine: 'mxc' },
+    })
+  })
+
+  it('edit: strips a stored workspace_folder_id when switching to an unsupported provider', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'e2b' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: {
+        timeout_seconds: 900,
+        sandbox: { engine: 'mxc' },
+        workspace_folder_id: WORKSPACE_FOLDER.id,
+      },
+    })
+    const vm = wrapper.vm as unknown as { form: { provider_type: string } }
+    vm.form.provider_type = 'e2b'
+    await flush()
+    expect(wrapper.find('[data-testid="workspace-folder-selector"]').exists()).toBe(false)
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.config_json).toEqual({
+      timeout_seconds: 900,
+      sandbox: { engine: 'mxc' },
+    })
+  })
+
+  it('requires replacing or clearing a saved folder no longer in the allowlist', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const staleId = '99999999-9999-9999-9999-999999999999'
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { sandbox: { engine: 'mxc' }, workspace_folder_id: staleId },
+    })
+    expect(wrapper.find('[data-testid="workspace-folder-stale-warning"]').exists()).toBe(true)
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('no longer in the allowlist')
+
+    const noneInput = wrapper.find('input[type="radio"][value=""]')
+    await noneInput.trigger('change')
+    await nextTick()
+    await wrapper.find('form').trigger('submit')
+    await flush()
+    expect(putMock).toHaveBeenCalledTimes(1)
+    expect(putMock.mock.calls[0][1].config_json.workspace_folder_id).toBeUndefined()
+  })
+
+  it('blocks saving a saved folder that is missing on disk', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { sandbox: { engine: 'mxc' }, workspace_folder_id: MISSING_WORKSPACE_FOLDER.id },
+    })
+    expect(wrapper.find('[data-testid="workspace-folder-missing-warning"]').exists()).toBe(true)
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('missing on disk')
+  })
+
+  it('blocks a read-only selection the local runner cannot enforce', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { sandbox: { engine: 'mxc' }, workspace_folder_id: READ_ONLY_WORKSPACE_FOLDER.id },
+    })
+    expect(wrapper.find('[data-testid="workspace-folder-readonly-warning"]').exists()).toBe(true)
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('cannot enforce a read-only workspace folder')
+  })
+
+  it('blocks saving a selected folder while the capability is still loading', async () => {
+    let resolveLoad: (value: { data: unknown; error: null }) => void = () => {}
+    apiGetMock.mockReset()
+    apiGetMock.mockImplementationOnce(() => new Promise((resolve) => { resolveLoad = resolve }))
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { sandbox: { engine: 'mxc' }, workspace_folder_id: WORKSPACE_FOLDER.id },
+    })
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Loading workspace folders')
+
+    resolveLoad({ data: capabilityPayload(), error: null })
+    await flush()
+  })
+
+  it('blocks saving a selected folder when the capability could not be verified', async () => {
+    apiGetMock.mockReset()
+    apiGetMock.mockResolvedValue({
+      error: {
+        type: 'about:blank',
+        title: 'Forbidden',
+        status: 403,
+        detail: 'Insufficient scope for environment_profile.test',
+      },
+      response: { status: 403 },
+    })
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { sandbox: { engine: 'mxc' }, workspace_folder_id: WORKSPACE_FOLDER.id },
+    })
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Could not verify the selected workspace folder')
+  })
+
+  it('passes a typed backend rejection through as actionable copy', async () => {
+    putMock.mockRejectedValue(new ApiError('backend raw detail', 422, 'workspace_folder_not_allowlisted'))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: { sandbox: { engine: 'mxc' }, workspace_folder_id: WORKSPACE_FOLDER.id },
+    })
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(wrapper.text()).toContain('no longer in the allowlist')
+    expect(wrapper.text()).not.toContain('backend raw detail')
   })
 })

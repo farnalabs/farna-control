@@ -14,7 +14,7 @@
               { value: RUN_STATUS.COMPLETE, label: $t('views.RunsListView.status_complete') },
               { value: RUN_STATUS.FAILED, label: $t('views.RunsListView.status_failed') },
               { value: RUN_STATUS.CANCELLED, label: $t('views.RunsListView.status_cancelled') },
-              { value: RUN_STATUS.EVAL_FAILED, label: $t('views.RunsListView.status_eval_failed') },
+              { value: RUN_STATUS.CHECK_FAILED, label: $t('views.RunsListView.status_check_failed') },
               { value: RUN_STATUS.STALLED, label: $t('views.RunsListView.status_stalled') },
               { value: RUN_STATUS.REJECTED, label: $t('views.RunsListView.status_rejected') },
             ]},
@@ -27,6 +27,7 @@
               { value: TRIGGER_TYPE.ONGOING, label: $t('views.RunsListView.trigger_ongoing') },
               { value: TRIGGER_TYPE.CORRECTION, label: $t('views.RunsListView.trigger_correction') },
               { value: TRIGGER_TYPE.RERUN, label: $t('views.RunsListView.trigger_rerun') },
+              { value: TRIGGER_TYPE.OBSERVABILITY_ALERT, label: $t('views.RunsListView.trigger_observability_alert') },
             ]},
           ]"
           :filter-values="{ status: filterStatus, trigger_type: filterTriggerType }"

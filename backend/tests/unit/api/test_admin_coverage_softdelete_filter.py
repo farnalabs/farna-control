@@ -1,10 +1,10 @@
-"""FAR-1009: soft-deleted EvalDefinitions must not count as covering a node.
+"""FAR-1009: soft-deleted CheckDefinitions must not count as covering a node.
 
 Covers:
-  - ``admin._eval_coverage_gaps`` (eval coverage gap analysis)
-  - ``admin._eval_summary`` (dashboard definition count)
-  - ``admin._eval_by_type`` (dashboard type breakdown)
-  - ``admin._eval_recent_results`` (dashboard recent results)
+  - ``admin._check_coverage_gaps`` (check coverage gap analysis)
+  - ``admin._check_summary`` (dashboard definition count)
+  - ``admin._check_by_type`` (dashboard type breakdown)
+  - ``admin._check_recent_results`` (dashboard recent results)
 
 The test asserts the emitted WHERE clause contains ``deleted_at`` so a future
 regression that drops the filter is caught. Uses a mocked session — no DB
@@ -14,8 +14,8 @@ Without the FAR-1009 filter the WHERE clause omits ``deleted_at`` and the test
 fails on the assertion.
 
 FAR-1725 adds the table-source pins at the bottom: all four reads feed ONE
-``EvalDashboardResponse``, so every one of them must read the live ``evals``
-table. A revert of any single read to the frozen ``eval_definitions`` snapshot
+``CheckDashboardResponse``, so every one of them must read the live ``checks``
+table. A revert of any single read to the frozen ``check_definitions`` snapshot
 makes the payload self-contradict (a post-cutover node is counted by one
 figure and reported as uncovered by another) and makes the guardrail exclusion
 match nothing.
@@ -46,17 +46,17 @@ def _make_session(execute_return: Any | None = None) -> AsyncMock:
 
 
 # ---------------------------------------------------------------------------
-# admin._eval_coverage_gaps
+# admin._check_coverage_gaps
 # ---------------------------------------------------------------------------
 
 
-async def test_eval_coverage_gaps_includes_deleted_at_filter():
-    """_eval_coverage_gaps must add deleted_at IS NULL to the WHERE."""
-    from farna.api.routes.admin import _eval_coverage_gaps
+async def test_check_coverage_gaps_includes_deleted_at_filter():
+    """_check_coverage_gaps must add deleted_at IS NULL to the WHERE."""
+    from farna.api.routes.admin import _check_coverage_gaps
 
     org_id = uuid.uuid4()
 
-    # First call returns pipelines, second returns eval defs (empty = no coverage)
+    # First call returns pipelines, second returns check defs (empty = no coverage)
     pipeline_row = MagicMock()
     pipeline_row.id = uuid.uuid4()
     pipeline_row.name = "test-pipeline"
@@ -65,8 +65,8 @@ async def test_eval_coverage_gaps_includes_deleted_at_filter():
     pipelines_result = MagicMock()
     pipelines_result.all.return_value = [pipeline_row]
 
-    eval_defs_result = MagicMock()
-    eval_defs_result.all.return_value = []
+    check_defs_result = MagicMock()
+    check_defs_result.all.return_value = []
 
     call_count = {"n": 0}
     captured_stmts: list[Any] = []
@@ -76,31 +76,31 @@ async def test_eval_coverage_gaps_includes_deleted_at_filter():
         captured_stmts.append(stmt)
         if call_count["n"] == 1:
             return pipelines_result
-        return eval_defs_result
+        return check_defs_result
 
     session = AsyncMock(spec=AsyncSession)
     session.execute = _scripted_execute
 
-    gaps = await _eval_coverage_gaps(session, org_id)
+    gaps = await _check_coverage_gaps(session, org_id)
 
-    # Should detect one gap (node-1 has no eval coverage)
+    # Should detect one gap (node-1 has no check coverage)
     assert len(gaps) == 1
     assert gaps[0].node_id == "node-1"
 
-    # The second statement is the eval defs query; its WHERE clause must
+    # The second statement is the check defs query; its WHERE clause must
     # exclude soft-deleted definitions.
     assert len(captured_stmts) >= 2
     where_clause = str(captured_stmts[1].whereclause)
     assert "deleted_at" in where_clause, f"Expected 'deleted_at' in WHERE clause but got: {where_clause}"
 
 
-async def test_eval_coverage_gaps_soft_deleted_excluded_from_coverage():
-    """Soft-deleted eval defs must not count as covering a node.
+async def test_check_coverage_gaps_soft_deleted_excluded_from_coverage():
+    """Soft-deleted check defs must not count as covering a node.
 
-    If a soft-deleted eval def covers node-1, the node should still appear
+    If a soft-deleted check def covers node-1, the node should still appear
     as a coverage gap because the filter excludes it.
     """
-    from farna.api.routes.admin import _eval_coverage_gaps
+    from farna.api.routes.admin import _check_coverage_gaps
 
     org_id = uuid.uuid4()
 
@@ -109,16 +109,16 @@ async def test_eval_coverage_gaps_soft_deleted_excluded_from_coverage():
     pipeline_row.name = "test-pipeline"
     pipeline_row.graph_nodes_json = [{"id": "node-1"}]
 
-    # An eval def that would cover node-1 if not soft-deleted
-    eval_def_row = MagicMock()
-    eval_def_row.pipeline_id = pipeline_row.id
-    eval_def_row.node_id = "node-1"
+    # An check def that would cover node-1 if not soft-deleted
+    check_def_row = MagicMock()
+    check_def_row.pipeline_id = pipeline_row.id
+    check_def_row.node_id = "node-1"
 
     pipelines_result = MagicMock()
     pipelines_result.all.return_value = [pipeline_row]
 
-    eval_defs_result = MagicMock()
-    eval_defs_result.all.return_value = [eval_def_row]
+    check_defs_result = MagicMock()
+    check_defs_result.all.return_value = [check_def_row]
 
     call_count = {"n": 0}
 
@@ -126,7 +126,7 @@ async def test_eval_coverage_gaps_soft_deleted_excluded_from_coverage():
         call_count["n"] += 1
         if call_count["n"] == 1:
             return pipelines_result
-        return eval_defs_result
+        return check_defs_result
 
     session = AsyncMock(spec=AsyncSession)
     session.execute = _scripted_execute
@@ -134,18 +134,18 @@ async def test_eval_coverage_gaps_soft_deleted_excluded_from_coverage():
     # With the filter, the DB would exclude soft-deleted rows, so the mock
     # returns the row (simulating a non-deleted one) — but the WHERE clause
     # must include deleted_at. The coverage gap check depends on the DB filter.
-    gaps = await _eval_coverage_gaps(session, org_id)
-    # The eval def covers node-1, so no gap
+    gaps = await _check_coverage_gaps(session, org_id)
+    # The check def covers node-1, so no gap
     assert len(gaps) == 0
 
 
-async def test_eval_coverage_gaps_where_clause_contains_deleted_at():
-    """Verify the WHERE clause of the eval defs query includes deleted_at.
+async def test_check_coverage_gaps_where_clause_contains_deleted_at():
+    """Verify the WHERE clause of the check defs query includes deleted_at.
 
     This is the direct regression guard: if the filter is dropped, this test
     fails because the WHERE clause string won't contain 'deleted_at'.
     """
-    from farna.api.routes.admin import _eval_coverage_gaps
+    from farna.api.routes.admin import _check_coverage_gaps
 
     org_id = uuid.uuid4()
 
@@ -157,8 +157,8 @@ async def test_eval_coverage_gaps_where_clause_contains_deleted_at():
     pipelines_result = MagicMock()
     pipelines_result.all.return_value = [pipeline_row]
 
-    eval_defs_result = MagicMock()
-    eval_defs_result.all.return_value = []
+    check_defs_result = MagicMock()
+    check_defs_result.all.return_value = []
 
     call_count = {"n": 0}
     captured_stmts: list[Any] = []
@@ -168,34 +168,34 @@ async def test_eval_coverage_gaps_where_clause_contains_deleted_at():
         captured_stmts.append(stmt)
         if call_count["n"] == 1:
             return pipelines_result
-        return eval_defs_result
+        return check_defs_result
 
     session = AsyncMock(spec=AsyncSession)
     session.execute = _scripted_execute
 
-    await _eval_coverage_gaps(session, org_id)
+    await _check_coverage_gaps(session, org_id)
 
-    # The second statement is the eval defs query
+    # The second statement is the check defs query
     assert len(captured_stmts) >= 2
-    eval_stmt = captured_stmts[1]
-    where_clause = str(eval_stmt.whereclause)
+    check_stmt = captured_stmts[1]
+    where_clause = str(check_stmt.whereclause)
     assert "deleted_at" in where_clause, f"Expected 'deleted_at' in WHERE clause but got: {where_clause}"
 
 
 # ---------------------------------------------------------------------------
-# admin._eval_summary — dashboard definition count
+# admin._check_summary — dashboard definition count
 # ---------------------------------------------------------------------------
 
 
-async def test_eval_summary_where_clause_contains_deleted_at():
-    """_eval_summary must add deleted_at IS NULL to the definitions count query.
+async def test_check_summary_where_clause_contains_deleted_at():
+    """_check_summary must add deleted_at IS NULL to the definitions count query.
 
     This is the direct regression guard: if the filter is dropped, the total
     definitions count on the dashboard includes soft-deleted rows.
     """
-    from farna.api.routes.admin import _eval_summary
+    from farna.api.routes.admin import _check_summary
 
-    # First call: summary_q (EvalResult counts); second: defs_q (EvalDefinition count)
+    # First call: summary_q (CheckResult counts); second: defs_q (CheckDefinition count)
     summary_result = MagicMock()
     summary_result.one.return_value = MagicMock(total_results=10, passed=8, failed=2)
 
@@ -215,9 +215,9 @@ async def test_eval_summary_where_clause_contains_deleted_at():
     session = AsyncMock(spec=AsyncSession)
     session.execute = _scripted_execute
 
-    await _eval_summary(session)
+    await _check_summary(session)
 
-    # The second statement is the eval definitions count query
+    # The second statement is the check definitions count query
     assert len(captured_stmts) >= 2
     defs_stmt = captured_stmts[1]
     where_clause = str(defs_stmt.whereclause)
@@ -225,17 +225,17 @@ async def test_eval_summary_where_clause_contains_deleted_at():
 
 
 # ---------------------------------------------------------------------------
-# admin._eval_by_type — dashboard type breakdown
+# admin._check_by_type — dashboard type breakdown
 # ---------------------------------------------------------------------------
 
 
-async def test_eval_by_type_where_clause_contains_deleted_at():
-    """_eval_by_type must add deleted_at IS NULL to the WHERE.
+async def test_check_by_type_where_clause_contains_deleted_at():
+    """_check_by_type must add deleted_at IS NULL to the WHERE.
 
     This is the direct regression guard: if the filter is dropped, soft-deleted
     definitions still appear in the type breakdown.
     """
-    from farna.api.routes.admin import _eval_by_type
+    from farna.api.routes.admin import _check_by_type
 
     org_id = uuid.uuid4()
 
@@ -251,7 +251,7 @@ async def test_eval_by_type_where_clause_contains_deleted_at():
     session = AsyncMock(spec=AsyncSession)
     session.execute = _scripted_execute
 
-    await _eval_by_type(session, org_id)
+    await _check_by_type(session, org_id)
 
     assert len(captured_stmts) >= 1
     where_clause = str(captured_stmts[0].whereclause)
@@ -259,7 +259,7 @@ async def test_eval_by_type_where_clause_contains_deleted_at():
 
 
 # ---------------------------------------------------------------------------
-# FAR-1725 — table-source pins: all four dashboard reads source ``evals``
+# FAR-1725 — table-source pins: all four dashboard reads source ``checks``
 # ---------------------------------------------------------------------------
 
 
@@ -298,33 +298,33 @@ def _all_result(rows: list[Any]) -> MagicMock:
     return result
 
 
-async def test_eval_coverage_gaps_reads_evals_not_frozen_snapshot():
-    """coverage_gaps must read ``evals`` — the same source as ``by_type``.
+async def test_check_coverage_gaps_reads_checks_not_frozen_snapshot():
+    """coverage_gaps must read ``checks`` — the same source as ``by_type``.
 
-    A revert to ``eval_definitions`` reintroduces the self-contradictory
-    payload: a node whose only eval postdates the cutover is reported by
+    A revert to ``check_definitions`` reintroduces the self-contradictory
+    payload: a node whose only check postdates the cutover is reported by
     ``by_type`` but still listed here as a coverage gap.
     """
-    from farna.api.routes.admin import _eval_coverage_gaps
+    from farna.api.routes.admin import _check_coverage_gaps
 
     pipelines_result = _all_result([_pipeline_row([{"id": "node-1"}])])
     session, captured = _recording_session([pipelines_result, _all_result([])])
 
-    await _eval_coverage_gaps(session, uuid.uuid4())
+    await _check_coverage_gaps(session, uuid.uuid4())
 
     assert len(captured) >= 2
     sql = str(captured[1])
-    assert "FROM evals" in sql
-    assert "eval_definitions" not in sql
+    assert "FROM checks" in sql
+    assert "check_definitions" not in sql
 
 
-async def test_eval_summary_definition_count_reads_evals_not_frozen_snapshot():
-    """``total_definitions`` must count ``evals`` — the same source as ``by_type``.
+async def test_check_summary_definition_count_reads_checks_not_frozen_snapshot():
+    """``total_definitions`` must count ``checks`` — the same source as ``by_type``.
 
-    A revert to ``eval_definitions`` makes ``summary.total_definitions`` and
-    ``by_type`` disagree inside one ``EvalDashboardResponse``.
+    A revert to ``check_definitions`` makes ``summary.total_definitions`` and
+    ``by_type`` disagree inside one ``CheckDashboardResponse``.
     """
-    from farna.api.routes.admin import _eval_summary
+    from farna.api.routes.admin import _check_summary
 
     summary_result = MagicMock()
     summary_result.one.return_value = MagicMock(total_results=10, passed=8, failed=2)
@@ -333,44 +333,44 @@ async def test_eval_summary_definition_count_reads_evals_not_frozen_snapshot():
 
     session, captured = _recording_session([summary_result, defs_result])
 
-    await _eval_summary(session)
+    await _check_summary(session)
 
     assert len(captured) >= 2
     sql = str(captured[1])
-    assert "FROM evals" in sql
-    assert "eval_definitions" not in sql
+    assert "FROM checks" in sql
+    assert "check_definitions" not in sql
 
 
-async def test_eval_by_type_reads_evals_not_frozen_snapshot():
-    """``by_type`` must read ``evals`` — its guardrail exclusion is a no-op otherwise."""
-    from farna.api.routes.admin import _eval_by_type
+async def test_check_by_type_reads_checks_not_frozen_snapshot():
+    """``by_type`` must read ``checks`` — its guardrail exclusion is a no-op otherwise."""
+    from farna.api.routes.admin import _check_by_type
 
     session, captured = _recording_session([_all_result([])])
 
-    await _eval_by_type(session, uuid.uuid4())
+    await _check_by_type(session, uuid.uuid4())
 
     assert len(captured) >= 1
     sql = str(captured[0])
-    assert "FROM evals" in sql
-    assert "eval_definitions" not in sql
+    assert "FROM checks" in sql
+    assert "check_definitions" not in sql
 
 
-async def test_eval_recent_results_reads_evals_and_scopes_the_join_to_the_org():
-    """``recent_results`` joins ``evals`` and pins the join side to this org.
+async def test_check_recent_results_reads_checks_and_scopes_the_join_to_the_org():
+    """``recent_results`` joins ``checks`` and pins the join side to this org.
 
     The table pin is the FAR-1725 guard (a revert drops every post-cutover
     result). The ``ed.organisation_id`` predicate is defence in depth matching
     the sibling raw-SQL sites in ``regression.py``/``suite_run.py``/``okr.py``:
     the join side must not be trusted to inherit scope from ``er`` alone.
     """
-    from farna.api.routes.admin import _eval_recent_results
+    from farna.api.routes.admin import _check_recent_results
 
     session, captured = _recording_session([_all_result([])])
 
-    await _eval_recent_results(session, uuid.uuid4())
+    await _check_recent_results(session, uuid.uuid4())
 
     assert len(captured) == 1
     sql = str(captured[0])
-    assert "JOIN evals ed ON ed.id = er.eval_id" in sql
-    assert "eval_definitions" not in sql
+    assert "JOIN checks ed ON ed.id = er.check_id" in sql
+    assert "check_definitions" not in sql
     assert "ed.organisation_id = :org_id" in sql

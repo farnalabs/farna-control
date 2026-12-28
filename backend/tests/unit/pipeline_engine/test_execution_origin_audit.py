@@ -8,8 +8,8 @@ that composes a run-level payload:
 
 * ``run_started`` — fired at the pending→running claim, the primary run
   lifecycle event (executor ``_claim_run_and_audit``).
-* ``eval.blocked`` — fired on guardrail-eval terminalization (executor
-  ``_record_eval_blocked_audit``).
+* ``check.blocked`` — fired on guardrail-check terminalization (executor
+  ``_record_check_blocked_audit``).
 
 (``context_write_by_non_setter`` composes a node-scoped payload — node id /
 role / attempted keys — not a run-level one, so it is deliberately out of
@@ -137,11 +137,11 @@ class TestRunStartedExecutionOrigin:
 
 
 # ---------------------------------------------------------------------------
-# eval.blocked — guardrail-eval terminalization payload
+# check.blocked — guardrail-check terminalization payload
 # ---------------------------------------------------------------------------
 
 
-async def _eval_blocked_payload(run: MagicMock) -> dict[str, Any]:
+async def _check_blocked_payload(run: MagicMock) -> dict[str, Any]:
     executor = _executor_with_session(_mock_session())
     with (
         patch("farna.core.pipeline_engine.executor.set_rls_org"),
@@ -149,47 +149,47 @@ async def _eval_blocked_payload(run: MagicMock) -> dict[str, Any]:
         patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
         patch("farna.core.pipeline_engine.executor.append_audit_event", new=AsyncMock()) as audit,
     ):
-        await executor._record_eval_blocked_audit(
+        await executor._record_check_blocked_audit(
             org_id=_ORG_ID,
             run_id=_RUN_ID,
             pipeline_id=_PIPELINE_ID,
             error_detail="score 0.3 below threshold 0.8",
         )
-    assert audit.await_count == 1, "a blocked eval must still write its audit event"
+    assert audit.await_count == 1, "a blocked check must still write its audit event"
     kwargs = audit.await_args.kwargs
-    assert kwargs["event_type"] == "eval.blocked"
+    assert kwargs["event_type"] == "check.blocked"
     assert kwargs["resource_type"] == "run"
     assert kwargs["resource_id"] == _RUN_ID
     return kwargs["payload_json"]
 
 
-class TestEvalBlockedExecutionOrigin:
+class TestCheckBlockedExecutionOrigin:
     async def test_dispatched_run_payload_carries_origin(self) -> None:
-        payload = await _eval_blocked_payload(_run(execution_origin="dispatched"))
+        payload = await _check_blocked_payload(_run(execution_origin="dispatched"))
         assert payload["execution_origin"] == "dispatched"
 
     async def test_executed_run_payload_carries_null(self) -> None:
-        payload = await _eval_blocked_payload(_run(execution_origin=None))
+        payload = await _check_blocked_payload(_run(execution_origin=None))
         assert payload["execution_origin"] is None
 
     async def test_no_test_double_coercion_in_the_payload(self) -> None:
-        """FAR-1566: same pass-through contract on the eval.blocked payload —
+        """FAR-1566: same pass-through contract on the check.blocked payload —
         the serializer never rewrites a value it did not write."""
         run = _run()
-        payload = await _eval_blocked_payload(run)
+        payload = await _check_blocked_payload(run)
         assert payload["execution_origin"] is run.execution_origin
 
     async def test_sanitized_error_detail_contract_is_untouched(self) -> None:
         """Additive only: the write-site redaction the immutability tests pin
         must still land alongside the new key."""
-        payload = await _eval_blocked_payload(_run(execution_origin="dispatched"))
+        payload = await _check_blocked_payload(_run(execution_origin="dispatched"))
         assert payload["error_detail"] == "score 0.3 below threshold 0.8"
         assert payload["pipeline_id"] == str(_PIPELINE_ID)
         assert payload["actor"] is not None
         assert payload["summary"] is not None
 
 
-class TestEvalBlockedOriginReadFailure:
+class TestCheckBlockedOriginReadFailure:
     """The origin read is best-effort: a read failure degrades to NULL and must
     NEVER suppress the audit event; a cancellation must still propagate."""
 
@@ -204,7 +204,7 @@ class TestEvalBlockedOriginReadFailure:
             ),
             patch("farna.core.pipeline_engine.executor.append_audit_event", new=AsyncMock()) as audit,
         ):
-            await executor._record_eval_blocked_audit(
+            await executor._record_check_blocked_audit(
                 org_id=_ORG_ID,
                 run_id=_RUN_ID,
                 pipeline_id=_PIPELINE_ID,
@@ -225,7 +225,7 @@ class TestEvalBlockedOriginReadFailure:
             patch("farna.core.pipeline_engine.executor.append_audit_event", new=AsyncMock()),
             pytest.raises(asyncio.CancelledError),
         ):
-            await executor._record_eval_blocked_audit(
+            await executor._record_check_blocked_audit(
                 org_id=_ORG_ID,
                 run_id=_RUN_ID,
                 pipeline_id=_PIPELINE_ID,

@@ -15,7 +15,7 @@ bdd:
   - backend/tests/bdd/steps/test_sso_saml.py
 depends-on:
   - feat-auth-jwt-auth
-status: partial
+status: covered
 ---
 
 # SAML Integration
@@ -37,7 +37,7 @@ signature verification, wired into the SSO ACS flow (`feat-sso`).
       JWT pair (`feat-auth-jwt-auth`)
       <!-- behaviour: saml-integration-04 | tests: backend/tests/bdd/features/auth/sso_saml.feature -->
 - [x] Signed vs unsigned responses fail closed (no silent unsigned response accept)
-      <!-- behaviour: saml-integration-05 | tests: none -->
+      <!-- behaviour: saml-integration-05 | tests: backend/tests/unit/auth/test_saml_audience_containment.py::test_unsigned_response_rejected -->
 - [x] An assertion that parses but fails validation (bad signature, expired
       conditions, missing or mismatched audience) surfaces a typed
       `SamlAuthError` and never authenticates
@@ -69,6 +69,15 @@ signature verification, wired into the SSO ACS flow (`feat-sso`).
   BDD suite.
 
 ## QA History
+
+- 2026-12-20: **Improve Architecture product-map walk**: wrote the missing proof
+  for the signed-vs-unsigned fail-closed behaviour (`saml-integration-05`) - a
+  new `test_unsigned_response_rejected` unit test drives the real SAML
+  handler's `process_response` with a real IdP certificate in the metadata
+  and NO signature stub, asserting python3-saml's real signature validation
+  refuses the unsigned response with `SamlAuthError` (the same meeting the
+  stubbed-signature path accepts). The entry is now fully bound and its derived
+  status is `covered`; the signed-vs-unsigned baseline entry is cleared.
 
 - 2026-12-14: **Improve Architecture product-map walk**: bound seven of the eight
   ticked behaviours to their proving tests and cleared their shrink-only

@@ -3,12 +3,13 @@
 Two ideas live here, both deliberately free of I/O so they are unit-testable in
 isolation:
 
-* :class:`UpdateCheckConfig` — the operator-settable knobs (enabled / feed URL /
-  interval). Default OFF.
+* :class:`UpdateCheckConfig` — the operator-settable knobs (automatic-check
+  toggle / feed URL / interval). Automatic checks default OFF; the toggle never
+  controls egress permission, which is the environment ceiling alone.
 * :class:`UpdateCheckStatus` — the admin-surface payload. It must never imply
-  "up to date" when the check is disabled or has never produced a verified
-  manifest: in those states ``latest_version`` and ``update_available`` are both
-  ``None`` and the status is ``disabled``/``unknown``.
+  "up to date" when egress is disallowed or no verified manifest exists: in
+  those states ``latest_version`` and ``update_available`` are both ``None``
+  and the status is ``disabled``/``unknown``.
 
 The advisory "affected" judgement is a pure version comparison
 (:func:`is_affected`); an uncomparable version is treated as AFFECTED so a
@@ -21,10 +22,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-#: The update check is off. Nothing is fetched, nothing is implied.
+#: The update check egress ceiling is off. Nothing is fetched, nothing is implied.
 STATUS_DISABLED: Literal["disabled"] = "disabled"
-#: The check is on but has never produced a verified result (never run, or the
-#: last attempt failed). Latest version is unknown.
+#: Egress is allowed but no verified result exists (never run, or the last
+#: attempt failed). Latest version is unknown.
 STATUS_UNKNOWN: Literal["unknown"] = "unknown"
 #: The last verified result names a latest version equal to or older than the
 #: running version.
@@ -34,8 +35,8 @@ STATUS_UPDATE_AVAILABLE: Literal["update_available"] = "update_available"
 
 UpdateCheckState = Literal["disabled", "unknown", "up_to_date", "update_available"]
 
-MESSAGE_DISABLED = "Update check disabled, latest unknown"
-MESSAGE_UNKNOWN = "Update check enabled but no verified latest version is known"
+MESSAGE_DISABLED = "Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown"
+MESSAGE_UNKNOWN = "Update check has no verified latest version yet"
 
 _VERSION_PREFIX = re.compile(r"^(?:bundle-)?v", re.IGNORECASE)
 _VERSION_PARTS = re.compile(r"[.+-]")
@@ -91,14 +92,23 @@ def is_affected(running_version: str, fixed_in: str) -> bool:
 
 @dataclass(frozen=True)
 class UpdateCheckConfig:
-    """Operator-settable update-check configuration. Default OFF."""
+    """Operator-settable update-check configuration. Automatic checks default OFF.
 
-    enabled: bool = False
+    ``auto_check_enabled`` controls AUTOMATIC checks only. Manual runs are
+    governed by the environment egress ceiling, which this stored config can
+    never override.
+    """
+
+    auto_check_enabled: bool = False
     feed_url: str = ""
     interval_seconds: int = 86400
 
     def to_dict(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "feed_url": self.feed_url, "interval_seconds": self.interval_seconds}
+        return {
+            "auto_check_enabled": self.auto_check_enabled,
+            "feed_url": self.feed_url,
+            "interval_seconds": self.interval_seconds,
+        }
 
     @classmethod
     def from_dict(cls, raw: Any) -> UpdateCheckConfig:
@@ -108,7 +118,7 @@ class UpdateCheckConfig:
         if not isinstance(interval, int) or interval < 1:
             interval = 86400
         return cls(
-            enabled=bool(raw.get("enabled", False)),
+            auto_check_enabled=bool(raw.get("auto_check_enabled", False)),
             feed_url=str(raw.get("feed_url") or ""),
             interval_seconds=interval,
         )
@@ -141,7 +151,8 @@ class UpdateCheckStatus:
     """The admin-surface payload (see docs/version-notification.md)."""
 
     running_version: str
-    enabled: bool
+    egress_allowed: bool
+    auto_check_enabled: bool
     feed_url: str
     interval_seconds: int
     last_check_at: str | None
@@ -160,7 +171,8 @@ class UpdateCheckStatus:
     def to_dict(self) -> dict[str, Any]:
         return {
             "running_version": self.running_version,
-            "enabled": self.enabled,
+            "egress_allowed": self.egress_allowed,
+            "auto_check_enabled": self.auto_check_enabled,
             "feed_url": self.feed_url,
             "interval_seconds": self.interval_seconds,
             "last_check_at": self.last_check_at,

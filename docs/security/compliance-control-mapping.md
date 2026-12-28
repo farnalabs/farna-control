@@ -122,7 +122,7 @@ response:
 | `audit_chain` | `audit_events` + `audit_chain_heads`; events are recorded on every tier. Org-wide browse, export and scan need the Team-tier `audit_viewer` feature plus `audit.manage`, while chain verification and a single run's signed evidence pack need only `audit.manage` | observed |
 | `run_snapshot` | `pipeline_snapshots` joined to `runs` | observed |
 | `hitl_decision` | decided `hitl_claims`, counting `human_only` gates separately | observed |
-| `eval_result` | `eval_results`, with pass/fail counts and definition count | observed |
+| `check_result` | `check_results`, with pass/fail counts and definition count | observed |
 | `autonomy_change` | `pipeline.autonomy_promotion_decided` / `pipeline.autonomy_demoted` audit events | observed |
 | `release_sbom` | release pipeline artifact (or `backend/scripts/generate-sbom.py`), retained by the operator | customer-supplied |
 | `build_identity` | `GET /api/v1/deployment` (product version, source revision, build timestamp) | observed |
@@ -191,7 +191,7 @@ partial index. No automated export ships with this release: `strict` is a
 library-level option a caller may use, not a gate any shipped endpoint applies.
 
 Note what counts as absent: an organization that has run no pipeline has no run
-snapshots, no HITL decisions and no eval results. That is not an error in the
+snapshots, no HITL decisions and no check results. That is not an error in the
 index - it is the truth about that instance's evidence, and the index says so.
 
 ### Audit-period pinning
@@ -221,6 +221,24 @@ deployed at the time.
    cap, verify through the chain export instead (step 3), which carries the
    events under a signature the auditor checks offline - do not read
    `valid: false` alone as an integrity failure.
+   The same response carries an additive `continuity` block (`status` of
+   `verified` / `lapse_detected` / `broken_chain` / `unverified`,
+   `last_verified_at`, `last_event_at`, `continuous_since`, and any detected
+   `gap`): `verified` means the chain verified intact and the newest event is
+   not older than the expected-activity threshold (default 60 minutes,
+   `FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES`) while runs are active;
+   `lapse_detected` reports that recency lapse even when full-chain
+   verification is truncated, while a truncated chain with no detected lapse
+   is reported as `unverified`. `last_verified_at` is null while `unverified` -
+   no verdict was produced - and retry exhaustion over changing concurrent
+   snapshot observations is `unverified`, never `broken_chain`, while an
+   identical head/count mismatch across fresh retries is a persistent failure
+   reported as `broken_chain` only for an untruncated chain (a truncated
+   chain is `unverified`). The `/admin/audit` page renders this persistently
+   and distinguishes an inconclusive verify result from a broken chain, and a
+   detected lapse or broken chain pages admins once per incident through the
+   `audit_chain_lapse` notification; open alert state is cleared only when the
+   chain next verifies `verified`.
 3. A single run's signed pack needs no Team licence and no manual key:
    `GET /api/v1/admin/audit/evidence-pack` (with its required `run_id`) and the
    verification key (`GET /api/v1/admin/audit/verification-key`) need only
@@ -230,7 +248,11 @@ deployed at the time.
    is configured and no persistent key directory was available.
 4. Generate the evidence index (`GET /api/v1/compliance/evidence-index`) and
    retain it with the pack. Treat any entry with `status: absent` as a finding
-   to explain, not a blank to fill in.
+   to explain, not a blank to fill in. The `audit_chain` entry's `detail`
+   carries the `continuity` block and an explicit `continuity_gap` marker
+   (`true` whenever a chain break or recency lapse is detected; an
+   `unverified` status is reported alongside it rather than called verified),
+   so a gap is never silently omitted from the compliance evidence.
 5. For each `customer-responsibility` row (see the list above), attach the
    customer's own record - policy, risk assessment, restore test, incident
    report, SBOM. The pack names the responsibility, so the split between

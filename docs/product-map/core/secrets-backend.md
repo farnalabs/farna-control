@@ -5,12 +5,14 @@ adr: []
 code:
   - backend/src/farna/core/secrets_backend/__init__.py
   - backend/src/farna/core/secrets_backend/fernet.py
+  - backend/src/farna/core/secrets_backend/openbao.py
   - backend/src/farna/core/secrets_backend/vault.py
   - backend/src/farna/core/secrets_backend/aws.py
   - backend/src/farna/core/fernet_rotation.py
 unit-tests:
   - backend/tests/unit/secrets_backend/test_factory.py
   - backend/tests/unit/secrets_backend/test_fernet_backend.py
+  - backend/tests/unit/secrets_backend/test_openbao_backend.py
   - backend/tests/unit/secrets_backend/test_vault_backend.py
   - backend/tests/unit/secrets_backend/test_aws_backend.py
   - backend/tests/unit/secrets_backend/test_run_sync.py
@@ -33,11 +35,14 @@ re-wrapped by ``fernet_rotation.py`` - they are not routed through the
 pluggable store. The ``SecretsBackend`` ABC exposes async ``get_secret`` /
 ``set_secret``
 / ``delete_secret``; the factory selects ``fernet`` (default, Fernet-encrypted
-rows in the ``secrets`` table), ``vault`` (HashiCorp Vault) or ``aws`` (Secrets
-Manager). External backends are available on every tier - there is no
+rows in the ``secrets`` table), ``openbao`` (OpenBao, Vault-API compatible KV v2
+with per-organisation path scoping), ``vault`` (HashiCorp Vault) or ``aws``
+(Secrets Manager). External backends are available on every tier - there is no
 entitlement gate on them (FAR-2100 retired the `external_secrets` flag that
 could never fire), and no license state changes which backend the factory
-builds (FAR-2059 / FAR-2060).
+builds (FAR-2059 / FAR-2060). Farna Control never bundles or embeds a Vault or
+OpenBao server; the licensing rationale (OpenBao MPL-2.0 vs Vault BUSL-1.1) is
+recorded in `docs/security/secret-management.md`.
 ``fernet_rotation.py``
 re-encrypts every encrypted store to a new key with an ``old_key`` fallback for
 no-downtime rotation. Infra-only surface - no UI route, so it is tracked here
@@ -53,14 +58,15 @@ rather than in the manifest registry.
       <!-- behaviour: secrets-backend-02 | tests: backend/tests/unit/secrets_backend/test_factory.py::test_validate_key_rejects_blank_keys, backend/tests/unit/secrets_backend/test_factory.py::test_validate_key_strips_whitespace, backend/tests/unit/secrets_backend/test_fernet_backend.py::test_operations_reject_empty_key -->
 - [x] Factory ``create_secrets_backend`` selects the backend from
       ``backend_name`` / ``FARNA_CONTROL_SECRETS_BACKEND`` (``fernet`` default,
-      ``vault``, ``aws``); unknown name → ``ValueError`` listing the choices
+      ``openbao``, ``vault``, ``aws``); unknown name → ``ValueError`` listing
+      the choices
       <!-- behaviour: secrets-backend-03 | tests: backend/tests/unit/secrets_backend/test_factory.py::test_fernet_backend_created, backend/tests/unit/secrets_backend/test_factory.py::test_unknown_backend_raises_value_error, backend/tests/unit/secrets_backend/test_factory.py::test_env_var_selects_backend_when_no_backend_name, backend/tests/unit/secrets_backend/test_factory.py::test_explicit_backend_name_beats_env_var, backend/tests/unit/secrets_backend/test_factory.py::test_backend_name_normalized -->
-- [x] External backends (``vault`` / ``aws``) are available on ALL tiers with
-      no entitlement or license gate (FAR-2100): a configured backend is
-      always constructed and is never silently downgraded to ``fernet`` on a
-      license lapse (FAR-2059 / FAR-2060) - an unconfigured external backend
-      fails hard in its own constructor instead
-      <!-- behaviour: secrets-backend-04 | tests: backend/tests/unit/secrets_backend/test_factory.py::test_external_backend_created_by_name, backend/tests/unit/secrets_backend/test_factory.py::test_external_backend_constructed_regardless_of_fernet_key, backend/tests/unit/secrets_backend/test_factory.py::test_unconfigured_vault_backend_fails_hard_not_silently, backend/tests/unit/secrets_backend/test_factory.py::test_external_secrets_flag_is_not_registered -->
+- [x] External backends (``openbao`` / ``vault`` / ``aws``) are available on
+      ALL tiers with no entitlement or license gate (FAR-2100): a configured
+      backend is always constructed and is never silently downgraded to
+      ``fernet`` on a license lapse (FAR-2059 / FAR-2060) - an unconfigured
+      OpenBao or Vault backend fails hard in its own constructor instead
+      <!-- behaviour: secrets-backend-04 | tests: backend/tests/unit/secrets_backend/test_factory.py::test_external_backend_created_by_name, backend/tests/unit/secrets_backend/test_factory.py::test_external_backend_constructed_regardless_of_fernet_key, backend/tests/unit/secrets_backend/test_factory.py::test_unconfigured_vault_backend_fails_hard_not_silently, backend/tests/unit/secrets_backend/test_factory.py::test_unconfigured_openbao_backend_fails_hard_not_silently, backend/tests/unit/secrets_backend/test_factory.py::test_external_secrets_flag_is_not_registered -->
 - [x] ``fernet`` backend encrypts values with ``cryptography.fernet.Fernet``
       and persists them in the ``secrets`` table with an
       ``(organisation_id, key)`` scope
@@ -80,9 +86,9 @@ rather than in the manifest registry.
 - [x] Invalid Fernet keys surface a friendly config ``ValueError`` at
       construction, never an opaque ``binascii`` error
       <!-- behaviour: secrets-backend-09 | tests: backend/tests/unit/secrets_backend/test_fernet_backend.py::test_invalid_fernet_key_at_construction_raises, backend/tests/unit/secrets_backend/test_fernet_backend.py::test_invalid_old_key_at_construction_raises -->
-- [x] ``vault`` / ``aws`` backends call out synchronously via ``run_sync``
-      (bounded thread-pool execution with a configurable timeout)
-      <!-- behaviour: secrets-backend-10 | tests: backend/tests/unit/secrets_backend/test_run_sync.py::test_runs_in_worker_thread, backend/tests/unit/secrets_backend/test_run_sync.py::test_timeout_raises_timeout_error, backend/tests/unit/secrets_backend/test_run_sync.py::test_propagates_exception, backend/tests/unit/secrets_backend/test_vault_backend.py::test_client_failures_wrap_as_runtime_error_or_propagate_cancellation, backend/tests/unit/secrets_backend/test_aws_backend.py::test_get_secret_timeout_wraps_as_runtime_error -->
+- [x] ``openbao`` / ``vault`` / ``aws`` backends call out synchronously via
+      ``run_sync`` (bounded thread-pool execution with a configurable timeout)
+      <!-- behaviour: secrets-backend-10 | tests: backend/tests/unit/secrets_backend/test_run_sync.py::test_runs_in_worker_thread, backend/tests/unit/secrets_backend/test_run_sync.py::test_timeout_raises_timeout_error, backend/tests/unit/secrets_backend/test_run_sync.py::test_propagates_exception, backend/tests/unit/secrets_backend/test_vault_backend.py::test_client_failures_wrap_as_runtime_error_or_propagate_cancellation, backend/tests/unit/secrets_backend/test_openbao_backend.py::test_client_failures_wrap_as_runtime_error_or_propagate_cancellation, backend/tests/unit/secrets_backend/test_aws_backend.py::test_get_secret_timeout_wraps_as_runtime_error -->
 - [x] Implementations never log or leak secret values in exceptions,
       tracebacks or span attributes
       <!-- behaviour: secrets-backend-11 | tests: backend/tests/unit/secrets_backend/test_fernet_backend_real_store.py::test_decrypted_values_never_leak_into_logs, backend/tests/unit/secrets_backend/test_fernet_backend_real_store.py::test_wrong_key_raises_value_error -->
@@ -97,10 +103,11 @@ rather than in the manifest registry.
 ## Known Gaps
 
 - **External backends are exercised against stubbed SDKs, not a live service.**
-  ``vault`` / ``aws`` construction and calls are unit-tested with the vendor
-  SDK patched out; there is no live-service integration test. Both backends are
-  available on every tier - the ``external_secrets`` entitlement was retired by
-  FAR-2100, so no license state gates or downgrades the selected backend.
+  ``openbao`` / ``vault`` / ``aws`` construction and calls are unit-tested with
+  the vendor SDK patched out; there is no live-service integration test. All
+  three backends are available on every tier - the ``external_secrets``
+  entitlement was retired by FAR-2100, so no license state gates or downgrades
+  the selected backend.
   ``secrets_backend.feature`` (added 2026-09-19) locks the Fernet store and the
   factory, including the no-downgrade invariant, end to end instead.
 

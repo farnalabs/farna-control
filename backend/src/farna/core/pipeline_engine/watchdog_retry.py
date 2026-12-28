@@ -475,7 +475,7 @@ async def watchdog_retry_after_policy(
     ``{on: ["failure"]}``, which does not cover a ``stalled``/
     ``executor_stalled`` outcome), consult the SAME shared matcher once more
     for a failure-covered budget — ``_retry_after_policy(policy, "failed",
-    "")`` matches ONLY the failure arm for an empty code (stall/timeout/eval
+    "")`` matches ONLY the failure arm for an empty code (stall/timeout/check
     arms cannot fire) and fail-closes on absent/empty ``on``, a malformed
     policy, or a 0 budget, so the carve-out can never pull in the FAR-649
     all-events default. This mirrors the dispatcher_reconcile cron path's
@@ -492,10 +492,10 @@ async def watchdog_retry_after_policy(
     ``delivery_done``, the re-dispatch is REFUSED and the watchdog
     terminal-fails instead. A re-dispatch re-executes the graph from the start,
     so re-running a run that already delivered can repeat its side effect; the
-    FAR-228 node-level gate only bounds that for single-sandbox-node graphs on
-    the transient-failure path, and neither watchdog kill has any other
-    delivery guard. The probe fails CLOSED — an unreadable delivery record
-    vetoes.
+    FAR-228 node-level gate only suppresses a transient retry / skips a node
+    whose own marker records ``delivery_done``, and neither watchdog kill has
+    any other delivery guard. The probe fails CLOSED — an unreadable delivery
+    record vetoes.
     """
     box = outcome if outcome is not None else WatchdogRetryOutcome()
     if executor is None:

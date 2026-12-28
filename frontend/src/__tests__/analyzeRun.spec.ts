@@ -55,7 +55,7 @@ describe('analyzable failure statuses', () => {
       'complete',
       'failed',
       'cancelled',
-      'eval_failed',
+      'check_failed',
       'stalled',
       'budget_exceeded',
       'router_no_match',

@@ -351,7 +351,7 @@ class TestScimListGroups:
             assert f"organisation_id = '{_ORG_ID.hex}'" in sql
 
     async def test_excludes_soft_deleted_teams_with_filter(self, mock_session: AsyncMock) -> None:
-        """The deleted_at filter composes with an optional name filter."""
+        """The deleted_at filter composes with an optional structured filter (FAR-3219)."""
         count_result = MagicMock()
         count_result.scalar = MagicMock(return_value=1)
         scalars = MagicMock()
@@ -364,8 +364,9 @@ class TestScimListGroups:
         )
 
         from farna.db.crud.scim import scim_list_groups
+        from farna.db.models.team import Team
 
-        items, total = await scim_list_groups(mock_session, _ORG_ID, filter_str="foo")
+        items, total = await scim_list_groups(mock_session, _ORG_ID, filter_expression=Team.name.contains("foo"))
         assert total == 1
         assert len(items) == 1
 

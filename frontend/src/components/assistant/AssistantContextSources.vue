@@ -1,4 +1,5 @@
 <template>
+  <!-- FAR-3440: retained unmounted with its spec pending a separate cleanup; see docs/product-map/configure/assistant.md. -->
   <div class="assistant-cs flex flex-col flex-1 overflow-hidden">
     <div class="p-3 border-b">
       <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">

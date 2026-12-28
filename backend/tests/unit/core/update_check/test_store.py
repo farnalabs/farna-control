@@ -37,7 +37,7 @@ def _maker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
 
 async def test_config_and_result_survive_a_fresh_session_and_store(engine: AsyncEngine) -> None:
     maker = _maker(engine)
-    config = UpdateCheckConfig(enabled=True, feed_url="https://mirror.internal.example/feed.json", interval_seconds=3600)
+    config = UpdateCheckConfig(auto_check_enabled=True, feed_url="https://mirror.internal.example/feed.json", interval_seconds=3600)
     result = PersistedCheckResult(
         fetched_at="2026-12-10T12:00:00+00:00",
         ok=True,

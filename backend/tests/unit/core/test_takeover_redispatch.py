@@ -196,7 +196,12 @@ class TestRunsWorkerStartupWiring:
             patch.object(tr, "get_settings", return_value=_worker_settings()),
         ):
             startup = saq_worker.system_settings()["startup"]
-        assert startup == saq_worker._startup_event_bus_hook
+        assert startup == [
+            saq_worker._startup_event_bus_hook,
+            saq_worker._startup_worker_heartbeat_hook,
+            saq_worker._startup_worker_readiness_hook,
+        ]
+        assert saq_worker._startup_takeover_nudge_hook not in startup
 
     @pytest.mark.asyncio
     async def test_startup_hook_enqueues_one_nudge(self) -> None:
@@ -224,6 +229,10 @@ class TestDeployDrainReleaseWiring:
             with (
                 patch.dict("os.environ", {"FARNA_CONTROL_DEPLOY_DRAIN_TOKEN": "right"}, clear=False),
                 patch.object(deployment, "_set_drain", new_callable=AsyncMock),
+                # FAR-3135: releasing also reports how many deferred-admission
+                # runs it unblocks (its own coverage lives in
+                # tests/unit/api/test_deployment_endpoint.py).
+                patch.object(deployment, "count_admission_deferred_runs", new_callable=AsyncMock, return_value=(0, None)),
                 patch.object(deployment, "nudge_dispatcher_reconcile", new_callable=AsyncMock) as nudge,
             ):
                 assert client.post("/api/v1/deployment/drain?active=false", headers={"Authorization": "Bearer right"}).status_code == 200

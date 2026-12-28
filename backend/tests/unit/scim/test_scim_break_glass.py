@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
 from farna.api.routes import scim as scim_routes
-from tests.unit.scim.helpers import AUTH_HEADERS, PATCH_USER_BODY, TEAM_ID, USER_CREATE_BODY, USER_ID, make_team, make_user
+from tests.unit.scim.helpers import AUTH_HEADERS, PATCH_USER_BODY, TEAM_ID, USER_CREATE_BODY, USER_ID, assert_scim_error, make_team, make_user
 
 _BREAK_GLASS = make_user(is_break_glass=True)
 
@@ -61,17 +61,26 @@ class TestBreakGlassReads:
             resp = client.get(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
         assert resp.status_code == 404
 
-    def test_list_excludes_break_glass_from_the_page_and_count(self, scim_client: Callable[..., TestClient]) -> None:
+    def test_list_reports_the_query_live_set_and_count_truthfully(self, scim_client: Callable[..., TestClient]) -> None:
+        """FAR-3228: the route no longer post-filters the page or rewrites the count.
+
+        Break-glass exclusion is applied in ``scim_list_users``' SQL predicate
+        (both the count and the page), so the route reports the live set it is
+        given. The end-to-end exclusion is proven against real SQL in
+        ``tests/integration/scim/test_scim_postgres_conformance.py`` and the
+        real-session lifecycle suite.
+        """
         client = scim_client()
         human = make_user(id=USER_ID)
         with (
-            patch("farna.api.routes.scim.scim_list_users", return_value=([human, _BREAK_GLASS], 2)),
+            patch("farna.api.routes.scim.scim_list_users", return_value=([human], 1)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.get("/scim/v2/Users", headers=AUTH_HEADERS)
         assert resp.status_code == 200
         body = resp.json()
         assert body["totalResults"] == 1
+        assert body["itemsPerPage"] == 1
         assert [r["id"] for r in body["Resources"]] == [str(USER_ID)]
 
 
@@ -148,6 +157,7 @@ class TestBreakGlassMutationsAreRefused:
         # Ordinary collision: an existing human with a live membership in this org.
         live_membership = MagicMock()
         live_membership.deactivated_at = None
+        live_membership.scim_deleted_at = None
         with (
             patch("farna.api.routes.scim.scim_create_user", new=AsyncMock()) as create,
             patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=make_user())),
@@ -215,7 +225,8 @@ class TestBreakGlassRefusalIsAudited:
 
 
 class TestBreakGlassGroupMembership:
-    def test_patch_group_add_member_skips_a_break_glass_target(self, scim_client: Callable[..., TestClient]) -> None:
+    def test_patch_group_add_member_rejects_a_break_glass_target(self, scim_client: Callable[..., TestClient]) -> None:
+        """FAR-3230: a break-glass member is a 400 invalidValue, not a silent skip."""
         client = scim_client()
         team = make_team()
         body = {
@@ -230,5 +241,8 @@ class TestBreakGlassGroupMembership:
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
-        assert resp.status_code == 200
+        detail = assert_scim_error(resp, 400, scim_type="invalidValue")["detail"]
+        assert str(USER_ID) in detail
+        # The refusal is generic: the response never reveals break-glass status.
+        assert "break" not in resp.text.lower()
         add_member.assert_not_awaited()

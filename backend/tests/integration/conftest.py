@@ -238,13 +238,13 @@ def _with_credentials(database_url: str, user: str, password: str) -> str:
 
 
 @dataclass(frozen=True)
-class EvalFixture:
-    """The field set for one ``evals`` fixture row.
+class CheckFixture:
+    """The field set for one ``checks`` fixture row.
 
-    ``evals`` is the live eval-definition store (FAR-1060 chunk 1; read/write
-    cut over from the legacy ``eval_definitions`` table by migration 0254):
-    ``eval_results.eval_id`` references ``evals`` and every production loader
-    reads it. Integration fixtures seed directly into ``evals`` — the legacy
+    ``checks`` is the live check-definition store (FAR-1060 chunk 1; read/write
+    cut over from the legacy ``check_definitions`` table by migration 0254):
+    ``check_results.check_id`` references ``checks`` and every production loader
+    reads it. Integration fixtures seed directly into ``checks`` — the legacy
     table is a frozen pre-cutover snapshot and is not written by integration
     fixtures (only backfill/migration probes still target it).
     """
@@ -253,29 +253,29 @@ class EvalFixture:
     organisation_id: uuid.UUID
     pipeline_id: uuid.UUID
     name: str
-    eval_type: str
+    check_type: str
     account_id: uuid.UUID
     node_id: uuid.UUID | None = None
     config: dict[str, object] | None = None
 
 
-async def insert_eval(conn: AsyncConnection, fixture: EvalFixture) -> None:
-    """Insert one ``evals`` row on *conn*.
+async def insert_check(conn: AsyncConnection, fixture: CheckFixture) -> None:
+    """Insert one ``checks`` row on *conn*.
 
-    Single source of truth for the eval-fixture insert so a future ``evals``
+    Single source of truth for the check-fixture insert so a future ``checks``
     schema change is single-touch. Callers pass an already-open connection
-    inside the surrounding transaction so the eval row commits atomically with
+    inside the surrounding transaction so the check row commits atomically with
     the objects it belongs to.
     """
     await conn.execute(
-        text("INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, account_id) VALUES (:id, :oid, :pid, :nid, :name, :eval_type, CAST(:cfg AS jsonb), :aid)"),
+        text("INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, :nid, :name, :check_type, CAST(:cfg AS jsonb), :aid)"),
         {
             "id": str(fixture.id),
             "oid": str(fixture.organisation_id),
             "pid": str(fixture.pipeline_id),
             "nid": str(fixture.node_id) if fixture.node_id else None,
             "name": fixture.name,
-            "eval_type": fixture.eval_type,
+            "check_type": fixture.check_type,
             "cfg": json.dumps(fixture.config or {}),
             "aid": str(fixture.account_id),
         },
@@ -781,7 +781,7 @@ async def cron_helpers_rls_engine(non_superuser_role: str) -> Generator[None, No
 # is during an arbitrary LATER test's setup. Under the integration warning gate
 # (``-W error::pytest.PytestUnraisableExceptionWarning``) that surfaces as a
 # failure naming an innocent test (the deploy pre-deploy gate failed for ~14h on
-# main, always blaming ``test_eval_backfill_cutover``, across four one-site-at-a-
+# main, always blaming ``test_check_backfill_cutover``, across four one-site-at-a-
 # time fixes), is order/GC dependent (the same SHA passed then failed), and
 # poisons every test after it on the same worker.
 #
@@ -1113,14 +1113,8 @@ async def app_engine(migrated_db_url: str, non_superuser_role: str) -> AsyncEngi
     await engine.dispose()
 
 
-@pytest_asyncio.fixture(scope="session")
-async def farna_control_app_engine(migrated_db_url: str) -> AsyncEngine:
-    """Engine whose connections run as the real farna_control_app role (RLS applies).
-
-    ``SET ROLE farna_control_app`` sets ``current_user`` only (``session_user`` stays
-    the superuser), which is exactly how the REST + SCIM routes run. The
-    caller-bound SECURITY DEFINER's non-operator branch is exercised this way.
-    """
+def build_farna_control_app_engine(migrated_db_url: str) -> AsyncEngine:
+    """Build a NullPool engine whose connections run as ``farna_control_app``."""
     from sqlalchemy import event
 
     engine = create_async_engine(migrated_db_url, echo=False, poolclass=NullPool)
@@ -1137,6 +1131,18 @@ async def farna_control_app_engine(migrated_db_url: str) -> AsyncEngine:
         finally:
             cursor.close()
 
+    return engine
+
+
+@pytest_asyncio.fixture(scope="session")
+async def farna_control_app_engine(migrated_db_url: str) -> AsyncEngine:
+    """Engine whose connections run as the real farna_control_app role (RLS applies).
+
+    ``SET ROLE farna_control_app`` sets ``current_user`` only (``session_user`` stays
+    the superuser), which is exactly how the REST + SCIM routes run. The
+    caller-bound SECURITY DEFINER's non-operator branch is exercised this way.
+    """
+    engine = build_farna_control_app_engine(migrated_db_url)
     yield engine
     await engine.dispose()
 
@@ -1249,23 +1255,48 @@ async def rls_session(migrated_db_url: str, test_org: uuid.UUID) -> AsyncGenerat
 
 
 @pytest_asyncio.fixture(scope="session")
+async def test_environment_profile(
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> uuid.UUID:
+    """Committed runnable environment-profile binding in test_org."""
+    profile_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :uid)",
+            ),
+            {
+                "id": str(profile_id),
+                "oid": str(test_org),
+                "name": f"integration-local-{profile_id.hex[:8]}",
+                "uid": str(test_user),
+            },
+        )
+    return profile_id
+
+
+@pytest_asyncio.fixture(scope="session")
 async def test_pipeline(
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    test_environment_profile: uuid.UUID,
 ) -> uuid.UUID:
     """Committed pipeline row in test_org."""
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
                 "oid": str(test_org),
                 "name": "Integration Test Pipeline",
                 "uid": str(test_user),
+                "profile": str(test_environment_profile),
             },
         )
     return pipeline_id
@@ -1276,6 +1307,7 @@ async def test_snapshot(
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_pipeline: uuid.UUID,
+    test_environment_profile: uuid.UUID,
 ) -> uuid.UUID:
     """Committed pipeline_snapshot row in test_org."""
     snapshot_id = uuid.uuid4()
@@ -1285,11 +1317,16 @@ async def test_snapshot(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
-            {"id": str(snapshot_id), "pid": str(test_pipeline), "oid": str(test_org)},
+            {
+                "id": str(snapshot_id),
+                "pid": str(test_pipeline),
+                "oid": str(test_org),
+                "profile": str(test_environment_profile),
+            },
         )
     return snapshot_id
 
@@ -1327,17 +1364,17 @@ async def test_suite_run(
 ) -> uuid.UUID:
     """Committed suite_run row in test_org."""
     suite_run_id = uuid.uuid4()
-    # Need to create a test eval_suite and eval_dataset first
+    # Need to create a test check_suite and check_dataset first
     suite_id = uuid.uuid4()
     dataset_id = uuid.uuid4()
     model_backend_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO eval_suites (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, 'Test Suite', 'org', NULL)"),
+            text("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, 'Test Suite', 'org', NULL)"),
             {"id": str(suite_id), "oid": str(test_org)},
         )
         await conn.execute(
-            text("INSERT INTO eval_datasets (id, organisation_id, name, visibility, owner_team_id, version) VALUES (:id, :oid, 'Test Dataset', 'org', NULL, 1)"),
+            text("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version) VALUES (:id, :oid, 'Test Dataset', 'org', NULL, 1)"),
             {"id": str(dataset_id), "oid": str(test_org)},
         )
         await conn.execute(
@@ -1348,7 +1385,7 @@ async def test_suite_run(
         )
         await conn.execute(
             text(
-                "INSERT INTO suite_runs ("
+                "INSERT INTO check_suite_runs ("
                 "id, organisation_id, suite_id, dataset_id, dataset_version, "
                 "definition_checksum, model_backend_id, state, total_cases, "
                 "passed_cases, failed_cases, excluded_case_count, created_at, completed_at) "

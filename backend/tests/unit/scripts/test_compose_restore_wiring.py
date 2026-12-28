@@ -177,6 +177,7 @@ class TestTheInstallerCannotBypassThePendingCheck:
         # conditionally, never baked into the single invocation.
         assert 'dump_args=(--data-dir "${DATA_DIR}")' in text
         assert 'dump_args+=(--target-bundle "${bundle_dir}")' in text
+        assert 'dump_args+=(--release "${VERSION_NUM}")' in text
 
     def test_an_old_helper_rejects_the_flag_and_a_new_one_accepts_it(self, tmp_path: Path) -> None:
         """Drive the real argparse contract the probe relies on.
@@ -218,18 +219,6 @@ class TestTheInstallerCannotBypassThePendingCheck:
 
 
 class TestTheFlyBootCannotTakeTheSnapshot:
-    """FAR-2667: Fly is the EXPLICITLY unsupported path, not a dead opt-in.
-
-    ``deploy/fly/release.sh`` is the NORMAL migrator and runs before any machine
-    boots, so in the normal path the boot entrypoint finds the schema at head.
-    That is NOT the same as "this file never migrates": the entrypoint keeps an
-    ``alembic upgrade heads`` fallback (also entered on any probe error), and
-    that migration path takes no snapshot - the known gap recorded in
-    ``docs/product-map/infra/backup-restore.md``. A
-    ``FARNA_CONTROL_SNAPSHOT_DIR`` opt-in that the docs described as working
-    could not fire on the normal path, so it is gone.
-    """
-
     def test_the_fly_boot_carries_no_snapshot_step_or_opt_in(self) -> None:
         text = (_REPO_ROOT / "deploy" / "fly" / "entrypoint.sh").read_text(encoding="utf-8")
         assert "farna.launcher.upgrade" not in text
@@ -239,15 +228,12 @@ class TestTheFlyBootCannotTakeTheSnapshot:
         text = (_REPO_ROOT / "deploy" / "fly" / "release.sh").read_text(encoding="utf-8")
         assert "alembic upgrade heads" in text
         assert "farna.db.alignment" in text
+        assert "farna.launcher.backup_gate" in text
+        assert "--owner fly-release" in text
 
-    def test_the_unguarded_boot_fallback_still_exists(self) -> None:
-        """The docs' Known Gap is only true while this fallback exists.
-
-        If the fallback is ever removed - or given a snapshot - update this pin
-        AND the Known Gaps entry in docs/product-map/infra/backup-restore.md
-        together; the docs must not claim the boot path is unreachable while it
-        is reachable, nor keep the gap once it is closed.
-        """
+    def test_the_unguarded_boot_fallback_is_closed_and_the_release_is_gated(self) -> None:
         text = (_REPO_ROOT / "deploy" / "fly" / "entrypoint.sh").read_text(encoding="utf-8")
-        assert "alembic upgrade heads" in text
-        assert "for attempt in $(seq 1 10)" in text
+        executable = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        assert "alembic upgrade heads" not in executable
+        assert "for attempt in $(seq 1 10)" not in executable
+        assert "Fly [release] command (/release.sh) is the single migration owner" in text

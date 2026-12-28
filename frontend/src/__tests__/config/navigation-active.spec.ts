@@ -76,6 +76,20 @@ const OWNED_SUBPAGES: Array<{ owner: string; subpages: RouteFixture[] }> = [
       // The copy wizard is a Pipelines surface: its own view links back to
       // /pipelines, and its manifest parent is /pipelines (FAR-2583).
       { path: '/pipelines/copy', name: 'pipeline-copy' },
+      // The live agent create/edit routes keep their live /pipelines parent so
+      // cancelling or the breadcrumb never bounces a normal-mode user to the
+      // Dashboard while /agents is unreleased.
+      { path: '/agents/new', name: 'agent-create' },
+      { path: '/agents/agent-1/edit', name: 'agent-edit' },
+    ],
+  },
+  {
+    owner: '/agents',
+    subpages: [
+      { path: '/agents/snippets', name: 'agent-snippets' },
+      { path: '/agents/catalogue', name: 'agent-catalogue' },
+      { path: '/agents/agent-1', name: 'agent-detail' },
+      { path: '/agents/agent-1/versions', name: 'agent-versions' },
     ],
   },
   {
@@ -91,10 +105,10 @@ const OWNED_SUBPAGES: Array<{ owner: string; subpages: RouteFixture[] }> = [
     ],
   },
   {
-    owner: '/evals',
+    owner: '/checks',
     subpages: [
-      { path: '/evals/editor', name: 'eval-editor' },
-      { path: '/evals/proposals', name: 'eval-proposals-queue' },
+      { path: '/checks/editor', name: 'check-editor' },
+      { path: '/checks/proposals', name: 'check-proposals-queue' },
     ],
   },
   {
@@ -137,6 +151,7 @@ const SINGLE_PAGE_CASES = [
   '/analytics',
   '/pipelines',
   '/library',
+  '/agents',
   '/runs',
   '/schemas',
   '/admin/costs',
@@ -203,8 +218,9 @@ describe('FAR-2583 sidebar active state — manifest ancestry', () => {
   })
 
   it('never activates the Dashboard item for a route that merely parents to "/"', () => {
-    // /onboarding and /admin/my-profile sit under the root in the manifest but
-    // are not Dashboard surfaces, so no sidebar item owns them.
+    // /admin/my-profile sits under the root in the manifest but is not a
+    // Dashboard surface, and a retired /onboarding bookmark now redirects to
+    // the dashboard, so neither activates a sidebar item.
     expect(activeItemPaths('/onboarding')).toHaveLength(0)
     expect(activeItemPaths('/admin/my-profile')).toHaveLength(0)
     expect(activeItemPaths('/admin/my-profile')).not.toContain('/')

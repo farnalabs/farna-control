@@ -7,7 +7,7 @@ the OTel span context seeded before graph execution, and error-tracking event
 contexts all agree byte-for-byte.
 
 Import contract (enforced by import-linter): ``farna.otel_bridge`` must not
-import ``farna.core.pipeline_engine``, ``hitl_manager``, or ``eval_engine``.
+import ``farna.core.pipeline_engine``, ``hitl_manager``, or ``check_engine``.
 This module imports only the standard library.
 """
 

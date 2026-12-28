@@ -1,0 +1,79 @@
+# SCIM front-door end-to-end overlay (FAR-3237).
+#
+# Applied ON TOP OF the shipped root docker-compose.yml so the e2e runs the
+# real database, Redis, backend image and default network topology:
+#
+#   docker compose -p <unique> \
+#     -f docker-compose.yml \
+#     -f backend/tests/e2e/scim_frontdoor/docker-compose.scim-e2e.yml ...
+#
+# Only the pieces needed for the HTTP front-door proof are started by the test
+# (db, redis, scim-e2e-seed, backend, scim-e2e-frontdoor). The shipped frontend
+# image is deliberately NOT built: the `scim-e2e-frontdoor` service runs the
+# shipped `deploy/nginx/default.conf` verbatim in nginx:alpine, backed by the
+# compose-network `backend` service, with a fixture SPA shell at the root.
+#
+# Hermeticity:
+#   * the project name is unique per run (volumes and networks are scoped to it);
+#   * the backend image tag is unique per run so concurrent worktrees never share
+#     or overwrite the default `farna-control-backend:latest` tag;
+#   * no fixed host port is published: the test passes a temporary override that
+#     resets every base host-published port, and the front door publishes an
+#     ephemeral 127.0.0.1 port.
+
+services:
+  backend:
+    image: farna-control-backend:${SCIM_E2E_IMAGE_TAG:?SCIM_E2E_IMAGE_TAG is required}
+    environment:
+      FARNA_CONTROL_SCIM_ENABLED: "true"
+      FARNA_CONTROL_SCIM_TOKEN: ${SCIM_E2E_SCIM_TOKEN:?SCIM_E2E_SCIM_TOKEN is required}
+      FARNA_CONTROL_SCIM_DEFAULT_ORG_ID: ${SCIM_E2E_ORG_ID:?SCIM_E2E_ORG_ID is required}
+      # A low, explicit request ceiling makes the API's real SCIM 429 (with
+      # Retry-After and the RFC 7644 tooMany envelope) reproducible and quick.
+      FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS: ${SCIM_E2E_RATE_LIMIT_REQUESTS:-4}
+      FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS: "60"
+      # The SCIM surface is an Identity-team entitlement; the test signs a
+      # throwaway team licence with an ephemeral keypair so no production
+      # anchor or credential is involved.
+      FARNA_CONTROL_LICENSE_KEY: ${SCIM_E2E_LICENSE_KEY:?SCIM_E2E_LICENSE_KEY is required}
+      FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${SCIM_E2E_LICENSE_PUBLIC_KEY:?SCIM_E2E_LICENSE_PUBLIC_KEY is required}
+
+  # One-shot: walk the real Alembic chain and create the target organisation
+  # with a known UUID, so the API can be started with
+  # FARNA_CONTROL_SCIM_DEFAULT_ORG_ID already set. (The API lifespan's
+  # FARNA_CONTROL_USERS seed then attaches the admin account to this same
+  # oldest tenant organisation.)
+  scim-e2e-seed:
+    image: farna-control-backend:${SCIM_E2E_IMAGE_TAG:?SCIM_E2E_IMAGE_TAG is required}
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://farna_control_app:${POSTGRES_PASSWORD:-changeme}@db:5432/farna_control
+      DATABASE_ADMIN_URL: postgresql+asyncpg://farna_control:${POSTGRES_PASSWORD:-changeme}@db:5432/farna_control
+      FARNA_CONTROL_SYSTEM_DATABASE_URL: postgresql+asyncpg://farna_control_system:${POSTGRES_PASSWORD:-changeme}@db:5432/farna_control
+      FARNA_CONTROL_DB: postgres
+      SECRET_KEY: farna-docker-compose-secret-key-32bytes!
+      FERNET_KEY: ${FERNET_KEY:?FERNET_KEY is required}
+      SCIM_E2E_ORG_ID: ${SCIM_E2E_ORG_ID:?SCIM_E2E_ORG_ID is required}
+    volumes:
+      - ./backend/tests/e2e/scim_frontdoor/seed_org.py:/seed_org.py:ro
+    command:
+      - sh
+      - -c
+      - python -m farna.db.bootstrap_role && alembic upgrade heads && python /seed_org.py
+
+  # The shipped nginx front door, configured by deploy/nginx/default.conf
+  # verbatim (not a re-typed copy). nginx:alpine is the image the shipped
+  # frontend production image is built on.
+  scim-e2e-frontdoor:
+    image: nginx:alpine
+    restart: "no"
+    depends_on:
+      - backend
+    volumes:
+      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./backend/tests/e2e/scim_frontdoor/spa/index.html:/usr/share/nginx/html/index.html:ro
+    ports:
+      - "127.0.0.1::80"

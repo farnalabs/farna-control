@@ -3,7 +3,7 @@
 The registry is the fixed identifier surface operators may reference in a
 formula (§2.2). Every identifier's v1 consumer is stated. The engine is
 fail-closed: an identifier not in the registry (for the component's kind) is
-rejected at save time AND eval time.
+rejected at save time AND check time.
 
 The telemetry builder (``build_telemetry``) is the SINGLE classification
 authority: a node is self-reporting iff (1) positive ``model_cost_usd`` >=

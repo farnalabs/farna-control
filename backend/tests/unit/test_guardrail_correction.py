@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.guardrails.correction import (
     CorrectionDefinition,
     CorrectionDetectorFamily,
@@ -82,8 +82,8 @@ def _guardrail(
     pattern: str = r"(?i)secret[:=]\s*\S+",
     field: str = "body",
     name: str = "gr_no_secrets",
-) -> EvalDefinition:
-    """Build a fired guardrail EvalDefinition mirroring the T1 guardrail shape."""
+) -> CheckDefinition:
+    """Build a fired guardrail CheckDefinition mirroring the T1 guardrail shape."""
     config: dict[str, Any] = {
         "interception_point": "input",
         "action": action,
@@ -91,13 +91,13 @@ def _guardrail(
     }
     if detection_type == "json_schema":
         config["detection"] = {"type": "json_schema", "schema": {"type": "object"}}
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG,
         pipeline_id=uuid.uuid4(),
         node_id="node_a",
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="warn",
     )
@@ -191,10 +191,10 @@ def test_regex_revalidation_with_empty_pattern_fails_closed():
     """MAJOR-1: a regex revalidator with an empty pattern/field must NOT mark the
     correction resolved (fail closed) — the empty-pattern engine failure is not
     inverted into a false pass."""
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
     from farna.core.guardrails.correction import _revalidate_regex
 
-    engine = EvalEngine()
+    engine = CheckEngine()
     # Empty pattern/field (the pre-fix default) -> passed=False (fail closed).
     result = _revalidate_regex(engine, {"body": "anything"}, pattern="", field="")
     assert result.passed is False
@@ -215,18 +215,18 @@ def test_model_judge_revalidation_carries_the_rubric_as_a_typed_question():
     reaches the judge through the guarded input (an empty field previously
     produced empty content, so the judge validated nothing).
     """
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
     from farna.core.guardrails.correction import _revalidate_model_judge
 
     captured: dict[str, Any] = {}
 
-    def judge(output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
-        captured["config"] = dict(eval_def.config)
+    def judge(output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+        captured["config"] = dict(check_def.config)
         captured["output"] = dict(output)
         return {"passed": True, "detail": "clear"}
 
     result = _revalidate_model_judge(
-        EvalEngine(),
+        CheckEngine(),
         {"body": "safe content"},
         judge_callable=judge,
         rubric="does it still contain the guarded data?",
@@ -245,14 +245,14 @@ def test_model_judge_revalidation_carries_the_rubric_as_a_typed_question():
 
 def test_model_judge_revalidation_without_a_backend_raises_loudly():
     """A rubric that cannot be represented is an error, never a silent default."""
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
     from farna.core.guardrails.correction import _revalidate_model_judge
 
     with pytest.raises(ValueError, match="revalidation model backend"):
         _revalidate_model_judge(
-            EvalEngine(),
+            CheckEngine(),
             {"body": "x"},
-            judge_callable=lambda output, eval_def: {"passed": True},
+            judge_callable=lambda output, check_def: {"passed": True},
             rubric="rubric",
             model_backend_id=None,
         )
@@ -303,7 +303,7 @@ def test_model_judge_revalidation_requires_different_backend():
     assert ok.revalidation_model_backend_id != ok.model_backend_id
 
 
-def test_from_eval_config_parses_correction_block():
+def test_from_check_config_parses_correction_block():
     config = {
         "interception_point": "input",
         "action": "block",
@@ -314,7 +314,7 @@ def test_from_eval_config_parses_correction_block():
             "output_schema": {"type": "object"},
         },
     }
-    correction = CorrectionDefinition.from_eval_config(config)
+    correction = CorrectionDefinition.from_check_config(config)
     assert correction.id == "c1"
     assert correction.guardrail_id == "g1"
 
@@ -851,13 +851,13 @@ async def test_dispatch_reject_correction_resolves_and_dispatches():
             "concurrency_cap": 1,
         },
     }
-    guardrail = EvalDefinition(
+    guardrail = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG,
         pipeline_id=run.pipeline_id,
         node_id="node_a",
         name="gr_no_secrets",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=guardrail_config,
         failure_behaviour="warn",
     )
@@ -949,12 +949,12 @@ async def test_dispatch_reject_correction_no_correction_guardrail_returns_none()
 
 async def test_model_judge_revalidation_family_runs_the_bound_judge() -> None:
     """The MODEL_JUDGE revalidation branch dispatches to the injected judge."""
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
     from farna.core.guardrails.correction import _run_different_family_revalidation
 
     captured: list[dict[str, Any]] = []
 
-    def _judge(output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
+    def _judge(output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
         captured.append(output)
         return {"passed": True, "score": 1.0, "detail": "clean"}
 
@@ -964,7 +964,7 @@ async def test_model_judge_revalidation_family_runs_the_bound_judge() -> None:
     )
 
     result = await _run_different_family_revalidation(
-        EvalEngine(),
+        CheckEngine(),
         {"body": "clean"},
         family=CorrectionDetectorFamily.MODEL_JUDGE,
         correction=correction,

@@ -121,7 +121,7 @@ async def test_unsupported_query_resource(connector):
 
 async def test_unsupported_write_resource(connector):
     with pytest.raises(ValueError, match="Unsupported Gitea write resource"):
-        await connector.write(ConnectorPayload(resource="branch", data={}))
+        await connector.write(ConnectorPayload(resource="unknown", data={}))
 
 
 def test_connector_type(connector):

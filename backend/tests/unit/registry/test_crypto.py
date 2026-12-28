@@ -321,6 +321,7 @@ class TestModuleExports:
         expected = {
             "generate_keypair",
             "get_trust_anchor_public_key_pem",
+            "public_key_pem_from_private",
             "sign",
             "sign_with_trust_anchor",
             "verify",

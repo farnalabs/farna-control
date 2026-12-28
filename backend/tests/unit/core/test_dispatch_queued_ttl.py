@@ -123,7 +123,7 @@ async def test_queued_ttl_cancellation_propagates() -> None:
 async def test_queued_ttl_failure_is_logged_not_raised(caplog: pytest.LogCaptureFixture) -> None:
     """The job is already enqueued — a TTL failure must not fail the dispatch."""
     redis = AsyncMock()
-    redis.eval.side_effect = RuntimeError("EVAL unsupported")
+    redis.eval.side_effect = RuntimeError("CHECK unsupported")
 
     with caplog.at_level("WARNING"):
         await dispatch._apply_queued_ttl(redis, _QUEUED_JOB_ID)  # type: ignore[arg-type]

@@ -104,7 +104,7 @@ _COMPOSE_FILES = (
     _REPO_ROOT / "deploy" / "compose" / "docker-compose.test.yml",
 )
 
-_POSTGRES_MAJOR = re.compile(r"postgres:(\d+)")
+_POSTGRES_MAJOR = re.compile(r"(?<!@)postgres:(\d+)(?![\d/])")
 
 
 def _read(path: Path) -> str:

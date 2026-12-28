@@ -427,7 +427,6 @@ async def _transient_decision(executor: Any, policy: Any) -> dict[str, Any]:
             org_id=ORG,
             graph_json={"nodes": [{"id": "n1"}], "edges": []},
             graph_idempotent=True,
-            single_sandbox_node=False,
             model_backend_hub=None,
             connector_hub=None,
             broker=broker,
@@ -992,8 +991,8 @@ async def _execute_with_capacity(*, active_runs: int, max_concurrent: int = 1) -
                 }
             ),
         ),
-        patch.object(executor, "_load_eval_defs_for_pipeline", AsyncMock(return_value=[])),
-        patch.object(executor, "_build_eval_defs_by_node", MagicMock(return_value={})),
+        patch.object(executor, "_load_check_defs_for_pipeline", AsyncMock(return_value=[])),
+        patch.object(executor, "_build_check_defs_by_node", MagicMock(return_value={})),
         patch.object(executor, "_read_org_sandbox_cap_full", AsyncMock(return_value=(None, False, "all"))),
         patch.object(executor, "_read_org_run_concurrency_limit", AsyncMock(return_value=None)),
         # The executor binds these names at module import, so patch THEM there
@@ -1340,8 +1339,8 @@ async def test_at_ceiling_fence_rejection_does_not_stream_in_execute() -> None:
                 }
             ),
         ),
-        patch.object(executor, "_load_eval_defs_for_pipeline", AsyncMock(return_value=[])),
-        patch.object(executor, "_build_eval_defs_by_node", MagicMock(return_value={})),
+        patch.object(executor, "_load_check_defs_for_pipeline", AsyncMock(return_value=[])),
+        patch.object(executor, "_build_check_defs_by_node", MagicMock(return_value={})),
         patch.object(executor, "_read_org_sandbox_cap_full", AsyncMock(return_value=(None, False, "all"))),
         patch.object(executor, "_read_org_run_concurrency_limit", AsyncMock(return_value=None)),
         patch.object(ex, "count_active_runs_for_pipeline", AsyncMock(return_value=0)),
@@ -1405,7 +1404,7 @@ def test_retry_budget_exhausted_bare_spelling_canonicalizes() -> None:
 
 
 def test_readiness_detail_renders_the_retry_budget_counter() -> None:
-    from farna.api.routes.health import _format_reconcile_detail
+    from farna.core.health import _format_reconcile_detail
 
     detail = _format_reconcile_detail({"retry_budget_exhausted": 4})
     assert "retry_budget_exhausted=4" in detail
