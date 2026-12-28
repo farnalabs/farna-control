@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import farna.core.runtime_provider.docker as docker_module
+from farna.core import sandbox_floor
 from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 from farna.core.runtime_provider.docker import DockerRuntimeProvider
 from farna.core.runtime_provider.workspace_layout import (
@@ -43,6 +45,10 @@ def test_no_host_workspace_keeps_tmpfs_defaults_and_no_bind() -> None:
     assert "/home/user" in tmpfs
     assert "/tmp" in tmpfs
     assert config["Env"] == ["A=1"]
+
+
+def test_tmpfs_tmp_constant_is_shared_with_sandbox_floor() -> None:
+    assert docker_module._TMPFS_TMP is sandbox_floor._TMPFS_TMP
 
 
 def test_host_workspace_is_the_only_rw_bind_mount(tmp_path: Path) -> None:
