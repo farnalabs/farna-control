@@ -23,7 +23,8 @@ The shared constant is `REQUIRED_CHECK_CONTEXT` in
 `backend/src/farna/connectors/required_check.py`. GitHub re-exports it as
 `farna.connectors.github.REQUIRED_CHECK_CONTEXT`, and a unit test
 (`backend/tests/unit/connectors/test_gitea_required_check.py::test_shared_vocabulary_matches_github_constants`)
-asserts the two names are the same object so the vocabulary cannot drift. Treat
+asserts the GitHub connector does not redeclare the constant and that both names
+equal `farna-control/verdict`, so the vocabulary cannot drift. Treat
 the context as a contract: a repository's branch-protection rule stores this
 exact string, so renaming it
 silently un-blocks every merge until an operator updates the rule. Do not
@@ -96,9 +97,12 @@ apply these rules:
 - The repository identifier must be safe for the request path. GitHub, Gitea
   and Forgejo require `owner/name`: exactly two non-empty segments, no
   `.`/`..` traversal segment, no whitespace, and only safe characters. GitLab
-  takes `project` (or the alias `repo`) as a non-empty string project path or
-  project id, and percent-encodes it as one path segment (`group/sub/project`
-  becomes `group%2Fsub%2Fproject`).
+  takes `project` (or the alias `repo`) as a non-empty string: a numeric
+  project id or a slash-separated project path. It rejects any whitespace,
+  backslashes, empty segments (leading, trailing or doubled `/`), `.`/`..`
+  segments, and segment characters outside `[A-Za-z0-9._-]`, then
+  percent-encodes it as one path segment (`group/sub/project` becomes
+  `group%2Fsub%2Fproject`).
 - `context` is optional and defaults to `farna-control/verdict`; when supplied
   it must be a non-empty string.
 - `state` must be one of `success` or `failure`.
@@ -234,10 +238,11 @@ under `enforcement` (see the read-before-publish invariant above).
 - **GitLab** can never report `enforced` and never emits `required`. GitLab's
   status-check gate applies to External Status Checks, which are answered per
   merge request, and a plain commit status cannot satisfy one. It matches a
-  branch against its protected-branch rules by exact name or wildcard
-  (`release/*` protects `release/1.0`). When the context matches an applicable
-  required External Status Check the connector reports `advisory` with
-  `required_by_app_only`; otherwise `not_required`. See
+  branch against its protected-branch rules by exact name or GitLab's `*`-only
+  wildcard (`*` matches any characters including `/`; every other character is
+  literal, so `release/*` protects `release/1.0`). When the context matches an
+  applicable required External Status Check the connector reports `advisory`
+  with `required_by_app_only`; otherwise `not_required`. See
   [`gitlab-required-status-check.md`](./gitlab-required-status-check.md).
 
 ## Per-forge matrix
@@ -247,7 +252,7 @@ under `enforcement` (see the read-before-publish invariant above).
 | GitHub | `github` | `POST /repos/{owner}/{repo}/statuses/{sha}` | `GET /repos/{owner}/{repo}/branches/{branch}/protection` | Can report `enforced`; all reasons including `required_by_app_only` | [`github-required-status-check.md`](./github-required-status-check.md) |
 | Gitea | `gitea` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (status-check fields on the Gitea 1.22 Branch object) | Can report `enforced`; never `required_by_app_only` | [`gitea-required-status-check.md`](./gitea-required-status-check.md) |
 | Forgejo | `forgejo` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (same Gitea-compatible API as Gitea) | Can report `enforced`; never `required_by_app_only` | [`forgejo-required-status-check.md`](./forgejo-required-status-check.md) |
-| GitLab | `gitlab` | `POST /projects/{project}/statuses/{sha}` on the API base | Branch existence, protected-branch list (exact or wildcard match), project setting and external-status-check reads | Never `enforced`; advisory (`required_by_app_only` / `not_required` / etc.) or `unknown` | [`gitlab-required-status-check.md`](./gitlab-required-status-check.md) |
+| GitLab | `gitlab` | `POST /projects/{project}/statuses/{sha}` on the API base | Branch existence, protected-branch list (exact or `*` wildcard match), project setting and external-status-check reads (paginated lists) | Never `enforced`; advisory (`required_by_app_only` / `not_required` / etc.) or `unknown` | [`gitlab-required-status-check.md`](./gitlab-required-status-check.md) |
 
 The GitHub publish and protection paths use the GitHub API base
 (`https://api.github.com`, or a GHES `base_url`). The Gitea and Forgejo paths

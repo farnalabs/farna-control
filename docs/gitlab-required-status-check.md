@@ -49,10 +49,13 @@ token scope that changes this.
 ### Project identifier
 
 The project is supplied as `project` or its alias `repo` (exactly one of the
-two, never both) as a non-empty string: a project path such as
+two, never both) as a non-empty string: a slash-separated project path such as
 `group/subgroup/project`, or a numeric project id written as a string. The
-connector percent-encodes the value as a single path segment, so
-`group/sub/project` becomes `group%2Fsub%2Fproject` in every request path.
+connector validates the value before percent-encoding it as a single path
+segment, so `group/sub/project` becomes `group%2Fsub%2Fproject` in every request
+path. Validation rejects any whitespace (including surrounding whitespace),
+backslashes, empty segments (a leading, trailing or doubled `/`), `.` or `..`
+segments, and any segment character outside `[A-Za-z0-9._-]`.
 
 ### Token permissions
 
@@ -191,12 +194,14 @@ The read sequence, relative to the API base:
    `per_page=100`, following the response `X-Next-Page` header (bounded to 100
    pages). GitLab returns the protection rule name, which may be a wildcard
    (for example `release/*`) instead of the branch name, so the connector
-   matches `branch` against each rule's `name` by exact match or shell-style
-   wildcard (`fnmatch.fnmatchcase`; `release/*` protects `release/1.0`). When
-   no rule matches, the record is `protected: false`, `enforced: false`,
-   `state: "advisory"`, `reason: "branch_not_protected"`. A non-list body, a
-   non-object entry, a missing/non-string/empty `name`, invalid JSON, or more
-   pages than the bound reports `state: "unknown"`,
+   matches `branch` against each rule's `name` by exact match or GitLab's
+   `*`-only wildcard. In a pattern, `*` matches any characters including `/`;
+   every other character, including `?` and `[...]`, is literal. So `release/*`
+   protects `release/1.0`, while `release/?` covers only the literal branch
+   name `release/?`. When no rule matches, the record is `protected: false`,
+   `enforced: false`, `state: "advisory"`, `reason: "branch_not_protected"`. A
+   non-list body, a non-object entry, a missing/non-string/empty `name`, invalid
+   JSON, or more pages than the bound reports `state: "unknown"`,
    `reason: "protection_unreadable"`. An HTTP error on the list propagates.
 3. **Project setting:** `GET /projects/{encoded}` and read
    `only_allow_merge_if_all_status_checks_passed`. A non-object body, a missing
@@ -205,18 +210,23 @@ The read sequence, relative to the API base:
    `status_checks_required: false`, `enforced: false`, `state: "advisory"`,
    `reason: "status_checks_not_required"`.
 4. **External Status Checks:** when the setting is `true`, read
-   `GET /projects/{encoded}/external_status_checks`. The body must be a JSON
-   list. Each entry must be an object with a non-empty string `name` and an
-   optional `protected_branches` list (absent or `null` is treated as an empty
-   list) whose entries are objects with a string `name`. A non-list body, a
-   malformed entry, or an `"protected_branches"` that is not such a list reports
-   `state: "unknown"`, `reason: "protection_unreadable"`.
+   `GET /projects/{encoded}/external_status_checks` with `per_page=100`,
+   following the response `X-Next-Page` header (bounded to 100 pages). Each
+   page body must be a JSON list. Each entry must be an object with a non-empty
+   string `name` and an optional `protected_branches` list (absent or `null` is
+   treated as an empty list) whose entries are objects with a string `name`. A
+   non-list body on any page, a malformed entry, an `"protected_branches"` that
+   is not such a list, or more pages than the bound reports
+   `state: "unknown"`, `reason: "protection_unreadable"`. An HTTP error on the
+   list propagates.
 5. **Applicable checks:** an entry applies to every branch when its
    `protected_branches` is absent or empty, and to a branch when a
-   `protected_branches` entry has `name` equal to the branch or matching it as
-   a wildcard (`release/*` protects `release/1.0`). The applicable names,
-   de-duplicated in order, become `required_contexts`; `required_checks` is one
-   `{"context": name, "app_id": null}` entry per applicable name.
+   `protected_branches` entry has `name` equal to the branch or matching it
+   with GitLab's `*`-only wildcard (`*` matches any characters including `/`;
+   every other character is literal, so `release/*` protects `release/1.0`).
+   The applicable names, de-duplicated in order, become `required_contexts`;
+   `required_checks` is one `{"context": name, "app_id": null}` entry per
+   applicable name.
 6. **Verdict:** a plain commit status can never satisfy an External Status
    Check, so the record is always `enforced: false`, `state: "advisory"`. When
    `context` is in `required_contexts`, `reason` is `required_by_app_only`;
@@ -260,7 +270,7 @@ implement that flow and does not claim enforcement.
 
 | Filter | Required | Rule |
 |---|---|---|
-| `project` or `repo` | exactly one | Non-empty string project path or numeric project id as a string; never both keys. Percent-encoded as one path segment. |
+| `project` or `repo` | exactly one | Non-empty string: a numeric project id or a slash-separated project path. No whitespace or backslash; each segment must be `[A-Za-z0-9._-]+` with no empty, `.` or `..` segment. Never both keys. Percent-encoded as one path segment. |
 | `branch` | yes | Non-empty string, a safe ref with no traversal or query characters. Whitespace is trimmed. |
 | `context` | no | Defaults to `farna-control/verdict`; must be a non-empty string when supplied. |
 
@@ -286,10 +296,10 @@ input raises a `ValueError` naming GitLab and the resource.
 | Situation | Behaviour |
 |---|---|
 | Branch missing | The read fails with the HTTP status (via the connector's API error); never advisory. |
-| Branch exists but no protected-branch rule matches it (exact name or wildcard) | `protected: false`, `state: "advisory"`, `reason: "branch_not_protected"`. |
+| Branch exists but no protected-branch rule matches it (exact name or `*` wildcard) | `protected: false`, `state: "advisory"`, `reason: "branch_not_protected"`. |
 | Protected-branch list malformed (non-list body, non-object entry, missing/non-string/empty `name`, invalid JSON) or more pages than the 100-page bound | `state: "unknown"`, `reason: "protection_unreadable"`. |
 | Project setting missing, non-boolean, or project body unreadable | `state: "unknown"`, `reason: "protection_unreadable"`. |
-| External Status Checks response malformed (non-list, bad entry, bad `protected_branches`) or invalid JSON | `state: "unknown"`, `reason: "protection_unreadable"`. |
+| External Status Checks response malformed (non-list page, bad entry, bad `protected_branches`), invalid JSON, or more pages than the 100-page bound | `state: "unknown"`, `reason: "protection_unreadable"`. |
 | HTTP error on any read (for example `403` on the protected-branch list, project settings or external status checks) | Propagates as the connector's API error. |
 | Commit-status write with `branch` and a protection read that raises an HTTP error | The read fails first and no status is published. |
 | Commit-status write with `branch` and a protection response that cannot be interpreted | The read returns `state: "unknown"`, `reason: "protection_unreadable"` without raising; the status is still published and the `unknown` record is returned under `enforcement`. |

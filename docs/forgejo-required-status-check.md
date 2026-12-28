@@ -128,7 +128,20 @@ status-check requirement ("Require status checks to pass"), and add
 `farna-control/verdict` to the rule's status check contexts. Through the API,
 set `enable_status_check: true` and include `"farna-control/verdict"` in
 `status_check_contexts` on the branch protection rule. The rule stores the exact
-context string, so keep the published `context` unchanged.
+context string, so keep the published `context` unchanged. To bind repository
+administrators too, enable **Apply to admins** (`apply_to_admins: true`) on the
+rule; instance administrators can still bypass it (see the caveat below).
 
 After the rule is saved, `query("branch_protection")` (and a commit-status write
 that supplies `branch`) returns `state: "enforced"` and `reason: "required"`.
+
+### Administrator bypass caveat
+
+Forgejo branch protection has an `apply_to_admins` option (default `false`; the
+UI label is **Apply to admins**; also settable through the branch protection
+API). Repository administrators can bypass branch protection unless
+`apply_to_admins` is enabled on the rule, and instance administrators can bypass
+branch protection even when it is enabled. The connector's Forgejo read uses the
+shared Gitea Branch fields (`enable_status_check` and `status_check_contexts`)
+and does not read `apply_to_admins`, so it reports the branch's status-check
+configuration, not admin bypass behaviour.

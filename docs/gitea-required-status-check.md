@@ -227,6 +227,17 @@ The rule stores the exact context string, so keep the published `context` as
 The branch to protect and evaluate is the branch the merge would target
 (usually `main`), not the branch the commit was authored on.
 
+### Administrator bypass caveat
+
+Gitea 1.22 has no enforce-admins setting on branch protection (it has no
+`apply_to_admins` equivalent). Repository administrators can still bypass branch
+protection by force-merging: the web interface's **Force merge** action, or the
+merge API with `force_merge: true`. A required `farna-control/verdict` check
+therefore cannot be enforced against repository administrators on Gitea 1.22.
+The `branch_protection` read reports the branch's status-check configuration
+(`enable_status_check` and `status_check_contexts`), not whether an administrator
+can bypass it.
+
 ## Filters and data reference
 
 `query("branch_protection")` filters:
