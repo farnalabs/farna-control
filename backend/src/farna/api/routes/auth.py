@@ -1046,6 +1046,11 @@ async def _resolve_invite_account(
             detail=_MSG_INVITE_NOT_LOCAL_ACCOUNT,
         )
     elif account.password_hash is None:
+        # An invite link is held by the inviting admin, so it never sets a
+        # system admin's password.
+        if getattr(account, "is_system_admin", False) is True:
+            _log.warning("auth.accept_invite.system_admin_refused", extra={"account_id": str(account.id)})
+            await _reject_invitation(limiter, ip)
         # (c) adopt the locally-created-but-passwordless account
         account.password_hash = pw_hash
     else:
@@ -1055,7 +1060,13 @@ async def _resolve_invite_account(
     return account, existing_account
 
 
-async def _ensure_invite_membership(session: AsyncSession, account: Account, invitation: Invitation) -> None:
+async def _ensure_invite_membership(
+    session: AsyncSession,
+    account: Account,
+    invitation: Invitation,
+    limiter: AuthRateLimiter | None,
+    ip: str,
+) -> None:
     """Membership ensure for invitation enrollment: create, or reactivate a tombstone.
 
     A tombstoned membership (per-org deactivation, gh-1794/FAR-533) is not a
@@ -1063,6 +1074,9 @@ async def _ensure_invite_membership(session: AsyncSession, account: Account, inv
     instead of skipping — otherwise the token is consumed while the holder
     gains no access. The row is kept (history), aligned with the tombstone
     design.
+
+    A system admin's tombstoned membership is never reactivated this way: the
+    inviting admin chooses the role, so the invitation is refused instead.
     """
     membership = await get_membership_by_account_and_org(
         session,
@@ -1077,6 +1091,9 @@ async def _ensure_invite_membership(session: AsyncSession, account: Account, inv
             role=invitation.org_role,
         )
     elif membership.deactivated_at is not None:
+        if getattr(account, "is_system_admin", False) is True:
+            _log.warning("auth.accept_invite.system_admin_refused", extra={"account_id": str(account.id)})
+            await _reject_invitation(limiter, ip)
         await reactivate_membership(session, membership, invitation.org_role)
 
 
@@ -1162,7 +1179,7 @@ async def accept_invite(
             pw_hash = hash_password(req.password)
             account, existing_account = await _resolve_invite_account(session, invitation, pw_hash, limiter, ip)
 
-            await _ensure_invite_membership(session, account, invitation)
+            await _ensure_invite_membership(session, account, invitation, limiter, ip)
 
             consumed = await consume_invitation(session, invitation)
             if not consumed:

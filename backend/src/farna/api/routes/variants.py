@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +42,7 @@ from farna.db.crud.variant_group import (
     update_variant_group,
     validate_batch_ownership,
 )
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.ports import BindingRefusedError, UnboundSlotError
 
@@ -50,6 +52,8 @@ _CODE_VARIANT_LIST = "variant.list"
 _CODE_VARIANTS_LIST_GROUPS = "variants.list_groups"
 _CODE_VARIANTS_GET_GROUP = "variants.get_group"
 _MSG_VARIANT_GROUP_NOT_FOUND = "Variant group not found"
+_MSG_VARIANT_SNAPSHOT_NOT_UUID = "variants[].snapshot_id must be a UUID"
+_MSG_VARIANT_SNAPSHOT_PIPELINE = "variants[].snapshot_id must refer to a snapshot of this variant group's pipeline"
 _CODE_VARIANTS_UPDATE_GROUP = "variants.update_group"
 _CODE_VARIANTS_DELETE_GROUP = "variants.delete_group"
 _CODE_VARIANTS_RESTORE_GROUP = "variants.restore_group"
@@ -192,7 +196,10 @@ def _collect_snapshot_ids(variants: list[Any]) -> list[uuid.UUID]:
         if isinstance(raw, uuid.UUID):
             out.append(raw)
         else:
-            out.append(uuid.UUID(str(raw)))
+            try:
+                out.append(uuid.UUID(str(raw)))
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_VARIANT_SNAPSHOT_NOT_UUID) from None
     return out
 
 
@@ -219,6 +226,24 @@ async def _assert_variant_ownership(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Variant group references a pipeline or snapshot outside your organisation.",
         ) from None
+
+
+async def _require_variant_snapshot_pins(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    snapshot_ids: list[uuid.UUID],
+) -> None:
+    result = await session.execute(
+        select(PipelineSnapshot.id).where(
+            PipelineSnapshot.id.in_(snapshot_ids),
+            PipelineSnapshot.pipeline_id == pipeline_id,
+            PipelineSnapshot.organisation_id == org_id,
+        )
+    )
+    if set(snapshot_ids) - set(result.scalars()):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_VARIANT_SNAPSHOT_PIPELINE)
 
 
 def _variant_to_response(group: Any) -> dict[str, Any]:
@@ -253,11 +278,18 @@ async def create_group(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            snapshot_ids = _collect_snapshot_ids([v.model_dump() for v in req.variants])
             await _assert_variant_ownership(
                 session,
                 org_id=principal.organisation_id,
                 pipeline_id=req.pipeline_id,
-                snapshot_ids=_collect_snapshot_ids([v.model_dump() for v in req.variants]),
+                snapshot_ids=snapshot_ids,
+            )
+            await _require_variant_snapshot_pins(
+                session,
+                org_id=principal.organisation_id,
+                pipeline_id=req.pipeline_id,
+                snapshot_ids=snapshot_ids,
             )
             group = await create_variant_group(
                 session,
@@ -405,12 +437,21 @@ async def update_group(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            snapshot_ids = _collect_snapshot_ids([v.model_dump() for v in req.variants])
             await _assert_variant_ownership(
                 session,
                 org_id=principal.organisation_id,
                 pipeline_id=req.pipeline_id,
-                snapshot_ids=_collect_snapshot_ids([v.model_dump() for v in req.variants]),
+                snapshot_ids=snapshot_ids,
             )
+            existing = await get_variant_group(session, group_id)
+            if existing is not None:
+                await _require_variant_snapshot_pins(
+                    session,
+                    org_id=principal.organisation_id,
+                    pipeline_id=existing.pipeline_id,
+                    snapshot_ids=snapshot_ids,
+                )
             group = await update_variant_group(
                 session,
                 group_id,
