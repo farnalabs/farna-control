@@ -407,8 +407,8 @@ async def _do_get_otel_endpoint(
 
     Best-effort enrichment (FAR-198 trace_url deep-link): a DB failure must
     never turn a run-detail request into an error — the run response is valid
-    without a trace_url. Takes the resolved principal (not a bare org id) so
-    the ADR 070 §5 credential scope is derived from the server-side binding.
+    without a trace_url. The resolved principal supplies the ADR 070 §5
+    credential scope.
     """
     org_id = principal.organisation_id
     try:

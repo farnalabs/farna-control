@@ -577,8 +577,8 @@ async def _deny_hitl_review(
     account_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     exc: HitlReviewWeakeningDenied,
+    principal: AuthenticatedPrincipal,
     request_id: str | None = None,
-    principal: AuthenticatedPrincipal | None = None,
 ) -> None:
     """Append the denial audit event and translate to HTTP (hitl-gate-removal-guard-plan.md v19 §5).
 
@@ -589,8 +589,7 @@ async def _deny_hitl_review(
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
-            if principal is not None:
-                await set_rls_credential_scope_for_principal(session, principal)
+            await set_rls_credential_scope_for_principal(session, principal)
             payload = exc.payload_json or {
                 "caller_type": "rest",
                 "reason_code": exc.reason_code,

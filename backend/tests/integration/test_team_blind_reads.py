@@ -142,7 +142,7 @@ def _record_execute(session: AsyncSession) -> _Recorded:
         recorded.sql.append(str(statement))
         return await original(statement, *args, **kwargs)
 
-    session.execute = _spy  # type: ignore[method-assign]
+    session.execute = _spy  # type: ignore[method-assign]  # test spy capturing executed SQL text
     return recorded
 
 

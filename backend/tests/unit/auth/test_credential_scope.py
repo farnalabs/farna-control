@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import inspect
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from farna.api.routes.api_keys import ApiKeyCreate, ApiKeyUpdate
@@ -85,26 +86,33 @@ def test_unknown_key_scope_fails_closed() -> None:
 
 
 def test_client_supplied_team_field_cannot_influence_the_derivation() -> None:
-    """A request-body ``team_id`` is not an input to the credential scope.
+    """The derivation follows the server-bound key row, never a request body.
 
-    ``ApiKeyCreate`` / ``ApiKeyUpdate`` carry a client ``team_id``. The
-    derivation reads only the resolved principal's server-stamped fields: an
-    org-scoped key stays ``org`` scope and a team-scoped key stays ``None``
-    regardless of any request body carrying a team value.
+    ``_bind_api_key_principal`` builds the principal from the validated key row;
+    ``ApiKeyCreate`` / ``ApiKeyUpdate`` carry a client ``team_id`` that persists
+    a key row and never enters the binding.
     """
-    org_key = _principal(via_api_key=True, key_scope="org")
-    team_key = _principal(via_api_key=True, key_scope="org", team_id=_TEAM_ID)
+    from farna.auth.dependencies import _bind_api_key_principal
 
+    def _key_row(team_id: uuid.UUID | None) -> SimpleNamespace:
+        return SimpleNamespace(
+            name="ci",
+            organisation_id=_ORG_ID,
+            account_id=_ACCOUNT_ID,
+            role="operator",
+            scope="org",
+            team_id=team_id,
+        )
+
+    org_key_principal = _bind_api_key_principal(None, _key_row(None), "operator", None)
+    team_key_principal = _bind_api_key_principal(None, _key_row(_TEAM_ID), "operator", None)
     create_body = ApiKeyCreate(name="ci", team_id=str(_OTHER_TEAM_ID))
     update_body = ApiKeyUpdate(team_id=None)
 
     assert create_body.team_id == str(_OTHER_TEAM_ID)
     assert update_body.team_id is None
-    assert credential_scope_for_principal(org_key) == CREDENTIAL_SCOPE_ORG
-    assert credential_scope_for_principal(team_key) is None
-    # The client value is a string while the derived scope is the closed
-    # vocabulary value — the body is not what produced the scope.
-    assert credential_scope_for_principal(org_key) != create_body.team_id
+    assert credential_scope_for_principal(org_key_principal) == CREDENTIAL_SCOPE_ORG
+    assert credential_scope_for_principal(team_key_principal) is None
 
 
 def test_setter_takes_only_a_session_and_a_resolved_principal() -> None:

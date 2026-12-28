@@ -159,12 +159,6 @@ async def get_evidence_index_endpoint(
             await set_rls_org(session, organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             await _bound_statement_timeout(session)
-            # ADR 070: the index is an org-wide evidence read (it aggregates
-            # every team's runs and run snapshots), so it must not be narrowed
-            # by the caller's team-scoped RLS context. team_blind_org_scope
-            # widens ONLY the team clause within this organisation and restores
-            # the caller's GUCs on exit; a future non-admin holder of the
-            # permission therefore still gets the whole-org index.
             async with team_blind_org_scope(session, organisation_id):
                 return await build_evidence_index(
                     session,

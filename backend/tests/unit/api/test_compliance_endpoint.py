@@ -629,12 +629,7 @@ class TestStatementTimeoutFailureArm:
 
 
 class TestEvidenceIndexTeamBlindScope:
-    """ADR 070: the org-wide evidence index is built inside team_blind_org_scope.
-
-    A future non-admin holder of the evidence-index permission must still get the
-    whole-organisation index, not only the slice their team-scoped RLS context
-    covers. Removing the wrap fails the wiring assertion below.
-    """
+    """ADR 070: the org-wide evidence index is built inside team_blind_org_scope."""
 
     async def test_index_build_runs_inside_team_blind_org_scope(
         self,

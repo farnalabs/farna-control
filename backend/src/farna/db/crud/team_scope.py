@@ -21,6 +21,7 @@ authenticated principal (``db.rls.set_rls_org``) BEFORE widening.
 """
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -33,6 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
 from farna.db.models.team_membership import TeamMembership
+
+_log = logging.getLogger(__name__)
 
 # FAR-1515 CRITICAL 1: candidate rows behind the connector/model-backend team
 # gates must be read TEAM-BLIND but ORG-SCOPED. ``rls_team_isolation``
@@ -222,13 +225,22 @@ async def team_blind_org_scope(session: AsyncSession, org_id: uuid.UUID) -> Asyn
     prev_org, prev_exec_ctx = (await session.execute(text(_RLS_READ_GUCS_SQL))).one()
     _assert_session_org_matches(prev_org, org_id)
     await session.execute(text(_RLS_WIDEN_SQL), {"oid": str(org_id)})
+    params = {"oid": prev_org or "", "exec_ctx": prev_exec_ctx or ""}
+    raised = False
     try:
         yield
+    except BaseException:
+        raised = True
+        raise
     finally:
-        await session.execute(
-            text(_RLS_RESTORE_SQL),
-            {"oid": prev_org or "", "exec_ctx": prev_exec_ctx or ""},
-        )
+        try:
+            await session.execute(text(_RLS_RESTORE_SQL), params)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if not raised:
+                raise
+            _log.debug("team_scope.team_blind_restore_failed_after_error", exc_info=True)
 
 
 async def pipelines_binding_connector(

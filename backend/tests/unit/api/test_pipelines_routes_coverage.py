@@ -357,6 +357,12 @@ async def test_deny_hitl_review_audits_and_raises_403() -> None:
             account_id=_USER_ID,
             pipeline_id=_PIPELINE_ID,
             exc=exc,
+            principal=AuthenticatedPrincipal(
+                username="operator@test",
+                organisation_id=_ORG_ID,
+                account_id=_USER_ID,
+                org_role="operator",
+            ),
         )
 
     assert excinfo.value.status_code == denial_http_status("gate-removal")
@@ -380,6 +386,12 @@ async def test_deny_hitl_review_audit_failure_still_raises() -> None:
             account_id=_USER_ID,
             pipeline_id=_PIPELINE_ID,
             exc=exc,
+            principal=AuthenticatedPrincipal(
+                username="operator@test",
+                organisation_id=_ORG_ID,
+                account_id=_USER_ID,
+                org_role="operator",
+            ),
         )
 
     assert excinfo.value.status_code == 403

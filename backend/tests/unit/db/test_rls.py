@@ -539,12 +539,7 @@ class TestClearRlsBootstrapContext:
         assert _TENANT_KEY_BOOTSTRAP not in session.info
 
     async def test_never_sets_the_credential_scope_guc(self) -> None:
-        """The bootstrap clear path must touch ONLY app.bootstrap_context.
-
-        The interactive-bootstrap clear path runs at the end of every
-        ``bootstrap_read`` block; if it also wrote ``app.credential_scope`` it
-        would grant the org-scoped-credential arm to pre-auth flows.
-        """
+        """The bootstrap clear writes only app.bootstrap_context."""
         session = _make_session(dialect="postgresql")
 
         await clear_rls_bootstrap_context(session)

@@ -10,6 +10,7 @@ from jwt import InvalidTokenError as JWTError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.api.db_error_handling import raise_session_contract_error
+from farna.auth.api_key import KEY_SCOPE_ORG
 from farna.auth.jwt import (
     CLIENT_KIND_PROGRAMMATIC,
     AuthenticatedPrincipal,
@@ -85,25 +86,17 @@ class OrganisationMembershipNotFound(HTTPException):
 def credential_scope_for_principal(principal: AuthenticatedPrincipal) -> str | None:
     """Return the ADR 070 §5 RLS credential-scope value for *principal*, else ``None``.
 
-    Derived ONLY from server-resolved principal fields — never request input. A
-    request body carries a ``team_id`` field (``ApiKeyCreate`` / ``ApiKeyUpdate``)
-    that persists an API-key row; it never reaches this function. The
-    principal's ``via_api_key`` / ``key_scope`` / ``team_id`` are stamped by the
-    server-side credential binding (a decoded JWT or the validated ``mk_`` key
-    row) in :func:`_bind_api_key_principal` and :func:`get_current_tenant_user`.
-
-    An org-scoped API key with no team gets ``CREDENTIAL_SCOPE_ORG``. Every other
-    principal — a browser JWT, a user-scoped key, a team-scoped key, an unknown
-    scope — gets ``None`` (fail closed: the GUC stays unset).
+    Derived only from the server-stamped fields of the resolved principal: an
+    org-scoped API key with no team (``via_api_key``, ``key_scope == 'org'`` and
+    ``team_id is None``) gets ``CREDENTIAL_SCOPE_ORG``. A browser JWT, a
+    user-scoped key, a team-scoped key and an unknown scope all get ``None``
+    (the GUC stays unset). A missing field reads as its fail-closed default, so
+    a lightweight principal stand-in never gains the arm.
     """
     if not getattr(principal, "via_api_key", False):
         return None
     if getattr(principal, "team_id", None) is not None:
         return None
-    # Imported lazily so this module stays import-light and cannot cycle through
-    # farna.auth.api_key (which imports farna.db.rls).
-    from farna.auth.api_key import KEY_SCOPE_ORG
-
     if getattr(principal, "key_scope", None) != KEY_SCOPE_ORG:
         return None
     return CREDENTIAL_SCOPE_ORG

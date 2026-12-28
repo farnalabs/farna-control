@@ -21,7 +21,17 @@ pin the structure that makes that impossible:
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
+
+# The app import builds the database engine at import time; keep this file
+# runnable standalone like the other app-importing architecture tests.
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
+os.environ.setdefault("SECRET_KEY", "a" * 32)
+os.environ.setdefault("FERNET_KEY", "a" * 32)
+os.environ.setdefault("REDIS_URL", "")
+os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
+os.environ.setdefault("FARNA_CONTROL_CSRF_ENABLED", "false")
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "farna"
 
@@ -195,3 +205,87 @@ def test_every_principal_helper_call_passes_a_resolved_principal() -> None:
 
     assert calls_seen > 0, "no set_rls_credential_scope_for_principal call site was found — the scan is broken"
     assert not offenders, "a credential-scope helper call does not pass a resolved principal:\n" + "\n".join(offenders)
+
+
+def _org_only_blocks(source: str, tree: ast.Module) -> list[tuple[str, int, bool]]:
+    blocks: list[tuple[str, int, bool]] = []
+    lines = source.splitlines()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.With, ast.AsyncWith)):
+            continue
+        context_exprs = " ".join(ast.get_source_segment(source, item.context_expr) or "" for item in node.items)
+        if "begin()" not in context_exprs:
+            continue
+        segment = "\n".join(lines[node.lineno - 1 : node.end_lineno])
+        if "set_rls_org(" not in segment or "set_rls_user_context(" in segment:
+            continue
+        enclosing = _enclosing_function(tree, node.lineno)
+        has_scope = "set_rls_credential_scope_for_principal(" in segment
+        blocks.append((enclosing, node.lineno, has_scope))
+    return blocks
+
+
+def _same_module_reachable(tree: ast.Module, entry: str) -> set[str]:
+    funcs: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs.setdefault(node.name, []).append(node)
+    if entry not in funcs:
+        return set()
+    seen: set[str] = set()
+    pending = [entry]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for fn in funcs.get(name, []):
+            for child in ast.walk(fn):
+                if not isinstance(child, ast.Call):
+                    continue
+                callee = child.func
+                if isinstance(callee, ast.Name) and callee.id in funcs:
+                    pending.append(callee.id)
+                elif isinstance(callee, ast.Attribute) and callee.attr in funcs:
+                    pending.append(callee.attr)
+    return seen
+
+
+def test_any_credential_org_only_transactions_set_the_credential_scope() -> None:
+    """Every API-key-reachable org-only transaction threads the credential scope.
+
+    A route that accepts an ``mk_`` API key (``any_credential``) can be reached
+    by an org-scoped key, so an org-only transaction on that request path must
+    set ``app.credential_scope`` from the resolved principal. This pins the
+    sweep against future regressions: a new org-only transaction on an
+    any-credential route without the call fails here.
+    """
+    from farna.api.main import app
+    from tests.unit.api.route_introspection import CREDENTIAL_ANY, get_all_apiroutes, get_credential_kind
+
+    parsed: dict[str, tuple[str, ast.Module]] = {}
+    for rel, source, tree in _python_files():
+        parsed[rel] = (source, tree)
+
+    violations: list[str] = []
+    checked = 0
+    for route in get_all_apiroutes(app):
+        if get_credential_kind(route) != CREDENTIAL_ANY:
+            continue
+        module = route.endpoint.__module__
+        if not module.startswith("farna."):
+            continue
+        rel = module.removeprefix("farna.").replace(".", "/") + ".py"
+        if rel not in parsed:
+            continue
+        source, tree = parsed[rel]
+        reachable = _same_module_reachable(tree, route.endpoint.__name__)
+        for enclosing, lineno, has_scope in _org_only_blocks(source, tree):
+            if enclosing not in reachable:
+                continue
+            checked += 1
+            if not has_scope:
+                violations.append(f"{rel}:{lineno} ({route.endpoint.__name__} -> {enclosing})")
+
+    assert checked > 0, "no API-key-reachable org-only transaction was found — the census is broken"
+    assert not violations, "API-key-reachable org-only transactions missing set_rls_credential_scope_for_principal:\n" + "\n".join(violations)

@@ -47,9 +47,6 @@ _RLS_CONFIG_NAMES: tuple[str, ...] = (
     "app.org_role",
     "app.execution_context",
     "app.bootstrap_context",
-    # ADR 070 §5: the org-scoped-credential arm. Transaction-local
-    # (``is_local => true``) and cleared at every pool checkout so a stale
-    # value can never grant a later request org-wide read.
     "app.credential_scope",
 )
 
@@ -58,15 +55,12 @@ _RLS_CONFIG_NAMES: tuple[str, ...] = (
 #: or empty-string (post-checkout reset) value fails closed.
 BOOTSTRAP_CONTEXT_GUC = "app.bootstrap_context"
 
-#: The GUC that carries the ADR 070 §5 org-scoped-credential arm. Read by the
-#: team predicate as ``current_setting('app.credential_scope', true) = 'org'``;
-#: a NULL (unset) or empty-string (post-checkout reset) value fails closed.
+#: The GUC reserved for the ADR 070 §5 org-scoped-credential arm. No policy
+#: reads it yet; the team predicate that adds the arm lands in a later migration.
 CREDENTIAL_SCOPE_GUC = "app.credential_scope"
 
-#: The only credential-scope value this module will write. ADR 070 §5 defines a
-#: single named arm — an org-scoped API key with no team — and nothing else.
-#: The closed vocabulary makes ``set_rls_credential_scope`` refuse any other
-#: value rather than storing an unvalidated string.
+#: The only value ``set_rls_credential_scope`` accepts — an org-scoped API key
+#: with no team. Any other value raises instead of being stored.
 CREDENTIAL_SCOPE_ORG = "org"
 
 _CREDENTIAL_SCOPE_VALUES: frozenset[str] = frozenset({CREDENTIAL_SCOPE_ORG})
