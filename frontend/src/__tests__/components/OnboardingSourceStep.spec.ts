@@ -18,6 +18,7 @@ vi.mock('@/lib/api/client', () => ({
 
 import OnboardingSourceStep from '../../components/onboarding/OnboardingSourceStep.vue'
 import SourceForgeConnection from '../../components/onboarding/SourceForgeConnection.vue'
+import SourceForgeTargetPicker from '../../components/onboarding/SourceForgeTargetPicker.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
 import RadioGroup from '../../components/ui/RadioGroup.vue'
 
@@ -987,6 +988,51 @@ describe('OnboardingSourceStep', () => {
     await settle()
 
     expect(wrapper.emitted('update:selection')?.at(-1)).toEqual([restored])
+  })
+
+  it('does not emit null when restore settles after a target selection already resolved', async () => {
+    const connectorsPending = deferred<{ data: unknown; error: undefined; response: { status: number } }>()
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') return connectorsPending.promise
+      if (url.endsWith('/health')) return ok({ ok: true, detail: 'octocat' })
+      if (url.endsWith('/code-source')) return ok(descriptor('github'))
+      return ok(null)
+    })
+    const restored = {
+      kind: 'forge' as const,
+      connectorId: 'conn-1',
+      provider: 'github' as const,
+      connectorTypeId: 'github',
+      repository: 'repo',
+      owner: 'octo',
+      ref: 'release',
+      pullRequestNumber: null,
+    }
+    const wrapper = mountStep({ initialSelection: restored })
+    await nextTick()
+
+    const connection = wrapper.findComponent(SourceForgeConnection)
+    connection.vm.$emit('connected', {
+      connectorId: 'conn-1',
+      provider: 'github',
+      connectorName: 'Onboarding GitHub',
+      capabilities: descriptorCapabilities('github'),
+      terminology: terminologyFor('github'),
+    })
+    await nextTick()
+    wrapper.findComponent(SourceForgeTargetPicker).vm.$emit('update:value', {
+      owner: 'octo',
+      repository: 'repo',
+      ref: 'release',
+      pullRequestNumber: null,
+    })
+    connection.vm.$emit('restore-settled')
+    await settle()
+
+    const selections = wrapper.emitted('update:selection') ?? []
+    expect(selections.some(args => args[0] === null)).toBe(false)
+    expect(wrapper.emitted('update:selection')?.at(-1)).toEqual([restored])
+    wrapper.unmount()
   })
 
   it('keeps a restored local selection pending while the capability load fails and restores it on retry', async () => {

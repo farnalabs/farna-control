@@ -352,15 +352,13 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
         connectError.value = connectionError.value ?? 'provider_error'
         clearConnected()
         connectorChoice.value = 'new'
-      } else if (connectedConnector.value?.connectorId === connectorId) {
-        clearConnected()
       }
       return true
     } catch (err: unknown) {
       console.warn('[onboarding-source] failed to delete unverified connector', connectorId, err)
       return false
     } finally {
-      if (cleaningConnectorId.value === connectorId) cleaningConnectorId.value = null
+      cleaningConnectorId.value = null
     }
   }
 

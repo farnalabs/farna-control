@@ -124,6 +124,27 @@ describe('SourceLocalWorkspace', () => {
     ])
   })
 
+  it('does not emit restore-settled when a retry fails and the capability is still unavailable', async () => {
+    getMock.mockRejectedValue(new Error('network down'))
+    const wrapper = mountWorkspace({
+      initialSelection: {
+        kind: 'local',
+        workspaceFolderId: '11111111-1111-1111-1111-111111111111',
+        readOnly: false,
+        folderName: 'App code',
+      },
+    })
+    await settle()
+
+    expect(wrapper.find('[data-testid="workspace-folder-load-error"]').exists()).toBe(true)
+    expect(wrapper.emitted('restore-settled')).toBeUndefined()
+
+    await wrapper.find('[data-testid="workspace-folder-retry"]').trigger('click')
+    await settle()
+
+    expect(wrapper.emitted('restore-settled')).toBeUndefined()
+  })
+
   it('renders the empty allowlist description pointing at the admin folder page', async () => {
     getMock.mockResolvedValue({ data: capability([]), error: undefined })
     const wrapper = mountWorkspace()

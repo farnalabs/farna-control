@@ -315,6 +315,32 @@ describe('SourceForgeTargetPicker', () => {
     ])
   })
 
+  it('preserves a selected pull request target branch when the branch list fails later', async () => {
+    const branchesPending = deferred<ReturnType<typeof listResponse>>()
+    getMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/repositories')) return listResponse('github', [repoItem()])
+      if (url.endsWith('/branches')) return branchesPending.promise
+      if (url.endsWith('/pull-requests')) {
+        return listResponse('github', [{ number: 7, title: 'Fix bug', target_branch: 'main', source_branch: 'feature' }])
+      }
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    const wrapper = mountPicker({ goal: 'review_pr' })
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-pull-request').vm.$emit('update:modelValue', '7')
+    await settle()
+
+    branchesPending.reject(new Error('branches down'))
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-source-branches-error"]').exists()).toBe(true)
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: '7' },
+    ])
+  })
+
   it('offers a manual owner/repository/PR-number fallback when the PR list fails or is empty', async () => {
     standardApi({ pullRequests: errorResponse(403, 'no_access: denied') })
     const wrapper = mountPicker({ goal: 'review_pr' })
