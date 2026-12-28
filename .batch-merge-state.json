@@ -1,7 +1,7 @@
 {
   "attempt": 4,
   "base_sha": "cd34d3cf9e17a537ba2d9e724dd05da6a9878f85",
-  "batch_head_sha": "c98c91ac7c899ec83000676d8b14450e5b8f4314",
+  "batch_head_sha": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac",
   "batch_id": "1798408836-f67284db",
   "branch": "batch/1798408836-f67284db",
   "checkpointed_at": "2026-12-27T22:00:57Z",
@@ -25,14 +25,14 @@
   "continuation_run_id": "fcc0c256-1d4f-438a-ba92-7900c3a424d3",
   "created_at": "2026-12-27T22:00:36Z",
   "deterministic_repair": {
-    "at": "2026-12-28T00:17:46Z",
-    "attempt": 3,
+    "at": "2026-12-28T01:30:45Z",
+    "attempt": 4,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 5/6)')",
-    "run_id": 52186282730,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: new issues gate (SonarCloud)')",
+    "run_id": 52194708404,
     "status": "fallback",
     "transforms": []
   },
@@ -214,11 +214,36 @@
       "group_total": 1,
       "partial": false,
       "sha": "c98c91ac7c899ec83000676d8b14450e5b8f4314"
+    },
+    {
+      "attempt": 4,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: new issues gate (SonarCloud)",
+      "group_total": 1,
+      "partial": false,
+      "sha": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac"
     }
   ],
-  "repair_commit": "c98c91ac7c899ec83000676d8b14450e5b8f4314",
+  "repair_commit": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: new issues gate (SonarCloud)"
+        ],
+        "key": "job:Validation: new issues gate (SonarCloud)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: new issues gate (SonarCloud)"
+    ],
+    "run_id": 52194708404
+  },
   "run_id": 52194708404,
-  "updated_at": "2026-12-28T00:54:33Z",
+  "updated_at": "2026-12-28T01:34:40Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4833,
   "version": 1
