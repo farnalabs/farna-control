@@ -341,6 +341,48 @@ async def _buffer_body(receive: Receive) -> tuple[bytes, Receive]:
     return bytes(body), replay
 
 
+class _RejectedResponseCapture:
+    def __init__(
+        self,
+        send: Send,
+        scope: Scope,
+        org_id: uuid.UUID,
+        request_body: bytes | None,
+        fingerprint: bytes | None,
+    ) -> None:
+        self._send = send
+        self._scope = scope
+        self._org_id = org_id
+        self._request_body = request_body
+        self._fingerprint = fingerprint
+        self._held: list[Message] = []
+        self._response_body = bytearray()
+        self.status_code = 0
+
+    async def __call__(self, message: Message) -> None:
+        if message["type"] == "http.response.start":
+            self.status_code = message["status"]
+        if self.status_code < 400:
+            await self._send(message)
+            return
+        self._held.append(message)
+        if message["type"] != "http.response.body":
+            return
+        self._response_body.extend(message.get("body", b"")[:_MAX_ERROR_BYTES])
+        if message.get("more_body", False):
+            return
+        await _record(
+            self._scope,
+            self._org_id,
+            self._request_body,
+            self.status_code,
+            bytes(self._response_body),
+            self._fingerprint,
+        )
+        for pending in self._held:
+            await self._send(pending)
+
+
 class ScimRejectedWriteMiddleware:
     """Pure ASGI middleware recording failed SCIM User and Group writes."""
 
@@ -362,31 +404,11 @@ class ScimRejectedWriteMiddleware:
             # The same prefix and declared length identify a retry of this body.
             request_body = None
             fingerprint = Headers(scope=scope).get("content-length", "").encode() + buffered[:MAX_INSPECTED_BYTES]
-        held: list[Message] = []
-        response_body = bytearray()
-        status_code = 0
-
-        async def capture(message: Message) -> None:
-            nonlocal status_code
-            if message["type"] == "http.response.start":
-                status_code = message["status"]
-            if status_code < 400:
-                await send(message)
-                return
-            held.append(message)
-            if message["type"] != "http.response.body":
-                return
-            response_body.extend(message.get("body", b"")[:_MAX_ERROR_BYTES])
-            if message.get("more_body", False):
-                return
-            await _record(scope, org_id, request_body, status_code, bytes(response_body), fingerprint)
-            for pending in held:
-                await send(pending)
-
+        capture = _RejectedResponseCapture(send, scope, org_id, request_body, fingerprint)
         try:
             await self.app(scope, replay, capture)
         except Exception:
             # No response was produced; the server will answer 500.
-            if status_code == 0:
+            if capture.status_code == 0:
                 await _record(scope, org_id, request_body, 500, b"", fingerprint)
             raise
