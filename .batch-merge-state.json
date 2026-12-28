@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "7364631463ab9714429bd49cf11eaab72a8d1c0f",
-  "batch_head_sha": "8693068ef47c1d81779f366996a50b4614e517ff",
+  "batch_head_sha": "34fa71b91f9cadfccca10238e55054888aea216c",
   "batch_id": "1798446628-be0de2a8",
   "branch": "batch/1798446628-be0de2a8",
-  "checkpointed_at": "2026-12-28T08:31:09Z",
+  "checkpointed_at": "2026-12-28T08:31:13Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -55,6 +55,13 @@
       "included_count": 7,
       "pending_count": 1,
       "pr_number": 4866
+    },
+    {
+      "checkpointed_at": "2026-12-28T08:31:13Z",
+      "head_sha": "34fa71b91f9cadfccca10238e55054888aea216c",
+      "included_count": 8,
+      "pending_count": 0,
+      "pr_number": 4870
     }
   ],
   "created_at": "2026-12-28T08:30:28Z",
@@ -190,13 +197,7 @@
       ],
       "number": 4866,
       "title": "fix(FAR-3642): avoid duplicate permissions fetch in FirstRunWizardModal"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "test/far-3239-signoff-checks",
       "head_sha": "84e23ece9e0e21248410a5b8e5842da1ecbd10fb",
@@ -210,8 +211,13 @@
       "title": "test(FAR-3239) [partial]: live SCIM acceptance-contract checks"
     }
   ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T08:31:09Z",
+  "updated_at": "2026-12-28T08:31:13Z",
   "version": 1
 }
