@@ -15,8 +15,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0406_run_budget_reservations"
-down_revision: str | None = "0405_observability_alert_trigger"
+revision: str = "0407_run_budget_reservations"
+down_revision: str | None = "0406_break_glass_function_ownership"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

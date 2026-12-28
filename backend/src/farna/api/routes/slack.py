@@ -78,8 +78,8 @@ from farna.core.trigger_engine.slack_app_mention import (
 )
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
 from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_EVENT_RESULT,
     BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
-    BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
 )
 from farna.db.crud.pipeline_snapshot import SNAPSHOT_LOCK_ATTEMPTS, create_snapshot_from_live_graph
 from farna.db.crud.trigger import load_trigger_and_org_global
@@ -724,7 +724,7 @@ async def receive_slack_event(
             trigger_id=trigger_id,
             org_id=org_id,
             trigger_type="slack_app_mention",
-            validation_result=BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
+            validation_result=BUDGET_RESERVATION_EVENT_RESULT,
             error_detail=detail if isinstance(detail, str) else BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
             payload_hash=sha256_hex(raw_body),
             raw_body=raw_body,

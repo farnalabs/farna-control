@@ -115,9 +115,9 @@ from farna.core.trigger_secrets import resolve_trigger_secret_scoped
 from farna.core.wire_keys import ALERT_PROVIDER_KEY, PAUSED, RUN_ID_KEY, SIGNATURE_VERIFIED, STATUS_KEY
 from farna.db.crud import pipeline_snapshot
 from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_EVENT_RESULT,
     BUDGET_RESERVATION_REFUSAL_CODE,
     BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
-    BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
 )
 from farna.db.crud.trigger import load_trigger_and_org_global
 from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE, Trigger
@@ -514,7 +514,7 @@ async def _record_rejected_delivery(
             trigger_id=trigger_id,
             org_id=org_id,
             trigger_type="webhook",
-            validation_result=BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
+            validation_result=BUDGET_RESERVATION_EVENT_RESULT,
             error_detail=reason or BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
             payload_hash=payload_hash,
             source_event_id=source_event_id,

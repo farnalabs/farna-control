@@ -294,8 +294,9 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
   `spent + reserved + estimate <= limit + tolerance` per org/team scope. The
   estimate defaults to `1.000000` USD via
   `FARNA_CONTROL_RUN_BUDGET_RESERVATION_USD` and tolerance defaults to `0.000000`
-  via `FARNA_CONTROL_RUN_BUDGET_OVERSHOOT_TOLERANCE_USD` (both read per call;
-  empty, malformed, non-finite or negative values fall back to the default with
-  a warning). Actual run spend can still exceed the reserved estimate and is
-  settled to the real amount; the tolerance is zero by default so no overshoot
-  is admitted without explicit configuration.
+  via `FARNA_CONTROL_RUN_BUDGET_OVERSHOOT_TOLERANCE_USD` (both read per call; an
+  absent or blank value falls back silently to the default, while malformed,
+  non-finite or negative values log a warning and fall back to the default).
+  Actual run spend can still exceed the reserved estimate and is settled to the
+  real amount; the tolerance is zero by default so no overshoot is admitted
+  without explicit configuration.

@@ -139,6 +139,60 @@ class TestCreateFeedback:
         assert body["feedback_status"] == "pending"
         assert body["review_id"] == "gate-1"
 
+    def test_create_feedback_ai_correction_budget_refusal_returns_409_and_unwinds(self, client: TestClient) -> None:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        session = _make_mock_session()
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield session
+
+        app.dependency_overrides[get_db_session] = override_session
+        error = BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.set_rls_user_context", new_callable=AsyncMock),
+            patch("farna.api.routes.feedback.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.feedback.FeedbackManager.create_feedback_record", new_callable=AsyncMock) as mock_create,
+            patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run", new_callable=AsyncMock) as spawn,
+            patch("farna.core.audit_logger.append_audit_event", new_callable=AsyncMock) as audit,
+        ):
+            mock_create.side_effect = error
+            resp = client.post(
+                f"/api/v1/runs/{_RUN_ID}/feedback",
+                json={
+                    "review_id": "gate-1",
+                    "rejection_reason": "Wrong output",
+                    "rejected_output": {"result": "bad"},
+                    "producing_node_id": "node-b",
+                    "feedback_handler_type": "ai_correction",
+                },
+            )
+
+        assert resp.status_code == 409
+        body = resp.json()
+        assert body["code"] == "budget.reservation_exceeded"
+        assert "scope=organisation" in body["detail"]
+        mock_create.assert_awaited_once()
+        assert mock_create.await_args.kwargs["feedback_handler_type"] == "ai_correction"
+        spawn.assert_not_awaited()
+        created_events = [call for call in audit.await_args_list if call.kwargs.get("event_type") == "feedback.created"]
+        assert not created_events
+        exit_args = session.begin.return_value.__aexit__.await_args.args
+        assert exit_args[0] is BudgetReservationExceededError
+        assert exit_args[1] is error
+
     def test_creates_feedback_unbound_slot_returns_409_naming_slot_and_requirement(self, client: TestClient) -> None:
         error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
         with (

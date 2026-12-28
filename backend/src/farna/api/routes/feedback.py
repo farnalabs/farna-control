@@ -238,6 +238,8 @@ async def create_feedback(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except BudgetReservationExceededError as exc:
+        raise budget_reservation_http(exc) from None
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
