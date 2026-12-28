@@ -223,8 +223,11 @@ def test_probe_bootstrapper_branches(monkeypatch: pytest.MonkeyPatch) -> None:
         ("1234.5.6", "1234.5.6"),
         ("abc0.5.1def", "0.5.1"),
         ("farna-bootstrapper 0.5", None),
+        ("1.2.3.4", "1.2.3"),
+        ("1.2.x3.4.5", "3.4.5"),
+        ("version 1.2 then 7.8.9", "7.8.9"),
     ],
-    ids=["plain", "embedded", "leading-digits", "adjacent-text", "incomplete"],
+    ids=["plain", "embedded", "leading-digits", "adjacent-text", "incomplete", "extra-segment", "failed-candidate", "second-candidate"],
 )
 def test_probe_bootstrapper_extracts_version_boundaries(monkeypatch: pytest.MonkeyPatch, output: str, expected: str | None) -> None:
     monkeypatch.setattr(rw.shutil, "which", lambda _name: "/bin/fb")
@@ -234,6 +237,43 @@ def test_probe_bootstrapper_extracts_version_boundaries(monkeypatch: pytest.Monk
         lambda *a, **k: SimpleNamespace(returncode=0, stdout=output, stderr=""),
     )
     assert rw._probe_bootstrapper() == ("/bin/fb", expected)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1.2.3.4", "1.2.3"),
+        ("1.2.3", "1.2.3"),
+        ("1.2.3.", "1.2.3"),
+        ("99.88.77", "99.88.77"),
+        ("1.2.x3.4.5", "3.4.5"),
+        ("1.2 7.8.9", "7.8.9"),
+        ("12..3.4.5", "3.4.5"),
+        ("1.2", None),
+        ("1.2.", None),
+        ("1.2.3x", "1.2.3"),
+        ("", None),
+        ("no digits", None),
+        ("1234", None),
+    ],
+    ids=[
+        "extra-segment",
+        "canonical",
+        "trailing-dot",
+        "two-digit-segments",
+        "failed-third-segment",
+        "incomplete-then-valid",
+        "empty-segment",
+        "short-version",
+        "trailing-dot-short",
+        "trailing-text",
+        "empty",
+        "no-digits",
+        "single-run",
+    ],
+)
+def test_extract_bootstrapper_version_scans_without_regex(text: str, expected: str | None) -> None:
+    assert rw._extract_bootstrapper_version(text) == expected
 
 
 @pytest.mark.parametrize(
