@@ -142,10 +142,13 @@ ConnectorQuery(
 It returns one enforcement record.
 
 The read is built against the Gitea 1.22 Branch object, which carries the
-effective protection and status-check fields directly. On an older instance whose
-branch response omits `enable_status_check` / `status_check_contexts`, or returns
-them in an unexpected shape, the record is `state: "unknown"` with
-`reason: "protection_unreadable"`; it is never downgraded to advisory.
+effective protection and status-check fields directly. `enable_status_check`
+must be present and boolean. When it is `false`, `status_check_contexts` is
+ignored whatever its shape (Gitea stores a nil slice and returns `null` there).
+When it is `true`, a `null` or missing `status_check_contexts` is treated as an
+empty list, while a non-array or an array with a non-string or empty entry
+reports `state: "unknown"` with `reason: "protection_unreadable"`; it is never
+downgraded to advisory.
 
 The read sequence is:
 
@@ -160,21 +163,41 @@ The read sequence is:
    `state: "advisory"`, `reason: "branch_not_protected"`.
 4. If `protected` is `true`, the connector reads `enable_status_check` and
    `status_check_contexts` directly from the branch object (no separate
-   branch-protection rule fetch). The branch object must carry a boolean
-   `enable_status_check` and a `status_check_contexts` array of strings. Missing
-   fields, wrong types or a non-string entry report `state: "unknown"`,
+   branch-protection rule fetch). `enable_status_check` must be a boolean;
+   missing or non-boolean reports `state: "unknown"`,
    `reason: "protection_unreadable"`.
-5. If `enable_status_check` is `false`, the record is `protected: true`,
-   `status_checks_required: false`, `enforced: false`, `state: "advisory"`,
+5. If `enable_status_check` is `false`, `status_check_contexts` is ignored
+   whatever its shape (Gitea stores a nil slice and returns `null` there). The
+   record is `protected: true`, `status_checks_required: false`,
+   `enforced: false`, `state: "advisory"`,
    `reason: "status_checks_not_required"`, with empty `required_contexts` and
    `required_checks`.
-6. If `enable_status_check` is `true`, `status_check_contexts` is
-   de-duplicated. When it contains `context`, the record is
-   `enforced: true`, `state: "enforced"`, `reason: "required"`; when it does
-   not, the record is `enforced: false`, `state: "advisory"`,
-   `reason: "not_required"`. `required_contexts` is the de-duplicated contexts
-   list, and `required_checks` is one `{"context": name, "app_id": null}` entry
-   per context.
+6. If `enable_status_check` is `true`, `status_check_contexts` may be `null` or
+   absent (treated as an empty list) or an array of non-empty strings. A
+   non-array, or an array with a non-string or empty entry, reports
+   `state: "unknown"`, `reason: "protection_unreadable"`. Contexts are
+   de-duplicated in order and are glob patterns, not exact names; step 7
+   describes matching.
+7. Each configured context is a Gitea/Forgejo glob pattern matched against the
+   published `context`. Gitea and Forgejo compile patterns with glob syntax and
+   no separator mode: an exact name matches as before; `*` matches any
+   characters including `/` (`**` behaves the same), `?` matches one character,
+   `[abc]`/`[a-z]`/`[!abc]` are character classes and ranges, `{a,b}` alternates
+   (nesting is allowed), `\` escapes the next character, every other character
+   is literal, and the whole context must match the whole pattern. A pattern
+   that matches yields `enforced: true`, `state: "enforced"`,
+   `reason: "required"`; no matching pattern yields `enforced: false`,
+   `state: "advisory"`, `reason: "not_required"`. `required_contexts` reports
+   the configured patterns as stored, de-duplicated in order, and
+   `required_checks` is one `{"context": pattern, "app_id": null}` entry per
+   pattern. An invalid glob pattern (for example an unclosed `[` or `{`, an
+   empty class, a reversed range or a trailing `\`) makes the configuration
+   unreadable: `state: "unknown"`, `reason: "protection_unreadable"`, never
+   advisory. With an empty, `null` or missing contexts list (with checks
+   enabled), `required_contexts` is empty and the read reports
+   `status_checks_required: true`, `enforced: false`, `state: "advisory"`,
+   `reason: "not_required"` for the requested context; Gitea then requires the
+   latest commit status to succeed rather than a named context.
 
 Every enforcement record carries `context`, `branch`, `connector_type`
 (`"gitea"` for this connector), `protected`, `status_checks_required`,
@@ -214,15 +237,17 @@ target branch:
 
 - **UI:** repository **Settings → Branches**, add or edit the protection rule
   for the target branch, enable the rule's status check requirement ("Require
-  status checks to pass"), and add `farna-control/verdict` to the rule's status
-  check contexts. Save the rule.
+  status checks to pass"), and add `farna-control/verdict` (or a glob pattern
+  that matches it) to the rule's status check contexts. Save the rule.
 - **API:** create or update the branch protection rule with
   `enable_status_check: true` and `status_check_contexts` containing
-  `"farna-control/verdict"`.
+  `"farna-control/verdict"` or a glob pattern that matches it.
 
-The rule stores the exact context string, so keep the published `context` as
-`farna-control/verdict`. After the rule is saved, the enforcement read returns
-`state: "enforced"` and `reason: "required"`.
+Each stored context is matched as a glob pattern, so `farna-control/verdict`
+matches exactly and a pattern such as `farna-control/*` also covers the
+published context. Keep the published `context` as `farna-control/verdict` (or
+make sure an added pattern matches it). After the rule is saved, the enforcement
+read returns `state: "enforced"` and `reason: "required"`.
 
 The branch to protect and evaluate is the branch the merge would target
 (usually `main`), not the branch the commit was authored on.
@@ -260,8 +285,11 @@ can bypass it.
 | `target_url` | no | Must be a string. |
 | `branch` | no | Non-empty safe ref; whitespace is trimmed. When supplied, reads protection before publishing and returns `enforcement`. |
 
-Every invalid input raises a `ValueError` naming Gitea and the resource before
-any network call.
+Validation raises a `ValueError` before any network call. Most
+connector-specific messages name Gitea and the resource (for example
+`Gitea commit_status 'state' must be ...`), while shared branch/ref validation
+from `backend/src/farna/connectors/base.py` is generic (its messages begin
+`ref must...`).
 
 ## Error semantics
 
@@ -270,7 +298,13 @@ any network call.
 | Branch exists but is not protected | `protected: false`, `state: "advisory"`, `reason: "branch_not_protected"`; not an error. |
 | Repository or branch missing | The HTTP status error propagates; never reported as advisory. |
 | Branch response is not a JSON object, or `protected` is missing/non-boolean | `state: "unknown"`, `reason: "protection_unreadable"`. |
-| Branch object's `enable_status_check` or `status_check_contexts` is missing, wrongly typed, or has a non-string entry (including an older instance that does not return those fields) | `state: "unknown"`, `reason: "protection_unreadable"`. |
+| `enable_status_check` is missing or not a boolean (including an older instance that does not return it) | `state: "unknown"`, `reason: "protection_unreadable"`. |
+| `enable_status_check` is `false` | `status_check_contexts` is ignored whatever its shape (including `null`/missing); record is `advisory` / `status_checks_not_required`. |
+| `enable_status_check` is `true` and `status_check_contexts` is a non-array, or contains a non-string or empty entry | `state: "unknown"`, `reason: "protection_unreadable"`. |
+| `enable_status_check` is `true` and `status_check_contexts` is `null` or missing | Treated as an empty list: `status_checks_required: true`, `enforced: false`, `state: "advisory"`, empty `required_contexts`, `reason: "not_required"`. |
+| Enabled checks on a protected branch and a configured context is not a valid glob pattern | `state: "unknown"`, `reason: "protection_unreadable"`. |
+| Enabled checks, a configured glob pattern matches the requested context | `enforced: true`, `state: "enforced"`, `reason: "required"`. |
+| Enabled checks, no configured glob pattern matches the requested context | `state: "advisory"`, `reason: "not_required"`. |
 | Other HTTP error on a protection read (4xx/5xx) | Propagates as the underlying error. |
 | Commit-status write with `branch` and a protection read that raises an HTTP error | The read fails first and no status is published. |
 | Commit-status write with `branch` and a protection response that cannot be interpreted | The read returns `state: "unknown"`, `reason: "protection_unreadable"` without raising; the status is still published and the `unknown` record is returned under `enforcement`. |

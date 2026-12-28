@@ -26,7 +26,8 @@ records the Forgejo-specific setup and points to the shared detail.
   example `https://forgejo.example.com`. The API is served at `/api/v1`
   relative to it.
 - **Authentication:** requests send `Authorization: token <token>` and
-  `Accept: application/json`. Validation errors name Forgejo as the forge.
+  `Accept: application/json`. Connector-specific validation errors name Forgejo
+  as the forge.
 
 ### Token permissions
 
@@ -51,7 +52,9 @@ Both operations use the same shapes as Gitea:
   `farna-control/verdict`).
 
 Every input is validated before any network call; invalid input raises a
-`ValueError` naming Forgejo.
+`ValueError`. Most connector-specific messages name Forgejo, while shared
+branch/ref validation from `backend/src/farna/connectors/base.py` is generic
+(its messages begin `ref must...`).
 
 ### Publishing the verdict
 
@@ -77,28 +80,48 @@ still published with that `unknown` record under `enforcement`.
 3. `protected: false` reports `advisory` / `branch_not_protected`.
 4. When protected, read `enable_status_check` and `status_check_contexts`
    directly from the branch object (no separate branch-protection rule fetch).
-   Missing fields, wrong types or a non-string context entry report `unknown` /
-   `protection_unreadable`.
-5. `enable_status_check: false` reports `advisory` /
-   `status_checks_not_required`. `enable_status_check: true` reports `enforced`
-   / `required` when `context` is in `status_check_contexts`, otherwise
-   `advisory` / `not_required`.
+   `enable_status_check` must be a boolean; missing or non-boolean reports
+   `unknown` / `protection_unreadable`. When it is `false`,
+   `status_check_contexts` is ignored whatever its shape (Forgejo returns
+   `null` here) and the record is `advisory` / `status_checks_not_required`
+   with empty `required_contexts`. When it is `true`,
+   `status_check_contexts` may be `null` or missing (treated as an empty list)
+   or an array of non-empty strings; a non-array or a non-string/empty entry
+   reports `unknown` / `protection_unreadable`.
+5. When `enable_status_check` is `true`, each configured context is a glob
+   pattern matched against the published `context` using the same Gitea/Forgejo
+   syntax (see [`gitea-required-status-check.md`](./gitea-required-status-check.md)):
+   exact names match as before; `*` matches any characters including `/` (`**`
+   behaves the same), `?` matches one character, `[abc]`/`[!abc]` are
+   character classes (and `a-z` ranges), `{a,b}` alternates (nesting allowed),
+   `\` escapes the next character, every other character is literal, and the
+   whole context must match. A matching pattern reports `enforced` /
+   `required`; no matching pattern reports `advisory` / `not_required`.
+   `required_contexts` reports the configured patterns as stored, de-duplicated
+   in order. On a protected branch with checks enabled, an invalid glob pattern
+   reports `unknown` / `protection_unreadable`, never advisory. With an empty,
+   `null` or missing contexts list, `required_contexts` is empty and the read
+   reports `status_checks_required: true`, `advisory` / `not_required` for the
+   requested context; Forgejo then requires the latest commit status to
+   succeed rather than a named context.
 
 The read is built against the Gitea 1.22-compatible Branch object Forgejo
-exposes. On a version whose branch response omits `enable_status_check` /
-`status_check_contexts`, or returns them in an unexpected shape, the record is
-`state: "unknown"` with `reason: "protection_unreadable"`; it is never
-downgraded to advisory. The full error table is in
-[`gitea-required-status-check.md`](./gitea-required-status-check.md).
+exposes. On a version whose branch response omits `enable_status_check` or
+returns it in an unexpected shape, or returns `status_check_contexts` in an
+unexpected shape while checks are enabled, the record is `state: "unknown"`
+with `reason: "protection_unreadable"`; it is never downgraded to advisory.
+When checks are disabled, the contexts field is ignored. The full error table
+is in [`gitea-required-status-check.md`](./gitea-required-status-check.md).
 
 The record keys are `context`, `branch`, `connector_type` (`"forgejo"` for this
 connector; present on the unreadable record too), `protected`,
 `status_checks_required`, `enforced`, `state`, `required_contexts`,
 `required_checks` and `reason`. `required_checks` is one
-`{"context": name, "app_id": null}` entry per required context.
+`{"context": pattern, "app_id": null}` entry per configured context pattern.
 
 Forgejo has no app-pinned required checks, so the read never reports
-`required_by_app_only`. It can report `enforced` (`required`), `advisory`
+`required_by_app_only`. It can report `enforced` (`required`, when checks are
+enabled and a configured glob pattern matches the context), `advisory`
 (`not_required`, `status_checks_not_required`, `branch_not_protected`) and
 `unknown` (`protection_unreadable`). The complete reason table is in
 [`required-status-check-contract.md`](./required-status-check-contract.md).
@@ -125,12 +148,15 @@ Example record:
 In the Forgejo repository, open **Settings → Branches**, add or edit the branch
 protection rule for the target branch (usually `main`), enable the rule's
 status-check requirement ("Require status checks to pass"), and add
-`farna-control/verdict` to the rule's status check contexts. Through the API,
-set `enable_status_check: true` and include `"farna-control/verdict"` in
-`status_check_contexts` on the branch protection rule. The rule stores the exact
-context string, so keep the published `context` unchanged. To bind repository
-administrators too, enable **Apply to admins** (`apply_to_admins: true`) on the
-rule; instance administrators can still bypass it (see the caveat below).
+`farna-control/verdict` (or a glob pattern that matches it) to the rule's
+status check contexts. Through the API, set `enable_status_check: true` and
+include `"farna-control/verdict"` (or a matching glob pattern) in
+`status_check_contexts` on the branch protection rule. Contexts are matched as
+glob patterns, so `farna-control/verdict` matches exactly and a pattern such as
+`farna-control/*` also matches; keep the published `context` unchanged (or make
+sure an added pattern matches it). To bind repository administrators too, enable
+**Apply to admins** (`apply_to_admins: true`) on the rule; instance
+administrators can still bypass it (see the caveat below).
 
 After the rule is saved, `query("branch_protection")` (and a commit-status write
 that supplies `branch`) returns `state: "enforced"` and `reason: "required"`.

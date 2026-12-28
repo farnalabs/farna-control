@@ -25,8 +25,9 @@ The shared constant is `REQUIRED_CHECK_CONTEXT` in
 (`backend/tests/unit/connectors/test_gitea_required_check.py::test_shared_vocabulary_matches_github_constants`)
 asserts the GitHub connector does not redeclare the constant and that both names
 equal `farna-control/verdict`, so the vocabulary cannot drift. Treat
-the context as a contract: a repository's branch-protection rule stores this
-exact string, so renaming it
+the context as a contract: a repository's branch-protection rule references
+this string (exactly on GitHub and GitLab, or as a matching glob pattern on
+Gitea and Forgejo), so renaming it
 silently un-blocks every merge until an operator updates the rule. Do not
 change it without a documented migration.
 
@@ -110,7 +111,10 @@ apply these rules:
   string and a safe ref (no traversal, whitespace-only or query characters).
 - `description` and `target_url`, when supplied, must be strings.
 
-Invalid input raises a `ValueError` naming the forge and the resource.
+Invalid input raises a `ValueError`. Most connector-specific messages name the
+forge and the resource; shared ref/branch validation in
+`backend/src/farna/connectors/base.py` is generic (its messages begin
+`ref must...`).
 
 ## Shared result shape
 
@@ -146,7 +150,7 @@ embeds the same record under `enforcement` when `branch` is supplied:
 | `status_checks_required` | Whether required status checks are turned on. `null` only on an unreadable record. |
 | `enforced` | `true` only when a plain commit status can satisfy this required context, so the check gates merging. |
 | `state` | Display state: `enforced`, `advisory` or `unknown`. |
-| `required_contexts` | Every context the protection configuration requires, order preserved, de-duplicated. |
+| `required_contexts` | The configured required contexts, order preserved, de-duplicated. GitHub and GitLab report context names or External Status Check names; Gitea and Forgejo report the configured glob patterns as stored. |
 | `required_checks` | One entry per required check. GitHub returns `{context, app_id}` as the forge reports it; the other forges return `{context, app_id: null}` because they have no app pin. |
 | `reason` | Why the check is or is not enforced (see the vocabulary below). |
 
@@ -203,7 +207,7 @@ The state vocabulary is shared across forges:
 
 | `reason` | `state` | Meaning |
 |---|---|---|
-| `required` | `enforced` | The context is in the required set and a plain commit status can satisfy it. |
+| `required` | `enforced` | The context is in the required set (on Gitea/Forgejo, matches a configured required-context glob pattern) and a plain commit status can satisfy it. |
 | `not_required` | `advisory` | Protection exists and requires status checks, but not this context. |
 | `status_checks_not_required` | `advisory` | The branch or project is configured for protection, but the setting that turns on required status checks is off. |
 | `branch_not_protected` | `advisory` | The branch has no protection rule or configuration at all. |
@@ -234,7 +238,23 @@ under `enforcement` (see the read-before-publish invariant above).
   `required_by_app_only` for an app-pinned required check.
 - **Gitea and Forgejo** have no app pinning, so a required context is always
   satisfiable by a plain status: they can report `enforced` (`required`) and
-  never emit `required_by_app_only`.
+  never emit `required_by_app_only`. Each configured `status_check_contexts`
+  entry is a Gitea/Forgejo glob pattern matched against the published context
+  with no separator mode: exact names match as before; `*` matches any
+  characters including `/` (`**` behaves the same), `?` matches one character,
+  `[abc]`/`[!abc]` are classes and `a-z` ranges, `{a,b}` alternates (nested),
+  `\` escapes, and every other character is literal; the whole context must
+  match. A matching pattern yields `required` / enforced and no match yields
+  `not_required`. Configured patterns are reported in `required_contexts` as
+  stored. On a protected branch with checks enabled, an invalid glob pattern
+  reports `protection_unreadable`, never advisory. When
+  `enable_status_check` is `false`, `status_check_contexts` is
+  ignored whatever its shape (`null` is common) and the read reports
+  `status_checks_not_required`. When it is `true`, `null`/missing contexts are
+  treated as empty and the read reports `status_checks_required: true` with
+  empty `required_contexts` and `not_required` for the requested context (Gitea
+  then requires the latest commit status to succeed rather than a named
+  context).
 - **GitLab** can never report `enforced` and never emits `required`. GitLab's
   status-check gate applies to External Status Checks, which are answered per
   merge request, and a plain commit status cannot satisfy one. It matches a
@@ -242,7 +262,10 @@ under `enforcement` (see the read-before-publish invariant above).
   wildcard (`*` matches any characters including `/`; every other character is
   literal, so `release/*` protects `release/1.0`). When the context matches an
   applicable required External Status Check the connector reports `advisory`
-  with `required_by_app_only`; otherwise `not_required`. See
+  with `required_by_app_only`; otherwise `not_required`. Its paginated
+  protection reads fail closed to `protection_unreadable` on a malformed
+  `X-Next-Page` header (non-empty and not a non-negative integer), while `0`,
+  absent or empty means the last page. See
   [`gitlab-required-status-check.md`](./gitlab-required-status-check.md).
 
 ## Per-forge matrix
@@ -250,8 +273,8 @@ under `enforcement` (see the read-before-publish invariant above).
 | Forge | Connector type | Publish commit status | Protection read | Plain-status verdict | Contract doc |
 |---|---|---|---|---|---|
 | GitHub | `github` | `POST /repos/{owner}/{repo}/statuses/{sha}` | `GET /repos/{owner}/{repo}/branches/{branch}/protection` | Can report `enforced`; all reasons including `required_by_app_only` | [`github-required-status-check.md`](./github-required-status-check.md) |
-| Gitea | `gitea` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (status-check fields on the Gitea 1.22 Branch object) | Can report `enforced`; never `required_by_app_only` | [`gitea-required-status-check.md`](./gitea-required-status-check.md) |
-| Forgejo | `forgejo` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (same Gitea-compatible API as Gitea) | Can report `enforced`; never `required_by_app_only` | [`forgejo-required-status-check.md`](./forgejo-required-status-check.md) |
+| Gitea | `gitea` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (status-check fields on the Gitea 1.22 Branch object; contexts matched as glob patterns) | Can report `enforced`; never `required_by_app_only` | [`gitea-required-status-check.md`](./gitea-required-status-check.md) |
+| Forgejo | `forgejo` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (same Gitea-compatible API as Gitea; contexts matched as glob patterns) | Can report `enforced`; never `required_by_app_only` | [`forgejo-required-status-check.md`](./forgejo-required-status-check.md) |
 | GitLab | `gitlab` | `POST /projects/{project}/statuses/{sha}` on the API base | Branch existence, protected-branch list (exact or `*` wildcard match), project setting and external-status-check reads (paginated lists) | Never `enforced`; advisory (`required_by_app_only` / `not_required` / etc.) or `unknown` | [`gitlab-required-status-check.md`](./gitlab-required-status-check.md) |
 
 The GitHub publish and protection paths use the GitHub API base

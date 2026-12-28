@@ -29,6 +29,9 @@ So the GitLab enforcement read is honest and fail-closed:
   only through a mechanism a plain commit status cannot satisfy.
 - Otherwise it reports `advisory` with `reason: "not_required"` (or the other
   advisory reasons below).
+- A protection configuration that cannot be read or interpreted reports
+  `state: "unknown"` with `reason: "protection_unreadable"` (see the error
+  table below).
 
 What an operator should conclude: the Farna Control verdict is published and
 visible on the commit, but **GitLab branch protection does not block merges on
@@ -184,6 +187,13 @@ ConnectorQuery(
 `project` (or `repo`) and `branch` are required; `context` defaults to
 `farna-control/verdict`. It returns one enforcement record.
 
+Both paginated list reads (steps 2 and 4) request `per_page=100`, follow the
+response `X-Next-Page` header, and are bounded to 100 pages. `X-Next-Page` is
+parsed strictly: surrounding whitespace is trimmed; an absent or empty header,
+or `0`, means the last page; any other non-empty value that is not a
+non-negative ASCII integer (for example `abc`, `-1` or `1.5`) is malformed and
+fails closed to `state: "unknown"`, `reason: "protection_unreadable"`.
+
 The read sequence, relative to the API base:
 
 1. **Branch exists:** `GET /projects/{encoded}/repository/branches/{branch}`
@@ -201,8 +211,9 @@ The read sequence, relative to the API base:
    name `release/?`. When no rule matches, the record is `protected: false`,
    `enforced: false`, `state: "advisory"`, `reason: "branch_not_protected"`. A
    non-list body, a non-object entry, a missing/non-string/empty `name`, invalid
-   JSON, or more pages than the bound reports `state: "unknown"`,
-   `reason: "protection_unreadable"`. An HTTP error on the list propagates.
+   JSON, a malformed `X-Next-Page` header, or more pages than the bound reports
+   `state: "unknown"`, `reason: "protection_unreadable"`. An HTTP error on the
+   list propagates.
 3. **Project setting:** `GET /projects/{encoded}` and read
    `only_allow_merge_if_all_status_checks_passed`. A non-object body, a missing
    field or a non-boolean value reports `state: "unknown"`,
@@ -216,9 +227,9 @@ The read sequence, relative to the API base:
    string `name` and an optional `protected_branches` list (absent or `null` is
    treated as an empty list) whose entries are objects with a string `name`. A
    non-list body on any page, a malformed entry, an `"protected_branches"` that
-   is not such a list, or more pages than the bound reports
-   `state: "unknown"`, `reason: "protection_unreadable"`. An HTTP error on the
-   list propagates.
+   is not such a list, a malformed `X-Next-Page` header, or more pages than the
+   bound reports `state: "unknown"`, `reason: "protection_unreadable"`. An HTTP
+   error on the list propagates.
 5. **Applicable checks:** an entry applies to every branch when its
    `protected_branches` is absent or empty, and to a branch when a
    `protected_branches` entry has `name` equal to the branch or matching it
@@ -289,17 +300,21 @@ implement that flow and does not claim enforcement.
 A `query` input is validated before any request. A `write` input is validated
 after the token-scope probe described above and before any request to the
 project API, so a malformed payload never publishes a status. Every invalid
-input raises a `ValueError` naming GitLab and the resource.
+input raises a `ValueError`; most connector-specific messages name GitLab and
+the resource, while shared ref/branch validation from
+`backend/src/farna/connectors/base.py` is generic (its messages begin
+`ref must...`).
 
 ## Error semantics
 
 | Situation | Behaviour |
 |---|---|
 | Branch missing | The read fails with the HTTP status (via the connector's API error); never advisory. |
+| Malformed `X-Next-Page` header on either paginated list read (non-empty, not a non-negative integer) | `state: "unknown"`, `reason: "protection_unreadable"`; `0`, absent or empty is the last page. |
 | Branch exists but no protected-branch rule matches it (exact name or `*` wildcard) | `protected: false`, `state: "advisory"`, `reason: "branch_not_protected"`. |
-| Protected-branch list malformed (non-list body, non-object entry, missing/non-string/empty `name`, invalid JSON) or more pages than the 100-page bound | `state: "unknown"`, `reason: "protection_unreadable"`. |
+| Protected-branch list malformed (non-list body, non-object entry, missing/non-string/empty `name`, invalid JSON), malformed `X-Next-Page` header, or more pages than the 100-page bound | `state: "unknown"`, `reason: "protection_unreadable"`. |
 | Project setting missing, non-boolean, or project body unreadable | `state: "unknown"`, `reason: "protection_unreadable"`. |
-| External Status Checks response malformed (non-list page, bad entry, bad `protected_branches`), invalid JSON, or more pages than the 100-page bound | `state: "unknown"`, `reason: "protection_unreadable"`. |
+| External Status Checks response malformed (non-list page, bad entry, bad `protected_branches`), invalid JSON, malformed `X-Next-Page` header, or more pages than the 100-page bound | `state: "unknown"`, `reason: "protection_unreadable"`. |
 | HTTP error on any read (for example `403` on the protected-branch list, project settings or external status checks) | Propagates as the connector's API error. |
 | Commit-status write with `branch` and a protection read that raises an HTTP error | The read fails first and no status is published. |
 | Commit-status write with `branch` and a protection response that cannot be interpreted | The read returns `state: "unknown"`, `reason: "protection_unreadable"` without raising; the status is still published and the `unknown` record is returned under `enforcement`. |

@@ -41,7 +41,9 @@ The differences that matter to an operator adapting the recipe:
 - **GitLab** accepts `project` (or `repo` as an alias) with nested project paths
   percent-encoded. It publishes a plain commit status named
   `farna-control/verdict`, mapping `failure` to GitLab's `failed` state. Its
-  enforcement read can only report advisory, never enforced (the reason
+  enforcement read reports advisory reasons (`required_by_app_only`,
+  `not_required`, `status_checks_not_required`, `branch_not_protected`) or
+  `unknown` / `protection_unreadable`, but never `enforced` (the reason
   `required` is never emitted), because GitLab's "Status checks must succeed"
   setting gates External Status Checks rather than plain commit statuses. See
   [`gitlab-required-status-check.md`](./gitlab-required-status-check.md).
