@@ -42,12 +42,14 @@ class ErrorCodeSpec:
     ``harness.worker_lost``, each capped at two executions.
 
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
-    non-retryable is never re-enabled by also carrying a cap. The executor retry
-    paths read it (``pipeline_engine.retry_policy``); presentation,
+    non-retryable is never re-enabled by also carrying a cap. Presentation,
     notification and analytics code continue to read ``retryable`` alone. The
-    executor retry-policy path enforces the cap; the worker handoff node-start
-    policy, the heartbeat-stale reset/re-enqueue, the dispatcher-reconcile
-    backstop and the direct terminalisation writers do not consult it yet.
+    cap is enforced by the executor retry paths (``pipeline_engine.retry_policy``),
+    the worker handoff re-run gate, the heartbeat-stale slot-reconciliation reset
+    and the dispatcher-reconcile re-enqueue backstop, all through the one shared
+    rule ``cron_helpers._spent_class_attempt_cap``. The watchdog retry path
+    (``_can_retry_after_policy``) does not consult it; direct terminalisation
+    writers grant no retry, so the cap does not apply to them.
     """
 
     error_class: str

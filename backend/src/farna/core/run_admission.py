@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import DateTime, and_, bindparam, func, or_, select, text
+from sqlalchemy import DateTime, Integer, and_, bindparam, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
@@ -465,6 +465,10 @@ _RECONCILE_RUNS_SQL = text(
     "     OR dispatch_phase IS NULL "
     "     OR dispatch_phase <> :first_node_phase) "
     "RETURNING id, organisation_id, pipeline_id, claim_count, execution_attempt_count"
+).bindparams(
+    # Explicit type: ``:attempt_cap IS NULL`` gives asyncpg no type to infer
+    # for the bind parameter.
+    bindparam("attempt_cap", type_=Integer),
 )
 
 #: FAR-2005: the floor (seconds) of the terminal-fail-only dead-heartbeat
