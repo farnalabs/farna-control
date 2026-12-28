@@ -1,3 +1,18 @@
+"""Converge break-glass function and table ownership on ``farna_control_migrate``.
+
+Upgraded and non-superuser-migrated databases can leave the SECURITY DEFINER
+functions ``deactivate_break_glass`` and ``lookup_api_key_org`` and their tables
+owned by another role, so the migration role cannot replace them. This migration
+re-owns them to ``farna_control_migrate`` and grants the required schema and
+EXECUTE privileges.
+
+Downgrade: intentionally a no-op. Restoring an unknown previous owner is not
+safe, and keeping the converged ownership is harmless for legacy callers.
+
+Revision ID: 0406_break_glass_function_ownership
+Revises: 0405_observability_alert_trigger
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -50,4 +65,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass
+    """Convergent ownership repair; see the module docstring for why no reversal is applied."""
