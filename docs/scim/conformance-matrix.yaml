@@ -269,7 +269,10 @@ rows:
       - backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_emails_add_without_stored_list_uses_incoming_values
       - backend/tests/unit/scim/test_scim_patch_engine.py::test_http_emails_add_without_stored_list_returns_only_the_added_emails
       - backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_emails_add_without_stored_list_uses_only_added_values
-    note: "add, replace and remove are case-insensitive, value filters, schema URN prefixes and the exact extension-root URN are parsed, and unknown or read-only paths return 400 invalidPath or mutability. PATCH add on emails appends only to the stored email list: the primary work address derived from userName is a rendering fallback, so an add against no stored list returns exactly the added values."
+      - backend/tests/unit/scim/test_scim_patch_engine.py::test_http_okta_group_member_add_with_display_is_accepted
+      - backend/tests/unit/scim/test_scim_patch_engine.py::test_http_okta_group_rename_echoing_own_id_is_accepted
+      - backend/tests/unit/scim/test_scim_patch_engine.py::test_other_id_writes_are_still_mutability_errors
+    note: "add, replace and remove are case-insensitive, value filters, schema URN prefixes and the exact extension-root URN are parsed, and unknown or read-only paths return 400 invalidPath or mutability. PATCH add on emails appends only to the stored email list: the primary work address derived from userName is a rendering fallback, so an add against no stored list returns exactly the added values. A members entry may carry display, and a path-less add or replace may echo the target resource's own id; both are ignored."
 
   - id: rfc7644-patch-extension-root
     standard: RFC 7644

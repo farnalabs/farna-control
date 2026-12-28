@@ -31,9 +31,13 @@ from typing import Any
 Review = dict[str, Any]
 Commit = dict[str, Any]
 
+STATE_APPROVED = "APPROVED"
+STATE_CHANGES_REQUESTED = "CHANGES_REQUESTED"
+STATE_DISMISSED = "DISMISSED"
+
 #: Review states that carry (or withdraw) a decision. COMMENTED is feedback only:
 #: it must never hide that the decision before it no longer covers the head.
-VERDICT_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+VERDICT_STATES = frozenset({STATE_APPROVED, STATE_CHANGES_REQUESTED, STATE_DISMISSED})
 
 
 def parse_iso(ts: str) -> int:
@@ -79,13 +83,13 @@ def committed_after(c: Commit, epoch: int) -> bool:
     return ce > epoch
 
 
-def approval_verdict(reviews: list[Review], commits: list[Commit], head_sha: str | None = None) -> tuple[str, str]:
+def approval_verdict(reviews: list[Review], head_sha: str | None = None) -> tuple[str, str]:
     """Return (verdict, reason): ``ok`` when an APPROVED review persists, else ``stale``.
 
     An APPROVED review persists across later pushes; a later CHANGES_REQUESTED
     is caught by the separate ``reviewDecision == APPROVED`` gate.
     """
-    approved = [r for r in reviews if r.get("state") == "APPROVED"]
+    approved = [r for r in reviews if r.get("state") == STATE_APPROVED]
     if not approved:
         return "stale", "no APPROVED review found - treat as not-approved (fail closed)"
     last = approved[-1]
@@ -119,8 +123,8 @@ def uncovered_reason(anchor: Review, commits: list[Commit]) -> str | None:
     """
     if not commits:
         return "commit list is empty"
-    if anchor.get("state") == "APPROVED":
-        verdict, reason = approval_verdict([anchor], commits)
+    if anchor.get("state") == STATE_APPROVED:
+        verdict, reason = approval_verdict([anchor])
         return None if verdict == "ok" else f"merge guard says stale: {reason}"
     try:
         review_epoch = parse_iso(anchor.get("submitted_at") or "")
@@ -160,7 +164,7 @@ def decide(reviews: list[Review], commits: list[Commit], head_sha: str) -> tuple
     rev = deciding_review(reviews)
     if rev is None:
         return False, "No prior review - dispatch first review."
-    if rev.get("state") == "DISMISSED":
+    if rev.get("state") == STATE_DISMISSED:
         return False, "Latest review decision was dismissed - dispatch."
     uncovered = uncovered_reason(rev, commits)
     if uncovered:
@@ -186,10 +190,10 @@ def decide(reviews: list[Review], commits: list[Commit], head_sha: str) -> tuple
     # "merge origin/main" churn). No new PR code exists. Decide whether a
     # re-review can still change the outcome:
     state = rev.get("state") or ""
-    if state == "APPROVED":
+    if state == STATE_APPROVED:
         # Approval stands: head moved only via merges, no new code. Skip.
         return True, "Only merge commits since last review (no new code) - skip."
-    if state == "CHANGES_REQUESTED":
+    if state == STATE_CHANGES_REQUESTED:
         # FAIL OPEN: a merge can resolve a CI-failure CR or realign a stale
         # base. A re-review can only re-confirm the CR (still blocked) or
         # approve (unblock) - never wrongly unblock. Skipping deadlocks the PR.

@@ -85,7 +85,7 @@ _BUNDLE_KEYS = frozenset({"schemaVersion", "agentId", "agentVersionId", "harness
 _BUNDLE_FILE_KEYS = frozenset({"path", "content"})
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _PERSONA_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-_BOOTSTRAPPER_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_BOOTSTRAPPER_VERSION_RE = re.compile(r"(?<!\d)\d++\.\d++\.\d++")
 _BOOTSTRAPPER_CODE_RE = re.compile(r"\b(F\d{3}_[A-Z0-9_]+)\b")
 _TOKEN_RE = re.compile(r"abg_[A-Za-z0-9_-]{20,}")
 _SECRET_REFERENCE_RE = re.compile(r"(?i)(?:secretref://|\{\{\s*secrets\.|\"(?:secretref|secretrefs|secret_ref|secret_refs|vaultkey|vaultkeys|vault_key|vault_keys)\"\s*:)")
@@ -367,7 +367,7 @@ def _verify_and_parse_bundle(raw: bytes, manifest: RunnerManifest) -> dict[str, 
         raise WrapperError(_ERR_AGENT_BUNDLE_INVALID, "bundle response must not start with a BOM")
     try:
         payload = json.loads(text, object_pairs_hook=_strict_object, parse_constant=_reject_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except ValueError as exc:
         raise WrapperError(_ERR_AGENT_BUNDLE_INVALID, "bundle response is not strict JSON") from exc
     if not isinstance(payload, dict) or set(payload.keys()) != _BUNDLE_KEYS:
         raise WrapperError(_ERR_AGENT_BUNDLE_INVALID, "bundle must contain exactly the schema fields")
@@ -458,7 +458,7 @@ def _run_bootstrapper(manifest: RunnerManifest, output_dir: Path, bootstrapper_p
         manifest.persona,
     ]
     try:
-        result = subprocess.run(  # noqa: S603 - resolved bootstrapper binary, fixed argv
+        result = subprocess.run(  # noqa: S603 - resolved bootstrapper binary with fixed argv
             command,
             cwd=output_dir,
             env=_bootstrapper_env(),

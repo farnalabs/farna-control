@@ -32,7 +32,7 @@ from farna.cli.apply.models import (
     graph_declares_secrets,
     strip_secret_shaped_graph,
 )
-from farna.cli.apply.plan import KIND_PIPELINE, canonical_hash
+from farna.cli.apply.plan import KIND_PIPELINE, STATUS_CREATED, canonical_hash
 
 if TYPE_CHECKING:
     from farna.cli.apply.executor import ApplyExecutor
@@ -40,6 +40,11 @@ if TYPE_CHECKING:
     from farna.core.pipeline_engine.git_content import GitContentRef
 
 _EMPTY_GRAPH: dict[str, list[dict[str, Any]]] = {"nodes": [], "edges": []}
+_AGENT_SLUGS_KEY = "agent_slugs"
+_DECLARED_AGENTS_KEY = "declared_agents"
+_AGENT_SLUG_BY_ID_KEY = "agent_slug_by_id"
+
+_UPDATED = "updated"
 
 
 def _normalized_node(node_data: dict[str, Any]) -> dict[str, Any]:
@@ -113,7 +118,6 @@ def resolve_graph(
     *,
     git_resolver: Callable[[GitContentRef], str] | None = None,
     agent_slugs: dict[str, Any] | None = None,
-    agent_versions: dict[str, Any] | None = None,
     declared_agents: dict[str, Any] | None = None,
     agent_slug_by_id: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -308,10 +312,9 @@ def _pipeline_block_reason(
 
 def _agent_resolution_maps(current_entities: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {
-        "agent_slugs": _entity_map(current_entities, "agent_slugs"),
-        "agent_versions": _entity_map(current_entities, "agent_versions"),
-        "declared_agents": _entity_map(current_entities, "declared_agents"),
-        "agent_slug_by_id": _entity_map(current_entities, "agent_slug_by_id"),
+        _AGENT_SLUGS_KEY: _entity_map(current_entities, _AGENT_SLUGS_KEY),
+        _DECLARED_AGENTS_KEY: _entity_map(current_entities, _DECLARED_AGENTS_KEY),
+        _AGENT_SLUG_BY_ID_KEY: _entity_map(current_entities, _AGENT_SLUG_BY_ID_KEY),
     }
 
 
@@ -330,10 +333,9 @@ def _resolve_entity_graph(
                 entity,
                 agents,
                 git_resolver=git_resolver,
-                agent_slugs=maps["agent_slugs"],
-                agent_versions=maps["agent_versions"],
-                declared_agents=maps["declared_agents"],
-                agent_slug_by_id=maps["agent_slug_by_id"],
+                agent_slugs=maps[_AGENT_SLUGS_KEY],
+                declared_agents=maps[_DECLARED_AGENTS_KEY],
+                agent_slug_by_id=maps[_AGENT_SLUG_BY_ID_KEY],
             ),
             None,
         )
@@ -518,7 +520,7 @@ def _patch_payload(
         "business_owner_id": business_owner_id,
         "reliability_owner_id": reliability_owner_id,
     }
-    if status == "updated" and entity.manages_circuit_breaker:
+    if status == _UPDATED and entity.manages_circuit_breaker:
         payload["circuit_breaker_threshold"] = entity.circuit_breaker_threshold
     # FAR-1163/FAR-1221: send the ceiling only when DECLARED — an omitted
     # ceiling must never clear a UI-set one as a side effect (mirrors the
@@ -586,7 +588,7 @@ def _apply_one_pipeline(
     """
     graph = resolve_graph(entity, agents, git_resolver=git_resolver, **_agent_resolution_maps(current_entities)) if entity.graph is not None else None
     business_owner_id, reliability_owner_id = resolve_owner_ids(entity, current_entities)
-    if status == "created":
+    if status == STATUS_CREATED:
         response = executor._post("/pipelines", _create_payload(entity, business_owner_id, reliability_owner_id))
         pipeline_id = str(response["id"])
         # FAR-1530: a declared run_enabled (only ever false) pauses the
@@ -615,7 +617,7 @@ def _apply_one_pipeline(
     # FAR-1599: a create with a declared binding must PATCH even without a
     # graph — PipelineCreate cannot carry environment_profile_id, so the
     # bind rides the follow-up PATCH.
-    if status == "updated" or entity.graph is not None or entity.manages_environment_profile:
+    if status == _UPDATED or entity.graph is not None or entity.manages_environment_profile:
         executor._patch(f"/pipelines/{pipeline_id}", patch_payload)
     # FAR-1109: record node-attached policy-gate changes as a DISTINCT change
     # class (gate added / changed / removed on a named node with its action) —
@@ -648,7 +650,7 @@ def _apply_one_pipeline(
     # already paused. The PATCH never carries run_enabled: the pause/resume
     # routes are the single transition surface (audit + 409 traps live
     # there), and config can never express a resume.
-    if status == "updated" and entity.manages_run_enabled:
+    if status == _UPDATED and entity.manages_run_enabled:
         executor._post(f"/pipelines/{pipeline_id}/pause")
     return pipeline_id
 
@@ -676,7 +678,7 @@ def _record_pipeline_failure(
         exc=exc,
         entity_label="pipeline",
     )
-    if status == "created" and entity is not None:
+    if status == STATUS_CREATED and entity is not None:
         pipeline_ids.pop(entity.name, None)
 
 
@@ -724,7 +726,7 @@ def apply_pipelines(
     agents = current_entities.get("agents") or {}
     current_pipelines = current_entities.get(KIND_PIPELINE) or {}
     pipeline_ids: dict[str, str] = {name: str(item["id"]) for name, item in current_pipelines.items() if item.get("id") is not None}
-    for status in ("created", "updated"):
+    for status in (STATUS_CREATED, _UPDATED):
         for entry in tuple(report[status]):
             if entry["kind"] != KIND_PIPELINE:
                 continue

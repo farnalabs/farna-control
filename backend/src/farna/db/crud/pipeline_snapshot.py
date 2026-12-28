@@ -49,6 +49,7 @@ from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.schema import Schema
 from farna.db.models.snapshot_agent_pin import (
     AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT,
+    AGENT_NOT_EXECUTABLE,
     AGENT_VERSION_AGENT_MISMATCH,
     AGENT_VERSION_ENVIRONMENT_PROFILE_MISSING,
     AGENT_VERSION_KIND_MISMATCH,
@@ -70,6 +71,7 @@ from farna.db.models.snapshot_agent_pin import (
     validate_agent_version_shape_definition,
 )
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
+from farna.db.soft_delete import include_soft_deleted
 from farna.db.sqlstates import is_row_lock_timeout, sqlstate_of
 from farna.db.url_utils import split_engine_sslmode
 from farna.settings import get_settings
@@ -743,12 +745,19 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
         except (TypeError, ValueError):
             raise _agent_version_mint_error(str(node.get("id") or ""), NODE_AGENT_VERSION_INVALID, f"has an invalid agent_version_id value {raw_version_id!r}") from None
     versions_by_id = await _load_pinned_agent_versions(session, version_ids, organisation_id)
+    pinned_agent_ids = {version.agent_id for version in versions_by_id.values() if getattr(version, "agent_id", None) is not None}
+    pinned_agents_by_id: dict[uuid.UUID, Agent] = {}
+    if pinned_agent_ids:
+        pinned_stmt = include_soft_deleted(select(Agent).where(Agent.id.in_(pinned_agent_ids)))
+        if organisation_id is not None:
+            pinned_stmt = pinned_stmt.where(Agent.organisation_id == organisation_id)
+        pinned_agents_by_id = {row.id: row for row in (await session.execute(pinned_stmt)).scalars().all()}
 
     agent_ids = _ids(node.get("agent_id") for node in nodes if node.get("agent_version_id") is None)
     agents: list[Agent] = []
     agents_by_id: dict[uuid.UUID, Agent] = {}
     if agent_ids:
-        agents = list((await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars())
+        agents = list((await session.execute(include_soft_deleted(select(Agent).where(Agent.id.in_(agent_ids))))).scalars())
         agents_by_id = {a.id: a for a in agents}
 
     parameter_schema_ids: set[uuid.UUID] = set()
@@ -762,6 +771,9 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
             version = versions_by_id.get(uuid.UUID(str(raw_version_id)))
             if version is None:
                 raise _agent_version_mint_error(node_id, AGENT_VERSION_NOT_FOUND, f"agent_version_id '{raw_version_id}' does not resolve to an agent version in this organisation")
+            pinned_agent = pinned_agents_by_id.get(version.agent_id)
+            if pinned_agent is not None and getattr(pinned_agent, "is_executable", True) is False:
+                raise _agent_version_mint_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{version.agent_id}'")
             _validate_agent_version_for_node(node, version)
             schema_id = _apply_agent_version_fields(node, version)
             if schema_id is not None:
@@ -777,10 +789,16 @@ async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass
         agent = agents_by_id.get(uuid.UUID(str(agent_id)))
         if agent is None:
             continue
+        if getattr(agent, "is_executable", True) is False:
+            raise _agent_version_mint_error(node_id, AGENT_NOT_EXECUTABLE, f"references non-executable agent blueprint '{agent.id}'")
+        if getattr(agent, "deleted_at", None) is not None:
+            continue
         schema_id = _apply_agent_fields(node, agent)
         if schema_id is not None:
             parameter_schema_ids.add(schema_id)
-    return (agents, agents_by_id, parameter_schema_ids, pinned_versions, agent_version_by_node)
+    active_agents = [agent for agent in agents if getattr(agent, "deleted_at", None) is None]
+    active_agents_by_id = {agent.id: agent for agent in active_agents}
+    return (active_agents, active_agents_by_id, parameter_schema_ids, pinned_versions, agent_version_by_node)
 
 
 async def _load_parameter_schemas(session: AsyncSession, parameter_schema_ids: set[uuid.UUID]) -> dict[uuid.UUID, ParameterSchema]:

@@ -1277,9 +1277,6 @@ jobs:
       bundle_artifact: bundle-artefacts-amd64
 
   # ---------------------------------------------------------------------------
-  # Cut / Recut / Promote: main release logic
-  # ---------------------------------------------------------------------------
-  # ---------------------------------------------------------------------------
   # Cut / Recut preparation: validation, freeze, exact target and RC tag.
   # ---------------------------------------------------------------------------
   release-prepare:
@@ -1695,7 +1692,7 @@ jobs:
       # -----------------------------------------------------------------------
       # FAR-2745 resume: prove, in this job, the exact RC tag the run is reusing.
       # resolve-target already refused every inconsistent combination; this step
-      # re-proves the identity against the release job's own checkout so a
+      # re-proves the identity against the release-prepare job's own checkout so a
       # downstream attestation can never be built from an unproven tag. It
       # creates, moves and deletes nothing: the tag must already exist.
       # -----------------------------------------------------------------------
@@ -1771,7 +1768,7 @@ jobs:
             fail "resume_checkout_failed" "Could not check out the resumed cut commit ${TARGET_SHA}; refusing to publish from any other tree."
           fi
           if [ "$(git rev-parse HEAD)" != "$TARGET_SHA" ]; then
-            fail "resume_checkout_mismatch" "The release job checked out $(git rev-parse HEAD) but the resumed cut commit is ${TARGET_SHA}; refusing to publish the wrong commit."
+            fail "resume_checkout_mismatch" "The release-prepare job checked out $(git rev-parse HEAD) but the resumed cut commit is ${TARGET_SHA}; refusing to publish the wrong commit."
           fi
           echo "::notice::Resume (${MODE}): reusing the existing RC tag ${RC_TAG} at ${TARGET_SHA}. No tag is created, moved or deleted."
           echo "rc_tag=${RC_TAG}" >> "$GITHUB_OUTPUT"
@@ -2613,9 +2610,8 @@ jobs:
           echo "rc_tag=$RC_TAG" >> "$GITHUB_OUTPUT"
 
       # -----------------------------------------------------------------------
-      # PROMOTE: promote RC to GA + lift freeze
+      # Expose the prepared RC identity to downstream jobs.
       # -----------------------------------------------------------------------
-
       - name: Expose release candidate tag
         id: rc-output
         if: always()
@@ -2968,7 +2964,6 @@ jobs:
           RAW="$(docker buildx imagetools inspect "$PREVIOUS_REF" --raw 2>/dev/null || true)"
           if [ -z "$RAW" ]; then
             echo "No previous frontend image at ${PREVIOUS_REF}; building standalone (no retained assets)"
-            echo "previous_image=" >> "$GITHUB_OUTPUT"
             echo "build_arg=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -2981,12 +2976,10 @@ jobs:
           fi
           if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             PREVIOUS_IMAGE="${PREVIOUS_REF%:latest}@${DIGEST}"
-            echo "previous_image=${PREVIOUS_IMAGE}" >> "$GITHUB_OUTPUT"
             echo "build_arg=PREVIOUS_FRONTEND_IMAGE=${PREVIOUS_IMAGE}" >> "$GITHUB_OUTPUT"
             echo "Previous frontend image resolved for linux/${TARGET_ARCH}: ${PREVIOUS_IMAGE}"
           else
             echo "No previous linux/${TARGET_ARCH} frontend image at ${PREVIOUS_REF}; building standalone (no retained assets)"
-            echo "previous_image=" >> "$GITHUB_OUTPUT"
             echo "build_arg=" >> "$GITHUB_OUTPUT"
           fi
 
@@ -3334,10 +3327,6 @@ jobs:
             exit 1
           fi
 
-      # -----------------------------------------------------------------------
-      # Validate the complete cut identity before establishing a new hold. A
-      # failed query is not evidence of absence, so every lookup fails closed.
-      # -----------------------------------------------------------------------
       - name: Promote to GA and lift freeze
         id: promote
         if: inputs.mode == 'promote'
@@ -4054,8 +4043,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # -----------------------------------------------------------------------
-      # RECUT: publish from the new RC tag, which was created at the single
-      # resolved target commit (origin/main sampled once, or an explicit pin).
+      # Resume publication from the already-proven RC tag.
       # -----------------------------------------------------------------------
       - name: Reuse the existing RC images after proving them (resume only)
         id: resume_images
@@ -8217,7 +8205,7 @@ jobs:
 
           EARLY_FREEZE_SHA="${EARLY_FREEZE_SHA:-}"
           if [ -z "$EARLY_FREEZE_SHA" ]; then
-            echo "::error::The release job reported no early freeze commit; refusing to treat an unknown commit as this run's freeze."
+            echo "::error::The release-prepare job reported no early freeze commit; refusing to treat an unknown commit as this run's freeze."
             exit 1
           fi
 

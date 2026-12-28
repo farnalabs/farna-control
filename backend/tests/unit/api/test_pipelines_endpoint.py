@@ -92,6 +92,17 @@ def _make_mock_session() -> AsyncMock:
     return session
 
 
+class _ScalarRows:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[Any]:
+        return list(self._rows)
+
+    def __iter__(self) -> Any:
+        return iter(self._rows)
+
+
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     mock_session = _make_mock_session()
@@ -2870,7 +2881,7 @@ def test_replace_graph_org_pipeline_pinning_team_private_model_backend_is_409(cl
 
     session = _make_mock_session()
     agent_result = MagicMock()
-    agent_result.scalars.return_value = [agent]
+    agent_result.scalars.return_value = _ScalarRows([agent])
     backend_result = MagicMock()
     backend_result.scalars.return_value.all.return_value = [backend]
     authz_result = MagicMock()
@@ -3061,13 +3072,15 @@ async def test_graph_references_resolve_tenant_owned_agents_and_schemas() -> Non
         model_backend_id=uuid.uuid4(),
     )
     agent_result = MagicMock()
-    agent_result.scalars.return_value = [agent]
+    agent_result.scalars.return_value = _ScalarRows([agent])
+    agent_binding_result = MagicMock()
+    agent_binding_result.scalars.return_value = _ScalarRows([agent])
     schema_result = MagicMock()
     schema_result.scalars.return_value = [manual_schema_id]
     backend_result = MagicMock()
     backend_result.scalars.return_value.all.return_value = []
     session = configure_mock_session(AsyncMock())
-    session.execute = AsyncMock(side_effect=[agent_result, schema_result, backend_result])
+    session.execute = AsyncMock(side_effect=[agent_result, agent_binding_result, schema_result, backend_result])
     nodes = [
         PipelineGraphNode.model_validate(
             {

@@ -674,6 +674,7 @@ class TestContentHelpers:
             {
                 "prompt_template": "p",
                 "description": "d",
+                "is_executable": False,
                 "connector_type_refs": ["c"],
                 "checks": ["e"],
                 "retry_policy": {"x": 1},
@@ -683,6 +684,7 @@ class TestContentHelpers:
             }
         )
         assert fields["prompt_template"] == "p"
+        assert fields["is_executable"] is False
         assert fields["input_schema_slug"] == "in"
         assert fields["output_schema_slug"] == "out"
 
@@ -816,6 +818,7 @@ class TestReconcileAgentEntity:
             organisation_id=org,
             prompt_template="old",
             description="old",
+            is_executable=True,
             connector_type_refs=[],
             checks=None,
             retry_policy={},
@@ -828,6 +831,7 @@ class TestReconcileAgentEntity:
         content = {
             "prompt_template": "new-prompt",
             "description": "new-desc",
+            "is_executable": False,
             "connector_type_refs": ["github"],
             "checks": ["e"],
             "retry_policy": {"max": 3},
@@ -843,9 +847,41 @@ class TestReconcileAgentEntity:
         assert ok is True
         append_version.assert_awaited_once_with(session, agent, source="library")
         assert agent.prompt_template == "new-prompt"
+        assert agent.is_executable is False
         assert agent.connector_type_refs == ["github"]
         assert agent.input_schema_id == sid
         assert agent.output_schema_id == sid
+        assert warnings == []
+
+    async def test_non_boolean_is_executable_is_left_unchanged(self) -> None:
+        eid = uuid.uuid4()
+        org = uuid.uuid4()
+        warnings: list[str] = []
+        agent = SimpleNamespace(
+            organisation_id=org,
+            prompt_template="old",
+            description="old",
+            is_executable=True,
+            connector_type_refs=[],
+            checks=None,
+            retry_policy={},
+            token_budget=None,
+            input_schema_id=None,
+            output_schema_id=None,
+        )
+        session = _session(get_map={(Agent, eid): agent})
+        content = {
+            "prompt_template": "new-prompt",
+            "description": "new-desc",
+            "is_executable": "false",
+        }
+        with (
+            patch("farna.core.pipeline_engine.git_content.validate_agent_git_content_values"),
+            patch("farna.core.library_service.upgrade.append_published_version", AsyncMock()),
+        ):
+            ok = await _reconcile_agent_entity(session, org, eid, content, {}, warnings)
+        assert ok is True
+        assert agent.is_executable is True
         assert warnings == []
 
     async def test_unmapped_schema_slugs_leave_refs(self) -> None:

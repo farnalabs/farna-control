@@ -2477,6 +2477,7 @@ import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import { usePipelineEditorCanvasKeys } from '../composables/usePipelineEditorCanvasKeys'
 import { usePipelineEditorLayout } from '../composables/usePipelineEditorLayout'
 import { usePipelineEditorPopovers } from '../composables/usePipelineEditorPopovers'
+import { usePipelineEditorHistoricView, type VersionDetailStatus } from '../composables/usePipelineEditorHistoricView'
 import {
   AUTONOMY_PANEL_METRICS,
   RETRY_POLICY_PANEL_METRICS,
@@ -2516,14 +2517,12 @@ import { shortId } from '../utils/format'
 import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstants'
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
-import { formatDateShort } from '../lib/formatDate'
 import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
 import { validateCanonicalGraph, type CanonicalPipelineGraphUpdate } from '../types/pipeline-graph'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
-import type { LocationQueryRaw } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPermissions'
@@ -2532,7 +2531,7 @@ import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { spotlight } from '../composables/useSpotlight'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
-import { currentSubstantiveVersion, NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
+import { NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
@@ -2543,15 +2542,15 @@ import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEn
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
-  isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
-  type EditableConnectorBinding, type EditorEdge, type EditorNode, type ModelBackendRecord, type ParameterDefinition,
-  type ParameterSchemaRecord, type ParameterSetRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
+  type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
+  type EditorEdge, type EditorNode, type ModelBackendRecord,
+  type PipelineRecord, type SchemaRecord, type SnapshotRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
-import { readHistoricGraph, stripHistoricList } from './pipelineEditorHistoric'
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
-import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
+import { narrowValueMap, onTextInput, textValue } from './parameterValues'
+import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -3161,364 +3160,63 @@ function schemaName(schemaId: string): string | undefined {
   return s?.name
 }
 
-function connectorName(binding: { type: string; instance_id: string } | null | undefined): string {
-  if (!binding) return '-'
-  const conn = connectors.value.find((c) => c.id === binding.instance_id)
-  if (conn) return `${conn.name} (${binding.type})`
-  return binding.instance_id ? `${binding.type} / ${shortId(binding.instance_id)}` : binding.type
-}
-
-// FAR-1395: connector-node authoring — the binding's query/write payload.
-// ``node_runner._connector_inputs`` reads ``resource`` / ``filters`` / ``data``
-// off the node's ``connector_binding``; without them a query falls back to
-// ``resource="command"``, which connectors do not serve, so a connector node
-// authored without these inputs could never complete a real run. The JSON
-// fields are edited as TEXT and only a parseable JSON object is committed to
-// the node, so a transiently-invalid draft never corrupts the graph.
-const connectorNodeFiltersText = ref('')
-const connectorNodeDataText = ref('')
-const connectorNodeJsonError = ref<string | null>(null)
-
-/**
- * The connector binding helpers below mutate `EditableConnectorBinding` (typed
- * at the top of this script) rather than the generated wire type, so these
- * helpers cannot widen to `any | null`.
- */
-function loadConnectorNodeFields(
-  node: { connector_binding?: EditableConnectorBinding | null } | null,
-): void {
-  connectorNodeJsonError.value = null
-  const binding = node?.connector_binding
-  connectorNodeFiltersText.value = JSON.stringify(binding?.filters ?? {}, null, 2)
-  connectorNodeDataText.value = JSON.stringify(binding?.data ?? {}, null, 2)
-}
-
-function ensureConnectorNodeBinding(): EditableConnectorBinding | null {
-  const node = selectedNodeData.value
-  if (!node) return null
-  if (!node.connector_binding || typeof node.connector_binding !== 'object') {
-    node.connector_binding = { type: '', instance_id: '', operation: 'query' }
-  }
-  return node.connector_binding
-}
-
-// AppSelect option lists for the connector node's binding controls (both were
-// native <select> elements).
-const connectorNodeInstanceOptions = computed(() => [
-  { value: '', label: t('views.PipelineEditorView.connector_node_select_connector') },
-  ...connectors.value.map((c) => ({
-    value: c.id,
-    label: `${c.name} (${c.connector_type_id})`,
-  })),
-])
-
-const connectorNodeOperationOptions = computed(() => [
-  { value: 'query', label: t('views.PipelineEditorView.connector_node_operation_query') },
-  { value: 'write', label: t('views.PipelineEditorView.connector_node_operation_write') },
-])
-
-function onConnectorNodeInstanceChange(value: unknown): void {
-  if (graphReadOnly.value) return
-  const id = String(value)
-  const binding = ensureConnectorNodeBinding()
-  if (!binding) return
-  const connector = connectors.value.find((c) => c.id === id)
-  binding.instance_id = id
-  binding.type = connector?.connector_type_id ?? ''
-  connectorNodeJsonError.value = null
-}
-
-function onConnectorNodeOperationChange(selected: unknown): void {
-  if (graphReadOnly.value) return
-  const binding = ensureConnectorNodeBinding()
-  if (!binding) return
-  binding.operation = selected === 'write' ? 'write' : 'query'
-}
-
-function onConnectorNodeResourceInput(event: Event): void {
-  if (graphReadOnly.value) return
-  const value = (event.target as HTMLInputElement).value
-  const binding = ensureConnectorNodeBinding()
-  if (!binding) return
-  if (value.trim()) binding.resource = value
-  else delete binding.resource
-}
-
-function onConnectorNodeJsonInput(field: 'filters' | 'data', event: Event): void {
-  if (graphReadOnly.value) return
-  const text = (event.target as HTMLTextAreaElement).value
-  if (field === 'filters') connectorNodeFiltersText.value = text
-  else connectorNodeDataText.value = text
-  let parsed: unknown
-  try {
-    parsed = text.trim() === '' ? {} : JSON.parse(text)
-  } catch {
-    connectorNodeJsonError.value = t('views.PipelineEditorView.connector_node_json_invalid', { field })
-    return
-  }
-  if (!isPlainRecord(parsed)) {
-    connectorNodeJsonError.value = t('views.PipelineEditorView.connector_node_json_must_be_object', { field })
-    return
-  }
-  connectorNodeJsonError.value = null
-  const binding = ensureConnectorNodeBinding()
-  if (!binding) return
-  binding[field] = parsed
-}
-
-// FAR-437: node-level capability_scope authoring (narrow-not-widen)
-const nodeCapabilityScope = reactive<{ allowed_connectors: string[]; allowed_tools: string[]; context_scope: string[] }>({
-  allowed_connectors: [],
-  allowed_tools: [],
-  context_scope: [],
+const {
+  connectorName,
+  connectorNodeFiltersText,
+  connectorNodeDataText,
+  connectorNodeJsonError,
+  loadConnectorNodeFields,
+  ensureConnectorNodeBinding,
+  connectorNodeInstanceOptions,
+  connectorNodeOperationOptions,
+  onConnectorNodeInstanceChange,
+  onConnectorNodeOperationChange,
+  onConnectorNodeResourceInput,
+  onConnectorNodeJsonInput,
+  nodeCapabilityScope,
+  capabilityToolInput,
+  capabilityContextInput,
+  availableConnectorsForNode,
+  outOfScopeConnectors,
+  syncCapabilityScopeToNode,
+  addCapabilityEntry,
+  removeCapabilityEntry,
+  resetCapabilityScope,
+  syncNodeToFlow,
+  bindAgentToSelectedNode,
+  unboundAgentNodeLabels,
+  paramSchemas,
+  paramSets,
+  selectedNodeParamSetId,
+  selectedNodeOverrides,
+  agentParamSchema,
+  agentParamSchemaName,
+  availableParamSets,
+  paramSetOverridesKeys,
+  paramDefByKey,
+  paramDefLabel,
+  paramSetOptions,
+  BOOLEAN_OVERRIDE_OPTIONS,
+  selectOverrideOptions,
+  modelBackendOverrideOptions,
+  schemaOverrideOptions,
+  setOverride,
+  onParamSetChange,
+  saveAsNewParamSet,
+  loadParamSets,
+} = usePipelineEditorNodeInspector({
+  rawNodes,
+  flowNodes,
+  selectedNodeData,
+  agents,
+  connectors,
+  modelBackends,
+  schemas,
+  graphReadOnly,
+  canCreateParamSet,
+  runError,
+  runErrorNeedsModelBackend,
 })
-const capabilityToolInput = ref('')
-const capabilityContextInput = ref('')
-
-function nodeAgent(node: EditorNode | null): AgentRecord | undefined {
-  return agents.value.find((a) => a.id === node?.agent_id)
-}
-
-/** The connector TYPES an agent may bind, from its free-form `connector_type_refs`. */
-function agentConnectorTypes(agent: AgentRecord | undefined): Set<unknown> {
-  const refs = agent?.connector_type_refs ?? []
-  return new Set(refs.map((r) => r.connector_type))
-}
-
-const availableConnectorsForNode = computed(() => {
-  const agent = nodeAgent(selectedNodeData.value)
-  const types = agentConnectorTypes(agent)
-  if (types.size === 0) return []
-  return connectors.value.filter((c) => types.has(c.connector_type_id))
-})
-
-const outOfScopeConnectors = computed(() => {
-  const available = new Set(availableConnectorsForNode.value.map((c) => c.id))
-  return nodeCapabilityScope.allowed_connectors.filter((v) => !available.has(v))
-})
-
-function syncCapabilityScopeToNode() {
-  if (graphReadOnly.value) return
-  if (!selectedNodeData.value) return
-  const cs = nodeCapabilityScope
-  const hasAny = cs.allowed_connectors.length > 0 || cs.allowed_tools.length > 0 || cs.context_scope.length > 0
-  const capability_scope = hasAny
-    ? {
-        ...(cs.allowed_connectors.length > 0 ? { allowed_connectors: [...cs.allowed_connectors] } : {}),
-        ...(cs.allowed_tools.length > 0 ? { allowed_tools: [...cs.allowed_tools] } : {}),
-        ...(cs.context_scope.length > 0 ? { context_scope: [...cs.context_scope] } : {}),
-      }
-    : null
-  selectedNodeData.value.capability_scope = capability_scope
-  const fn = flowNodes.value.find((n) => n.id === selectedNodeData.value?.id)
-  if (fn) {
-    fn.data = { ...fn.data, hasCapabilityScope: hasAny }
-  }
-}
-
-watch(nodeCapabilityScope, () => syncCapabilityScopeToNode(), { deep: true })
-
-function addCapabilityEntry(field: 'allowed_tools' | 'context_scope') {
-  const input = field === 'allowed_tools' ? capabilityToolInput.value : capabilityContextInput.value
-  const trimmed = input.trim()
-  if (!trimmed) return
-  const arr = nodeCapabilityScope[field]
-  if (!arr.includes(trimmed)) arr.push(trimmed)
-  if (field === 'allowed_tools') capabilityToolInput.value = ''
-  else capabilityContextInput.value = ''
-}
-
-function removeCapabilityEntry(field: 'allowed_tools' | 'context_scope', value: string) {
-  const arr = nodeCapabilityScope[field]
-  const idx = arr.indexOf(value)
-  if (idx >= 0) arr.splice(idx, 1)
-}
-
-function resetCapabilityScope() {
-  nodeCapabilityScope.allowed_connectors = []
-  nodeCapabilityScope.allowed_tools = []
-  nodeCapabilityScope.context_scope = []
-}
-
-function syncNodeToFlow() {
-  const selected = selectedNodeData.value
-  if (graphReadOnly.value || !selected) return
-  const fn = flowNodes.value.find((n) => n.id === selected.id)
-  if (fn) {
-    fn.data = { ...fn.data, label: selected.label ?? '', description: selected.description || '', hasCapabilityScope: doesNodeHaveCapabilityScope(selected) }
-  }
-}
-
-// FAR-2872: bind an agent to an agent node that arrived unbound (for example
-// a pipeline created from a library workflow whose sibling-agent slug did not
-// resolve in this org). `selectedNodeData` is the live raw-node object when the
-// graph is writable, so the assignment flows straight into the save payload;
-// the canvas mirror is refreshed so any node summary stays in sync. Guarded by
-// `graphReadOnly` (the same switch every node-panel write control uses) so a
-// run-only role cannot fake a binding that would never persist.
-function bindAgentToSelectedNode(agentId: unknown): void {
-  if (graphReadOnly.value) return
-  if (typeof agentId !== 'string' || !agentId) return
-  const node = selectedNodeData.value
-  if (node?.node_type !== 'agent') return
-  node.agent_id = agentId
-  syncNodeToFlow()
-  // A binding clears the "cannot run yet: missing agent" refusal.
-  if (runError.value) {
-    runError.value = null
-    runErrorNeedsModelBackend.value = false
-  }
-}
-
-/** Labels of ``agent`` nodes that have no agent bound (FAR-2872).
- *
- * A ``sandbox_agent`` node is intentionally excluded: it requires a
- * ``template_id``, not an ``agent_id``, so it is never "missing an agent".
- */
-function unboundAgentNodeLabels(): string[] {
-  return rawNodes.value
-    .filter((n) => n.node_type === 'agent' && !n.agent_id)
-    .map((n) => n.label || n.id)
-}
-
-// Parameter schema + set support
-const paramSchemas = ref<ParameterSchemaRecord[]>([])
-const paramSets = ref<ParameterSetRecord[]>([])
-const selectedNodeParamSetId = ref<string | undefined>(undefined)
-
-/**
- * Per-key node parameter overrides; `undefined` is the "no override" sentinel.
- * The narrowing accessors live in the shared `parameterValues` module so the
- * pipeline editor and the parameter-schema editor bind the same union type
- * through one implementation.
- */
-const selectedNodeOverrides = ref<ParameterValueMap>({})
-
-function agentParamSchema(agentId: string | null | undefined): ParameterSchemaRecord | undefined {
-  const agent = agents.value.find((a) => a.id === agentId)
-  if (!agent?.parameter_schema_id) return undefined
-  return paramSchemas.value.find((ps) => ps.id === agent.parameter_schema_id)
-}
-
-function agentParamSchemaName(agentId: string): string | undefined {
-  return agentParamSchema(agentId)?.name
-}
-
-const availableParamSets = computed(() => {
-  const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  if (!schema) return []
-  return paramSets.value.filter((ps) => ps.parameter_schema_id === schema.id)
-})
-
-const paramSetOverridesKeys = computed(() => Object.keys(selectedNodeOverrides.value))
-
-function paramDefByKey(key: string): ParameterDefinition | undefined {
-  // `parameters` is free-form on the wire; the route stores `ParameterDef` models.
-  const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  return (schema?.parameters ?? []).find((p) => p.name === key) as ParameterDefinition | undefined
-}
-
-function paramDefLabel(key: string): string {
-  const def = paramDefByKey(key)
-  return def?.label || def?.name || key
-}
-
-// AppSelect option lists for the node parameter controls (they were native
-// <select> elements). `undefined` is the explicit "no override / no set" value
-// the native `<option :value="undefined">` carried.
-// A null option value is the "no set / no override" entry (the native control
-// used `undefined`); `setOverride` maps the sentinel back to `undefined` so the
-// node payload shape is unchanged.
-const paramSetOptions = computed(() => [
-  { value: null, label: t('views.PipelineEditorView.no_set') },
-  ...availableParamSets.value.map((ps) => ({ value: ps.id, label: ps.name })),
-])
-
-const BOOLEAN_OVERRIDE_OPTIONS = [
-  { value: null, label: '' },
-  { value: true, label: 'true' },
-  { value: false, label: 'false' },
-]
-
-function selectOverrideOptions(key: string) {
-  const options = paramDefByKey(key)?.options || []
-  return [{ value: null, label: '' }, ...options.map((opt) => ({ value: opt, label: opt }))]
-}
-
-const modelBackendOverrideOptions = computed(() => [
-  { value: null, label: '' },
-  ...modelBackends.value.map((mb) => ({
-    value: mb.id,
-    label: mb.display_name || mb.name || shortId(mb.id),
-  })),
-])
-
-const schemaOverrideOptions = computed(() => [
-  { value: null, label: '' },
-  ...schemas.value.map((sch) => ({ value: sch.id, label: sch.name || shortId(sch.id) })),
-])
-
-function setOverride(key: string, value: unknown) {
-  setValue(selectedNodeOverrides.value, key, value === null ? undefined : value)
-}
-
-function onParamSetChange(value?: unknown) {
-  // The AppSelect emits the chosen set id (or null for the "no set" entry); an
-  // omitted argument keeps the current selection, which is how callers that
-  // only need the side effect (and the pre-AppSelect contract) invoke it.
-  if (value !== undefined) {
-    selectedNodeParamSetId.value = (value ?? undefined) as string | undefined
-  }
-  if (!selectedNodeParamSetId.value) {
-    selectedNodeOverrides.value = {}
-    return
-  }
-  const set = paramSets.value.find((ps) => ps.id === selectedNodeParamSetId.value)
-  selectedNodeOverrides.value = narrowValueMap(set?.values)
-  // Also update the backend node data
-  if (selectedNodeData.value) {
-    selectedNodeData.value.parameter_set_id = selectedNodeParamSetId.value
-    selectedNodeData.value.parameter_overrides = { ...selectedNodeOverrides.value }
-  }
-}
-
-async function saveAsNewParamSet() {
-  if (!canCreateParamSet.value) return
-  const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  if (!schema) return
-  const name = prompt('Name for new parameter set:')
-  if (!name?.trim()) return
-  try {
-    const resp = await api.POST('/api/v1/parameter-schemas/{schema_id}/sets', {
-      params: { path: { schema_id: schema.id } },
-      body: { name: name.trim(), description: null, values: selectedNodeOverrides.value },
-    })
-    if (resp.error) {
-      console.warn('Failed to create param set:', formatApiError(resp.error))
-      return
-    }
-    await loadParamSets()
-  } catch (err: unknown) {
-    console.warn('Failed to create param set:', err)
-  }
-}
-
-async function loadParamSets() {
-  const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  if (!schema) return
-  try {
-    const resp = await api.GET('/api/v1/parameter-schemas/{schema_id}/sets', {
-      params: { path: { schema_id: schema.id } },
-    })
-    if (resp.data) {
-      // A bare list is the contract; an `{ items }` envelope is also tolerated.
-      const payload: { items?: ParameterSetRecord[] } = Array.isArray(resp.data) ? { items: resp.data } : resp.data
-      paramSets.value = payload.items ?? []
-    }
-  } catch (e) {
-    console.warn('Failed to load param sets:', e)
-  }
-}
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
 
@@ -4868,7 +4566,6 @@ const {
   resolvedSnapshotId,
 } = usePipelineVersionQuery({ route, pipelineId, snapshots, pageError })
 
-type VersionDetailStatus = 'idle' | 'loading' | 'ready' | 'missing' | 'failed'
 const versionDetailStatus = ref<VersionDetailStatus>('idle')
 const viewSnapshot = ref<components['schemas']['SnapshotDetailResponse'] | null>(null)
 const viewSnapshotId = ref<string | null>(null)
@@ -4880,30 +4577,65 @@ const viewRawEdges = ref<EditorEdge[]>([])
 const viewFlowNodes = ref<CanvasNodeProjection[]>([])
 const viewFlowEdges = ref<CanvasFlowEdge[]>([])
 
-/** VueFlow's v-model: the frozen snapshot graph while viewing, live otherwise. */
-const displayNodes = computed<CanvasNodeProjection[]>({
-  get: () => (isViewing.value ? stripHistoricList(viewFlowNodes.value) : flowNodes.value),
-  set: (value) => {
-    if (isViewing.value) viewFlowNodes.value = stripHistoricList(value)
-    else flowNodes.value = value
+const {
+  displayNodes,
+  displayEdges,
+  inspectSourceNodes,
+  inspectSourceEdges,
+  isViewing,
+  compareMode,
+  versionMissing,
+  historicResolving,
+  currentVersionSnapshot,
+  versionChipSnapshot,
+  viewedVersionDate,
+  viewedVersionAuthor,
+  graphBaseline,
+  graphFingerprint,
+  isGraphDirty,
+  unsavedConfirmVisible,
+  confirmLeaveUnsaved,
+  resolveUnsavedConfirm,
+  resetHistoricView,
+  requestViewSnapshot,
+  openVersionTimeline,
+  viewLatest,
+  openCompare,
+  updateCompare,
+  exitCompare,
+} = usePipelineEditorHistoricView({
+  pipelineId,
+  route,
+  router,
+  snapshots,
+  currentVersionSnapshots,
+  query: {
+    snapshotParam,
+    versionParam,
+    historicRequested,
+    compareRequested,
+    latestSnapshotId,
+    requestedVersion,
+    versionLookupStatus,
+    resolvedSnapshotId,
   },
-})
-
-const displayEdges = computed<CanvasFlowEdge[]>({
-  get: () => (isViewing.value ? stripHistoricList(viewFlowEdges.value) : flowEdges.value),
-  set: (value) => {
-    if (isViewing.value) viewFlowEdges.value = stripHistoricList(value)
-    else flowEdges.value = value
+  state: {
+    versionDetailStatus,
+    viewSnapshot,
+    viewSnapshotId,
+    viewRawNodes,
+    viewRawEdges,
+    viewFlowNodes,
+    viewFlowEdges,
   },
+  rawNodes,
+  rawEdges,
+  flowNodes,
+  flowEdges,
+  pageError,
+  showVersionTimeline,
+  onPaneClick,
 })
-
-/** What the inspector reads: the graph the canvas is showing. */
-const inspectSourceNodes = computed<EditorNode[]>(() =>
-  isViewing.value ? stripHistoricList(viewRawNodes.value) : rawNodes.value,
-)
-const inspectSourceEdges = computed<EditorEdge[]>(() =>
-  isViewing.value ? stripHistoricList(viewRawEdges.value) : rawEdges.value,
-)
 
 const {
   canvasPaletteOpen,
@@ -4987,151 +4719,18 @@ defineExpose({
   autonomyPanelToggleRef,
   autonomyPanelDialogRef,
   onAutonomyPanelKeydown,
+  paramSets,
+  availableParamSets,
+  ensureConnectorNodeBinding,
+  syncCapabilityScopeToNode,
 })
-
-const isViewing = computed(
-  () =>
-    resolvedSnapshotId.value !== null &&
-    viewSnapshotId.value === resolvedSnapshotId.value &&
-    viewSnapshot.value !== null,
-)
-
-// FAR-1818: compare mode is the `?compare=` key ON TOP of the historic view —
-// it needs a resolved base version, and it stays read-only (isViewing holds,
-// so every write affordance remains unmounted).
-const compareMode = computed(
-  () => compareRequested.value && isViewing.value && resolvedSnapshotId.value !== null,
-)
-
-// Graceful miss: unknown/deleted snapshot, a `?version=` the bounded search
-// PROVED absent, or a malformed version param — never a raw error, never a
-// dead page. A search that could not complete ('failed') is deliberately not
-// a miss: the pageError branch tells the truth instead of the false "no
-// longer available".
-const versionMissing = computed(() => {
-  if (versionDetailStatus.value === 'missing') return true
-  if (snapshotParam.value !== null) return false
-  if (versionParam.value === null) return false
-  const version = requestedVersion.value
-  if (version === null || version <= 0) return true
-  return versionLookupStatus.value === 'absent'
-})
-
-// Spinner only while an alias search or detail load is genuinely in flight;
-// a failed search/detail falls through to pageError instead of spinning
-// forever.
-const historicResolving = computed(
-  () =>
-    historicRequested.value &&
-    !isViewing.value &&
-    !versionMissing.value &&
-    versionLookupStatus.value !== 'failed' &&
-    versionDetailStatus.value !== 'failed',
-)
-
-// Version chip: the VIEWED version while viewing, otherwise the pipeline's
-// current SUBSTANTIVE version. FAR-1817: a version is a substantive snapshot
-// (created_kind initial/edit/rollback) — run snapshots are NOT versions, so
-// the chip must NOT label the newest snapshot (which after any run is a run
-// snapshot) as the current version.
-//
-// FAR-1895: the candidate list comes from a SERVER-FILTERED query
-// (`exclude_created_kind` + `exclude_drafts`), not from the head of the
-// unfiltered catalog page. Run snapshots accumulate without bound and are
-// never pruned, so any fixed page can be 100% run rows; the filtered query
-// always returns the newest version regardless of history size. The shared
-// client predicate (lib/pipelineVersion) still validates the row, so the chip
-// can never label a run or a draft as a version even if the server filter were
-// wrong.
-//
-// FALLBACK: when the auxiliary filtered request FAILED, `currentVersionSnapshots`
-// is empty (the loader CLEARS it on every failure, so a failed re-query after a
-// rollback cannot leave a stale pre-rollback list behind) and this falls back to
-// the already-loaded unfiltered catalog — the pre-FAR-1895 behaviour. A version
-// inside that window therefore still labels the chip even though one auxiliary
-// request failed; if that first page has no substantive version either, the chip
-// is hidden. Either way the failure is surfaced separately by `versionChipError`
-// (with a retry) so degraded is never silent, and a stale version is never
-// served.
-//
-// `currentVersionSnapshot` (viewing-independent) is ALSO handed to the
-// timeline: when the timeline's own window has no substantive row it anchors
-// on this exact value instead of fabricating one from a run row (FAR-1895), so
-// the two surfaces cannot show different current versions.
-const currentVersionSnapshot = computed(
-  () =>
-    currentSubstantiveVersion(currentVersionSnapshots.value)
-    ?? currentSubstantiveVersion(snapshots.value),
-)
-const versionChipSnapshot = computed(() => (isViewing.value ? viewSnapshot.value : currentVersionSnapshot.value))
-
-const viewedVersionDate = computed(() => formatDateShort(viewSnapshot.value?.created_at ?? null))
-const viewedVersionAuthor = computed(() => {
-  const createdBy = viewSnapshot.value?.created_by
-  return createdBy ? shortId(createdBy) : t('views.PipelineEditorView.historic_unknown_author')
-})
-
-async function loadViewedSnapshot(id: string): Promise<void> {
-  versionDetailStatus.value = 'loading'
-  try {
-    const { data, error, response } = await withTimeout((signal) =>
-      api.GET('/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}', {
-        params: { path: { pipeline_id: pipelineId, snapshot_id: id } },
-        signal,
-      }),
-    )
-    // A newer navigation superseded this request — its result is stale.
-    if (resolvedSnapshotId.value !== id) return
-    if (error) {
-      if (response?.status === 404) {
-        versionDetailStatus.value = 'missing'
-      } else {
-        versionDetailStatus.value = 'failed'
-        pageError.value = t('views.PipelineEditorView.version_load_failed', { error: formatApiError(error) })
-      }
-      return
-    }
-    if (!data) {
-      versionDetailStatus.value = 'missing'
-      return
-    }
-    const graph = readHistoricGraph(data.graph_json)
-    if (!graph) {
-      versionDetailStatus.value = 'missing'
-      return
-    }
-    viewSnapshot.value = data
-    viewSnapshotId.value = id
-    viewRawNodes.value = graph.nodes
-    viewRawEdges.value = graph.edges
-    viewFlowNodes.value = graph.nodes.map((n) => convertBackendNode(n))
-    viewFlowEdges.value = graph.edges.map((e, i) => convertBackendEdge(e, i))
-    versionDetailStatus.value = 'ready'
-  } catch (e: unknown) {
-    if (resolvedSnapshotId.value !== id) return
-    versionDetailStatus.value = 'failed'
-    pageError.value = t('views.PipelineEditorView.version_load_failed', { error: formatApiError(e) })
-  }
-}
 
 // Re-resolve whenever the query (or the snapshot list behind a version alias)
 // changes: entering a version, switching versions, or leaving to latest.
 watch(
   resolvedSnapshotId,
   (id) => {
-    viewSnapshot.value = null
-    viewSnapshotId.value = null
-    viewRawNodes.value = []
-    viewRawEdges.value = []
-    viewFlowNodes.value = []
-    viewFlowEdges.value = []
-    versionDetailStatus.value = id ? 'loading' : 'idle'
-    // The canvas graph changes identity across this transition, so any open
-    // inspector selection refers to the WRONG graph — drop it rather than
-    // showing one graph's node config while the other renders (pane-click's
-    // cleanup also resets the param-set / overrides buffers).
-    onPaneClick()
-    if (id) void loadViewedSnapshot(id)
+    resetHistoricView(id)
   },
   { immediate: true },
 )
@@ -5144,96 +4743,6 @@ watch([isViewing, resolvedSnapshotId], async () => {
   await nextTick()
   void runInitialFitView()
 })
-
-const VERSION_SELECTION_KEYS = new Set(['snapshot', 'version', 'compare'])
-
-function versionParamsExceptSnapshot(): LocationQueryRaw {
-  const out: LocationQueryRaw = {}
-  for (const [key, value] of Object.entries(route.query)) {
-    // `compare` is a view-selection param too (FAR-1818): leaving the version
-    // view must not strand a stale compare id in the URL.
-    if (!VERSION_SELECTION_KEYS.has(key)) out[key] = value
-  }
-  return out
-}
-
-/** Strip the version params and navigate back to the live editor. */
-function viewLatest(): void {
-  void router.push({ path: route.path, query: versionParamsExceptSnapshot() })
-}
-
-// --- FAR-1818: version compare mode ----------------------------------------
-/** Banner action: open the viewed version against the latest (one click). */
-function openCompare(): void {
-  const base = resolvedSnapshotId.value
-  if (!base) return
-  onPaneClick() // the compare view replaces the canvas; drop any selection
-  const query = versionParamsExceptSnapshot()
-  query.snapshot = base
-  query.compare = latestSnapshotId.value ?? ''
-  void router.push({ path: route.path, query })
-}
-
-/** Pair-picker change from the compare view — deep-linkable via the route. */
-function updateCompare(payload: { base: string; compare: string }): void {
-  if (!payload.base) return
-  const query = versionParamsExceptSnapshot()
-  query.snapshot = payload.base
-  query.compare = payload.compare
-  void router.push({ path: route.path, query })
-}
-
-/** Leave compare, staying on the same historic base version. */
-function exitCompare(): void {
-  const query = versionParamsExceptSnapshot()
-  const base = resolvedSnapshotId.value
-  if (base) query.snapshot = base
-  void router.push({ path: route.path, query })
-}
-
-// --- Unsaved-changes guard (FAR-1812 B) -----------------------------------
-// The editor had no dirty tracking; a graph save round-trips through
-// loadGraph, so a stable fingerprint of rawNodes/rawEdges against the last
-// loaded/saved state is an exact match for "Save would send something new".
-const graphBaseline = ref<string | null>(null)
-
-function graphFingerprint(): string {
-  return JSON.stringify({ nodes: rawNodes.value, edges: rawEdges.value })
-}
-
-const isGraphDirty = computed(
-  () => graphBaseline.value !== null && graphFingerprint() !== graphBaseline.value,
-)
-
-const unsavedConfirmVisible = ref(false)
-let unsavedConfirmResolve: ((proceed: boolean) => void) | null = null
-
-function confirmLeaveUnsaved(): Promise<boolean> {
-  return new Promise((resolve) => {
-    unsavedConfirmResolve = resolve
-    unsavedConfirmVisible.value = true
-  })
-}
-
-function resolveUnsavedConfirm(proceed: boolean): void {
-  unsavedConfirmVisible.value = false
-  const resolve = unsavedConfirmResolve
-  unsavedConfirmResolve = null
-  resolve?.(proceed)
-}
-
-/** Timeline "View" action: warn on unsaved live edits, then deep-link. */
-async function requestViewSnapshot(snapshotId: string): Promise<void> {
-  if (isGraphDirty.value && !(await confirmLeaveUnsaved())) return
-  showVersionTimeline.value = false
-  const query = versionParamsExceptSnapshot()
-  query.snapshot = snapshotId
-  await router.push({ path: route.path, query })
-}
-
-function openVersionTimeline(): void {
-  showVersionTimeline.value = true
-}
 
 // --- Restore (shared dialog: banner + timeline) ---------------------------
 // FAR-1816: one restore dialog, backed by the existing POST
@@ -5368,10 +4877,6 @@ async function copyHistoricLink(): Promise<void> {
 onBeforeUnmount(() => {
   if (copyLinkResetTimer !== null) clearTimeout(copyLinkResetTimer)
   if (restoreNoticeTimer !== null) clearTimeout(restoreNoticeTimer)
-  if (unsavedConfirmResolve) {
-    unsavedConfirmResolve(false)
-    unsavedConfirmResolve = null
-  }
 })
 
 const { loading, load: reloadPage } = useDataFetch<null>(

@@ -259,3 +259,37 @@ def test_agent_activity_projection_groups_every_allowlisted_class() -> None:
     assert [record["capture_class"] for record in projection.sections["model_calls"]] == ["model_call_metadata"]
     assert [record["capture_class"] for record in projection.sections["approvals"]] == ["approval"]
     assert [record["capture_class"] for record in projection.sections["policy_decisions"]] == ["policy_decision"]
+
+
+def test_agent_activity_projection_withholds_stored_credential_and_marks_degraded() -> None:
+    credential = "ghp_" + ("a" * 40)
+    payload = dict(_ALLOWED_PAYLOADS["governance_event"])
+    payload["resource_id"] = credential
+    projection = project_capture_rows([_capture_row("governance_event", payload)])
+    assert projection.capture_degraded is True
+    assert projection.degraded_capture_count == 1
+    assert projection.degraded_capture_classes == ("governance_event",)
+    projected = projection.sections["governance_events"][0]
+    assert projected["capture_degraded"] is True
+    assert not projected["fields"]
+    assert credential not in json.dumps(projection.sections, default=str)
+
+
+def test_agent_activity_projection_keeps_a_pre_scrubbed_sentinel() -> None:
+    payload = dict(_ALLOWED_PAYLOADS["governance_event"])
+    payload["resource_id"] = "[REDACTED]"
+    projected = project_capture_record(_capture_row("governance_event", payload))
+    assert projected is not None
+    assert projected["capture_degraded"] is False
+    assert projected["fields"]["resource_id"] == "[REDACTED]"
+
+
+def test_agent_activity_projection_withholds_when_scrub_check_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _raise(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("scrub check unavailable")
+
+    monkeypatch.setattr("farna.capture.activity.scrub_credentials", _raise)
+    projected = project_capture_record(_capture_row("approval", _ALLOWED_PAYLOADS["approval"]))
+    assert projected is not None
+    assert projected["capture_degraded"] is True
+    assert not projected["fields"]
