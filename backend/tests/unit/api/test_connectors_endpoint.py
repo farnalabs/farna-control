@@ -2937,3 +2937,111 @@ def test_code_source_operation_endpoint_forbids_viewer(viewer_client: TestClient
             json={"operation": "get_repository", "owner": "owner", "repository": "repo"},
         )
     assert resp.status_code == 403, resp.text
+
+
+_APP_GITHUB_CONFIG = {"github_app_id": "42", "github_installation_id": "77"}
+
+
+def _github_app_credentials_json(private_key: str = "not-a-pem-private-key") -> str:
+    return json.dumps({"app_private_key": private_key})
+
+
+def test_create_github_app_credentials_verify_via_app_not_pat(client: TestClient) -> None:
+    with (
+        patch(
+            "farna.api.routes.connectors.GitHubConnector.health_check",
+            new=AsyncMock(return_value=HealthResult(ok=True, detail="farna-control")),
+        ),
+        patch(
+            "farna.api.routes.connectors.GitHubConnector.verify_scopes",
+            new=AsyncMock(side_effect=AssertionError("PAT verification must not run for GitHub App credentials")),
+        ),
+        patch("farna.api.routes.connectors.create_connector_instance", return_value=_make_connector()),
+        patch("farna.api.routes.connectors.set_rls_org"),
+        patch("farna.api.routes.connectors.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/connectors",
+            json=_make_github_body(_github_app_credentials_json(), config_json=_APP_GITHUB_CONFIG),
+        )
+
+    assert resp.status_code == 201, resp.text
+
+
+def test_patch_github_app_credentials_verify_via_app_not_pat(client: TestClient) -> None:
+    existing = _make_github_patch_connector()
+    existing.config_json = dict(_APP_GITHUB_CONFIG)
+    with (
+        patch("farna.api.routes.connectors.get_connector_instance", return_value=existing),
+        patch("farna.api.routes.connectors.update_connector_instance", return_value=existing),
+        patch(
+            "farna.api.routes.connectors.GitHubConnector.health_check",
+            new=AsyncMock(return_value=HealthResult(ok=True, detail="farna-control")),
+        ),
+        patch(
+            "farna.api.routes.connectors.GitHubConnector.verify_scopes",
+            new=AsyncMock(side_effect=AssertionError("PAT verification must not run for GitHub App credentials")),
+        ),
+        patch("farna.api.routes.connectors.set_rls_org"),
+        patch("farna.api.routes.connectors.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/connectors/{_CONNECTOR_ID}",
+            json={"credentials": _github_app_credentials_json()},
+        )
+
+    assert resp.status_code == 200, resp.text
+
+
+def test_create_github_app_bad_private_key_returns_422(client: TestClient) -> None:
+    create_mock = MagicMock()
+    with (
+        patch("farna.api.routes.connectors.create_connector_instance", new=create_mock),
+        patch("farna.api.routes.connectors.set_rls_org"),
+        patch("farna.api.routes.connectors.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/connectors",
+            json=_make_github_body(_github_app_credentials_json(), config_json=_APP_GITHUB_CONFIG),
+        )
+
+    assert resp.status_code == 422
+    assert "Cannot verify GitHub App credentials" in resp.json()["detail"]
+    create_mock.assert_not_called()
+
+
+def test_patch_github_app_bad_private_key_returns_422(client: TestClient) -> None:
+    existing = _make_github_patch_connector()
+    existing.config_json = dict(_APP_GITHUB_CONFIG)
+    update_mock = MagicMock()
+    with (
+        patch("farna.api.routes.connectors.get_connector_instance", return_value=existing),
+        patch("farna.api.routes.connectors.update_connector_instance", new=update_mock),
+        patch("farna.api.routes.connectors.set_rls_org"),
+        patch("farna.api.routes.connectors.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/connectors/{_CONNECTOR_ID}",
+            json={"credentials": _github_app_credentials_json()},
+        )
+
+    assert resp.status_code == 422
+    assert "Cannot verify GitHub App credentials" in resp.json()["detail"]
+    update_mock.assert_not_called()
+
+
+def test_create_github_app_config_without_private_key_returns_422(client: TestClient) -> None:
+    create_mock = MagicMock()
+    with (
+        patch("farna.api.routes.connectors.create_connector_instance", new=create_mock),
+        patch("farna.api.routes.connectors.set_rls_org"),
+        patch("farna.api.routes.connectors.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/connectors",
+            json=_make_github_body("ghp_pat_token", config_json=_APP_GITHUB_CONFIG),
+        )
+
+    assert resp.status_code == 422
+    assert "Invalid GitHub App credentials" in resp.json()["detail"]
+    create_mock.assert_not_called()

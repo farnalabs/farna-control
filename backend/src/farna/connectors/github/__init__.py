@@ -1321,10 +1321,16 @@ class GitHubConnector(ConnectorBase):
     async def _app_health_check(self) -> HealthResult:
         try:
             headers = self._app_auth_headers()
-            async with self._client(headers) as client:
-                response = await client.get("/app")
         except GitHubAuthError as exc:
             return HealthResult(ok=False, detail=self._redacted_detail(str(exc)))
+        except Exception as exc:
+            return HealthResult(
+                ok=False,
+                detail=self._redacted_detail(f"GitHub App authentication failed: {type(exc).__name__}: {exc}"),
+            )
+        try:
+            async with self._client(headers) as client:
+                response = await client.get("/app")
         except httpx.HTTPError as exc:
             return health_check_failure(exc, self._redacted_detail)
         if response.status_code != 200:
@@ -2153,7 +2159,10 @@ class GitHubConnector(ConnectorBase):
         merge_body: dict[str, Any] = {}
         for key in ("commit_title", "commit_message", "merge_method", "sha"):
             if key in payload.data:
-                merge_body[key] = payload.data[key]
+                value = payload.data[key]
+                if key == "commit_message" and isinstance(value, str):
+                    value = self._commit_message(value)
+                merge_body[key] = value
         r = await self._call_api("PUT", f"/repos/{owner_repo}/pulls/{pull_number}/merge", json=merge_body)
         return self._parse_json_object(r)
 

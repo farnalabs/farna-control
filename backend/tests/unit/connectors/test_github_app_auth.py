@@ -24,6 +24,7 @@ from farna.connectors.github import GitHubAPIError, GitHubAuthError, GitHubConne
 from farna.connectors.github.app_auth import (
     GitHubAppCredentials,
     derive_github_installation_scope,
+    github_app_credentials_from_config,
     parse_installation_token_response,
 )
 
@@ -707,3 +708,95 @@ async def test_health_check_fine_grained_pat_reports_missing_permissions() -> No
 
     assert result.ok is False
     assert "missing_scope:contents:write" in result.detail
+
+
+def test_derive_scope_rejects_repos_resource_for_installation_tokens() -> None:
+    with pytest.raises(ConnectorCredentialScopeError) as excinfo:
+        derive_github_installation_scope(
+            capability_scope={},
+            operation="query",
+            resources=("repos",),
+            filters={"repo": "octo/hello"},
+        )
+
+    assert excinfo.value.code == "github_scope_unresolvable"
+
+
+def test_github_app_credentials_from_config_requires_all_fields() -> None:
+    pem = _private_key_pem()
+    assert github_app_credentials_from_config({}, None) is None
+    with pytest.raises(ValueError, match="app_private_key"):
+        github_app_credentials_from_config({"github_app_id": "42", "github_installation_id": "77"}, None)
+    with pytest.raises(ValueError, match="github_app_id"):
+        github_app_credentials_from_config({}, {"app_private_key": pem})
+    credentials = github_app_credentials_from_config(
+        {"github_app_id": "42", "github_installation_id": "77"},
+        {"app_private_key": pem},
+    )
+    assert credentials is not None
+    assert credentials.app_id == "42"
+    assert credentials.installation_id == "77"
+
+
+@pytest.mark.asyncio
+async def test_health_check_with_malformed_private_key_reports_redacted_failure() -> None:
+    secret = "not-a-valid-private-key-secret"
+    connector = GitHubConnector(
+        app=GitHubAppCredentials(app_id="42", installation_id="77", private_key=secret),
+    )
+
+    result = await connector.health_check()
+
+    assert result.ok is False
+    assert secret not in result.detail
+
+
+@pytest.mark.asyncio
+async def test_pr_merge_commit_message_includes_agent_identity_trailer(private_key: str) -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"sha": "a" * 40, "merged": True})
+
+    connector = GitHubConnector(
+        app=_app(private_key),
+        agent_identity=IDENTITY,
+        transport=httpx.MockTransport(handler),
+    )
+    from farna.connectors.base import ConnectorPayload
+
+    await connector.write(
+        ConnectorPayload(
+            resource="pr_merge",
+            data={"repo": "octo/hello", "pull_number": "1", "commit_message": "merge it"},
+        ),
+    )
+
+    assert captured["body"]["commit_message"] == f"merge it\n\nFarna-Agent-Identity: {IDENTITY.canonical}"
+
+
+@pytest.mark.asyncio
+async def test_pr_merge_without_commit_message_does_not_add_one(private_key: str) -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"sha": "a" * 40, "merged": True})
+
+    connector = GitHubConnector(
+        app=_app(private_key),
+        agent_identity=IDENTITY,
+        transport=httpx.MockTransport(handler),
+    )
+    from farna.connectors.base import ConnectorPayload
+
+    await connector.write(
+        ConnectorPayload(
+            resource="pr_merge",
+            data={"repo": "octo/hello", "pull_number": "1", "merge_method": "squash"},
+        ),
+    )
+
+    assert "commit_message" not in captured["body"]
+    assert captured["body"]["merge_method"] == "squash"

@@ -967,6 +967,60 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Connector network failure.",
     ),
+    "credential.identity_missing": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="A short-lived connector credential requires a recorded agent identity, but the node had none.",
+    ),
+    "credential.mint_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance="The connector could not mint a short-lived credential; verify the connector credential issuer configuration.",
+    ),
+    "github_scope_invalid": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="critical",
+        guidance="GitHub App credential scope configuration is invalid.",
+    ),
+    "github_scope_unresolvable": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="critical",
+        guidance="A GitHub App installation token scope could not be derived from the node operation, resources or repository.",
+    ),
+    "github_scope_outside_allowed": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="critical",
+        guidance="The node repository is outside capability_scope.allowed_repositories.",
+    ),
+    "github_token_malformed": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="GitHub returned a malformed installation token response.",
+    ),
+    "github_app_auth_failed": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="GitHub rejected the GitHub App JWT or installation token request (HTTP 401/403).",
+    ),
+    "github_app_token_failed": ErrorCodeSpec(
+        error_class="connector",
+        retryable=False,
+        alert_severity="critical",
+        guidance="GitHub rejected the installation token request.",
+    ),
+    "github_app_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="GitHub App credentials are not configured for this connector.",
+    ),
     # --- provider (model backend) codes -----------------------------------
     # Raw exception class names that executor's generic catch publishes
     # (``type(exc).__name__``) for LLM-node failures. ``provider.authentication``

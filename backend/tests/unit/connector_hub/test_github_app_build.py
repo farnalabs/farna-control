@@ -96,3 +96,14 @@ def test_build_github_app_with_base_url_and_non_string_fallback_token() -> None:
     assert connector._base_url == "https://ghe.example.com/api/v3"
     assert connector._token is None
     assert connector._app is not None
+
+
+def test_build_github_with_partial_app_config_raises() -> None:
+    with pytest.raises(ValueError, match="app_private_key"):
+        _build_connector(
+            "github",
+            {"github_app_id": "42", "github_installation_id": "77"},
+            {"token": "ghp_pat"},
+        )
+    with pytest.raises(ValueError, match="github_installation_id"):
+        _build_connector("github", {"github_app_id": "42"}, {"token": "ghp_pat"})

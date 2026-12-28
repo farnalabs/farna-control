@@ -369,4 +369,7 @@ async def test_short_lived_connector_without_identity_fails_closed(monkeypatch: 
     artifact = result["artifacts"][0]
     assert artifact["status"] == "failed"
     assert "credential.identity_missing" in artifact["error"]
+    assert artifact["error_code"] == "credential.identity_missing"
+    assert result["error_code"] == "credential.identity_missing"
+    assert result["connector_failure"] is True
     assert not connector.calls

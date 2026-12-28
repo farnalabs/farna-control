@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -29,6 +30,23 @@ class NodeCredentialError(RuntimeError):
         super().__init__(f"credential failure {code}: {detail}")
         self.code = code
         self.detail = detail
+
+
+def failed_node_envelope(
+    node_id: str,
+    reason: str,
+    *,
+    error_code: str | None = None,
+    connector_failure: bool = False,
+) -> dict[str, Any]:
+    artifact: dict[str, Any] = {"node_id": node_id, "status": "failed", "error": reason}
+    envelope: dict[str, Any] = {"artifacts": [artifact]}
+    if error_code:
+        artifact["error_code"] = error_code
+        envelope["error_code"] = error_code
+    if connector_failure:
+        envelope["connector_failure"] = True
+    return envelope
 
 
 def node_capability_scope(node_def: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -170,11 +188,18 @@ async def issued_node_connector(
         yield connector
     finally:
         if credential is not None and identity is not None:
-            await _revoke_issued_credential(
-                connector=connector,
-                credential=credential,
-                identity=identity,
-                node_id=node_id,
-                session_factory=session_factory,
-                run_id=run_id,
+            cleanup_task = asyncio.ensure_future(
+                _revoke_issued_credential(
+                    connector=connector,
+                    credential=credential,
+                    identity=identity,
+                    node_id=node_id,
+                    session_factory=session_factory,
+                    run_id=run_id,
+                ),
             )
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError:
+                await cleanup_task
+                raise

@@ -37,6 +37,7 @@ from farna.core.pipeline_engine.node_credential_lifecycle import (
     issued_node_connector,
     node_capability_scope,
 )
+from farna.core.pipeline_engine.node_credential_lifecycle import failed_node_envelope as _failed
 from farna.core.triage import (
     DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
     TRIAGE_RECORD_KEY,
@@ -85,10 +86,6 @@ def is_triage_apply_binding(node_def: dict[str, Any]) -> bool:
         return False
     data = binding.get("data")
     return isinstance(data, dict) and isinstance(data.get("triage"), dict)
-
-
-def _failed(node_id: str, reason: str) -> dict[str, Any]:
-    return {"artifacts": [{"node_id": node_id, "status": "failed", "error": reason}]}
 
 
 def _triage_config(binding: dict[str, Any]) -> dict[str, Any]:
@@ -287,7 +284,7 @@ async def _apply_above_threshold(
     try:
         target = _resolve_target(binding, state)
     except ValueError as exc:
-        return _failed(node_id, str(exc)), []
+        return _failed(node_id, str(exc), error_code=getattr(exc, "code", None)), []
     payloads = _write_payloads(decision, target)
     connector, error_artifact = await _resolve_connector_for_apply(
         node_runner,
@@ -321,7 +318,7 @@ async def _apply_above_threshold(
                 session_factory=session_factory,
             )
     except NodeCredentialError as exc:
-        return _failed(node_id, str(exc)), []
+        return _failed(node_id, str(exc), error_code=getattr(exc, "code", None), connector_failure=True), []
 
 
 async def _run_triage_apply_node(
@@ -345,7 +342,7 @@ async def _run_triage_apply_node(
         threshold, source = _resolve_threshold(binding, state)
         decision = evaluate_triage(report, threshold=threshold)
     except ValueError as exc:
-        return _failed(node_id, str(exc))
+        return _failed(node_id, str(exc), error_code=getattr(exc, "code", None))
 
     applied: list[str] = []
     # Resolve the connector and target ONLY when there is something to apply:

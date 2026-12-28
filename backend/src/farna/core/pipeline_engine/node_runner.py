@@ -3101,8 +3101,11 @@ async def _run_connector_node(
                     "status": "failed",
                     "error": str(exc),
                     "error_code": exc.code,
+                    "output": None,
                 },
             ],
+            "connector_failure": True,
+            "error_code": exc.code,
         }
 
 

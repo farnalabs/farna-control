@@ -29,6 +29,7 @@ from farna.core.credential_audit import (
     emit_credential_audit_event,
 )
 from farna.core.pipeline_engine.decorator import set_connector_hub
+from farna.core.pipeline_engine.executor_parts.outcomes import _node_output_connector_failure
 from farna.core.pipeline_engine.node_credential_lifecycle import (
     NodeCredentialError,
     issued_node_connector,
@@ -553,6 +554,9 @@ async def test_connector_node_fails_closed_without_identity_when_short_lived() -
     artifact = envelope["artifacts"][0]
     assert artifact["status"] == "failed"
     assert artifact["error_code"] == "credential.identity_missing"
+    assert envelope["error_code"] == "credential.identity_missing"
+    assert envelope["connector_failure"] is True
+    assert _node_output_connector_failure(envelope, node_type="hitl", expected_node_id=_NODE) == str(artifact["error"])
     assert not connector.requests
     assert not connector.query_calls
 
@@ -594,3 +598,49 @@ async def test_connector_node_returns_scope_violation_before_credential_lifecycl
     assert "not allowed" in artifact["error"] or "scope" in artifact["error"].lower()
     assert not connector.requests
     assert not connector.query_calls
+
+
+@pytest.mark.asyncio
+async def test_issued_node_connector_shields_revoke_from_cancellation() -> None:
+    connector = _FakeConnector(credential=_credential())
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _blocking_revoke(credential: IssuedConnectorCredential) -> bool:
+        connector.revoked.append(credential)
+        started.set()
+        await release.wait()
+        return True
+
+    connector.revoke_connector_credential = _blocking_revoke  # type: ignore[method-assign]
+    emit = AsyncMock()
+    set_run_agent_identities({_NODE: _IDENTITY})
+
+    async def _use() -> None:
+        async with issued_node_connector(
+            connector=connector,
+            node_id=_NODE,
+            capability_scope={},
+            operation="query",
+            resources=("pulls",),
+            filters={},
+            data={},
+            state={"_run_id": _RUN_ID},
+            session_factory=None,
+        ):
+            pass
+
+    try:
+        with patch("farna.core.pipeline_engine.node_credential_lifecycle.emit_credential_audit_event", emit):
+            task = asyncio.create_task(_use())
+            await started.wait()
+            task.cancel()
+            await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    finally:
+        set_run_agent_identities(None)
+
+    assert connector.revoked == [_credential()]
+    assert emit.await_count == 2

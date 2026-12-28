@@ -246,12 +246,19 @@ Agent identities are derived per `(pipeline, node)` from the agent pin
 recorded in the run snapshot, as `org/pipeline/node/agent_version` plus a
 SHA-256 digest. GitHub uses it twice: an
 `Farna-Agent-Identity` request header on connector calls and a commit
-trailer of the same text. The GitHub connector's `short_lived` mode is a
-GitHub App installation credential, configured by `config_json` keys
-`github_app_id` and `github_installation_id` plus the encrypted
-`app_private_key` credential, with an optional `token` kept as a
-fallback. Installation tokens are minted with a one-hour lifetime, scoped
-from the node capability scope, and revoked on node completion.
+trailer of the same text on commit writes, branch initialisation, file
+writes and pull-request merges that supply a `commit_message`. The GitHub
+connector's `short_lived` mode is a GitHub App installation credential,
+configured by `config_json` keys `github_app_id` and
+`github_installation_id` plus the encrypted `app_private_key` credential;
+an optional `token` may be stored alongside them. A partial App
+configuration is rejected rather than treated as static PAT credentials.
+Installation tokens are minted with a one-hour lifetime, scoped from the
+node capability scope, and revoked on node completion. Installation
+tokens cannot call `GET /user/repos`, so deriving a token scope for the
+`repos` query resource fails closed. Creating or updating the connector
+through the REST API verifies a complete App credential through the
+GitHub App JWT (`GET /app`) instead of the PAT `/user` check.
 
 ## Swappable binding
 

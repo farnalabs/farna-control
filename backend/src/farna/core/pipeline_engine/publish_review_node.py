@@ -40,6 +40,7 @@ from farna.core.pipeline_engine.node_credential_lifecycle import (
     issued_node_connector,
     node_capability_scope,
 )
+from farna.core.pipeline_engine.node_credential_lifecycle import failed_node_envelope as _failed
 from farna.core.review_publish import (
     PublishRefusedError,
     ReviewPublishInput,
@@ -82,10 +83,6 @@ def is_publish_review_binding(node_def: dict[str, Any]) -> bool:
         return False
     data = binding.get("data")
     return isinstance(data, dict) and isinstance(data.get("review"), dict)
-
-
-def _failed(node_id: str, reason: str) -> dict[str, Any]:
-    return {"artifacts": [{"node_id": node_id, "status": "failed", "error": reason}]}
 
 
 def _configured_gate_ids(binding: dict[str, Any]) -> set[str]:
@@ -282,7 +279,7 @@ async def _run_publish_review_node(
                 session_factory=session_factory,
             )
     except NodeCredentialError as exc:
-        return _failed(node_id, str(exc))
+        return _failed(node_id, str(exc), error_code=getattr(exc, "code", None), connector_failure=True)
 
 
 async def _perform_publish(

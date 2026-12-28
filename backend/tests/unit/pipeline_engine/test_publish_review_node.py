@@ -605,4 +605,7 @@ async def test_run_fails_closed_without_identity_for_short_lived_connector(monke
     artifact = result["artifacts"][0]
     assert artifact["status"] == "failed"
     assert "credential.identity_missing" in artifact["error"]
+    assert artifact["error_code"] == "credential.identity_missing"
+    assert result["error_code"] == "credential.identity_missing"
+    assert result["connector_failure"] is True
     assert not fake.calls

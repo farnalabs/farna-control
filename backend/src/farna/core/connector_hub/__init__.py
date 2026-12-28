@@ -63,9 +63,6 @@ from farna.connectors.code_source import (
 from farna.connectors.codeclimate import CodeClimateConnector
 from farna.connectors.confluence import ConfluenceConnector
 from farna.connectors.credential_issuance import (
-    GITHUB_APP_ID_CONFIG_KEY,
-    GITHUB_APP_PRIVATE_KEY_CREDENTIAL,
-    GITHUB_INSTALLATION_ID_CONFIG_KEY,
     AgentIdentity,
     ConnectorCredentialRequest,
     IssuedConnectorCredential,
@@ -76,7 +73,7 @@ from farna.connectors.dropbox_paper import DropboxPaperConnector
 from farna.connectors.filesystem import FilesystemConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
-from farna.connectors.github.app_auth import GitHubAppCredentials
+from farna.connectors.github.app_auth import github_app_credentials_from_config
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.grafana import GrafanaConnector
 from farna.connectors.jenkins import JenkinsConnector
@@ -1484,20 +1481,8 @@ def _build_github_connector(config: dict[str, Any], creds: dict[str, Any]) -> Gi
     return GitHubConnector(token=fallback_token, base_url=base_url, app=app)
 
 
-def _github_app_credentials(config: dict[str, Any] | None, creds: dict[str, Any]) -> GitHubAppCredentials | None:
-    cfg = config or {}
-    app_id = cfg.get(GITHUB_APP_ID_CONFIG_KEY)
-    installation_id = cfg.get(GITHUB_INSTALLATION_ID_CONFIG_KEY)
-    private_key = creds.get(GITHUB_APP_PRIVATE_KEY_CREDENTIAL)
-    if not app_id or not installation_id or not private_key:
-        return None
-    if not isinstance(private_key, str):
-        raise ValueError("GitHub App credential 'app_private_key' must be a PEM string")
-    return GitHubAppCredentials(
-        app_id=str(app_id),
-        installation_id=str(installation_id),
-        private_key=private_key,
-    )
+def _github_app_credentials(config: dict[str, Any] | None, creds: dict[str, Any]) -> Any:
+    return github_app_credentials_from_config(config, creds)
 
 
 def _optional_base_url(config: dict[str, Any], label: str) -> str | None:

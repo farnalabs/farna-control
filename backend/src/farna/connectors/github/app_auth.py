@@ -8,7 +8,12 @@ from typing import Any
 
 import jwt
 
-from farna.connectors.credential_issuance import ConnectorCredentialScopeError
+from farna.connectors.credential_issuance import (
+    GITHUB_APP_ID_CONFIG_KEY,
+    GITHUB_APP_PRIVATE_KEY_CREDENTIAL,
+    GITHUB_INSTALLATION_ID_CONFIG_KEY,
+    ConnectorCredentialScopeError,
+)
 
 GITHUB_APP_JWT_IAT_SKEW_SECONDS = 60
 GITHUB_APP_JWT_TTL_SECONDS = 540
@@ -23,7 +28,6 @@ _REPOSITORY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _PERMISSION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 _GITHUB_QUERY_PERMISSIONS: dict[str, dict[str, str]] = {
-    "repos": {"metadata": "read"},
     "repo": {"metadata": "read"},
     "ref": {"contents": "read"},
     "branches": {"contents": "read"},
@@ -99,6 +103,32 @@ class GitHubAppCredentials:
             "iss": self.app_id,
         }
         return jwt.encode(payload, self.private_key, algorithm="RS256")
+
+
+def github_app_credentials_from_config(
+    config: Mapping[str, Any] | None,
+    credentials: Mapping[str, Any] | None,
+) -> GitHubAppCredentials | None:
+    cfg = config if isinstance(config, Mapping) else {}
+    creds = credentials if isinstance(credentials, Mapping) else {}
+    app_id = cfg.get(GITHUB_APP_ID_CONFIG_KEY)
+    installation_id = cfg.get(GITHUB_INSTALLATION_ID_CONFIG_KEY)
+    private_key = creds.get(GITHUB_APP_PRIVATE_KEY_CREDENTIAL)
+    app_id_present = app_id is not None and bool(str(app_id).strip())
+    installation_id_present = installation_id is not None and bool(str(installation_id).strip())
+    if not app_id_present and not installation_id_present and private_key is None:
+        return None
+    if private_key is not None and not isinstance(private_key, str):
+        raise ValueError("GitHub App credential 'app_private_key' must be a PEM string")
+    if not app_id_present or not installation_id_present:
+        raise ValueError("GitHub App configuration is incomplete: requires github_app_id and github_installation_id in config_json")
+    if not isinstance(private_key, str) or not private_key.strip():
+        raise ValueError("GitHub App configuration is incomplete: requires credential app_private_key")
+    return GitHubAppCredentials(
+        app_id=str(app_id),
+        installation_id=str(installation_id),
+        private_key=private_key,
+    )
 
 
 @dataclass(frozen=True)
