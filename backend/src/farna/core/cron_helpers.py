@@ -2037,21 +2037,16 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
     return trigger, None
 
 
-async def _pinned_snapshot_exists(session: AsyncSession, snapshot_id: uuid.UUID) -> bool:
-    from farna.db.models.pipeline_snapshot import PipelineSnapshot
-
-    result = await session.execute(select(PipelineSnapshot.id).where(PipelineSnapshot.id == snapshot_id))
-    return result.scalar_one_or_none() is not None
-
-
 async def _snapshot_pin_refusal(session: AsyncSession, trigger: Any, kind: str) -> tuple[str, str] | None:
+    from farna.core.trigger_validation import snapshot_exists
+
     pinned = (trigger.config_json or {}).get("snapshot_id")
     if not pinned:
         return None
     candidate = _resolve_snapshot_id(trigger, {})
     if candidate is None:
         return "invalid_pinned_snapshot", f"Invalid snapshot_id pinned in {kind} trigger config: {pinned!r}"
-    if not await _pinned_snapshot_exists(session, candidate):
+    if not await snapshot_exists(session, candidate):
         return "pinned_snapshot_missing", f"Pinned snapshot_id not found: {candidate}"
     return None
 
@@ -3160,7 +3155,9 @@ async def _resolve_ongoing_snapshot(
             )
             await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
             return None, {"status": "skipped", "reason": "invalid_pinned_snapshot"}
-        if not await _pinned_snapshot_exists(session, candidate):
+        from farna.core.trigger_validation import snapshot_exists
+
+        if not await snapshot_exists(session, candidate):
             await _log_ongoing_event(
                 session,
                 trigger=trigger,

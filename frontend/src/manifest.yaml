@@ -11019,7 +11019,8 @@ features:
             - "[x] A cron trigger whose org/pipeline exceeds its daily spend limit is skipped with reason 'spend_limit' and records a spend_limit_reached TriggerEvent"
             - "[x] A cron trigger's input_template populates the run input payload on fire; snapshot_id pins the fired graph"
             - "[x] A trigger may pin only a snapshot of its own pipeline: every trigger write (REST, MCP, bundle install) refuses any other snapshot_id, and run creation refuses a snapshot belonging to a different pipeline, recording a validation_failed TriggerEvent for the refused firing"
-            - "[x] A cron, polling or ongoing fire whose snapshot_id pin is not a UUID or names a snapshot that no longer exists starts no run and records a no_pipeline TriggerEvent"
+            - "[x] A cron, polling or ongoing fire whose snapshot_id pin is not a UUID or names a snapshot that no longer exists starts no run and records a no_pipeline TriggerEvent; an agent_signal fire records no_pipeline for a missing snapshot and poll_error for a malformed pin"
+            - "[x] Only agent_signal, cron, ongoing and polling triggers accept a snapshot_id pin: REST and MCP create and update refuse one on any other trigger type (422 / validation error), and sending snapshot_id as null removes a stored pin"
 
             # Webhook
             - "[x] Webhook delivery is HMAC-SHA256 verified via X-Farna-Control-Webhook-Secret with an X-Farna-Control-Timestamp validated within the ±300s replay window; invalid/missing signature -> 401, missing trigger -> 404, expired timestamp -> 400"

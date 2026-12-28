@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 
 SNAPSHOT_PIN_ERROR = "snapshot_id must refer to a snapshot of this trigger's pipeline"
+SNAPSHOT_PIN_TRIGGER_TYPES = ("agent_signal", "cron", "ongoing", "polling")
 
 
 async def is_valid_snapshot_pin(session: AsyncSession, value: object, *, pipeline_id: uuid.UUID, org_id: uuid.UUID) -> bool:
@@ -46,9 +47,25 @@ async def is_valid_snapshot_pin(session: AsyncSession, value: object, *, pipelin
     return result.scalar_one_or_none() is not None
 
 
-async def require_snapshot_pin(session: AsyncSession, value: object, *, pipeline_id: uuid.UUID, org_id: uuid.UUID) -> None:
+async def snapshot_exists(session: AsyncSession, snapshot_id: uuid.UUID) -> bool:
+    result = await session.execute(select(PipelineSnapshot.id).where(PipelineSnapshot.id == snapshot_id))
+    return result.scalar_one_or_none() is not None
+
+
+async def snapshot_pin_error(session: AsyncSession, value: object, *, trigger_type: str, pipeline_id: uuid.UUID, org_id: uuid.UUID) -> str | None:
+    if not value:
+        return None
+    if trigger_type not in SNAPSHOT_PIN_TRIGGER_TYPES:
+        return f"{trigger_type} triggers do not honour a snapshot_id pin (only {', '.join(SNAPSHOT_PIN_TRIGGER_TYPES)} triggers do); omit it, or send snapshot_id: null to remove a stored one"
     if not await is_valid_snapshot_pin(session, value, pipeline_id=pipeline_id, org_id=org_id):
-        raise HTTPException(status_code=422, detail=SNAPSHOT_PIN_ERROR)
+        return SNAPSHOT_PIN_ERROR
+    return None
+
+
+async def require_snapshot_pin(session: AsyncSession, value: object, *, trigger_type: str, pipeline_id: uuid.UUID, org_id: uuid.UUID) -> None:
+    error = await snapshot_pin_error(session, value, trigger_type=trigger_type, pipeline_id=pipeline_id, org_id=org_id)
+    if error is not None:
+        raise HTTPException(status_code=422, detail=error)
 
 
 def validate_ongoing_config(

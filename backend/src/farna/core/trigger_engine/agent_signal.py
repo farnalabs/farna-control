@@ -38,6 +38,7 @@ from farna.core.run_admission import (
     count_trigger_slot_occupancy,
 )
 from farna.core.trigger_engine import is_guardrail_blocked_run, record_dependent_suppressed
+from farna.core.trigger_validation import snapshot_exists
 from farna.core.wire_keys import AGENT_SIGNAL
 from farna.db.crud.run import create_run
 from farna.db.models.run import Run
@@ -418,7 +419,7 @@ async def _resolve_snapshot_id(
     snapshot_id_str = config.get("snapshot_id")
     if snapshot_id_str:
         try:
-            return uuid.UUID(str(snapshot_id_str)), None
+            pinned_id = uuid.UUID(str(snapshot_id_str))
         except (ValueError, TypeError):
             _log.warning(
                 "Agent signal trigger %s has invalid snapshot_id: %s — skipping",
@@ -437,6 +438,20 @@ async def _resolve_snapshot_id(
                 "status": "skipped",
                 "reason": "invalid_snapshot_id",
             }
+        if await snapshot_exists(session, pinned_id):
+            return pinned_id, None
+        await _log_signal_event(
+            session,
+            trigger,
+            org_id,
+            result="no_pipeline",
+            error_detail=f"Pinned snapshot_id not found: {pinned_id}",
+        )
+        return None, {
+            "trigger_id": str(trigger.id),
+            "status": "skipped",
+            "reason": "pinned_snapshot_missing",
+        }
 
     # No snapshot pinned in config — fall back to the target pipeline's latest
     # EXISTING snapshot: the newest row already in pipeline_snapshots, never a

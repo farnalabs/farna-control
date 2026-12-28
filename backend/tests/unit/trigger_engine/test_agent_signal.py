@@ -340,6 +340,36 @@ class TestFireAgentSignal:
         mock_create_run.assert_not_called()
         assert any(getattr(c[0][0], "validation_result", None) == "poll_error" for c in mock_session.add.call_args_list)
 
+    async def test_pin_to_a_missing_snapshot_skips_fire(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        pinned = uuid.uuid4()
+        trigger = _make_trigger(
+            org_id=org_id,
+            source_pipeline_id=source_pipeline_id,
+            source_node_id="my-node",
+            snapshot_id=str(pinned),
+        )
+        _setup_session(mock_session, [trigger], snapshot_id=None)
+
+        results = await fire_agent_signal(
+            mock_session,
+            org_id=org_id,
+            source_run_id=uuid.uuid4(),
+            source_pipeline_id=source_pipeline_id,
+            completed_node_id="my-node",
+        )
+
+        assert [r["reason"] for r in results] == ["pinned_snapshot_missing"]
+        mock_create_run.assert_not_called()
+        event = mock_session.add.call_args[0][0]
+        assert event.validation_result == "no_pipeline"
+        assert str(pinned) in event.error_detail
+
     async def test_valid_snapshot_id_passed_to_create_run(
         self,
         mock_session: MagicMock,
@@ -355,7 +385,7 @@ class TestFireAgentSignal:
             source_node_id="my-node",
             snapshot_id=str(snapshot_id),
         )
-        _setup_session(mock_session, [trigger])
+        _setup_session(mock_session, [trigger], snapshot_id=snapshot_id)
 
         await fire_agent_signal(
             mock_session,
