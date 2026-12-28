@@ -605,6 +605,13 @@ class DockerRuntimeProvider(RuntimeProvider):
             labels=labels,
             memory_mb=memory_mb,
             nano_cpus=int(_DEFAULT_HARDENING_CPU * 1_000_000_000),
+            user=_RUNNER_USER,
+            cap_drop=_CAP_DROP,
+            security_opt=_SECURITY_OPT,
+            tmpfs={
+                _TMPFS_WORKDIR: _TMPFS_WORKDIR_PRIVATE_SIZE,
+                _TMPFS_TMP: _TMPFS_TMP_SIZE,
+            },
         )
         sidecar_name = sidecar_container_name(container_name)
         sidecar: Any = None

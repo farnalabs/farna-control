@@ -82,9 +82,11 @@ def build_enforcement_sidecar_config(
     labels: Mapping[str, str],
     memory_mb: int,
     nano_cpus: int,
+    user: str,
+    cap_drop: Sequence[str],
+    security_opt: Sequence[str],
+    tmpfs: Mapping[str, str],
 ) -> dict[str, Any]:
-    from farna.core.runtime_provider import docker as docker_module
-
     assert_digest_pinned_runner_image(image_ref)
     if not job_container_id.strip():
         raise EnforcementSidecarError("enforcement sidecar requires a non-empty job container id")
@@ -94,18 +96,15 @@ def build_enforcement_sidecar_config(
         "Cmd": ["sleep", "infinity"],
         "Env": policy_bundle_identity_env(),
         "Labels": sidecar_labels,
-        "User": docker_module._RUNNER_USER,
+        "User": user,
         "HostConfig": {
             "AutoRemove": True,
             "Memory": memory_mb * 1024 * 1024,
             "NanoCpus": nano_cpus,
             "ReadonlyRootfs": True,
-            "Tmpfs": {
-                docker_module._TMPFS_WORKDIR: docker_module._TMPFS_WORKDIR_PRIVATE_SIZE,
-                docker_module._TMPFS_TMP: docker_module._TMPFS_TMP_SIZE,
-            },
-            "CapDrop": list(docker_module._CAP_DROP),
-            "SecurityOpt": list(docker_module._SECURITY_OPT),
+            "Tmpfs": dict(tmpfs),
+            "CapDrop": list(cap_drop),
+            "SecurityOpt": list(security_opt),
             "NetworkMode": f"container:{job_container_id}",
         },
     }

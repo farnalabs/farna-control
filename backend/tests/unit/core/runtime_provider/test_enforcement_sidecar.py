@@ -181,6 +181,13 @@ def _build_sidecar_config(**overrides: Any) -> dict[str, Any]:
         "labels": {"farna-control.run.id": "run-1"},
         "memory_mb": 256,
         "nano_cpus": 1_000_000_000,
+        "user": docker_module._RUNNER_USER,
+        "cap_drop": docker_module._CAP_DROP,
+        "security_opt": docker_module._SECURITY_OPT,
+        "tmpfs": {
+            docker_module._TMPFS_WORKDIR: docker_module._TMPFS_WORKDIR_PRIVATE_SIZE,
+            docker_module._TMPFS_TMP: docker_module._TMPFS_TMP_SIZE,
+        },
     }
     kwargs.update(overrides)
     return build_enforcement_sidecar_config(**kwargs)
