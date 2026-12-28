@@ -271,8 +271,8 @@
       "title": "fix(FAR-3664): restore the promote bundle-publish dispatch [FAR-3108]"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-28T12:31:20Z",
+  "updated_at": "2026-12-28T12:31:23Z",
   "version": 1
 }
