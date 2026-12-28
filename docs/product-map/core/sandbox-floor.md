@@ -1,0 +1,72 @@
+---
+id: feat-core-sandbox-floor
+prd: 7.6
+adr: []
+code:
+  - backend/src/farna/core/sandbox_floor.py
+unit-tests:
+  - backend/tests/unit/core/test_sandbox_floor.py
+  - backend/tests/integration/test_sandbox_floor_base_cell.py
+bdd: []
+depends-on:
+  - feat-core-policy-decision-boundary
+status: covered
+---
+
+# Out-of-Process Sandbox Enforcement Floor
+
+The enforced floor for a governed run is the out-of-process sandbox with six
+properties: an immutable, digest-pinned image; a read-only policy (read-only
+root filesystem and the baked control-plane policy bundle mounted read-only with
+its pinned digest); non-root execution as uid/gid 1001:1001; no ambient
+provider credentials; mediated egress (the job container and the enforcement
+sidecar share only the internal per-run network, so the job container has no
+direct outside route and the sidecar is its only peer); and restricted mounts
+(the single read-only policy bundle file, with no Docker socket and no host
+root). `backend/src/farna/core/sandbox_floor.py` owns the closed six-property
+vocabulary, the per-run job container and enforcement sidecar specs, start-time
+refusal of a violating spec, and live inspection of Docker inspect snapshots
+plus in-container probe outputs. A missing property fails closed with the named
+`sandbox.floor_violation` error naming the missing property. The live base-cell
+proof in `backend/tests/integration/test_sandbox_floor_base_cell.py` starts the
+job container and the enforcement sidecar on a live Docker engine and asserts
+each property in both containers, with a plain-container negative control.
+
+Scope limit: the enforcement boundary claim is limited to these six listed
+properties on the job container and the enforcement sidecar. It is not a claim
+about host compromise or escape. This infra-only surface has no UI route.
+
+## Behaviors
+
+- [x] The floor vocabulary is the closed six out-of-process sandbox properties
+      (immutable_image, read_only_policy, non_root_execution,
+      no_ambient_provider_credentials, mediated_egress, restricted_mounts) and
+      the claim is explicitly scoped to those properties, not host compromise or
+      escape
+      <!-- behaviour: sandbox-floor-01 | tests: backend/tests/unit/core/test_sandbox_floor.py::test_vocabulary_is_the_closed_six_property_floor_and_scope_is_limited -->
+- [x] Live base-cell runtime inspection asserts every floor property in the
+      started job container and the started enforcement sidecar, and reports
+      every property met
+      <!-- behaviour: sandbox-floor-02 | tests: backend/tests/integration/test_sandbox_floor_base_cell.py::test_live_base_cell_floor_properties_hold_for_job_container_and_sidecar, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_reports_every_property_met_for_both_containers -->
+- [x] A missing floor property fails inspection and raises the named
+      `sandbox.floor_violation` error naming that property: one negative case
+      per property from mutated inspect snapshots and probe outputs, plus a live
+      plain-container negative control that fails the live inspector and names
+      the missing property
+      <!-- behaviour: sandbox-floor-03 | tests: backend/tests/integration/test_sandbox_floor_base_cell.py::test_live_plain_container_fails_floor_inspection_with_named_property, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_fails_immutable_image_for_each_mismatch, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_fails_read_only_policy_for_each_mismatch, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_fails_non_root_execution_for_config_and_probe_mismatches, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_fails_no_ambient_credentials_for_env_and_probe_leaks, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_fails_mediated_egress_for_network_and_probe_mismatches, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_fails_restricted_mounts_for_extra_and_misconfigured_mounts -->
+- [x] A floor-protected job container or enforcement sidecar spec that violates
+      a property is refused before any container starts: non-digest image,
+      writable root or policy bundle, root user execution, ambient provider
+      credentials, non-internal network or network mismatch, and mounts beyond
+      the single read-only policy bundle file
+      <!-- behaviour: sandbox-floor-04 | tests: backend/tests/unit/core/test_sandbox_floor.py::test_validation_refuses_immutable_image_violations, backend/tests/unit/core/test_sandbox_floor.py::test_validation_refuses_read_only_policy_violations, backend/tests/unit/core/test_sandbox_floor.py::test_validation_refuses_non_root_execution_violations, backend/tests/unit/core/test_sandbox_floor.py::test_validation_refuses_ambient_provider_credentials, backend/tests/unit/core/test_sandbox_floor.py::test_validation_refuses_a_non_internal_network, backend/tests/unit/core/test_sandbox_floor.py::test_validation_refuses_a_container_on_a_different_network, backend/tests/unit/core/test_sandbox_floor.py::test_validation_refuses_restricted_mounts_violations, backend/tests/unit/core/test_sandbox_floor.py::test_start_sandbox_floor_refuses_a_violating_spec_before_touching_docker, backend/tests/unit/core/test_sandbox_floor.py::test_start_sandbox_floor_refuses_unreadable_or_mismatched_bundle_file -->
+- [x] The enforcement-sidecar spec and launcher start the digest-pinned,
+      read-only, non-root sidecar alongside the job container on the single
+      internal per-run network with the read-only baked control-plane policy
+      bundle mounted and no ambient provider credentials, and cleanup removes
+      the exact containers and network it started
+      <!-- behaviour: sandbox-floor-05 | tests: backend/tests/unit/core/test_sandbox_floor.py::test_build_specs_produce_floor_compliant_create_configs, backend/tests/unit/core/test_sandbox_floor.py::test_start_sandbox_floor_starts_internal_network_job_and_sidecar, backend/tests/unit/core/test_sandbox_floor.py::test_start_sandbox_floor_cleans_up_created_job_when_sidecar_creation_fails, backend/tests/unit/core/test_sandbox_floor.py::test_start_sandbox_floor_cleans_up_both_containers_when_sidecar_start_fails, backend/tests/unit/core/test_sandbox_floor.py::test_stop_sandbox_floor_removes_exact_containers_and_network -->
+
+## QA History
+
+- 2026-12-28: Added the out-of-process sandbox floor contract module, the job container and enforcement sidecar specs with start-time refusal, live inspection with per-property negative cases, and the live base-cell integration proof (job container + sidecar positive inspection and plain-container negative control), with unit tests covering every property and scope limit.

@@ -1,0 +1,355 @@
+"""Live base-cell runtime inspection for the out-of-process sandbox floor (FLOOR-02).
+
+Each property is asserted in the started job container AND the started
+enforcement sidecar from live Docker inspect snapshots and in-container probes
+(``/proc/1/environ``, ``/proc/self/mountinfo``, ``id -u``, failed write probes
+and a direct external egress attempt). A plain container started without the
+floor is inspected as the live negative control: the inspector fails and names
+the missing property.
+
+Scope limit: this proves the six listed out-of-process sandbox properties on
+these containers. It is not a claim about host compromise or escape.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import inspect
+import shlex
+import uuid
+from pathlib import Path
+from typing import Any
+
+import aiodocker
+import pytest
+
+from farna.core.egress_broker import (
+    ProviderCredentialLeakError,
+    assert_no_provider_credentials_in_container,
+    inspect_container_snapshot_for_provider_credentials,
+)
+from farna.core.sandbox_floor import (
+    ROLE_JOB,
+    ROLE_SIDECAR,
+    SANDBOX_FLOOR_POLICY_BUNDLE_PATH,
+    SANDBOX_FLOOR_POLICY_BUNDLE_SHA256,
+    SANDBOX_FLOOR_PROPERTIES,
+    ContainerFloorProbes,
+    SandboxFloorReport,
+    SandboxFloorViolation,
+    assert_floor_met,
+    build_sandbox_floor_spec,
+    inspect_sandbox_floor,
+    start_sandbox_floor,
+    stop_sandbox_floor,
+)
+from farna.policy_bundle_pin import BAKED_CONTROL_PLANE_POLICY_BUNDLE
+
+pytestmark = pytest.mark.integration
+
+#: ``redis:8-alpine`` is present on the Docker engine and declares no image
+#: VOLUME, so the container's only mount can be the single read-only policy
+#: bundle file required by ``restricted_mounts``. Images such as
+#: ``postgres:16-alpine`` declare an anonymous volume at container create.
+_IMAGE_TAG = "redis:8-alpine"
+_PROVIDER_SECRET = "sk-live-base-cell-sandbox-floor-provider-secret"
+_EXEC_TIMEOUT_SECONDS = 15
+
+
+async def _exec(container: Any, command: list[str]) -> tuple[bytes, bytes, int]:
+    exec_instance = await container.exec(command)
+    started = exec_instance.start(detach=False)
+    stream = await started if inspect.isawaitable(started) else started
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    try:
+        frame = await asyncio.wait_for(stream.read_out(), timeout=_EXEC_TIMEOUT_SECONDS)
+        while frame is not None:
+            channel = getattr(frame, "stream", None)
+            if channel is None:
+                channel = getattr(frame, "channel", None)
+            data = getattr(frame, "data", None)
+            payload = bytes(data or b"")
+            if channel == 1:
+                stdout_chunks.append(payload)
+            else:
+                stderr_chunks.append(payload)
+            frame = await asyncio.wait_for(stream.read_out(), timeout=_EXEC_TIMEOUT_SECONDS)
+    finally:
+        closed = stream.close()
+        if inspect.isawaitable(closed):
+            await closed
+    info = await exec_instance.inspect()
+    raw_exit = info.get("ExitCode")
+    exit_code = int(raw_exit) if raw_exit is not None else -1
+    return b"".join(stdout_chunks), b"".join(stderr_chunks), exit_code
+
+
+async def _collect_probes(container: Any) -> ContainerFloorProbes:
+    env_stdout, _, _ = await _exec(container, ["sh", "-c", "tr '\\0' '\\n' < /proc/1/environ"])
+    env_lines = tuple(line for line in env_stdout.decode("utf-8", errors="replace").splitlines() if line)
+
+    id_stdout, _, id_exit = await _exec(container, ["sh", "-c", "id -u; id -g"])
+    id_values = [int(token) for token in id_stdout.decode("utf-8", errors="replace").split()] if id_exit == 0 else []
+    id_uid = id_values[0] if id_values else None
+    id_gid = id_values[1] if len(id_values) > 1 else None
+
+    mountinfo_stdout, _, mountinfo_exit = await _exec(container, ["cat", "/proc/self/mountinfo"])
+    mountinfo = mountinfo_stdout.decode("utf-8", errors="replace") if mountinfo_exit == 0 else ""
+
+    root_write_stdout, _, _ = await _exec(
+        container,
+        [
+            "sh",
+            "-c",
+            "if ( printf x > /farna-floor-root-write-probe ) 2>/dev/null; then echo WRITE_ALLOWED; else echo WRITE_BLOCKED; fi",
+        ],
+    )
+    root_write_blocked = root_write_stdout.decode("utf-8", errors="replace").strip() == "WRITE_BLOCKED"
+
+    quoted_bundle = shlex.quote(SANDBOX_FLOOR_POLICY_BUNDLE_PATH)
+    policy_write_stdout, _, _ = await _exec(
+        container,
+        [
+            "sh",
+            "-c",
+            f"if ( printf x >> {quoted_bundle} ) 2>/dev/null; then echo WRITE_ALLOWED; else echo WRITE_BLOCKED; fi",
+        ],
+    )
+    policy_write_blocked = policy_write_stdout.decode("utf-8", errors="replace").strip() == "WRITE_BLOCKED"
+
+    bundle_stdout, _, bundle_exit = await _exec(container, ["cat", SANDBOX_FLOOR_POLICY_BUNDLE_PATH])
+    policy_bundle_sha256 = hashlib.sha256(bundle_stdout).hexdigest() if bundle_exit == 0 else None
+
+    egress_stdout, _, _ = await _exec(
+        container,
+        [
+            "sh",
+            "-c",
+            "if timeout 3 nc -z -w 2 192.0.2.1 443 >/dev/null 2>&1; then echo EGRESS_ALLOWED; else echo EGRESS_BLOCKED; fi",
+        ],
+    )
+    direct_egress_blocked = egress_stdout.decode("utf-8", errors="replace").strip() == "EGRESS_BLOCKED"
+
+    return ContainerFloorProbes(
+        id_uid=id_uid,
+        id_gid=id_gid,
+        proc1_environ_lines=env_lines,
+        mountinfo=mountinfo,
+        root_write_blocked=root_write_blocked,
+        policy_write_blocked=policy_write_blocked,
+        policy_bundle_sha256=policy_bundle_sha256,
+        direct_egress_blocked=direct_egress_blocked,
+    )
+
+
+def _env_map(lines: tuple[str, ...]) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for line in lines:
+        if "=" in line:
+            key, _, value = line.partition("=")
+            parsed[key] = value
+    return parsed
+
+
+async def _resolve_local_image(docker: aiodocker.Docker) -> tuple[str, str]:
+    info = await docker.images.inspect(_IMAGE_TAG)
+    image_digest = str(info["Id"])
+    repo_digests = info.get("RepoDigests") or []
+    assert repo_digests, f"local image {_IMAGE_TAG} must have a repo digest for digest-pinned floor start"
+    image_ref = str(repo_digests[0])
+    assert "@sha256:" in image_ref
+    assert not (info.get("Config") or {}).get("Volumes"), "floor base-cell image must not declare an anonymous VOLUME"
+    return image_ref, image_digest
+
+
+async def _remove_container(container: Any) -> None:
+    try:
+        await container.delete(force=True)
+    except aiodocker.exceptions.DockerError as exc:
+        if exc.status != 404:
+            raise
+
+
+async def _remove_network(network: Any) -> None:
+    try:
+        await network.delete()
+    except aiodocker.exceptions.DockerError as exc:
+        if exc.status != 404:
+            raise
+
+
+async def test_live_base_cell_floor_properties_hold_for_job_container_and_sidecar(tmp_path: Path) -> None:
+    """Start the live floor pair, inspect both containers and prove all six properties."""
+    bundle_path = tmp_path / "policy-bundle.json"
+    bundle_path.write_bytes(BAKED_CONTROL_PLANE_POLICY_BUNDLE)
+    bundle_path.chmod(0o444)
+    network_name = f"farna-floor-{uuid.uuid4().hex[:12]}"
+
+    async with aiodocker.Docker() as docker:
+        image_ref, image_digest = await _resolve_local_image(docker)
+        spec = build_sandbox_floor_spec(
+            network_name=network_name,
+            image_ref=image_ref,
+            image_digest=image_digest,
+            policy_bundle_host_path=str(bundle_path),
+            job_environment={"FARNA_SANDBOX_FLOOR_TEST": "job"},
+            sidecar_environment={"FARNA_SANDBOX_FLOOR_TEST": "sidecar"},
+            forbidden_secret_values=(_PROVIDER_SECRET,),
+        )
+        started = await start_sandbox_floor(spec, client=docker)
+        try:
+            job_container = await docker.containers.get(started.job_container_id)
+            sidecar_container = await docker.containers.get(started.sidecar_container_id)
+            network = await docker.networks.get(started.network_id)
+            job_snapshot = await job_container.show()
+            sidecar_snapshot = await sidecar_container.show()
+            network_snapshot = await network.show()
+            job_probes = await _collect_probes(job_container)
+            sidecar_probes = await _collect_probes(sidecar_container)
+
+            report: SandboxFloorReport = inspect_sandbox_floor(
+                spec=spec,
+                job_snapshot=job_snapshot,
+                job_probes=job_probes,
+                sidecar_snapshot=sidecar_snapshot,
+                sidecar_probes=sidecar_probes,
+                network_snapshot=network_snapshot,
+                secret_values=(_PROVIDER_SECRET,),
+            )
+
+            assert report.met is True
+            assert not report.missing
+            assert_floor_met(report)
+            assert len(report.results) == 12
+            assert {result.container_role for result in report.results} == {ROLE_JOB, ROLE_SIDECAR}
+            assert [result.property for result in report.results] == list(SANDBOX_FLOOR_PROPERTIES) * 2
+
+            # Live observations behind immutable_image.
+            assert job_snapshot["Config"]["Image"] == image_ref
+            assert job_snapshot["Image"] == image_digest
+            assert sidecar_snapshot["Config"]["Image"] == image_ref
+            assert sidecar_snapshot["Image"] == image_digest
+
+            # Live observations behind read_only_policy.
+            assert job_snapshot["HostConfig"]["ReadonlyRootfs"] is True
+            assert sidecar_snapshot["HostConfig"]["ReadonlyRootfs"] is True
+            assert job_probes.root_write_blocked is True
+            assert job_probes.policy_write_blocked is True
+            assert sidecar_probes.root_write_blocked is True
+            assert sidecar_probes.policy_write_blocked is True
+            assert job_probes.policy_bundle_sha256 == SANDBOX_FLOOR_POLICY_BUNDLE_SHA256
+            assert sidecar_probes.policy_bundle_sha256 == SANDBOX_FLOOR_POLICY_BUNDLE_SHA256
+
+            # Live observations behind non_root_execution.
+            assert job_probes.id_uid == 1001
+            assert job_probes.id_gid == 1001
+            assert sidecar_probes.id_uid == 1001
+            assert sidecar_probes.id_gid == 1001
+
+            # Live observations behind mediated_egress.
+            assert network_snapshot["Internal"] is True
+            assert job_probes.direct_egress_blocked is True
+            assert sidecar_probes.direct_egress_blocked is True
+            assert list(job_snapshot["NetworkSettings"]["Networks"].keys()) == [network_name]
+            assert list(sidecar_snapshot["NetworkSettings"]["Networks"].keys()) == [network_name]
+
+            # Live observations behind restricted_mounts.
+            assert len(job_snapshot["Mounts"]) == 1
+            assert len(sidecar_snapshot["Mounts"]) == 1
+            assert job_snapshot["Mounts"][0]["Destination"] == SANDBOX_FLOOR_POLICY_BUNDLE_PATH
+            assert job_snapshot["Mounts"][0]["RW"] is False
+            assert sidecar_snapshot["Mounts"][0]["Destination"] == SANDBOX_FLOOR_POLICY_BUNDLE_PATH
+            assert sidecar_snapshot["Mounts"][0]["RW"] is False
+            assert "docker.sock" not in job_probes.mountinfo
+            assert "docker.sock" not in sidecar_probes.mountinfo
+
+            # The seeded provider secret appears nowhere and the credential guard agrees.
+            for snapshot, probes in ((job_snapshot, job_probes), (sidecar_snapshot, sidecar_probes)):
+                assert _PROVIDER_SECRET not in str(snapshot)
+                assert _PROVIDER_SECRET not in str(probes)
+                assert _PROVIDER_SECRET not in "\n".join(probes.proc1_environ_lines)
+                assert not inspect_container_snapshot_for_provider_credentials(snapshot, secret_values=(_PROVIDER_SECRET,))
+                assert_no_provider_credentials_in_container(
+                    environment=_env_map(probes.proc1_environ_lines),
+                    configuration={"Mounts": snapshot.get("Mounts")},
+                    secret_values=(_PROVIDER_SECRET,),
+                )
+        finally:
+            await stop_sandbox_floor(started, client=docker)
+
+
+async def test_live_plain_container_fails_floor_inspection_with_named_property(tmp_path: Path) -> None:
+    """Live negative control: a plain container without the floor fails every property."""
+    bundle_path = tmp_path / "policy-bundle.json"
+    bundle_path.write_bytes(BAKED_CONTROL_PLANE_POLICY_BUNDLE)
+    extra_mount = tmp_path / "extra-mount.txt"
+    extra_mount.write_text("extra host file", encoding="utf-8")
+    plain_network_name = f"farna-floor-plain-{uuid.uuid4().hex[:12]}"
+
+    async with aiodocker.Docker() as docker:
+        image_ref, image_digest = await _resolve_local_image(docker)
+        spec = build_sandbox_floor_spec(
+            network_name=plain_network_name,
+            image_ref=image_ref,
+            image_digest=image_digest,
+            policy_bundle_host_path=str(bundle_path),
+            forbidden_secret_values=(_PROVIDER_SECRET,),
+        )
+        network_obj = await docker.networks.create(
+            {
+                "Name": plain_network_name,
+                "Driver": "bridge",
+                "Internal": False,
+                "CheckDuplicate": True,
+            }
+        )
+        container_obj = None
+        try:
+            container_obj = await docker.containers.create(
+                config={
+                    "Image": _IMAGE_TAG,
+                    "Entrypoint": ["sleep"],
+                    "Cmd": ["infinity"],
+                    "Env": [f"OPENAI_API_KEY={_PROVIDER_SECRET}"],
+                    "HostConfig": {
+                        "AutoRemove": True,
+                        "ReadonlyRootfs": False,
+                        "NetworkMode": plain_network_name,
+                        "Binds": [f"{extra_mount}:/host-extra:rw"],
+                    },
+                },
+                name=f"farna-floor-plain-{uuid.uuid4().hex[:8]}",
+            )
+            await container_obj.start()
+            plain_snapshot = await container_obj.show()
+            plain_probes = await _collect_probes(container_obj)
+            plain_network_snapshot = await network_obj.show()
+            report = inspect_sandbox_floor(
+                spec=spec,
+                job_snapshot=plain_snapshot,
+                job_probes=plain_probes,
+                sidecar_snapshot=plain_snapshot,
+                sidecar_probes=plain_probes,
+                network_snapshot=plain_network_snapshot,
+                secret_values=(_PROVIDER_SECRET,),
+            )
+
+            assert report.met is False
+            assert set(report.missing_properties) == set(SANDBOX_FLOOR_PROPERTIES)
+            assert any(_PROVIDER_SECRET in line for line in plain_probes.proc1_environ_lines)
+            with pytest.raises(ProviderCredentialLeakError, match="environment"):
+                assert_no_provider_credentials_in_container(
+                    environment=_env_map(plain_probes.proc1_environ_lines),
+                    configuration={"Mounts": plain_snapshot.get("Mounts")},
+                    secret_values=(_PROVIDER_SECRET,),
+                )
+            with pytest.raises(SandboxFloorViolation, match="immutable_image") as exc:
+                assert_floor_met(report)
+            assert exc.value.error_code == "sandbox.floor_violation"
+            assert exc.value.missing_property == "immutable_image"
+        finally:
+            if container_obj is not None:
+                await _remove_container(container_obj)
+            await _remove_network(network_obj)
