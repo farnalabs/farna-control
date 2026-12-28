@@ -1,5 +1,5 @@
 {
-  "attempt": 3,
+  "attempt": 4,
   "base_sha": "7364631463ab9714429bd49cf11eaab72a8d1c0f",
   "batch_head_sha": "7359738fdaa32144614c2434931926e0738a8de2",
   "batch_id": "1798446628-be0de2a8",
@@ -64,7 +64,6 @@
       "pr_number": 4870
     }
   ],
-  "continuation_run_id": "8f673edd-7e33-4855-bece-e1b3705dd80e",
   "created_at": "2026-12-28T08:30:28Z",
   "deterministic_repair": {
     "at": "2026-12-28T10:27:26Z",
@@ -78,7 +77,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-28T09:58:23Z",
+  "dispatched_at": "2026-12-28T10:32:07Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -129,37 +128,6 @@
       "title": "feat(FAR-3647): show archived pipelines in the Pipelines list"
     }
   ],
-  "failed_at": "2026-12-28T10:26:49Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161662539098,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161662821389,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 3,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161662539098,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161662821389,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52271073776
-  },
   "included": [
     {
       "head_ref": "slop/FAR-3175-pipeline-editor-keyboard-spec",
@@ -259,10 +227,11 @@
     "batch_size": 8,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52257347557,
-    52264412490
+    52264412490,
+    52271073776
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -295,25 +264,8 @@
     }
   ],
   "repair_commit": "7359738fdaa32144614c2434931926e0738a8de2",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 52271073776
-  },
-  "run_id": 52271073776,
-  "updated_at": "2026-12-28T10:32:04Z",
-  "validation_conclusion": "failure",
+  "run_id": 52276533883,
+  "updated_at": "2026-12-28T10:32:38Z",
   "validation_pr_number": 4872,
   "version": 1
 }
