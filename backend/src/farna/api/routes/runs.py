@@ -2027,13 +2027,12 @@ async def trigger_run(
             principal,
             resource_type="run",
             event_type="onboarding_run_dispatch_refused",
-            payload={"error_code": "idempotency_key_conflict"},
+            payload={"error_code": _IDEMPOTENCY_CONFLICT_CODE},
             log_key="runs.onboarding_run_dispatch_refused_audit_failed",
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
-            detail={"error": "idempotency_key_conflict", "detail": "Idempotency-Key was already used to create a run for a different pipeline"},
+            detail={_ERROR_KEY: _IDEMPOTENCY_CONFLICT_CODE, _DETAIL_KEY: _IDEMPOTENCY_CONFLICT_DETAIL},
         ) from None
     except IntegrityError:
         _log.exception(_CODE_RUNS_TRIGGER_RUN)
@@ -2144,8 +2143,10 @@ async def trigger_run(
     "/{run_id}/rerun",
     status_code=status.HTTP_202_ACCEPTED,
     responses={
+        # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
         404: {"description": "Not Found"},
         409: {"description": "Conflict"},
+        # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
         500: {"description": "Internal Server Error"},
         501: {"description": "Not Implemented"},
         503: {"description": "Service Unavailable"},
@@ -5331,3 +5332,11 @@ ONBOARDING_SOURCE_KEY = "_onboarding_source"
 
 
 _RUN_ID_KEY = "run_id"
+
+
+_IDEMPOTENCY_CONFLICT_CODE = "idempotency_key_conflict"
+_IDEMPOTENCY_CONFLICT_DETAIL = "Idempotency-Key was already used to create a run for a different pipeline"
+
+
+_ERROR_KEY = "error"
+_DETAIL_KEY = "detail"

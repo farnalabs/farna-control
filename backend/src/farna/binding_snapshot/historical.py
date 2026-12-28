@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.binding_slots import BINDING_SNAPSHOT_SCHEMA_VERSION, BINDING_SNAPSHOT_SLOT_VALUES
+from farna.binding_snapshot.onboarding_snapshot import read_onboarding_run_snapshot, verify_run_snapshot_digest
 from farna.binding_snapshot.schema import BindingSnapshotValidationError, SlotBindingSnapshot, validate_complete_slot_set
 from farna.binding_snapshot_identity import seal_binding_snapshot_payload, snapshot_identity_provenance
 from farna.db.models.run import Run
@@ -94,6 +95,12 @@ def binding_snapshot_content(snapshots: Sequence[SlotBindingSnapshot] | None) ->
         return None
     ordered = tuple(sorted(snapshots, key=lambda snapshot: _SLOT_ORDER[snapshot.slot]))
     validate_complete_slot_set(ordered)
+    for snapshot in ordered:
+        if snapshot.slot != "execution_environment":
+            continue
+        onboarding_snapshot = read_onboarding_run_snapshot(snapshot.to_record())
+        if onboarding_snapshot is not None and not verify_run_snapshot_digest(onboarding_snapshot):
+            raise BindingSnapshotValidationError("Run onboarding snapshot digest does not match its content.")
     identity = _snapshot_identity_values(ordered)
     return {
         "schema_version": BINDING_SNAPSHOT_SCHEMA_VERSION,

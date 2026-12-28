@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncGenerator, Generator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -66,6 +67,7 @@ async def _seed(
     read_only: bool = False,
     profile_status: str = "active",
     model_status: str = "active",
+    image_ref: str | None = None,
 ) -> None:
     session.add(Organisation(id=_ORG, name="Preflight org", slug=f"preflight-{uuid.uuid4().hex[:8]}"))
     session.add(Account(id=_ACCOUNT, email="preflight@example.com", display_name="Preflight"))
@@ -80,6 +82,7 @@ async def _seed(
             visibility="org",
             status=profile_status,
             capabilities_json=capabilities_json or [],
+            image_ref=image_ref,
             config_json=config_json or {},
         )
     )
@@ -126,6 +129,8 @@ async def _run_preflight(
     local_state: str = "available",
     profile_status: str = "active",
     model_status: str = "active",
+    image_ref: str | None = None,
+    probe_rows: list[object] | None = None,
 ) -> object:
     maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
     async with maker() as session, session.begin():
@@ -138,11 +143,14 @@ async def _run_preflight(
             read_only=folder_read_only,
             profile_status=profile_status,
             model_status=model_status,
+            image_ref=image_ref,
         )
     req = request or RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX)
+    rows = probe_rows if probe_rows is not None else [SimpleNamespace(engine_reachable=True, images_present=True, probed_at=datetime.now(UTC))]
     with (
         patch("farna.core.onboarding_jobs.preflight.configured_runner_providers", return_value=configured_providers),
         patch("farna.core.onboarding_jobs.preflight.docker_engine_configured", return_value=docker_configured),
+        patch("farna.core.onboarding_jobs.preflight.list_runner_probe_cache", AsyncMock(return_value=rows)),
         patch(
             "farna.core.onboarding_jobs.preflight.local_runner_status",
             AsyncMock(return_value=SimpleNamespace(state=local_state)),
@@ -363,15 +371,42 @@ async def test_preflight_ready_for_configured_kubernetes_profile(engine: AsyncEn
         engine,
         provider_type="kubernetes",
         configured_providers=("kubernetes",),
+        image_ref="ghcr.io/example/runner:1",
     )
     assert response.state == "ready"
     assert response.provider_type == "kubernetes"
 
 
+async def test_preflight_refuses_unreachable_docker_probe(engine: AsyncEngine) -> None:
+    response = await _run_preflight(
+        engine,
+        probe_rows=[SimpleNamespace(engine_reachable=False, images_present=None, probed_at=datetime.now(UTC))],
+    )
+    assert response.state == "refused"
+    assert response.error_code == "runner_unavailable"
+
+
+async def test_preflight_refuses_kubernetes_profile_without_image(engine: AsyncEngine) -> None:
+    missing = await _run_preflight(engine, provider_type="kubernetes", configured_providers=("kubernetes",))
+    assert missing.state == "refused"
+    assert missing.error_code == "runner_unavailable"
+
+
+async def test_preflight_refuses_kubernetes_profile_with_placeholder_image(engine: AsyncEngine) -> None:
+    placeholder = await _run_preflight(
+        engine,
+        provider_type="kubernetes",
+        configured_providers=("kubernetes",),
+        image_ref="ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "0" * 64,
+    )
+    assert placeholder.state == "refused"
+    assert placeholder.error_code == "runner_unavailable"
+
+
 async def test_runner_available_rejects_unknown_provider() -> None:
     from farna.core.onboarding_jobs.preflight import _runner_available
 
-    assert await _runner_available(SimpleNamespace(provider_type="unknown-provider")) is False
+    assert await _runner_available(None, _ORG, SimpleNamespace(provider_type="unknown-provider")) is False
 
 
 async def test_workspace_summary_handles_invalid_uuid_and_missing_allowlist_folder(engine: AsyncEngine, tmp_path: Path) -> None:

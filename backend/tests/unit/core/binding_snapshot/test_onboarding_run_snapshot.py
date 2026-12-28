@@ -157,6 +157,30 @@ def test_build_slot_snapshots_without_context_keeps_the_existing_shape() -> None
     assert read_onboarding_run_snapshot(None) is None
 
 
+def test_binding_snapshot_content_verifies_the_onboarding_snapshot_digest() -> None:
+    from dataclasses import replace
+
+    from farna.binding_snapshot.historical import binding_snapshot_content
+    from farna.binding_snapshot.schema import BindingSnapshotValidationError
+
+    snapshots = binding_mint._attach_run_snapshot(
+        build_slot_snapshots(),
+        conformance_connectors=(),
+        context={"pipeline_id": "pipeline-1", "snapshot_id": "snapshot-1", "snapshot_version": 3, "source": None},
+    )
+    content = binding_snapshot_content(snapshots)
+    assert content is not None
+
+    execution = next(slot for slot in snapshots if slot.slot == "execution_environment")
+    tampered_config = dict(execution.binding_config)
+    stored = dict(tampered_config[ONBOARDING_RUN_SNAPSHOT_KEY])
+    stored["source"] = {"state": "resolved", "ref": "main", "commit_sha": "forged"}
+    tampered_config[ONBOARDING_RUN_SNAPSHOT_KEY] = stored
+    tampered = tuple(replace(slot, binding_config=tampered_config) if slot.slot == "execution_environment" else slot for slot in snapshots)
+    with pytest.raises(BindingSnapshotValidationError, match="digest"):
+        binding_snapshot_content(tampered)
+
+
 def test_snapshot_row_update_is_refused() -> None:
     row = SimpleNamespace(id=uuid.uuid4())
     with pytest.raises(RunBindingSnapshotImmutableError):

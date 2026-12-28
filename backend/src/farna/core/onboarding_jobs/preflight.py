@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -12,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.bundled_runner.health_probe import docker_engine_configured
+from farna.core.first_run.readiness import resolve_runner_readiness
 from farna.core.onboarding_jobs.contracts import CredentialScopeError, JobKind, validate_credential_scopes
 from farna.core.runtime_provider import configured_runner_providers
 from farna.core.runtime_provider.process_sandbox import local_runner_status
@@ -21,6 +23,8 @@ from farna.core.workspace_selection import (
     WorkspaceSelectionRefusedError,
     validate_profile_workspace_selection_for_dispatch,
 )
+from farna.db.bundled_runner_template import is_placeholder_bundled_runner_image_ref
+from farna.db.crud.runner_probe import list_runner_probe_cache
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.execution_environment_capabilities import (
@@ -112,17 +116,29 @@ async def _workspace_summary(
     }
 
 
-async def _runner_available(profile: EnvironmentProfile) -> bool:
+async def _runner_available(session: AsyncSession, org_id: uuid.UUID, profile: EnvironmentProfile) -> bool:
     provider = str(profile.provider_type or "").strip().lower()
     if provider == "local":
         local = await local_runner_status(use_cache=True)
         return local.state == "available"
     if provider == "runner_docker":
-        return await asyncio.to_thread(docker_engine_configured)
+        docker_configured = await asyncio.to_thread(docker_engine_configured)
+        if not docker_configured:
+            return False
+        probe_rows = await list_runner_probe_cache(session, org_id=org_id)
+        readiness = resolve_runner_readiness(
+            engine_configured=docker_configured,
+            runner_profiles=[profile],
+            probe_rows=probe_rows,
+            now=datetime.now(UTC),
+            configured_providers=configured_runner_providers(),
+        )
+        return readiness.state == "ready" and profile.name in (readiness.runner or "").split(", ")
     if provider == "e2b":
         return "e2b" in configured_runner_providers()
     if provider == "kubernetes":
-        return "kubernetes" in configured_runner_providers()
+        image_ref = (profile.image_ref or "").strip()
+        return "kubernetes" in configured_runner_providers() and bool(image_ref) and not is_placeholder_bundled_runner_image_ref(image_ref)
     return False
 
 
@@ -156,7 +172,7 @@ async def build_runner_preflight(
     configured = set(configured_runner_providers())
     if provider not in SUPPORTED_WORKSPACE_PROVIDERS and provider not in configured:
         return _refused(request, profile, "unsupported_provider", f"Provider '{provider}' is not configured on this deployment.")
-    if not await _runner_available(profile):
+    if not await _runner_available(session, org_id, profile):
         return _refused(request, profile, "runner_unavailable", "The selected runner has not passed its availability check.")
 
     try:
