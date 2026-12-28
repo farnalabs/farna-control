@@ -112,9 +112,10 @@ python3 scripts/scim_conformance import-relay \
 Never commit the raw recording: this repository is public. The importer keeps
 only the headers in `relay_import.py`'s allow-lists, replaces email domains, URL
 origins and ids with stable placeholders, and refuses to write if it still finds
-something identifying. It does not recognise people's names, so
-`backend/tests/unit/scripts/test_scim_relay_import.py` fails on a name that is
-not a known test name: check it before allowing it.
+something identifying. It does not recognise people's names or IPv6 addresses, so
+`backend/tests/unit/scripts/test_scim_relay_import.py` fails on a name,
+`externalId` or email local part that is not a known test value: check it before
+allowing it.
 
 When a later fix changes what a recorded request should answer, keep the
 recording and pass `--current-expectation "NAME=STATUS=REASON"`.

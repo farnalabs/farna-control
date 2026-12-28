@@ -1,9 +1,4 @@
-"""The recorded SCIM evidence is publishable, and the importer keeps it so (FAR-3239).
-
-This repository is public. The first tests scan every committed evidence file for
-identifying data; the rest pin the importer that produces the fixtures. All
-sample values below are invented.
-"""
+"""The committed SCIM recordings are publishable, and the relay importer keeps them so."""
 
 from __future__ import annotations
 
@@ -12,6 +7,7 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote_plus
 
 import pytest
 from scim_conformance.cli import main
@@ -28,15 +24,16 @@ EVIDENCE = Path(__file__).resolve().parents[4] / "docs" / "scim" / "evidence"
 EVIDENCE_FILES = sorted(path for path in EVIDENCE.rglob("*") if path.is_file())
 FIXTURES = [path for path in EVIDENCE_FILES if path.suffix == ".json"]
 
-#: Every human or group name a committed recording may carry. A new recording
-#: with a new name fails here until someone has looked at it.
 TEST_NAME = re.compile(
     r"(Alice|Bob)( (Oktatest|Entratest))?( Updated)?"
     r"|(Oktatest|Entratest)( Updated)?"
     r"|SCIM( Conformance Admin)?|Conformance Admin"
     r"|scim-(okta|entra)-[a-z]+(@example\.com)?"
+    r"|00uexample[0-9a-f]{10}"
 )
-NAME_KEYS = {"displayName", "display", "givenName", "familyName", "middleName", "formatted"}
+TEST_LOCAL_PART = re.compile(r"([0-9a-f]{32})?scim-(okta|entra|conformance)-[a-z]+")
+EMAIL = re.compile(r"([A-Za-z0-9._+-]+)@example\.com")
+NAME_KEYS = {"displayName", "display", "externalId", "givenName", "familyName", "middleName", "formatted"}
 
 
 def _names(value: Any) -> Iterator[str]:
@@ -57,6 +54,13 @@ def test_evidence_folder_holds_fixtures_for_both_idps() -> None:
 @pytest.mark.parametrize("path", EVIDENCE_FILES, ids=lambda path: path.name)
 def test_evidence_file_carries_no_identifying_data(path: Path) -> None:
     assert not find_forbidden(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("path", FIXTURES, ids=lambda path: path.name)
+def test_fixture_email_addresses_belong_to_test_accounts(path: Path) -> None:
+    local_parts = EMAIL.findall(unquote_plus(path.read_text(encoding="utf-8")))
+
+    assert not [local for local in local_parts if not TEST_LOCAL_PART.fullmatch(local)]
 
 
 @pytest.mark.parametrize("path", FIXTURES, ids=lambda path: path.name)

@@ -1,21 +1,4 @@
-"""Turn a logging-relay recording of real IdP traffic into an anonymised fixture.
-
-The input is JSON Lines, one exchange per line::
-
-    {"recorded_at": ..., "name": ..., "request": {method, path, query, headers,
-     body}, "response": {status, headers, body}}
-
-The output is a normal ``scim-conformance/fixture/v1`` document. This repository
-is public, so anonymisation fails closed: headers are reduced to an allow-list,
-addresses and identifiers are replaced by placeholders, and the writer refuses a
-fixture in which :func:`find_forbidden` still finds something.
-
-Placeholders are derived from a hash of the original value, so the same person
-or resource keeps the same placeholder across recordings made at different
-times. Raw recordings are never committed.
-
-Standard library only, like the rest of the harness.
-"""
+"""Turn a logging-relay recording of real IdP traffic into an anonymised fixture."""
 
 from __future__ import annotations
 
@@ -35,14 +18,10 @@ UUID_PREFIX = "00000000-0000-4000-8000-"
 HEX_PREFIX = UUID_PREFIX.replace("-", "")
 OKTA_ID_PREFIX = "00uexample"
 
-#: Headers that describe the SCIM exchange itself. Everything else (hosts,
-#: client addresses, relay and platform request ids) is dropped.
 REQUEST_HEADERS = ("accept", "accept-charset", "adscimversion", "authorization", "content-type", "user-agent")
 RESPONSE_HEADERS = ("content-type", "location", "www-authenticate")
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
-# A bare 32-hex object id. The ``%22`` alternative covers one that directly
-# follows a URL-encoded quote, whose trailing ``22`` is itself hex.
 _HEX32 = re.compile(r"(?:(?<=%22)|(?<![0-9a-f]))[0-9a-f]{32}(?![0-9a-f])", re.IGNORECASE)
 _OKTA_ID = re.compile(r"00u[0-9A-Za-z]{17}(?![0-9A-Za-z])")
 _EMAIL_DOMAIN = re.compile(r"(@|%40)((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})")

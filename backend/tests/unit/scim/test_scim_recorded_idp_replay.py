@@ -1,19 +1,4 @@
-"""Replay of recorded Okta and Microsoft Entra SCIM traffic (FAR-3239).
-
-The fixtures under ``docs/scim/evidence/`` are anonymised recordings of what the
-two identity providers actually sent. Every fixture of one IdP is replayed, in
-recorded order, through the REAL SCIM routes against a REAL SQLite session, and
-each response is compared with the recorded one.
-
-A recorded status that a later fix superseded carries ``current_expectation`` in
-the fixture: the recording stays as observed and the replay asserts the current
-behaviour. A new recording is picked up by dropping its fixture into an evidence
-folder; no change to this module is needed.
-
-This is a regression check, not conformance evidence: SQLite stands in for
-Postgres, and the two SECURITY DEFINER calls behind deactivate and delete are
-replaced with the fakes from the lifecycle tests.
-"""
+"""Replay of the recorded Okta and Microsoft Entra SCIM traffic in ``docs/scim/evidence/``."""
 
 from __future__ import annotations
 
@@ -65,7 +50,6 @@ def _not_break_glass(_mapper: object, _connection: object, account: Account) -> 
 
 @pytest.fixture
 def scim_app(tmp_path: Path) -> Generator[TestClient, None, None]:
-    """The SCIM routes over an empty organisation holding one active admin."""
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'scim-replay.db'}")
     maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
 
@@ -107,7 +91,6 @@ def scim_app(tmp_path: Path) -> Generator[TestClient, None, None]:
 
 
 def _replay_through(client: TestClient, transactions: list[dict[str, Any]]) -> list[HttpResponse]:
-    """Replay with the harness (which remaps created ids) and keep every response."""
     responses: list[HttpResponse] = []
 
     def _send(request: HttpRequest) -> HttpResponse:
@@ -121,12 +104,10 @@ def _replay_through(client: TestClient, transactions: list[dict[str, Any]]) -> l
 
 
 def _user_names(bodies: list[dict[str, Any]]) -> dict[str, str]:
-    """Map every user id seen in ``bodies`` to its userName."""
     return {body["id"]: body["userName"] for body in bodies if "userName" in body}
 
 
 def _view(body: dict[str, Any], user_names: dict[str, str]) -> dict[str, Any]:
-    """The parts of a resource that must not differ between install and replay."""
     view = {key: body.get(key) for key in ("userName", "externalId", "displayName", "active", "name", "emails")}
     view["members"] = sorted(user_names.get(member["value"], member["value"]) for member in body.get("members", []))
     view["groups"] = sorted(group.get("display", "") for group in body.get("groups", []))
@@ -136,7 +117,6 @@ def _view(body: dict[str, Any], user_names: dict[str, str]) -> dict[str, Any]:
 def _assert_same_outcome(transaction: dict[str, Any], replayed: dict[str, Any], recorded_names: dict[str, str], replayed_names: dict[str, str]) -> None:
     recorded = json.loads(transaction["response"]["body"])
     if "Resources" in recorded:
-        # An unfiltered list counts whatever else the recorded install held.
         if "filter=" in transaction["request"]["query"]:
             assert replayed["totalResults"] == recorded["totalResults"], transaction["name"]
             assert [item["userName"] for item in replayed["Resources"]] == [item["userName"] for item in recorded["Resources"]]
@@ -157,7 +137,6 @@ def test_recorded_idp_traffic_replays_with_current_behaviour(idp: str, scim_app:
     recorded_names = _user_names([json.loads(t["response"]["body"]) for t in transactions if t["response"]["body"]])
     replayed_names = _user_names([json.loads(response.body) for response in responses if response.body])
     for transaction, response in zip(transactions, responses, strict=True):
-        # A superseded exchange recorded an error body, so there is no resource to compare.
         if response.status < 300 and response.body and "current_expectation" not in transaction:
             _assert_same_outcome(transaction, json.loads(response.body), recorded_names, replayed_names)
 
@@ -175,7 +154,6 @@ def test_okta_shapes_that_failed_before_far_3644_now_apply(scim_app: TestClient)
 
 
 def test_entra_recreate_after_delete_reuses_the_deleted_resource_id(scim_app: TestClient) -> None:
-    """Observed behaviour: the revived membership keeps the account, so the id returns."""
     transactions = [transaction for fixture in _fixtures_for("entra") for transaction in fixture["transactions"]]
 
     responses = _replay_through(scim_app, transactions)

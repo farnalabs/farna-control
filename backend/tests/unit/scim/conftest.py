@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 
 from tests.unit.scim.helpers import ORG_ID, make_mock_session, make_settings
 
-# The recorded-traffic replay imports the repository-root conformance harness.
 _SCRIPTS_DIR = str(Path(__file__).resolve().parents[4] / "scripts")
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
