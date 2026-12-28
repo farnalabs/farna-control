@@ -179,6 +179,19 @@ DELIVER_RESULT_SCHEMA: dict[str, Any] = {
         "status": {"type": "string", "enum": list(DELIVER_STATUS_VALUES)},
         "message": {"type": "string"},
         "operation_key": {"type": "string"},
+        "model_cost_usd": {"type": "number"},
+        "model_tokens_input": {"type": "integer"},
+        "model_tokens_output": {"type": "integer"},
+        "model_tokens_total": {"type": "integer"},
+        "token_usage": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "input": {"type": "integer"},
+                "output": {"type": "integer"},
+                "total": {"type": "integer"},
+            },
+        },
         "observed": {
             "type": "object",
             "required": [
@@ -827,19 +840,6 @@ def _normalise_checks(checks: Iterable[Any]) -> tuple[dict[str, Any], ...]:
     return tuple(normalised)
 
 
-_DOTTED_ERROR_CODES: dict[str, str] = {
-    "not_found": "onboarding.code_source_not_found",
-    "no_access": "onboarding.code_source_no_access",
-    "rate_limited": "onboarding.code_source_rate_limited",
-    "missing_scope": "onboarding.code_source_missing_scope",
-    "provider_error": "onboarding.code_source_provider_error",
-    "validation_failed": "onboarding.code_source_validation_failed",
-    "unsupported_capability": "onboarding.code_source_unsupported_capability",
-    "code_source_error": "onboarding.code_source_error",
-    "ConnectorPermissionError": "onboarding.connector_permission_denied",
-}
-
-
 ONBOARDING_ERROR_CODE_ALIASES: dict[str, str] = {
     "checks_failed": "onboarding.checks_failed",
     "publish_failed": "onboarding.publish_failed",
@@ -899,9 +899,9 @@ def canonicalize_onboarding_error_code(code: str | None) -> str | None:
 def _error_code(exc: Exception) -> str:
     code = getattr(exc, "error_code", None)
     if isinstance(code, str) and code:
-        return _DOTTED_ERROR_CODES.get(code, code)
+        return canonicalize_onboarding_error_code(code) or code
     class_name = type(exc).__name__
-    return _DOTTED_ERROR_CODES.get(class_name, class_name)
+    return canonicalize_onboarding_error_code(class_name) or class_name
 
 
 def _pr_event(branch: str, pull_request: Mapping[str, Any]) -> AuditEvent:

@@ -508,6 +508,43 @@ async def test_resolve_deliver_agent_invokes_backend_and_resolves_active_fallbac
     assert cast("Any", invoke) is not None
     fallback_hub.get.assert_awaited_with(active_id)
 
+    from farna.core.model_backend_hub import BackendUnavailableError
+    from farna.model_backends.base import ProviderUnavailableError
+
+    failing_hub = SimpleNamespace(get=AsyncMock(side_effect=BackendUnavailableError(backend_id)))
+    with (
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.Agent", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ModelBackend", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
+        pytest.raises(DeliverJobError) as unavailable,
+    ):
+        await resolve_deliver_agent(
+            org_id=VALID_ORG_ID,
+            session_factory=_scripted_factory([_result(rows=[_backend_row(active_id)])]),
+            model_backend_hub=failing_hub,
+            graph_json={"nodes": []},
+        )
+    assert unavailable.value.error_code == "deliver_model_backend_unavailable"
+
+    provider_down = SimpleNamespace(invoke=AsyncMock(side_effect=ProviderUnavailableError("down")))
+    provider_hub = SimpleNamespace(get=AsyncMock(return_value=provider_down))
+    with (
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.Agent", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ModelBackend", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
+    ):
+        invoke = await resolve_deliver_agent(
+            org_id=VALID_ORG_ID,
+            session_factory=_scripted_factory([_result(rows=[_backend_row(active_id)])]),
+            model_backend_hub=provider_hub,
+            graph_json={"nodes": []},
+        )
+    with pytest.raises(DeliverJobError) as provider_unavailable:
+        await invoke("PROMPT")
+    assert provider_unavailable.value.error_code == "deliver_model_backend_unavailable"
+
 
 def test_repo_relative_safe_target_and_unified_diff(tmp_path: Path) -> None:
     root = tmp_path.resolve()

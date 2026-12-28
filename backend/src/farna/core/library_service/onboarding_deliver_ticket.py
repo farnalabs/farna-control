@@ -42,26 +42,6 @@ ONBOARDING_JOB_CONFIG: dict[str, Any] = {
     }
 }
 
-DELIVER_AGENT_OUTPUT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "title": "Onboarding Deliver a Ticket Agent Claims",
-    "description": "The implementation agent's self-reported claims, kept separate from job-observed facts.",
-    "required": ["agent_claims"],
-    "additionalProperties": False,
-    "properties": {
-        "agent_claims": {
-            "type": "object",
-            "required": ["summary", "claimed_files", "claimed_checks"],
-            "additionalProperties": False,
-            "properties": {
-                "summary": {"type": "string"},
-                "claimed_files": {"type": "array", "items": {"type": "string"}},
-                "claimed_checks": {"type": "array", "items": {"type": "object"}},
-            },
-        }
-    },
-}
-
 _CONNECTOR_REQUIREMENTS: list[dict[str, Any]] = (
     [
         {
@@ -91,12 +71,6 @@ _CONNECTOR_REQUIREMENTS: list[dict[str, Any]] = (
     ]
 )
 
-_CONNECTOR_REFS: list[dict[str, Any]] = (
-    [{"connector_type": forge, "capabilities": ["read", "write"], "alternative_group": "code_source"} for forge in SUPPORTED_FORGE_PROVIDERS]
-    + [{"connector_type": LOCAL_CONNECTOR_TYPE, "capabilities": ["read", "write"], "alternative_group": "code_source"}]
-    + [{"connector_type": provider, "capabilities": ["read"], "optional": True} for provider in SUPPORTED_TRACKER_PROVIDERS]
-)
-
 DELIVER_PIPELINE: dict[str, Any] = {
     "name": COLLECTION_NAME,
     "description": (
@@ -120,7 +94,7 @@ DELIVER_PIPELINE: dict[str, Any] = {
             "position": {"x": 50, "y": 100},
             "timeout_seconds": DEFAULT_MAX_RUNTIME_SECONDS,
             "input_schema_json": DELIVER_INPUT_SCHEMA,
-            "output_schema_json": DELIVER_AGENT_OUTPUT_SCHEMA,
+            "output_schema_json": DELIVER_RESULT_SCHEMA,
         }
     ],
     "edges": [],
@@ -269,7 +243,6 @@ __all__ = [
     "AUTHOR",
     "COLLECTION_NAME",
     "COLLECTION_SLUG",
-    "DELIVER_AGENT_OUTPUT_SCHEMA",
     "DELIVER_COLLECTION",
     "DELIVER_INPUT_SCHEMA",
     "DELIVER_PIPELINE",

@@ -413,7 +413,16 @@ class _DeliverModelInvoker:
         self.last_usage: dict[str, int] = {}
 
     async def __call__(self, prompt: str) -> dict[str, Any]:
-        reply = await self._backend.invoke([HumanMessage(content=prompt)])
+        from farna.core.model_backend_hub import BackendDecryptError, BackendUnavailableError
+        from farna.model_backends.base import ProviderUnavailableError
+
+        try:
+            reply = await self._backend.invoke([HumanMessage(content=prompt)])
+        except (BackendUnavailableError, BackendDecryptError, ProviderUnavailableError) as exc:
+            raise DeliverJobError(
+                f"model backend invocation failed: {redact_secrets(str(exc))}",
+                error_code="deliver_model_backend_unavailable",
+            ) from exc
         usage = getattr(reply, "usage_metadata", None)
         self.last_usage = _usage_tokens(usage)
         self.last_cost_usd = _usage_cost(usage)
@@ -436,7 +445,15 @@ async def resolve_deliver_agent(
         graph_json=graph_json,
         pipeline_owner_team_id=pipeline_owner_team_id,
     )
-    backend = await model_backend_hub.get(backend_id)
+    from farna.core.model_backend_hub import BackendDecryptError, BackendNotFoundError, BackendUnavailableError
+
+    try:
+        backend = await model_backend_hub.get(backend_id)
+    except (BackendNotFoundError, BackendUnavailableError, BackendDecryptError) as exc:
+        raise DeliverJobError(
+            f"model backend is unavailable: {redact_secrets(str(exc))}",
+            error_code="deliver_model_backend_unavailable",
+        ) from exc
     return _DeliverModelInvoker(backend)
 
 

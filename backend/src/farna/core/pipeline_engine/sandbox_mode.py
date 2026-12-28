@@ -362,15 +362,6 @@ def _validate_sandbox_mode_config(node_def: dict[str, Any]) -> tuple[str, str, d
     return mode, agent_command, {"agent_prompt": str(agent_prompt)}
 
 
-def _render_untrusted_data(value: Any) -> str:
-    import json
-
-    from farna.core.onboarding_jobs.untrusted import data_boundary, redact_secrets
-
-    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
-    return data_boundary(redact_secrets(text), label="job_input")
-
-
 def sandbox_jinja_environment() -> SandboxedEnvironment:
     """Return the canonical ``SandboxedEnvironment`` for sandbox_agent templates (FAR-226).
 
@@ -387,9 +378,7 @@ def sandbox_jinja_environment() -> SandboxedEnvironment:
     one place, and every render through them is typed and bounded by the same
     guard.
     """
-    env = sandbox_environment()
-    env.filters["untrusted_data"] = _render_untrusted_data
-    return env
+    return sandbox_environment()
 
 
 def validate_sandbox_agent_command_jinja(node_def: dict[str, Any]) -> str | None:

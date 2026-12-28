@@ -57,7 +57,7 @@ from farna.core.library_service.install import (
     _resolve_visible_primitive,
     connector_binding_type_id,
 )
-from farna.core.library_service.runnability import _graph_uses_model, _org_has_model_backend
+from farna.core.library_service.runnability import _graph_uses_model, _org_has_model_backend, _pipeline_config_uses_model
 from farna.core.team_visibility import install_visible_to_viewer
 from farna.core.workflow_import_export import (
     get_existing_agent_names,
@@ -491,7 +491,9 @@ async def preflight_bundle(
                 await validate_node_environment_profile_bindings(session, nodes, org_id, primitive.owner_team_id)
             except EnvironmentProfileBindingError as exc:
                 issues.append(PreflightIssue(code="environment_profile_unresolved", detail=str(exc)))
-        if _graph_uses_model(nodes):
+        pipeline_info = bundle.get("pipeline")
+        pipeline_config = pipeline_info.get("config_json") if isinstance(pipeline_info, dict) else None
+        if _graph_uses_model(nodes) or _pipeline_config_uses_model(pipeline_config):
             model_backend = ModelBackendRequirement(
                 needs_model_backend=True,
                 present=await _org_has_model_backend(session, org_id),

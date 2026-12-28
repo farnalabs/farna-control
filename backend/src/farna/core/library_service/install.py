@@ -2333,17 +2333,14 @@ def _map_pin_entity_ids(
 def _build_connector_checklist(
     bundle: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Build the connector requirement checklist from the bundle's agents.
+    """Build the connector requirement checklist from the assembled bundle.
 
-    The checklist is derived from the ASSEMBLED bundle, not the resolved pins:
-    a ``pipeline_template`` embeds its agents, and a legacy ``workflow`` builds
-    them from the primitives its nodes reference, so pin-level scanning would
-    miss both and report a template/workflow with unbound connectors as
-    runnable. Every agent the bundle will materialise carries its
-    ``connector_type_refs``, so this is the single complete source.
-
-    Each unique connector_type_id gets an entry with ``status='pending'``. The
-    runnability check on read verifies all entries are ``'configured+bound'``.
+    Requirements come from the bundle's explicit ``connector_requirements``
+    (for model-backed onboarding templates whose placeholder node carries no
+    agent) plus every materialised agent's ``connector_type_refs``. Each unique
+    connector_type_id gets an entry with ``status='pending'``; the runnability
+    check on read verifies all entries are ``'configured+bound'`` (or one entry
+    per alternative group is met).
     """
     seen: dict[str, dict[str, Any]] = {}
 

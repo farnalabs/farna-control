@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -189,6 +190,20 @@ def _graph_uses_model(nodes: object) -> bool:
     return any(_node_uses_model(node) for node in nodes)
 
 
+def _pipeline_config_uses_model(config_json: object) -> bool:
+    """Return True when a pipeline config declares a model-backed onboarding job.
+
+    The Deliver a Ticket onboarding runtime runs a model directly from a manual
+    placeholder node (no agent or sandbox_agent node in the graph), so the
+    onboarding_job policy is the authoritative signal that the pipeline needs a
+    model backend even though its node graph alone is model-free.
+    """
+    if not isinstance(config_json, Mapping):
+        return False
+    policy = config_json.get("onboarding_job")
+    return isinstance(policy, Mapping)
+
+
 async def _bundle_uses_model(session: AsyncSession, install_id: uuid.UUID) -> bool:
     """Return True when any node of this install's pipelines uses a model.
 
@@ -208,7 +223,7 @@ async def _bundle_uses_model(session: AsyncSession, install_id: uuid.UUID) -> bo
     must not invent a requirement from one.
     """
     stmt = (
-        select(Pipeline.graph_nodes_json)
+        select(Pipeline.graph_nodes_json, Pipeline.config_json)
         .join(
             CollectionInstallEntity,
             CollectionInstallEntity.entity_id == Pipeline.id,
@@ -218,8 +233,8 @@ async def _bundle_uses_model(session: AsyncSession, install_id: uuid.UUID) -> bo
             CollectionInstallEntity.entity_type == "pipeline",
         )
     )
-    graphs = (await session.execute(stmt)).scalars().all()
-    return any(_graph_uses_model(graph) for graph in graphs)
+    rows = (await session.execute(stmt)).all()
+    return any(_graph_uses_model(graph) or _pipeline_config_uses_model(config) for graph, config in rows)
 
 
 async def _org_has_model_backend(session: AsyncSession, org_id: uuid.UUID) -> bool:

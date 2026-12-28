@@ -172,7 +172,7 @@ def test_pipeline_declares_an_onboarding_job_node_with_safe_contract() -> None:
     assert node["node_type"] == "manual"
     assert node["timeout_seconds"] == job.DEFAULT_MAX_RUNTIME_SECONDS
     assert node["input_schema_json"] == bundle.DELIVER_INPUT_SCHEMA
-    assert node["output_schema_json"] == bundle.DELIVER_AGENT_OUTPUT_SCHEMA
+    assert node["output_schema_json"] == bundle.DELIVER_RESULT_SCHEMA
     assert node["description"].strip()
     assert "onboarding job runtime" in node["description"]
     for dead_key in (
@@ -186,7 +186,7 @@ def test_pipeline_declares_an_onboarding_job_node_with_safe_contract() -> None:
         "git_credentials",
     ):
         assert dead_key not in node
-    assert content["agents"] == []
+    assert not content["agents"]
     refs = _collection().content_json["connector_requirements"]
     assert [ref["connector_type_id"] for ref in refs] == ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "filesystem", "linear", "jira"]
     assert {ref["alternative_group"] for ref in refs[:6]} == {"code_source"}
@@ -244,13 +244,38 @@ def test_connector_checklist_groups_code_sources_as_alternatives_and_one_provide
     assert "github" in unmet[0].detail
 
 
-def test_agent_output_schema_matches_the_claims_contract() -> None:
-    validator = Draft202012Validator(bundle.DELIVER_AGENT_OUTPUT_SCHEMA)
-    valid = {"agent_claims": {"summary": "Fixed it", "claimed_files": ["src/app.py"], "claimed_checks": [{"name": "unit"}]}}
-    assert validator.is_valid(valid)
-    assert not validator.is_valid({"status": "pr_opened", "message": "wrong contract"})
+def test_result_schema_agent_claims_match_the_claims_contract() -> None:
+    validator = Draft202012Validator(bundle.DELIVER_RESULT_SCHEMA)
+    result_schema_valid = {
+        "status": "pr_opened",
+        "message": "done",
+        "operation_key": "key",
+        "model_cost_usd": 0.1,
+        "model_tokens_input": 1,
+        "model_tokens_output": 2,
+        "model_tokens_total": 3,
+        "token_usage": {"input": 1, "output": 2, "total": 3},
+        "observed": {
+            "provider": "github",
+            "location": "acme/app",
+            "base_ref": "main",
+            "branch": "onboarding/deliver-a-ticket/abc",
+            "worktree_path": None,
+            "changed_files": ["src/app.py"],
+            "diff_sha256": "a" * 64,
+            "checks": [{"name": "unit"}],
+            "checks_passed": True,
+            "pull_request": None,
+            "last_successful_step": "checks_run",
+            "preserved": True,
+            "error_code": None,
+            "budget": {"max_runtime_seconds": 1800, "max_cost_usd": 10.0, "duration_seconds": 1.0, "cost_usd": 0.1},
+        },
+        "agent_claims": {"summary": "Fixed it", "claimed_files": ["src/app.py"], "claimed_checks": [{"name": "unit"}]},
+    }
+    assert validator.is_valid(result_schema_valid)
     assert not validator.is_valid({"agent_claims": {"summary": "Fixed it"}, "observed": {}})
-    assert set(bundle.DELIVER_AGENT_OUTPUT_SCHEMA["properties"]["agent_claims"]["required"]) == {
+    assert set(bundle.DELIVER_RESULT_SCHEMA["properties"]["agent_claims"]["required"]) == {
         "summary",
         "claimed_files",
         "claimed_checks",
@@ -263,7 +288,7 @@ def test_pipeline_does_not_ship_dead_sandbox_command_configuration() -> None:
     assert node["node_type"] == "manual"
     for dead_key in ("template_id", "agent_commands", "agent_prompt", "model_class", "git_credentials"):
         assert dead_key not in node
-    assert content["agents"] == []
+    assert not content["agents"]
     assert not hasattr(bundle, "AGENT_COMMANDS")
     assert not hasattr(bundle, "DELIVER_PROMPT")
 
@@ -331,9 +356,9 @@ def test_bundle_build_carries_job_config_and_manual_placeholder_node() -> None:
     assert node["node_type"] == "manual"
     assert "agent_id" not in node
     assert node["input_schema_json"] == bundle.DELIVER_INPUT_SCHEMA
-    assert node["output_schema_json"] == bundle.DELIVER_AGENT_OUTPUT_SCHEMA
+    assert node["output_schema_json"] == bundle.DELIVER_RESULT_SCHEMA
     assert len(built["schemas"]) == 1
-    assert built["agents"] == []
+    assert not built["agents"]
 
 
 def test_template_without_config_json_builds_with_empty_pipeline_config() -> None:

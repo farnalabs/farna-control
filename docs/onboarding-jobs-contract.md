@@ -151,26 +151,26 @@ changed files and diff match what is on the branch. Tests live in
 `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py` and
 `backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`.
 
-The shipped template's sandbox node binds a model through `model_class: builder`
-and runs `opencode run --model {{ model }} --auto --format json <
-/home/user/prompt.md`, with scoped git credentials and connector type references
-for the supported code sources. The agent writes its `agent_claims` object to
-`/home/user/output.json` under `DELIVER_AGENT_OUTPUT_SCHEMA`, while
-`DELIVER_RESULT_SCHEMA` describes the deterministic job result with observed
-facts. The prompt template renders its job input through the `untrusted_data`
-sandbox template filter, which redacts secrets and wraps the value in
-`data_boundary` markers with spoofed boundary markers neutralised. The static
-pipeline policy declares the complete `deliver-a-ticket` scope allowlist as a
-ceiling and omits `open_pr`: the runtime grants only the intersection of that
-declared ceiling with the selected provider's required scopes and publication
-mode (a forge needs `push`, plus `pr.create` only when opening a pull/merge
-request; a local workspace needs no forge publish scope), so an operator can
-narrow the declared scopes but cannot silently widen them. The collection's
-code-source connector references and requirements share the `code_source`
-alternative group, so one configured provider from the group satisfies install
-readiness. Forge and tracker connector selection fails closed when no visible
-active connector exists and when more than one visible active connector of the
-required type is configured, rather than choosing one arbitrarily.
+The shipped template's manual placeholder node is executed by the onboarding
+job runtime (the pipeline `config_json.onboarding_job` policy selects it) and
+declares `DELIVER_INPUT_SCHEMA` and `DELIVER_RESULT_SCHEMA` as its input/output
+contract; it ships no agent, prompt template, sandbox command or `model_class`.
+The runtime resolves one active model backend and records its cost and token
+metadata alongside the deterministic job result (`status`, `message`,
+`observed`, `agent_claims`, `operation_key`) inside the result schema's optional
+model-usage fields. The prompt input is wrapped in `data_boundary` markers with
+secrets redacted and spoofed boundary markers neutralised. The static pipeline
+policy declares the complete `deliver-a-ticket` scope allowlist as a ceiling and
+omits `open_pr`: the runtime grants only the intersection of that declared
+ceiling with the selected provider's required scopes and publication mode (a
+forge needs `push`, plus `pr.create` only when opening a pull/merge request; a
+local workspace needs no forge publish scope), so an operator can narrow the
+declared scopes but cannot silently widen them. The collection's code-source
+connector requirements share the `code_source` alternative group, so one
+configured provider from the group satisfies install readiness. Forge and
+tracker connector selection fails closed when no visible active connector exists
+and when more than one visible active connector of the required type is
+configured, rather than choosing one arbitrarily.
 
 `backend/src/farna/core/onboarding_jobs/deliver_ticket_runtime.py` provides the
 production `DeliverSandboxRunner` and entry point
@@ -187,7 +187,7 @@ observed exit codes, persists the outcome audit events and calls
 `execute_deliver_job`. The
 pipeline executor calls it from `RunExecuteMixin._execute_onboarding_job_run`
 for a snapshot whose `config_json` declares the `deliver-a-ticket` onboarding
-policy, so the deterministic job runs instead of the bare sandbox node while
+policy, so the deterministic job runs instead of the placeholder node while
 pipelines without an onboarding policy are unchanged. Tests live in
 `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`,
 `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket_runtime.py` and
