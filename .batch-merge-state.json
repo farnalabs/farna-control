@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "f63400f5dea1d24a96c48c7877f088b22ac1cd2b",
-  "batch_head_sha": "f63400f5dea1d24a96c48c7877f088b22ac1cd2b",
+  "batch_head_sha": "54b92e8cbdb40b6885f3121d5d05e72dfdbc7a65",
   "batch_id": "1798488508-3a196ebc",
   "branch": "batch/1798488508-3a196ebc",
-  "checkpointed_at": "2026-12-28T20:08:42Z",
+  "checkpointed_at": "2026-12-28T20:08:48Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-28T20:08:48Z",
+      "head_sha": "54b92e8cbdb40b6885f3121d5d05e72dfdbc7a65",
+      "included_count": 1,
+      "pending_count": 1,
+      "pr_number": 4909
+    }
+  ],
   "created_at": "2026-12-28T20:08:29Z",
   "dispatched_at": null,
   "excluded": [
@@ -89,12 +97,7 @@
       "title": "fix(FAR-3702): add space between glued label and value in Vue templates"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3698-restore-check",
       "head_sha": "38c4dedae6e5f5a74040611880faebdf00773057",
@@ -105,7 +108,13 @@
       ],
       "number": 4909,
       "title": "fix(FAR-3698): re-check snapshots when restoring a variant group"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3692-digest-secrets",
       "head_sha": "a0cff6d60e9e60eae1688c35f9a987b300bde157",
@@ -122,6 +131,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T20:08:42Z",
+  "updated_at": "2026-12-28T20:08:48Z",
   "version": 1
 }
