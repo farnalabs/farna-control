@@ -4,7 +4,7 @@
     "scenario": "requests:discovery-truth-probes",
     "tool_version": "1.0.0",
     "recorded_at": "2026-12-28T07:42:04.526110Z",
-    "base_url": "https://control.farna.dev",
+    "base_url": "https://scim.example.com",
     "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
     "tenant": "synthetic-harness (no IdP)"
   },
@@ -31,17 +31,15 @@
           "content-length": "631",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "14569859-c44d-4b82-93e3-71fae8019c47",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJ8A60Z3Z4KCDT7JZHT0R-lhr"
+          "via": "1.1 fly.io"
         },
-        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"3d24e4ec-7008-4ac2-9593-ec096ad1207c\",\"externalId\":\"scim-ac-e7b1ab23-ext-d1\",\"userName\":\"scim-ac-e7b1ab23-d1@example.com\",\"name\":{\"formatted\":\"Scim D1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"D1\"},\"displayName\":\"Scim D1 e7b1ab23\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-d1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:41:44.699330+00:00\",\"lastModified\":\"2026-12-28T07:41:44.699330+00:00\",\"location\":\"https://control.farna.dev/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c\"}}"
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-0086b450e101\",\"externalId\":\"scim-ac-e7b1ab23-ext-d1\",\"userName\":\"scim-ac-e7b1ab23-d1@example.com\",\"name\":{\"formatted\":\"Scim D1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"D1\"},\"displayName\":\"Scim D1 e7b1ab23\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-d1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:41:44.699330+00:00\",\"lastModified\":\"2026-12-28T07:41:44.699330+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-0086b450e101\"}}"
       }
     },
     {
@@ -66,15 +64,13 @@
           "content-length": "117",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "cdc593f5-69b9-4c0d-824a-4a7b7f56d14a",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJA1SNYQWDAMFV9W45FSR-lhr"
+          "via": "1.1 fly.io"
         },
         "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Not Found\",\"status\":\"404\",\"scimType\":\"noTarget\"}"
       }
@@ -100,24 +96,22 @@
           "content-length": "761",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "05bb7721-0055-4ad3-bc5c-c77d8cf1fe57",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJBPYKXFTP31EGH345RR5-lhr"
+          "via": "1.1 fly.io"
         },
-        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":1,\"itemsPerPage\":1,\"startIndex\":1,\"Resources\":[{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"3d24e4ec-7008-4ac2-9593-ec096ad1207c\",\"externalId\":\"scim-ac-e7b1ab23-ext-d1\",\"userName\":\"scim-ac-e7b1ab23-d1@example.com\",\"name\":{\"formatted\":\"Scim D1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"D1\"},\"displayName\":\"Scim D1 e7b1ab23\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-d1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:41:44.699330+00:00\",\"lastModified\":\"2026-12-28T07:41:44.699330+00:00\",\"location\":\"https://control.farna.dev/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c\"}}]}"
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":1,\"itemsPerPage\":1,\"startIndex\":1,\"Resources\":[{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-0086b450e101\",\"externalId\":\"scim-ac-e7b1ab23-ext-d1\",\"userName\":\"scim-ac-e7b1ab23-d1@example.com\",\"name\":{\"formatted\":\"Scim D1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"D1\"},\"displayName\":\"Scim D1 e7b1ab23\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-d1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:41:44.699330+00:00\",\"lastModified\":\"2026-12-28T07:41:44.699330+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-0086b450e101\"}}]}"
       }
     },
     {
       "name": "probe.etag.patch-with-bogus-if-match",
       "request": {
         "method": "PATCH",
-        "path": "/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-0086b450e101",
         "query": "",
         "headers": {
           "Accept": "application/scim+json",
@@ -136,24 +130,22 @@
           "content-length": "625",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "eb38aa91-0ce7-4161-a349-d3f90c079fea",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJDESSA60V0J2N7KPXKG3-lhr"
+          "via": "1.1 fly.io"
         },
-        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"3d24e4ec-7008-4ac2-9593-ec096ad1207c\",\"externalId\":\"scim-ac-e7b1ab23-ext-d1\",\"userName\":\"scim-ac-e7b1ab23-d1@example.com\",\"name\":{\"formatted\":\"Scim D1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"D1\"},\"displayName\":\"etag probe\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-d1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:41:44.699330+00:00\",\"lastModified\":\"2026-12-28T07:41:49.960611+00:00\",\"location\":\"https://control.farna.dev/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c\"}}"
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-0086b450e101\",\"externalId\":\"scim-ac-e7b1ab23-ext-d1\",\"userName\":\"scim-ac-e7b1ab23-d1@example.com\",\"name\":{\"formatted\":\"Scim D1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"D1\"},\"displayName\":\"etag probe\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-d1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:41:44.699330+00:00\",\"lastModified\":\"2026-12-28T07:41:49.960611+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-0086b450e101\"}}"
       }
     },
     {
       "name": "probe.etag.get-after",
       "request": {
         "method": "GET",
-        "path": "/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-0086b450e101",
         "query": "",
         "headers": {
           "Accept": "application/scim+json",
@@ -170,24 +162,22 @@
           "content-length": "625",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "b7b6d9c2-630e-49f4-92e2-65afaed7b2c7",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJGFKVJGARYWSF2PSGK43-lhr"
+          "via": "1.1 fly.io"
         },
-        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"3d24e4ec-7008-4ac2-9593-ec096ad1207c\",\"externalId\":\"scim-ac-e7b1ab23-ext-d1\",\"userName\":\"scim-ac-e7b1ab23-d1@example.com\",\"name\":{\"formatted\":\"Scim D1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"D1\"},\"displayName\":\"etag probe\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-d1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:41:44.699330+00:00\",\"lastModified\":\"2026-12-28T07:41:49.960611+00:00\",\"location\":\"https://control.farna.dev/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c\"}}"
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-0086b450e101\",\"externalId\":\"scim-ac-e7b1ab23-ext-d1\",\"userName\":\"scim-ac-e7b1ab23-d1@example.com\",\"name\":{\"formatted\":\"Scim D1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"D1\"},\"displayName\":\"etag probe\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-d1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:41:44.699330+00:00\",\"lastModified\":\"2026-12-28T07:41:49.960611+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-0086b450e101\"}}"
       }
     },
     {
       "name": "probe.change-password",
       "request": {
         "method": "PATCH",
-        "path": "/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-0086b450e101",
         "query": "",
         "headers": {
           "Accept": "application/scim+json",
@@ -205,15 +195,13 @@
           "content-length": "144",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "a26ff63f-263a-4252-a02c-c10022650304",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJJ73XF0XGJ8Z8G2FPNQF-lhr"
+          "via": "1.1 fly.io"
         },
         "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Invalid attribute path 'password'\",\"status\":\"400\",\"scimType\":\"invalidPath\"}"
       }
@@ -239,17 +227,15 @@
           "content-length": "4091",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "8b8fd134-4bbe-4244-965a-e9887bb81877",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJKY73SPKHW23BF29YWWK-lhr"
+          "via": "1.1 fly.io"
         },
-        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Schema\"],\"id\":\"urn:ietf:params:scim:schemas:core:2.0:User\",\"name\":\"User\",\"description\":\"User Account\",\"attributes\":[{\"name\":\"externalId\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The identifier an IdP assigns to the resource.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"userName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"Unique identifier for the User, the email address the account signs in with.\",\"required\":true,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"server\"},{\"name\":\"name\",\"type\":\"complex\",\"multiValued\":false,\"description\":\"The components of the User's name.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\",\"subAttributes\":[{\"name\":\"formatted\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The full name of the User, including all name parts.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"givenName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The given (first) name of the User.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"middleName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The middle name of the User.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"familyName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The family (last) name of the User.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"}]},{\"name\":\"displayName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The name displayed for the User, suitable for display to end-users.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"active\",\"type\":\"boolean\",\"multiValued\":false,\"description\":\"Whether the User is active: the account-global flag AND a live org membership (not deactivated).\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"emails\",\"type\":\"complex\",\"multiValued\":true,\"description\":\"Email addresses for the User.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\",\"subAttributes\":[{\"name\":\"value\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The email address.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"type\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The email address type, such as work or home.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\",\"canonicalValues\":[\"work\",\"home\",\"other\"]},{\"name\":\"primary\",\"type\":\"boolean\",\"multiValued\":false,\"description\":\"Whether this is the primary email address.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"}]},{\"name\":\"groups\",\"type\":\"complex\",\"multiValued\":true,\"description\":\"The groups the User is a member of.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readOnly\",\"returned\":\"default\",\"uniqueness\":\"none\",\"subAttributes\":[{\"name\":\"value\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The identifier of the group.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readOnly\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"$ref\",\"type\":\"reference\",\"multiValued\":false,\"description\":\"The URI of the group.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readOnly\",\"returned\":\"default\",\"uniqueness\":\"none\",\"referenceTypes\":[\"Group\"]},{\"name\":\"display\",\"type\":\"string\",\"multiValued\":false,\"description\":\"A human-readable name for the group.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readOnly\",\"returned\":\"default\",\"uniqueness\":\"none\"}]}],\"meta\":{\"resourceType\":\"Schema\",\"location\":\"https://control.farna.dev/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User\"}}"
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Schema\"],\"id\":\"urn:ietf:params:scim:schemas:core:2.0:User\",\"name\":\"User\",\"description\":\"User Account\",\"attributes\":[{\"name\":\"externalId\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The identifier an IdP assigns to the resource.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"userName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"Unique identifier for the User, the email address the account signs in with.\",\"required\":true,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"server\"},{\"name\":\"name\",\"type\":\"complex\",\"multiValued\":false,\"description\":\"The components of the User's name.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\",\"subAttributes\":[{\"name\":\"formatted\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The full name of the User, including all name parts.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"givenName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The given (first) name of the User.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"middleName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The middle name of the User.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"familyName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The family (last) name of the User.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"}]},{\"name\":\"displayName\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The name displayed for the User, suitable for display to end-users.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"active\",\"type\":\"boolean\",\"multiValued\":false,\"description\":\"Whether the User is active: the account-global flag AND a live org membership (not deactivated).\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"emails\",\"type\":\"complex\",\"multiValued\":true,\"description\":\"Email addresses for the User.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\",\"subAttributes\":[{\"name\":\"value\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The email address.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"type\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The email address type, such as work or home.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\",\"canonicalValues\":[\"work\",\"home\",\"other\"]},{\"name\":\"primary\",\"type\":\"boolean\",\"multiValued\":false,\"description\":\"Whether this is the primary email address.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readWrite\",\"returned\":\"default\",\"uniqueness\":\"none\"}]},{\"name\":\"groups\",\"type\":\"complex\",\"multiValued\":true,\"description\":\"The groups the User is a member of.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readOnly\",\"returned\":\"default\",\"uniqueness\":\"none\",\"subAttributes\":[{\"name\":\"value\",\"type\":\"string\",\"multiValued\":false,\"description\":\"The identifier of the group.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readOnly\",\"returned\":\"default\",\"uniqueness\":\"none\"},{\"name\":\"$ref\",\"type\":\"reference\",\"multiValued\":false,\"description\":\"The URI of the group.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readOnly\",\"returned\":\"default\",\"uniqueness\":\"none\",\"referenceTypes\":[\"Group\"]},{\"name\":\"display\",\"type\":\"string\",\"multiValued\":false,\"description\":\"A human-readable name for the group.\",\"required\":false,\"caseExact\":false,\"mutability\":\"readOnly\",\"returned\":\"default\",\"uniqueness\":\"none\"}]}],\"meta\":{\"resourceType\":\"Schema\",\"location\":\"https://scim.example.com/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User\"}}"
       }
     },
     {
@@ -273,17 +259,15 @@
           "content-length": "410",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "ca43ed7e-cc3b-4fee-86fc-49f18806ffe3",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJNP2HCRR6C87F82G6E25-lhr"
+          "via": "1.1 fly.io"
         },
-        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:ResourceType\"],\"id\":\"User\",\"name\":\"User\",\"endpoint\":\"/Users\",\"description\":\"User Account\",\"schema\":\"urn:ietf:params:scim:schemas:core:2.0:User\",\"meta\":{\"resourceType\":\"ResourceType\",\"location\":\"https://control.farna.dev/scim/v2/ResourceTypes/User\"},\"schemaExtensions\":[{\"schema\":\"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User\",\"required\":false}]}"
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:ResourceType\"],\"id\":\"User\",\"name\":\"User\",\"endpoint\":\"/Users\",\"description\":\"User Account\",\"schema\":\"urn:ietf:params:scim:schemas:core:2.0:User\",\"meta\":{\"resourceType\":\"ResourceType\",\"location\":\"https://scim.example.com/scim/v2/ResourceTypes/User\"},\"schemaExtensions\":[{\"schema\":\"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User\",\"required\":false}]}"
       }
     },
     {
@@ -308,15 +292,13 @@
           "content-length": "157",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "dcbbdd32-53c8-4cbb-8b30-5eb1c182cc90",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJQDEP1C2M6HY40FZ6T9X-lhr"
+          "via": "1.1 fly.io"
         },
         "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"SCIM POST /.search is not implemented; use resource GET filters instead\",\"status\":\"501\"}"
       }
@@ -325,7 +307,7 @@
       "name": "cleanup.delete.d1",
       "request": {
         "method": "DELETE",
-        "path": "/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-0086b450e101",
         "query": "",
         "headers": {
           "Accept": "application/scim+json",
@@ -341,15 +323,13 @@
           "content-type": "application/scim+json",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "59d64fa5-79a4-4b14-b17b-59e9622ee55e",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJS83VRQGJG99HV2AJWRY-lhr"
+          "via": "1.1 fly.io"
         },
         "body": ""
       }
@@ -358,7 +338,7 @@
       "name": "cleanup.get.d1",
       "request": {
         "method": "GET",
-        "path": "/scim/v2/Users/3d24e4ec-7008-4ac2-9593-ec096ad1207c",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-0086b450e101",
         "query": "",
         "headers": {
           "Accept": "application/scim+json",
@@ -375,17 +355,15 @@
           "content-length": "159",
           "connection": "close",
           "vary": "Origin",
-          "x-request-id": "f4898663-2dea-4075-8716-28b6997a5642",
           "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
           "strict-transport-security": "max-age=31536000; includeSubDomains",
           "x-frame-options": "DENY",
           "x-content-type-options": "nosniff",
           "referrer-policy": "strict-origin-when-cross-origin",
           "permissions-policy": "camera=(), microphone=(), geolocation=()",
-          "via": "1.1 fly.io",
-          "fly-request-id": "01MAXSJV0HQMT56S4DJGE4XBSV-lhr"
+          "via": "1.1 fly.io"
         },
-        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"User 3d24e4ec-7008-4ac2-9593-ec096ad1207c not found\",\"status\":\"404\",\"scimType\":\"noTarget\"}"
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"User 00000000-0000-4000-8000-0086b450e101 not found\",\"status\":\"404\",\"scimType\":\"noTarget\"}"
       }
     }
   ]

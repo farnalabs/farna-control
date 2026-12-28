@@ -4,7 +4,7 @@
   "reports": [
     {
       "fixture": "front-door.json",
-      "base_url": "https://control.farna.dev",
+      "base_url": "https://scim.example.com",
       "results": [
         {
           "name": "frontdoor.users.no-token",
@@ -91,7 +91,7 @@
     },
     {
       "fixture": "discovery.json",
-      "base_url": "https://control.farna.dev",
+      "base_url": "https://scim.example.com",
       "results": [
         {
           "name": "service-provider-config",
@@ -122,7 +122,7 @@
     },
     {
       "fixture": "discovery-truth-probes.json",
-      "base_url": "https://control.farna.dev",
+      "base_url": "https://scim.example.com",
       "results": [
         {
           "name": "users.create.d1",
@@ -209,7 +209,7 @@
     },
     {
       "fixture": "lifecycle.json",
-      "base_url": "https://control.farna.dev",
+      "base_url": "https://scim.example.com",
       "results": [
         {
           "name": "users.create.l1",
@@ -345,7 +345,7 @@
     },
     {
       "fixture": "filter-conformance.json",
-      "base_url": "https://control.farna.dev",
+      "base_url": "https://scim.example.com",
       "results": [
         {
           "name": "users.create.f1",
@@ -621,7 +621,7 @@
     },
     {
       "fixture": "patch-conformance.json",
-      "base_url": "https://control.farna.dev",
+      "base_url": "https://scim.example.com",
       "results": [
         {
           "name": "users.create.p1",
@@ -1030,7 +1030,7 @@
     },
     {
       "fixture": "media-and-errors.json",
-      "base_url": "https://control.farna.dev",
+      "base_url": "https://scim.example.com",
       "results": [
         {
           "name": "users.create.e1",
@@ -1194,7 +1194,7 @@
     },
     {
       "fixture": "break-glass.json",
-      "base_url": "https://control.farna.dev",
+      "base_url": "https://scim.example.com",
       "results": [
         {
           "name": "break-glass.list-all-users",

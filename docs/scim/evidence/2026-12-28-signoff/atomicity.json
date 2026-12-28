@@ -14,7 +14,7 @@
     "schemas": [
       "urn:ietf:params:scim:schemas:core:2.0:User"
     ],
-    "id": "053d07eb-b616-4ca8-8b2e-cf2db3aeebc4",
+    "id": "00000000-0000-4000-8000-ad7b897dec26",
     "userName": "scim-ac-e7b1ab23-e1@example.com",
     "name": {
       "formatted": "Scim E1",
@@ -36,14 +36,14 @@
       "resourceType": "User",
       "created": "2026-12-28T07:47:50.816824+00:00",
       "lastModified": "2026-12-28T07:47:50.816824+00:00",
-      "location": "https://control.farna.dev/scim/v2/Users/053d07eb-b616-4ca8-8b2e-cf2db3aeebc4"
+      "location": "https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26"
     }
   },
   "post_get": {
     "schemas": [
       "urn:ietf:params:scim:schemas:core:2.0:User"
     ],
-    "id": "053d07eb-b616-4ca8-8b2e-cf2db3aeebc4",
+    "id": "00000000-0000-4000-8000-ad7b897dec26",
     "userName": "scim-ac-e7b1ab23-e1@example.com",
     "name": {
       "formatted": "Scim E1",
@@ -65,7 +65,7 @@
       "resourceType": "User",
       "created": "2026-12-28T07:47:50.816824+00:00",
       "lastModified": "2026-12-28T07:47:50.816824+00:00",
-      "location": "https://control.farna.dev/scim/v2/Users/053d07eb-b616-4ca8-8b2e-cf2db3aeebc4"
+      "location": "https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26"
     }
   },
   "pre_equals_post": true

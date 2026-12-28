@@ -1,7 +1,7 @@
 {
   "provenance": "observed",
   "captured_at": "2026-12-28T07:55:31.886418Z",
-  "base_url": "https://control.farna.dev",
+  "base_url": "https://scim.example.com",
   "deployment_url_path": "/api/v1/deployment",
   "deployment": {
     "version": "0.4.10",

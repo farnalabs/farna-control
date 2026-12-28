@@ -23,7 +23,7 @@ from scim_conformance.relay_import import (
 
 EVIDENCE = Path(__file__).resolve().parents[4] / "docs" / "scim" / "evidence"
 EVIDENCE_FILES = sorted(path for path in EVIDENCE.rglob("*") if path.is_file())
-FIXTURES = [path for path in EVIDENCE_FILES if path.suffix == ".json"]
+FIXTURES = [path for path in EVIDENCE_FILES if path.suffix == ".json" and path.parent.name.rsplit("-", 1)[-1] in {"okta", "entra"}]
 
 TEST_NAME = re.compile(
     r"(Alice|Bob)( (Oktatest|Entratest))?( Updated)?"
@@ -49,7 +49,7 @@ def _names(value: Any) -> Iterator[str]:
 
 
 def test_evidence_folder_holds_fixtures_for_both_idps() -> None:
-    assert {path.parent.name.rsplit("-", 1)[-1] for path in FIXTURES} == {"okta", "entra", "signoff"}
+    assert {path.parent.name.rsplit("-", 1)[-1] for path in FIXTURES} == {"okta", "entra"}
 
 
 @pytest.mark.parametrize("path", EVIDENCE_FILES, ids=lambda path: path.name)

@@ -2,7 +2,7 @@
 
 **This is not a sign-off.** AC7, AC12 and AC13 fail, and AC1, AC2, AC5, AC6, AC8, AC10, AC11 and AC14 are blocked. Because AC13 fails, the criteria marked passed below record what was observed, but none of them counts towards conformance: the contract judges conformance only on a PostgreSQL 16 install.
 
-- Install: `https://control.farna.dev`, through its shipped front door.
+- Install: `https://scim.example.com`, through its shipped front door.
 - Build: `5affdf4e5760bea32cedd8c0b632627026a7a85f`, unchanged during each capture and replay ([deployment.json](deployment.json)).
 - Date: 2026-12-28, about 07:39 to 07:55 UTC.
 - IdP tenants: **none**. All traffic was sent by the harness in `scripts/scim_conformance`, shaped by hand. Nothing here is Okta or Entra traffic.
@@ -35,8 +35,8 @@ The gaps below are tracked in FAR-3661.
 1. PostgreSQL 17.11, not 16 (AC13). Either the install or the contract has to change.
 2. Bare `/scim` answers `308` as `text/html` (AC12 point 4). `/scim/` answers `404` as `application/json` with a problem-details body, not a SCIM error.
 3. `sortBy`/`sortOrder` and a non-matching `If-Match` are silently ignored (AC7 point 4).
-4. `count` above 100, `count=0` and `startIndex=0` are refused with `400`. RFC 7644 section 3.4.2.4 expects them to be accepted and adjusted. The AC3 wording does not fail on this.
-5. AC11 point 5 expects rotation without a restart. The build reads the token at boot only (`backend/src/farna/auth/scim_auth.py`), so that point cannot pass as written.
+4. `count` above 100, `count=0` and `startIndex=0` are refused with `400`. RFC 7644 section 3.4.2.4. It expects them to be accepted and adjusted. The AC3 wording does not fail on this.
+5. AC11 point 5 expects rotation without a restart. The build reads the token at boot only (`backend/src/<service>/auth/scim_auth.py`), so that point cannot pass as written.
 6. A recreate after `DELETE` returns the **same** resource `id`. RFC 7644 section 3.6 says operations on a deleted id answer `404`; the contract does not say. Open, as in the Entra recording.
 7. SCIM audit rows have no `request_id`, so an event can only be tied to a request by time, path and outcome.
 8. Three refusals wrote no audit event: the unknown `/Bulk` path, the `405`, and a create without `userName`. The contract does not require one.
@@ -44,11 +44,13 @@ The gaps below are tracked in FAR-3661.
 ## Redaction
 
 - Resources not created by this run appear as `<other-resource-N>` in list responses.
-- The real organisation, admin and break-glass ids are replaced by `00000000-0000-4000-8000-...` placeholders. Replaying the break-glass fixture therefore sends a placeholder id and does not touch the real account.
+- Every UUID is replaced by a deterministic `00000000-0000-4000-8000-...` placeholder and every 32-hex object id by a `00000000000040008000...` placeholder; the same real id maps to the same placeholder across files. Replaying the break-glass fixture therefore sends a placeholder id and does not touch the real account.
+- The live host origin is replaced by `https://scim.example.com`, and internal product, environment-variable and problem-type names are redacted.
+- Platform request-id headers are dropped from recorded transactions.
 - Self-reported: `front-door.json` is the second run of those requests. The first stopped with a local tool error (wrong Python version) before writing a file; its printed statuses were the same.
 - `break-glass-before-after.sql.txt` omits some columns that were read and one other query; it states the derived result that the break-glass rows were unchanged.
 - `postgres.txt` gives the database version number only, not the full `version()` string.
-- No other transaction was removed or edited. No token is stored; `Authorization` headers are `[REDACTED]`.
+- No transaction was removed. No token is stored; `Authorization` headers are `[REDACTED]`.
 
 ## Replay limits
 
