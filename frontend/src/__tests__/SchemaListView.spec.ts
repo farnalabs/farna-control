@@ -51,9 +51,9 @@ const mockPush = vi.fn()
 const patchMock = vi.hoisted(() => vi.fn())
 
 vi.mock('vue-router', async () => {
-  const actual = await vi.importActual('vue-router')
+  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
   return {
-    ...actual as any,
+    ...actual,
     useRouter: () => ({ push: mockPush }),
     useRoute: () => ({ path: '/schemas' }),
   }

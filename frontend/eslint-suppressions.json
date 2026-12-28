@@ -184,11 +184,6 @@
       "count": 19
     }
   },
-  "src/__tests__/SchemaListView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/SettingsErrorForwardersView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
