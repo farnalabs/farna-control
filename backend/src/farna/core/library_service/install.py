@@ -1460,6 +1460,7 @@ def _build_bundle_from_pins(
     redacted_credentials: list[dict[str, Any]] = []
     triggers: list[dict[str, Any]] = []
     pipeline_config: dict[str, Any] = {}
+    connector_requirements: list[dict[str, Any]] = []
 
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
 
@@ -1488,6 +1489,9 @@ def _build_bundle_from_pins(
                 redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
         elif ptype == "pipeline_template":
             pipeline_config.update(_append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug))
+            raw_requirements = content.get("connector_requirements")
+            if isinstance(raw_requirements, list):
+                connector_requirements.extend(item for item in raw_requirements if isinstance(item, dict))
         elif ptype == "agent":
             _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug)
         elif ptype == "check":
@@ -1507,6 +1511,7 @@ def _build_bundle_from_pins(
         redacted_credentials=redacted_credentials,
         triggers=triggers,
         config_json=pipeline_config,
+        connector_requirements=connector_requirements,
     )
 
 
@@ -1528,6 +1533,7 @@ def _assemble_bundle(
     redacted_credentials: list[dict[str, Any]],
     triggers: list[dict[str, Any]] | None = None,
     config_json: dict[str, Any] | None = None,
+    connector_requirements: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the top-level bundle ``materialize_import`` consumes.
 
@@ -1563,6 +1569,7 @@ def _assemble_bundle(
         # collection-install path runs through the identical warning mechanism.
         "redacted_credentials": redacted_credentials,
         "triggers": list(triggers or []),
+        "connector_requirements": list(connector_requirements or []),
     }
 
 
@@ -2339,22 +2346,26 @@ def _build_connector_checklist(
     runnability check on read verifies all entries are ``'configured+bound'``.
     """
     seen: dict[str, dict[str, Any]] = {}
+
+    def _add(ctid: str, group: Any) -> None:
+        if not ctid or ctid in seen:
+            return
+        entry: dict[str, Any] = {"connector_type_id": ctid, "status": "pending"}
+        if isinstance(group, str) and group:
+            entry["alternative_group"] = group
+        seen[ctid] = entry
+
+    for requirement in bundle.get("connector_requirements", []) or []:
+        if not isinstance(requirement, dict) or requirement.get("optional") is True:
+            continue
+        _add(str(requirement.get("connector_type_id") or ""), requirement.get("alternative_group"))
     for agent in bundle.get("agents", []) or []:
         if not isinstance(agent, dict):
             continue
         for ref in agent.get("connector_type_refs", []) or []:
             if isinstance(ref, dict) and ref.get("optional") is True:
                 continue
-            ctid = connector_ref_type_id(ref)
-            if ctid and ctid not in seen:
-                entry: dict[str, Any] = {
-                    "connector_type_id": ctid,
-                    "status": "pending",
-                }
-                group = ref.get("alternative_group") if isinstance(ref, dict) else None
-                if isinstance(group, str) and group:
-                    entry["alternative_group"] = group
-                seen[ctid] = entry
+            _add(connector_ref_type_id(ref), ref.get("alternative_group") if isinstance(ref, dict) else None)
     return list(seen.values())
 
 

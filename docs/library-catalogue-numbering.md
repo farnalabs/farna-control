@@ -116,7 +116,7 @@ statements so a future copy edit cannot drop them silently.
 job for turning a freeform task description, PRD or ticket text into a code
 change. It requires the task text and a selected code source (GitHub, GitLab,
 Gitea, Bitbucket, Azure Repos or an allowlisted local host workspace), a model
-backend and a sandbox runner, and pins a result schema
+backend and a host with the local OS sandbox executor for check execution, and pins a result schema
 (`onboarding-deliver-ticket-result`) and a pipeline template
 (`onboarding-deliver-ticket-pipeline`). The task text is untrusted data; an
 optional tracker reference is accepted as untrusted text, and an optional

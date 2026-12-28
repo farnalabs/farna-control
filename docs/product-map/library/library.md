@@ -164,8 +164,8 @@ and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
 
 The onboarding starter bundle **Deliver a Ticket** (`onboarding-deliver-ticket`)
 ships the deliver-a-ticket workflow: a result schema carrying observed facts
-separately from agent claims, a pipeline template whose `sandbox_agent` node
-declares the `deliver-a-ticket` onboarding policy with scoped write credentials,
+separately from agent claims, a pipeline template whose manual placeholder node
+declares the `deliver-a-ticket` onboarding policy with scoped write credentials and is executed by the onboarding job runtime,
 and the collection entry for the supported code sources (GitHub, GitLab, Gitea,
 Bitbucket, Azure Repos and an allowlisted local host workspace). The job takes
 a required freeform task text (an optional tracker reference is untrusted text

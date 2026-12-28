@@ -840,6 +840,62 @@ _DOTTED_ERROR_CODES: dict[str, str] = {
 }
 
 
+ONBOARDING_ERROR_CODE_ALIASES: dict[str, str] = {
+    "checks_failed": "onboarding.checks_failed",
+    "publish_failed": "onboarding.publish_failed",
+    "pr_create_failed": "onboarding.pr_create_failed",
+    "budget_exceeded": "onboarding.budget_exceeded",
+    "deliver_input_invalid": "onboarding.input_invalid",
+    "missing_repository_context": "onboarding.missing_repository_context",
+    "ambiguous_repository_context": "onboarding.ambiguous_repository_context",
+    "invalid_workspace_path": "onboarding.invalid_workspace_path",
+    "workspace_not_allowlisted": "onboarding.workspace_not_allowlisted",
+    "workspace_read_only": "onboarding.workspace_read_only",
+    "missing_worktree_path": "onboarding.missing_worktree_path",
+    "invalid_worktree_path": "onboarding.invalid_worktree_path",
+    "deliver_validation_failed": "onboarding.validation_failed",
+    "deliver_job_error": "onboarding.job_error",
+    "provider_mismatch": "onboarding.provider_mismatch",
+    "missing_credential_scope": "onboarding.missing_credential_scope",
+    "credential_scope_exceeded": "onboarding.credential_scope_exceeded",
+    "deliver_git_failed": "onboarding.git_failed",
+    "deliver_git_timeout": "onboarding.git_timeout",
+    "deliver_invalid_branch": "onboarding.invalid_branch",
+    "deliver_branch_prepare_failed": "onboarding.branch_prepare_failed",
+    "deliver_commit_failed": "onboarding.commit_failed",
+    "deliver_workspace_not_git": "onboarding.workspace_not_git",
+    "deliver_connector_unavailable": "onboarding.connector_unavailable",
+    "deliver_connector_ambiguous": "onboarding.connector_ambiguous",
+    "deliver_tracker_unavailable": "onboarding.tracker_unavailable",
+    "deliver_tracker_ambiguous": "onboarding.tracker_ambiguous",
+    "deliver_tracker_read_failed": "onboarding.tracker_read_failed",
+    "deliver_model_backend_unavailable": "onboarding.model_backend_unavailable",
+    "deliver_model_backend_ambiguous": "onboarding.model_backend_ambiguous",
+    "connector_team_mismatch": "onboarding.connector_team_mismatch",
+    "ConnectorPermissionError": "onboarding.connector_permission_denied",
+    "CredentialScopeError": "onboarding.credential_scope_exceeded",
+    "WorkspacePathValidationError": "onboarding.invalid_workspace_path",
+    "BranchSafetyError": "onboarding.validation_failed",
+    "invalid_run_id": "onboarding.input_invalid",
+    "unsupported_capability": "onboarding.code_source_unsupported_capability",
+    "not_found": "onboarding.code_source_not_found",
+    "no_access": "onboarding.code_source_no_access",
+    "rate_limited": "onboarding.code_source_rate_limited",
+    "missing_scope": "onboarding.code_source_missing_scope",
+    "provider_error": "onboarding.code_source_provider_error",
+    "validation_failed": "onboarding.code_source_validation_failed",
+    "code_source_error": "onboarding.code_source_error",
+    "ONBOARDING_JOB_POLICY_INVALID": "onboarding.policy_invalid",
+}
+
+
+def canonicalize_onboarding_error_code(code: str | None) -> str | None:
+    """Map deliver-a-ticket raw error codes to their onboarding.* registry codes."""
+    if code is None:
+        return None
+    return ONBOARDING_ERROR_CODE_ALIASES.get(code, code)
+
+
 def _error_code(exc: Exception) -> str:
     code = getattr(exc, "error_code", None)
     if isinstance(code, str) and code:

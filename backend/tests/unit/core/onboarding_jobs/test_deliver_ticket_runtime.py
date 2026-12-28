@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from farna.connectors.base import ConnectorPermissionError
-from farna.connectors.code_source import CodeSourceError, CodeSourceList, CodeSourceProvider
+from farna.connectors.code_source import CodeSourceList, CodeSourceNotFoundError, CodeSourceProvider, CodeSourceRateLimitError
 from farna.core.connector_hub import ConnectorNotFoundError
 from farna.core.library_service import onboarding_deliver_ticket as bundle
 from farna.core.onboarding_jobs import JobKind
@@ -611,7 +611,6 @@ async def test_materialize_forge_workspace_pages_and_skips_bad_entries(tmp_path:
                 [
                     {"path": "src/bad-content.py"},
                     {"path": "src/large.py"},
-                    {"path": "src/denied.py"},
                     {"path": "src/ok.py"},
                 ],
                 None,
@@ -619,10 +618,9 @@ async def test_materialize_forge_workspace_pages_and_skips_bad_entries(tmp_path:
         ],
         responses={
             "src/app.py": {"content": "value = 1\n"},
-            "src/missing.py": CodeSourceError("missing"),
+            "src/missing.py": CodeSourceNotFoundError("missing"),
             "src/bad-content.py": {"content": 123},
             "src/large.py": {"content": "x" * 100_000},
-            "src/denied.py": ConnectorPermissionError("denied"),
             "src/ok.py": {"content": "print('ok')\n"},
         },
     )
@@ -1537,3 +1535,20 @@ async def test_resolve_tracker_ticket_and_audit_events(monkeypatch: pytest.Monke
     append.reset_mock()
     await _emit_audit_events(session_factory=MagicMock(), org_id=VALID_ORG_ID, run_id="not-a-uuid", outcome=outcome)
     assert append.await_args.kwargs["resource_id"] is None
+
+
+async def test_materialize_forge_workspace_fails_closed_on_read_error(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    for error, expected in (
+        (ConnectorPermissionError("denied"), "onboarding.connector_permission_denied"),
+        (CodeSourceRateLimitError("limited"), "onboarding.code_source_rate_limited"),
+    ):
+        adapter = _ForgeReadAdapter(
+            pages=[_Page([{"path": "src/app.py"}])],
+            responses={"src/app.py": error},
+        )
+        with pytest.raises(DeliverJobError) as excinfo:
+            await _materialize_forge_workspace(cast("Any", adapter), "main", root)
+        assert excinfo.value.error_code == expected
+        assert not (root / "src" / "app.py").exists()

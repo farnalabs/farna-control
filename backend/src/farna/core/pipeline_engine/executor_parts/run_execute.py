@@ -1334,6 +1334,7 @@ class RunExecuteMixin(_ExecutorHost):
             DELIVER_STATUS_CHECKS_FAILED,
             DELIVER_STATUS_PR_CREATE_FAILED,
             DELIVER_STATUS_PUBLISH_FAILED,
+            canonicalize_onboarding_error_code,
         )
         from farna.core.onboarding_jobs.deliver_ticket_runtime import run_deliver_ticket_onboarding_job
         from farna.core.onboarding_jobs.policy import (
@@ -1412,6 +1413,7 @@ class RunExecuteMixin(_ExecutorHost):
             final_status = "failed"
             error_code = str(getattr(exc, "error_code", "") or (ONBOARDING_JOB_POLICY_ERROR_CODE if isinstance(exc, OnboardingJobPolicyError) else "") or getattr(exc, "reason", "") or type(exc).__name__)
             error_detail = str(exc)
+        error_code = canonicalize_onboarding_error_code(error_code)
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,

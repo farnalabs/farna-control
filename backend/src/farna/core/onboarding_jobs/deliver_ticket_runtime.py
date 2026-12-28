@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
+import logging
 import os
 import re
 import shlex
@@ -22,6 +23,7 @@ from farna.connectors.base import ConnectorPermissionError
 from farna.connectors.code_source import (
     CodeSourceAdapter,
     CodeSourceError,
+    CodeSourceNotFoundError,
     CodeSourceProvider,
 )
 from farna.core.connector_hub import ConnectorNotFoundError
@@ -45,6 +47,7 @@ from farna.core.onboarding_jobs.deliver_ticket import (
     DeliverSandboxRequest,
     DeliverValidationError,
     DeliverWorkspacePreparation,
+    canonicalize_onboarding_error_code,
     execute_deliver_job,
     required_credential_scopes,
     validate_deliver_input,
@@ -63,6 +66,8 @@ from farna.db.background import background_session
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
+
+_log = logging.getLogger(__name__)
 
 _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_COMMAND_OUTPUT_BYTES = 4096
@@ -599,8 +604,18 @@ async def _materialize_forge_workspace(
                 continue
             try:
                 record = await adapter.read_file(path, ref=ref)
-            except (CodeSourceError, ConnectorPermissionError):
+            except CodeSourceNotFoundError:
+                _log.warning(
+                    "onboarding_job.forge_file_not_found",
+                    extra={"path": path, "ref": ref},
+                )
                 continue
+            except (CodeSourceError, ConnectorPermissionError) as exc:
+                raw_code = getattr(exc, "error_code", None) or type(exc).__name__
+                raise DeliverJobError(
+                    f"could not read forge file {path!r}: {redact_secrets(str(exc))}",
+                    error_code=str(canonicalize_onboarding_error_code(raw_code)),
+                ) from exc
             content = record.get("content")
             if not isinstance(content, str):
                 continue

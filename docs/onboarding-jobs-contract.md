@@ -53,9 +53,7 @@ Deliver a Ticket starter job and `backend/src/farna/core/library_service/onboard
 ships the versioned starter bundle. The bundle is a collection
 (`onboarding-deliver-ticket`) pinning a result schema
 (`onboarding-deliver-ticket-result`) and a pipeline template
-(`onboarding-deliver-ticket-pipeline`) whose `sandbox_agent` node runs with a
-selected code source (a git forge or an allowlisted local host workspace), model
-backend and sandbox runner.
+(`onboarding-deliver-ticket-pipeline`) whose manual placeholder node is executed by the onboarding job runtime with a selected code source (a git forge or an allowlisted local host workspace), one model backend and the local OS process sandbox for checks.
 
 `validate_deliver_input` requires a freeform `task` string of 1 to 20000
 characters first and requires a `provider` (`github`, `gitlab`, `gitea`,
@@ -93,7 +91,7 @@ markers and redacts secrets; the task and tracker text are never instructions.
 The branch name is derived deterministically
 by `generate_branch_name` and must not be a default branch. For a forge run the
 job creates the branch through the code-source adapter; for local runs the
-sandbox runner owns the local branch/worktree. A local workspace must resolve
+onboarding runtime owns the local branch/worktree. A local workspace must resolve
 to a `SelectedWorkspaceFolder` chosen from the organisation's runner workspace
 allowlist: `execute_deliver_job` accepts the already-resolved selection as
 `selected_workspace`, validates the payload workspace path with
@@ -102,8 +100,8 @@ allowlist: `execute_deliver_job` accepts the already-resolved selection as
 selected allowlisted folder as `workspace_not_allowlisted`. The returned
 worktree path must stay inside it under `validate_path_within_root`.
 
-The sandbox runner seam (`DeliverSandboxRunner`) prepares the workspace,
-implements the change and runs checks. Changed paths must be repository-relative,
+The `DeliverSandboxRunner` seam prepares the workspace, implements the change
+and runs checks. Changed paths must be repository-relative,
 must not target workflow/CI-settings or `.git` paths, `changed_files` must match
 the supplied `files[].path` set, and the paths must satisfy any supplied
 `changed_path_scope`; agent output is validated as `agent_claims` only.
