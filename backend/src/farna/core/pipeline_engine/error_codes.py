@@ -47,11 +47,10 @@ class ErrorCodeSpec:
     executor retry paths enforce the cap directly through
     ``pipeline_engine.retry_policy`` (``_failure_class_attempt_cap`` /
     ``_attempt_cap_reached``); the worker handoff re-run gate, the
-    heartbeat-stale slot-reconciliation reset and the dispatcher-reconcile
-    re-enqueue backstop enforce it through the shared rule
-    ``cron_helpers._spent_class_attempt_cap``. The watchdog retry path
-    (``_can_retry_after_policy``) does not consult it; direct terminalisation
-    writers grant no retry, so the cap does not apply to them.
+    heartbeat-stale slot-reconciliation reset, the dispatcher-reconcile
+    re-enqueue backstop and the watchdog retry path enforce it through the
+    shared rule ``cron_helpers._spent_class_attempt_cap``. Direct
+    terminalisation writers grant no retry, so the cap does not apply to them.
     """
 
     error_class: str

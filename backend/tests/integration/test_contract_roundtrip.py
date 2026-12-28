@@ -2885,6 +2885,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dispatch_phase": None,
         "claim_count": None,
         "enqueue_failed_at": None,
+        "execution_attempt_count": 1,
         "work_item_refs": [],
         "child_runs": [],
         "capacity": None,

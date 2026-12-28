@@ -24759,6 +24759,11 @@ export interface components {
             claim_count?: number | null;
             /** Enqueue Failed At */
             enqueue_failed_at?: string | null;
+            /**
+             * Execution Attempt Count
+             * @default 0
+             */
+            execution_attempt_count: number;
             /** Work Item Refs */
             work_item_refs?: {
                 [key: string]: unknown;

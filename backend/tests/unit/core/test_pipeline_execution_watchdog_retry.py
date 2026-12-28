@@ -2414,3 +2414,72 @@ async def test_watchdog_kill_still_redispatches_while_an_attempt_remains():
     assert dispatched is True
     assert box.requested is True
     executor._fenced_pending_reset.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3653 — the watchdog re-dispatch honours the error class's registry cap
+# ---------------------------------------------------------------------------
+
+
+async def test_watchdog_retry_refused_when_error_class_cap_is_spent():
+    """A kill whose error class has spent its registry execution cap is not
+    re-dispatched, however much policy budget remains."""
+    executor = _make_executor_mock(claim_token="tok-far-3653")
+
+    dispatched, box, sleep_mock = await _consult_hook(
+        executor,
+        retry_policy={"on": ["failure"], "max_retries": 3},
+        final_status="failed",
+        error_code="harness.executor_failed",
+        attempt_count=2,
+    )
+
+    assert dispatched is False
+    assert box.requested is False
+    executor._fenced_pending_reset.assert_not_awaited()
+    sleep_mock.assert_not_awaited()
+
+
+async def test_watchdog_retry_allowed_below_error_class_cap():
+    """A kill whose error class is still below its registry execution cap keeps
+    its re-dispatch."""
+    executor = _make_executor_mock(claim_token="tok-far-3653")
+
+    dispatched, box, _sleep = await _consult_hook(
+        executor,
+        retry_policy={"on": ["failure"], "max_retries": 3},
+        final_status="failed",
+        error_code="harness.executor_failed",
+        attempt_count=1,
+    )
+
+    assert dispatched is True
+    assert box.requested is True
+    executor._fenced_pending_reset.assert_awaited_once()
+
+
+async def test_watchdog_retry_class_cap_resolves_legacy_alias_and_spares_uncapped_class():
+    """The class cap resolves legacy spellings through the registry aliases,
+    while an uncapped class keeps its retry at the same attempt count."""
+    legacy_executor = _make_executor_mock(claim_token="tok-far-3653-legacy")
+    legacy_dispatched, _legacy_box, _ = await _consult_hook(
+        legacy_executor,
+        retry_policy={"on": ["failure"], "max_retries": 3},
+        final_status="failed",
+        error_code="worker_lost",
+        attempt_count=2,
+    )
+    assert legacy_dispatched is False
+    legacy_executor._fenced_pending_reset.assert_not_awaited()
+
+    uncapped_executor = _make_executor_mock(claim_token="tok-far-3653-uncapped")
+    uncapped_dispatched, uncapped_box, _ = await _consult_hook(
+        uncapped_executor,
+        retry_policy={"on": ["failure"], "max_retries": 3},
+        final_status="failed",
+        error_code="agent.failed",
+        attempt_count=2,
+    )
+    assert uncapped_dispatched is True
+    assert uncapped_box.requested is True
+    uncapped_executor._fenced_pending_reset.assert_awaited_once()
