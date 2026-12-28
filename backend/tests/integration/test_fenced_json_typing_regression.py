@@ -101,7 +101,7 @@ async def test_fenced_update_run_status_succeeds_on_plain_json_columns(
             organisation_id=test_org,
             pipeline_id=test_pipeline,
             snapshot_id=test_snapshot,
-            trigger_type="manual",
+            stored_trigger_type="manual",
             status="running",
             input_hash=uuid.uuid4().hex,
             langgraph_thread_id=f"thread-{run_id.hex[:16]}",
