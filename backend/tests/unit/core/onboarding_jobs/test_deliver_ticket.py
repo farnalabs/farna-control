@@ -55,6 +55,7 @@ from farna.core.onboarding_jobs.deliver_ticket import (
     DeliverJobError,
     DeliverRepositoryContextError,
     DeliverSandboxRequest,
+    DeliverSandboxRunner,
     DeliverValidationError,
     DeliverWorkspacePreparation,
     build_prompt_input,
@@ -853,6 +854,26 @@ async def test_execute_pr_creation_failure_preserves_branch_and_diff_and_records
     assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "create_branch", "push_branch", "create_pull_request"]
     assert dict(outcome.audit_event.details)["refusal_reason"] == "pr_create_failed"
     assert not list(_schema_validator().iter_errors(outcome.to_dict()))
+
+
+async def test_execute_rejects_non_mapping_check_result() -> None:
+    sandbox = FakeDeliverSandbox(checks=DeliverChecks(passed=True, checks=cast("Any", ("not-a-mapping",))))
+    with pytest.raises(DeliverValidationError, match="a check result must be an object"):
+        await execute_deliver_job(
+            FakeDeliverAdapter(),
+            sandbox,
+            connector_type="github",
+            run_id="run-bad-check",
+            payload=_github_payload(),
+            credential_scopes=FULL_SCOPES,
+        )
+
+
+async def test_sandbox_runner_protocol_declares_the_three_seam_methods() -> None:
+    missing = cast("Any", None)
+    assert await DeliverSandboxRunner.prepare_workspace(missing, missing) is None
+    assert await DeliverSandboxRunner.implement(missing, missing) is None
+    assert await DeliverSandboxRunner.run_checks(missing, missing) is None
 
 
 async def test_execute_rejects_non_mapping_pull_request_result() -> None:
