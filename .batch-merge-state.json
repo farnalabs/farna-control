@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "ac6e425dea1ca1091683abdf994d01508cd3473d",
-  "batch_head_sha": "2957074b768cf3af0b94d4efef6485e64f608c93",
+  "batch_head_sha": "2fd785e6b386dd8a461fdd5fb309ecb459aeb0be",
   "batch_id": "1798470031-2da4dd3f",
   "branch": "batch/1798470031-2da4dd3f",
-  "checkpointed_at": "2026-12-28T15:00:49Z",
+  "checkpointed_at": "2026-12-28T15:00:53Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 1,
       "pr_number": 4889
+    },
+    {
+      "checkpointed_at": "2026-12-28T15:00:53Z",
+      "head_sha": "2fd785e6b386dd8a461fdd5fb309ecb459aeb0be",
+      "included_count": 2,
+      "pending_count": 0,
+      "pr_number": 4892
     }
   ],
   "created_at": "2026-12-28T15:00:31Z",
@@ -91,13 +98,7 @@
       ],
       "number": 4889,
       "title": "fix(FAR-366) [partial]: mirror measurement-boundary Sonar coverage exclusions"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "improve-arch-v2-17e75236-d25f-4653-873e-3fd863f40ed4",
       "head_sha": "95e8bce1b51b82bcee8b676dffa20fc881f5d96f",
@@ -110,8 +111,13 @@
       "title": "improve: Tick and bind the shipped snippet library (agents-06) and run-detail agent pin provenance (agents-08) behaviour"
     }
   ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T15:00:49Z",
+  "updated_at": "2026-12-28T15:00:53Z",
   "version": 1
 }
