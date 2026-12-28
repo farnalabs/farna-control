@@ -445,6 +445,139 @@ async def test_write_node_completion_creates_new_row(sqlite_engine: AsyncEngine,
 
 
 @pytest.mark.asyncio
+async def test_write_node_completion_stamps_the_parent_owner_marker(
+    sqlite_sessionmaker: async_sessionmaker[AsyncSession],
+    sqlite_engine: AsyncEngine,
+) -> None:
+    """ADR 070 Phase 1B: a completion marker row carries the parent run's marker."""
+    run_id = uuid.uuid4()
+    async with sqlite_sessionmaker() as session, session.begin():
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=_ORG,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=uuid.uuid4(),
+                trigger_type="manual",
+                status="running",
+                run_number=1,
+                input_hash="a" * 64,
+                langgraph_thread_id=f"thread-{run_id}",
+                owner_unresolved=True,
+            )
+        )
+    await _write_node_completion(sqlite_engine, str(run_id), str(_ORG), "legacy-node", "claim-a")
+
+    async with sqlite_sessionmaker() as session, session.begin():
+        row = await session.get(
+            RunNodeOutput,
+            (run_id, "legacy-node", attempt_key_for_node(run_id=run_id, node_id="legacy-node", claim_token="claim-a")),
+        )
+        assert row is not None
+        assert row.owner_team_id is None
+        assert row.owner_unresolved is True
+
+
+@pytest.mark.asyncio
+async def test_write_node_completion_leaves_a_team_owned_parents_marker_null(
+    sqlite_sessionmaker: async_sessionmaker[AsyncSession],
+    sqlite_engine: AsyncEngine,
+) -> None:
+    run_id = uuid.uuid4()
+    team_id = uuid.uuid4()
+    async with sqlite_sessionmaker() as session, session.begin():
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=_ORG,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=uuid.uuid4(),
+                trigger_type="manual",
+                status="running",
+                run_number=1,
+                input_hash="a" * 64,
+                langgraph_thread_id=f"thread-{run_id}",
+                owner_team_id=team_id,
+            )
+        )
+    await _write_node_completion(sqlite_engine, str(run_id), str(_ORG), "team-node", "claim-a")
+
+    async with sqlite_sessionmaker() as session, session.begin():
+        row = await session.get(
+            RunNodeOutput,
+            (run_id, "team-node", attempt_key_for_node(run_id=run_id, node_id="team-node", claim_token="claim-a")),
+        )
+        assert row is not None
+        assert row.owner_team_id == team_id
+        assert row.owner_unresolved is None
+
+
+@pytest.mark.asyncio
+async def test_write_node_completion_heals_an_unmarked_existing_row(
+    sqlite_sessionmaker: async_sessionmaker[AsyncSession],
+    sqlite_engine: AsyncEngine,
+) -> None:
+    run_id = uuid.uuid4()
+    attempt_key = attempt_key_for_node(run_id=run_id, node_id="legacy-node", claim_token="claim-a")
+    async with sqlite_sessionmaker() as session, session.begin():
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=_ORG,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=uuid.uuid4(),
+                trigger_type="manual",
+                status="running",
+                run_number=1,
+                input_hash="a" * 64,
+                langgraph_thread_id=f"thread-{run_id}",
+                owner_unresolved=True,
+            )
+        )
+        session.add(
+            RunNodeOutput(
+                run_id=run_id,
+                organisation_id=_ORG,
+                node_id="legacy-node",
+                attempt_key=attempt_key,
+                owner_unresolved=None,
+            )
+        )
+    await _write_node_completion(sqlite_engine, str(run_id), str(_ORG), "legacy-node", "claim-a")
+
+    async with sqlite_sessionmaker() as session, session.begin():
+        row = await session.get(RunNodeOutput, (run_id, "legacy-node", attempt_key))
+        assert row is not None
+        assert row.owner_unresolved is True
+
+
+@pytest.mark.asyncio
+async def test_write_node_completion_keeps_an_existing_legacy_marker(
+    sqlite_sessionmaker: async_sessionmaker[AsyncSession],
+    sqlite_engine: AsyncEngine,
+) -> None:
+    run_id = uuid.uuid4()
+    attempt_key = attempt_key_for_node(run_id=run_id, node_id="legacy-node", claim_token="claim-a")
+    async with sqlite_sessionmaker() as session, session.begin():
+        session.add(
+            RunNodeOutput(
+                run_id=run_id,
+                organisation_id=_ORG,
+                node_id="legacy-node",
+                attempt_key=attempt_key,
+                owner_unresolved=True,
+            )
+        )
+    await _write_node_completion(sqlite_engine, str(run_id), str(_ORG), "legacy-node", "claim-a")
+
+    async with sqlite_sessionmaker() as session, session.begin():
+        row = await session.get(RunNodeOutput, (run_id, "legacy-node", attempt_key))
+        assert row is not None
+        assert row.owner_unresolved is True
+        assert row.completed_at is not None
+
+
+@pytest.mark.asyncio
 async def test_write_node_completion_swallows_exception(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
