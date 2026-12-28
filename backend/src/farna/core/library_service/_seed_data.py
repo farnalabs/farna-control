@@ -18,6 +18,7 @@ from typing import Any
 from farna.core.continuous_improvement import content as continuous_improvement
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
+from farna.core.library_service import onboarding_find_fix
 from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
 from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
@@ -2561,6 +2562,52 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
             },
             tags=["library_collection", "bug-hunter", "bugs", "continuous-improvement"],
+        ),
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# Onboarding starter job: Find and Fix a Bug
+# ---------------------------------------------------------------------------
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000110",
+            primitive_type="schema",
+            name="Onboarding Find and Fix Result",
+            slug=onboarding_find_fix.SCHEMA_SLUG,
+            description=("Output schema for the Find and Fix a Bug onboarding job: a structured outcome that separates observed facts, agent claims and evidence, including a no-confident-bug outcome."),
+            content_json={
+                "definition_json": onboarding_find_fix.FIND_FIX_RESULT_SCHEMA,
+                "abstract_name": "onboarding_find_fix_result",
+                "latest_version": "1.0",
+            },
+            tags=["schema", "find-and-fix", "onboarding", "bug"],
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000111",
+            primitive_type="pipeline_template",
+            name=onboarding_find_fix.FIND_FIX_PIPELINE["name"],
+            slug=onboarding_find_fix.PIPELINE_SLUG,
+            description=onboarding_find_fix.FIND_FIX_PIPELINE["description"],
+            content_json=onboarding_find_fix.FIND_FIX_PIPELINE,
+            tags=list(onboarding_find_fix.FIND_FIX_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000112",
+            primitive_type="library_collection",
+            name=onboarding_find_fix.COLLECTION_NAME,
+            slug=onboarding_find_fix.COLLECTION_SLUG,
+            description=onboarding_find_fix.FIND_FIX_COLLECTION["description"],
+            content_json={
+                **onboarding_find_fix.FIND_FIX_COLLECTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": "A forge token with repository read and branch/PR write, or a local host workspace"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the inspect, test and fix steps"},
+                ],
+            },
+            tags=list(onboarding_find_fix.FIND_FIX_COLLECTION["tags"]),
         ),
     ]
 )

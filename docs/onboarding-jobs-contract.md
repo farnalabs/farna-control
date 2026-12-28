@@ -50,6 +50,47 @@ paths, commits, PRs, reviews, refusals and recovery. Details are limited to
 `ALLOWED_DETAIL_FIELDS`, secrets are redacted, host paths are replaced with
 `<host-path>`, and `changed_paths` must be repository-relative.
 
+## Find and fix starter job
+
+`backend/src/farna/core/library_service/onboarding_find_fix.py` ships the
+versioned **Find and Fix a Bug** bundle (`onboarding-find-fix`): a result schema,
+a sandbox-agent pipeline template carrying the `find-and-fix` onboarding policy
+and a collection entry with its prerequisites. The template pins the result
+schema and declares the `onboarding_job` policy with the full allowed scope set
+and `open_pr: true`; collection install carries that `config_json` onto the
+installed pipeline.
+
+`backend/src/farna/core/onboarding_jobs/find_and_fix.py` implements the job.
+`parse_find_fix_input` validates the provider/source, optional bug focus, bounds
+on time and cost, `allowed_paths`, `default_branch` and credential scopes
+(over-scoped credentials raise `CredentialScopeError`; the job requires the four
+core scopes and never accepts a merge scope). Context collection reads a bounded
+number of repository files, redacts secrets and wraps source metadata, bug focus
+and file text in `data_boundary`, then hands the agent a single prompt input
+whose hash is recorded. The proposal is validated strictly: unknown fields,
+unsafe paths, forbidden commands (`git push`, merge, force-push, reset, branch
+delete), duplicate paths and out-of-scope test files are refused.
+
+The job verifies the fix with observed commands: the failing test must exit
+non-zero before the change, then exit zero after the change, followed by the
+declared checks; a budget overrun stops the job. A failure preserves the
+dedicated branch, commit and changed paths and never deletes work. The changed
+paths are checked against the repository-relative path rules and the declared
+`allowed_paths` scope, then committed on the dedicated branch. Observed facts
+(test exit codes, changed files, commit SHA, branch, worktree path, pull request
+URL, failure code) are returned separately from the agent's reported claims, with
+audit events and operation records in the evidence.
+
+Publishing never writes the default branch, never merges, never force-pushes and
+never deletes user work: a local code source reports the local branch and
+worktree path without forge writes; a forge without `push` or `pr.create`
+permission reports a branch-only result; a permitted forge pushes the branch and
+opens a pull request. Retries are idempotent across `run.create`, `branch.push`
+and `pr.create`: existing operation records and existing branches/pull requests
+are detected and reused instead of duplicated. A valid no-confident-bug proposal
+returns `no_defect_found` with the inspected files and input hash; it is not a
+failure.
+
 ## Pipeline policy declaration hook
 
 The persisted source is `pipelines.config_json` (optional pipeline config,

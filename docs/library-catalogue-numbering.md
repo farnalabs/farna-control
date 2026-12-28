@@ -9,8 +9,8 @@ seed data, the collection cards or the collection detail page.
 At the time of this pass the built-in set in
 `backend/src/farna/core/library_service/_seed_data.py` is:
 
-- **12 `library_collection` entries** (the Collections tab);
-- **61 built-in primitives in total** across every primitive type.
+- **13 `library_collection` entries** (the Collections tab);
+- **64 built-in primitives in total** across every primitive type.
 
 Simplest Workflow is a `workflow` primitive, not a collection. It is the
 tutorial, the one-credential on-ramp, and it is never counted as a catalogue
@@ -106,3 +106,23 @@ that shape:
 
 `backend/tests/unit/library_service/test_catalogue_naming.py` pins both
 statements so a future copy edit cannot drop them silently.
+
+## Onboarding starter entries
+
+**Find and Fix a Bug** (`onboarding-find-fix`) is the onboarding starter job for
+the "Find a bug" card. Its workflow is a sandbox agent pipeline with a versioned
+result schema and the `find-and-fix` onboarding policy (`repository.read`,
+`contents.write`, `branch.create`, `commit.create`, plus `push` and `pr.create`
+only when a pull request is permitted; never `merge`). It inspects the selected
+forge repository or local host workspace, optionally focused by a bug
+description, identifies one confident defect, writes a failing test first, fixes
+it and re-runs the test and checks. It leaves the change on a dedicated branch
+and opens a pull request only when the selected forge capability and write
+credentials permit; otherwise it reports the local branch and worktree path. A
+no-confident-bug outcome is valid and carries evidence. The job keeps observed
+facts separate from agent claims, applies a bounded time and cost budget, treats
+repository and focus text as untrusted data, redacts secrets, and makes retries
+idempotent. See `backend/src/farna/core/library_service/onboarding_find_fix.py`,
+`backend/src/farna/core/onboarding_jobs/find_and_fix.py`,
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py`.

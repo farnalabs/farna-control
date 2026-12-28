@@ -105,6 +105,26 @@ contract: `POST /api/v1/onboarding/seed-examples` and
       returns its id and name
       <!-- behaviour: onboarding-10 | tests: backend/tests/unit/api/test_onboarding.py::test_create_starter_pipeline -->
 
+## Find a bug starter bundle (FAR-3562)
+
+The "Find a bug" card is backed by the versioned **Find and Fix a Bug** library
+collection (`onboarding-find-fix` in
+`backend/src/farna/core/library_service/onboarding_find_fix.py`): a result
+schema, a sandbox-agent pipeline template carrying the `find-and-fix`
+onboarding policy and the collection entry with connector, model-backend and
+sandbox-runner prerequisites. The job (`backend/src/farna/core/onboarding_jobs/find_and_fix.py`)
+inspects the selected forge repository or local host workspace, optionally
+focused by a bug description, writes a failing test before the fix, implements
+the fix and re-runs the test and checks. It leaves a reviewable change on a
+dedicated branch, opens a pull request only when the selected forge capability
+and write credentials permit, and otherwise reports the local branch and
+worktree path. It never writes the default branch, merges, force-pushes or
+deletes user work. A bounded time and cost budget applies; a no-confident-bug
+outcome is valid with evidence; observed facts stay separate from agent claims;
+repository and focus text is untrusted data; retries are idempotent. Pinned by
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py`.
+
 ## Onboarding model step
 
 The reusable model step (`frontend/src/components/onboarding/OnboardingModelStep.vue`)

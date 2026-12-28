@@ -136,8 +136,8 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **twelve `library_collection` entries among
-fifty-seven built-in primitives**. Simplest Workflow is a `workflow` primitive,
+The shipped catalogue is **thirteen `library_collection` entries among
+sixty-four built-in primitives**. Simplest Workflow is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
@@ -161,6 +161,21 @@ counts, prerequisite shape and copy hygiene are pinned by
 `backend/tests/unit/library_service/test_catalogue_naming.py`, with the
 buyer-visible rendering covered by `frontend/src/__tests__/LibraryPrimitiveCard.spec.ts`
 and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
+
+The onboarding starter bundle **Find and Fix a Bug** (`onboarding-find-fix`)
+ships the find-and-fix workflow behind the "Find a bug" card: a result schema
+separating observed facts, agent claims and evidence; a sandbox pipeline
+template carrying the `find-and-fix` onboarding policy; and the collection entry
+with connector, model-backend and sandbox-runner prerequisites. It works on a
+selected forge repository or local host workspace, writes a failing test before
+the fix, leaves a reviewable change on a dedicated branch, opens a pull request
+only when the forge capability and write credentials permit, and otherwise
+reports the local branch and worktree path. It never writes the default branch,
+merges, force-pushes or deletes user work; a no-confident-bug outcome is valid
+with evidence; retries are idempotent; and repository/focus text is treated as
+untrusted data with secrets redacted. It is exercised by
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py`.
 
 ## Known Gaps
 
