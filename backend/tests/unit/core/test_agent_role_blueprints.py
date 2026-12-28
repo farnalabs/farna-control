@@ -580,7 +580,8 @@ def test_harness_starter_has_no_pseudo_skill_file() -> None:
 def test_role_blueprint_docs_describe_trimmed_contract_and_shell_caveat() -> None:
     from pathlib import Path
 
-    docs = (Path(__file__).resolve().parents[4] / "docs/operations/agent-role-blueprints.md").read_text(encoding="utf-8").lower()
+    repo_root = Path(__file__).resolve().parents[4]
+    docs = (repo_root / "docs/operations/agent-role-blueprints.md").read_text(encoding="utf-8").lower()
     for term in (
         "minimum sufficient harness",
         "one canonical place per rule",
@@ -596,6 +597,8 @@ def test_role_blueprint_docs_describe_trimmed_contract_and_shell_caveat() -> Non
     ):
         assert term in docs
     assert "must explicitly set `shell: allow` in its own agent version" not in docs
+    architecture = (repo_root / "docs/architecture.md").read_text(encoding="utf-8").lower()
+    assert "plus one skill file" not in architecture
 
 
 @pytest.mark.parametrize("slug", tuple(_STACK_SPECIALIZATIONS))
