@@ -70,6 +70,37 @@
       "title": "fix(FAR-1706): land post-merge governance posture follow-ups"
     }
   ],
+  "failed_at": "2026-12-28T03:32:38Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161464811421,
+      "name": "Validation: backend lint"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161475496120,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161464811421,
+        "name": "Validation: backend lint"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161475496120,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52214176449
+  },
   "included": [
     {
       "head_ref": "sonarqube/code-smells-3",
@@ -125,10 +156,11 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52214176449,
-  "updated_at": "2026-12-28T03:05:40Z",
+  "updated_at": "2026-12-28T03:32:38Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4851,
   "version": 1
 }
