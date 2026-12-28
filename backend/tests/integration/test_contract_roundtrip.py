@@ -605,6 +605,28 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "accept_invite_api_v1_auth_accept_invite_post",
     },
     {
+        # FAR-3671 swapped a permission literal for its constant in this
+        # handler signature; system-admin only, pinned deterministically.
+        "path": "/api/v1/admin/telemetry",
+        "method": "get",
+        "operation_id": "get_telemetry_status_api_v1_admin_telemetry_get",
+    },
+    {
+        "path": "/api/v1/admin/telemetry",
+        "method": "put",
+        "operation_id": "set_telemetry_status_api_v1_admin_telemetry_put",
+    },
+    {
+        "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock",
+        "method": "get",
+        "operation_id": "get_pipeline_snapshot_lock_api_v1_admin_pipelines__pipeline_id__snapshot_lock_get",
+    },
+    {
+        "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock/release",
+        "method": "post",
+        "operation_id": "release_pipeline_snapshot_lock_api_v1_admin_pipelines__pipeline_id__snapshot_lock_release_post",
+    },
+    {
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
@@ -2161,6 +2183,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "detail": "Invitation accepted",
         "existing_account": False,
     },
+    "/api/v1/admin/telemetry": {"enabled": False},
+    "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock": {
+        "held": True,
+        "holders": [{"pid": 4242, "application_name": "farna", "state": "idle", "granted": True}],
+    },
+    "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock/release": {"released": 1, "pids": [4242]},
     # FAR-3325: the invite-token probe's VALID verdict is the only state that
     # carries identity, so it is the representative payload the deterministic
     # checks pin against ``AcceptInviteValidateResponse`` and the generated
