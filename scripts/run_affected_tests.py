@@ -78,6 +78,7 @@ _PREPUSH_DEFERRED_SUITES: dict[str, str] = {
 _ALL_MODES_DEFERRED_SUITES: dict[str, str] = {"native": _NATIVE_SUITE_DEFERRED_REASON}
 _PREPUSH_MAX_FILES = 40
 _PREPUSH_TIME_BUDGET_SECONDS = 600
+_MAX_FILES_FLAG = "--max-files"
 #: PR-tier targeted integration gates (FAR-3670).  Both modules guard the
 #: database-enforced tenant boundary (ADR 070) and are integration-marked, so
 #: the pre-push profile would otherwise defer them and a policy regression
@@ -460,7 +461,7 @@ def _parse_args(args: list[str]) -> dict[str, object] | None:
             options["prepush"] = True
         elif arg == "--include-pr-tier-integration":
             options["include_pr_tier_integration"] = True
-        elif arg in ("--base", "--max-files", "--time-budget-seconds"):
+        elif arg in ("--base", _MAX_FILES_FLAG, "--time-budget-seconds"):
             i += 1
             if i >= len(args):
                 print(f"error: {arg} requires a value", file=sys.stderr)
@@ -468,11 +469,11 @@ def _parse_args(args: list[str]) -> dict[str, object] | None:
             value = args[i]
             if arg == "--base":
                 options["base"] = value
-            elif arg == "--max-files":
+            elif arg == _MAX_FILES_FLAG:
                 options["max_files"] = _positive_int(value, arg)
             else:
                 options["time_budget_seconds"] = _positive_int(value, arg)
-            if (arg == "--max-files" and options["max_files"] is None) or (arg == "--time-budget-seconds" and options["time_budget_seconds"] is None):
+            if (arg == _MAX_FILES_FLAG and options["max_files"] is None) or (arg == "--time-budget-seconds" and options["time_budget_seconds"] is None):
                 return None
         else:
             print(f"error: unexpected argument {arg!r}", file=sys.stderr)
