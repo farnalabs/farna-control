@@ -26,6 +26,8 @@ from helm_runner_replicas_driver import (
     CRASH_EVIDENCE_PREFIX,
     CREATED_AT_LABEL,
     DISTINCT_ENDPOINT_MODE,
+    ENFORCEMENT_SIDECAR_ROLE,
+    ENFORCEMENT_SIDECAR_ROLE_LABEL,
     ENGINE_PROBE_EVIDENCE_PREFIX,
     EVIDENCE_PREFIX,
     FOREIGN_MACHINE_ID,
@@ -38,7 +40,9 @@ from helm_runner_replicas_driver import (
     PROXY_DENIED_PROBE_PATH,
     RECONCILER_STATS_KEY,
     RUN_LABEL,
+    SANDBOX_IMAGE,
     EvidenceError,
+    WorkspaceObserver,
     cleanup_injected_containers,
     inject_orphan_containers,
     observe_and_cleanup_orphans,
@@ -51,6 +55,7 @@ from helm_runner_replicas_driver import (
     validate_orphan_evidence,
     validate_peer_orphan_evidence,
     validate_tls_evidence,
+    wait_for_crash_workspace,
     wait_for_workspace_cleanup,
 )
 from verify_helm_runner_replicas import (
@@ -123,7 +128,7 @@ def _valid_evidence() -> dict[str, Any]:
         "workspace_machine_ids": [EXPECTED_MACHINE_ID],
         "workspace_sampling_list_errors": [],
         "workspace_inspection_errors": [],
-        "workspace_images": ["bash:5.2"],
+        "workspace_images": [SANDBOX_IMAGE],
         "initial_worker_ids": ["worker-a", "worker-b"],
         "initial_worker_stats_members": ["runs:a:worker-a", "runs:b:worker-b"],
         "registered_worker_ids": ["worker-a", "worker-b"],
@@ -1075,6 +1080,90 @@ def test_driver_orphan_label_vocabulary_matches_the_product_reconciler() -> None
     assert CREATED_AT_LABEL == labels.CREATED_AT
     assert RECONCILER_STATS_KEY == RUNNER_WORKSPACE_RECONCILE_STATS_KEY
     assert 300 < ORPHAN_AGE_SECONDS < 86400
+
+
+def test_driver_enforcement_sidecar_vocabulary_and_image_pin_match_the_harness() -> None:
+    from farna.core.runtime_provider.enforcement_sidecar import ENFORCEMENT_SIDECAR_ROLE as PRODUCT_ROLE
+    from farna.core.runtime_provider.enforcement_sidecar import ENFORCEMENT_SIDECAR_ROLE_LABEL as PRODUCT_LABEL
+
+    assert ENFORCEMENT_SIDECAR_ROLE_LABEL == PRODUCT_LABEL
+    assert ENFORCEMENT_SIDECAR_ROLE == PRODUCT_ROLE
+    assert SANDBOX_IMAGE == proof.BASH_IMAGE
+    repo, _, digest = SANDBOX_IMAGE.partition("@sha256:")
+    assert repo
+    assert len(digest) == 64
+    assert all(char in "0123456789abcdef" for char in digest)
+
+
+class _FakeEventSubscriber:
+    def __init__(self, events: list[dict[str, Any]]) -> None:
+        self._events = list(events)
+
+    async def get(self) -> dict[str, Any] | None:
+        if not self._events:
+            return None
+        return self._events.pop(0)
+
+
+def test_workspace_observer_ignores_enforcement_sidecar_create_events() -> None:
+    run_id = str(RUN_IDS[0])
+    events = [
+        {
+            "Type": "container",
+            "Action": "create",
+            "Actor": {
+                "Attributes": {
+                    RUN_LABEL: run_id,
+                    MACHINE_LABEL: EXPECTED_MACHINE_ID,
+                    ENFORCEMENT_SIDECAR_ROLE_LABEL: ENFORCEMENT_SIDECAR_ROLE,
+                }
+            },
+        },
+        {
+            "Type": "container",
+            "Action": "create",
+            "Actor": {"Attributes": {RUN_LABEL: run_id, MACHINE_LABEL: EXPECTED_MACHINE_ID}},
+        },
+    ]
+    observer = WorkspaceObserver(docker=None, run_ids=(run_id,))  # type: ignore[arg-type]
+    observer._subscriber = _FakeEventSubscriber(events)
+    asyncio.run(observer._consume_events())
+    assert observer.creates == {run_id: 1}
+    assert observer.machine_ids_by_run == {run_id: [EXPECTED_MACHINE_ID]}
+
+
+def test_wait_for_crash_workspace_skips_enforcement_sidecar() -> None:
+    run_id = str(RUN_IDS[0])
+    sidecar = SimpleNamespace(
+        id="sidecar-id",
+        _container={
+            "Labels": {
+                RUN_LABEL: run_id,
+                MACHINE_LABEL: EXPECTED_MACHINE_ID,
+                CREATED_AT_LABEL: "123456",
+                ENFORCEMENT_SIDECAR_ROLE_LABEL: ENFORCEMENT_SIDECAR_ROLE,
+            }
+        },
+    )
+    workspace = SimpleNamespace(
+        id="workspace-id",
+        _container={
+            "Labels": {
+                RUN_LABEL: run_id,
+                MACHINE_LABEL: EXPECTED_MACHINE_ID,
+                CREATED_AT_LABEL: "123456",
+            }
+        },
+    )
+
+    class _ListingContainers:
+        async def list(self, filters: str | None = None) -> list[Any]:
+            return [sidecar, workspace]
+
+    docker = SimpleNamespace(containers=_ListingContainers())
+    container_id, labels, _ = asyncio.run(wait_for_crash_workspace(docker, run_id=run_id, expected_machine_id=EXPECTED_MACHINE_ID))
+    assert container_id == "workspace-id"
+    assert labels[RUN_LABEL] == run_id
 
 
 class _FakeDockerError(Exception):

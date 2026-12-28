@@ -41,12 +41,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from farna.core.runtime_provider.enforcement_sidecar import (
+    ENFORCEMENT_SIDECAR_ROLE,
+    ENFORCEMENT_SIDECAR_ROLE_LABEL,
+)
 from farna.core.workspace_labels import RUN_ID as RUN_LABEL_KEY
 
 #: Script-mode sandbox nodes exec ``["bash", "-c", script_command]``
 #: (``node_runner._sandbox_exec_command``), so the workspace image must ship a
 #: real bash. ``bash:5.2`` is small and is what the feasibility spike proved.
-SANDBOX_IMAGE = "bash:5.2"
+SANDBOX_IMAGE = "bash@sha256:9618063e12f983aa9994780f5f01098e79112e1430d764d2cf4544417b78741f"
 
 #: The queue the runs worker derives from ``SAQ_RUNS_QUEUE``.
 RUNS_QUEUE = "runs"
@@ -789,6 +793,10 @@ def _container_labels(container: Any) -> dict[str, str]:
     return labels
 
 
+def _is_enforcement_sidecar(labels: dict[str, Any]) -> bool:
+    return labels.get(ENFORCEMENT_SIDECAR_ROLE_LABEL) == ENFORCEMENT_SIDECAR_ROLE
+
+
 @dataclass
 class ContainerObservation:
     """What the Docker engine actually did while the runs executed."""
@@ -868,6 +876,8 @@ class DockerRunObserver:
             if event.get("Type") != "container" or event.get("Action") != "create":
                 continue
             labels = (event.get("Actor") or {}).get("Attributes") or {}
+            if _is_enforcement_sidecar(labels):
+                continue
             run_id = labels.get(RUN_LABEL_KEY)
             if run_id in self._run_ids:
                 self.observation.creates[run_id] = self.observation.creates.get(run_id, 0) + 1
@@ -881,7 +891,14 @@ class DockerRunObserver:
                 containers = await self._docker.containers.list(filters=filters)
             except Exception:
                 containers = []
-            live = {run_id for run_id in (_container_labels(container).get(RUN_LABEL_KEY) for container in containers) if run_id in self._run_ids}
+            live: set[str] = set()
+            for container in containers:
+                labels = _container_labels(container)
+                if _is_enforcement_sidecar(labels):
+                    continue
+                run_id = labels.get(RUN_LABEL_KEY)
+                if run_id in self._run_ids:
+                    live.add(run_id)
             self.observation.samples += 1
             if len(live) > self.observation.peak_concurrent:
                 self.observation.peak_concurrent = len(live)

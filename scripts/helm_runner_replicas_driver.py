@@ -21,8 +21,10 @@ PROOF_WORKSPACE_NETWORK = "farna-runner-proof-workspace"
 RUN_LABEL = "farna-control.run.id"
 MACHINE_LABEL = "farna-control.machine.id"
 CREATED_AT_LABEL = "farna-control.created_at"
+ENFORCEMENT_SIDECAR_ROLE_LABEL = "farna.enforcement-sidecar.role"
+ENFORCEMENT_SIDECAR_ROLE = "enforcement_sidecar"
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
-SANDBOX_IMAGE = "bash:5.2"
+SANDBOX_IMAGE = "bash@sha256:9618063e12f983aa9994780f5f01098e79112e1430d764d2cf4544417b78741f"
 ORG_CAP = 2
 RUN_COUNT = 4
 NODE_ID = "capacity-node"
@@ -52,10 +54,16 @@ PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
 PEER_ORPHAN_EVIDENCE_PREFIX = "HELM_RUNNER_PEER_ORPHAN_EVIDENCE "
 ENGINE_PROBE_EVIDENCE_PREFIX = "HELM_RUNNER_ENGINE_PROBE_EVIDENCE "
 DISTINCT_ENDPOINT_MODE = "distinct_engines_socket_proxy"
+SUBCOMMAND_ENGINE_PROBE = "engine-probe"
+SUBCOMMAND_PEER_OBSERVE = "peer-observe"
 
 
 class EvidenceError(AssertionError):
     pass
+
+
+def _is_enforcement_sidecar(labels: dict[str, Any]) -> bool:
+    return labels.get(ENFORCEMENT_SIDECAR_ROLE_LABEL) == ENFORCEMENT_SIDECAR_ROLE
 
 
 def _require(condition: bool, message: str) -> None:
@@ -693,6 +701,8 @@ class WorkspaceObserver:
             if event.get("Type") != "container" or event.get("Action") != "create":
                 continue
             attributes = (event.get("Actor") or {}).get("Attributes") or {}
+            if _is_enforcement_sidecar(attributes):
+                continue
             run_id = attributes.get(RUN_LABEL)
             if run_id in self._run_ids:
                 self.creates[run_id] = self.creates.get(run_id, 0) + 1
@@ -751,7 +761,7 @@ class WorkspaceObserver:
             live: set[str] = set()
             for container in containers:
                 run_id, container_id, labels = self._container_run_id(container)
-                if run_id is None or run_id not in self._run_ids:
+                if run_id is None or run_id not in self._run_ids or _is_enforcement_sidecar(labels):
                     continue
                 live.add(run_id)
                 await self._inspect_container(container, run_id, container_id, labels)
@@ -1128,7 +1138,7 @@ async def wait_for_crash_workspace(
         for container in containers:
             raw = getattr(container, "_container", None)
             labels = (raw or {}).get("Labels") or {}
-            if labels.get(RUN_LABEL) != run_id:
+            if labels.get(RUN_LABEL) != run_id or _is_enforcement_sidecar(labels):
                 continue
             if labels.get(MACHINE_LABEL) != expected_machine_id:
                 raise EvidenceError(f"crash workspace container {container.id} carried machine-id {labels.get(MACHINE_LABEL)!r}, expected {expected_machine_id!r}")
@@ -1547,8 +1557,8 @@ async def sample_combined_workspace_concurrency(
         for docker in dockers.values():
             containers = await docker.containers.list(filters=json.dumps({"label": [RUN_LABEL]}))
             for container in containers:
-                run_id = WorkspaceObserver._container_run_id(container)[0]
-                if run_id in run_id_set:
+                run_id, _, labels = WorkspaceObserver._container_run_id(container)
+                if run_id in run_id_set and not _is_enforcement_sidecar(labels):
                     live.add(run_id)
         samples += 1
         if len(live) > peak:
@@ -1859,21 +1869,21 @@ def _engine_probe_main(payload: dict[str, Any]) -> int:
     return 0
 
 
-_SUBCOMMANDS = ("orphan-inject", "orphan-observe", "peer-observe", "engine-probe", "crash-begin", "crash-terminalize", "crash-observe")
+_SUBCOMMANDS = ("orphan-inject", "orphan-observe", SUBCOMMAND_PEER_OBSERVE, SUBCOMMAND_ENGINE_PROBE, "crash-begin", "crash-terminalize", "crash-observe")
 _SUBCOMMAND_HANDLERS = {
     "orphan-inject": _orphan_inject_main,
     "orphan-observe": _orphan_observe_main,
-    "peer-observe": _peer_observe_main,
-    "engine-probe": _engine_probe_main,
+    SUBCOMMAND_PEER_OBSERVE: _peer_observe_main,
+    SUBCOMMAND_ENGINE_PROBE: _engine_probe_main,
 }
 
 
 def _subcommand_evidence_prefix(subcommand: str) -> str:
     if subcommand.startswith("crash-"):
         return CRASH_EVIDENCE_PREFIX
-    if subcommand == "peer-observe":
+    if subcommand == SUBCOMMAND_PEER_OBSERVE:
         return PEER_ORPHAN_EVIDENCE_PREFIX
-    if subcommand == "engine-probe":
+    if subcommand == SUBCOMMAND_ENGINE_PROBE:
         return ENGINE_PROBE_EVIDENCE_PREFIX
     return ORPHAN_EVIDENCE_PREFIX
 

@@ -1188,8 +1188,8 @@ three-node kind cluster (one control-plane and two workers). It has four modes:
   Docker host is available to the local or CI environment (see "What this proof
   does and does not establish").
 
-Both single-release modes create the dedicated workspace bridge and load
-`bash:5.2` into the engine, then install the chart with
+Both single-release modes create the dedicated workspace bridge and pull the
+digest-pinned `bash:5.2` image into the engine, then install the chart with
 `saqRunner.replicaCount: 2`, a required pod anti-affinity on
 `kubernetes.io/hostname`, and a real organisation, environment profile,
 pipeline and four runs behind an org cap of two. They queue the runs, let the

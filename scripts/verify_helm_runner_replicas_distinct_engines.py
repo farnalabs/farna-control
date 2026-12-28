@@ -60,6 +60,7 @@ from verify_helm_runner_replicas import (
 
 PRIMARY_RELEASE = "farna-control"
 SECONDARY_RELEASE = "farna-control-runner-b"
+SAQ_RUNNER_COMPONENT = "saq-runner"
 SECONDARY_NAMESPACE = "farna-helm-runners-b"
 DIND_NAMESPACE_A = "farna-helm-runners-dind-a"
 DIND_NAMESPACE_B = "farna-helm-runners-dind-b"
@@ -68,7 +69,7 @@ DOCKER_HOST_PROXY = "tcp://docker-socket-proxy:2375"
 PEER_ENGINE_ENDPOINT = f"tcp://docker-socket-proxy.{DIND_NAMESPACE_B}.svc.cluster.local:2375"
 PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
 SECONDARY_DEPLOYMENT = f"{SECONDARY_RELEASE}-saq-runner"
-PRIMARY_DEPLOYMENT_COMPONENTS = ["backend", "frontend", "saq-runner", "saq-system"]
+PRIMARY_DEPLOYMENT_COMPONENTS = ["backend", "frontend", SAQ_RUNNER_COMPONENT, "saq-system"]
 ROLLOUT_TIMEOUT_ARG = "--timeout=240s"
 
 
@@ -86,7 +87,6 @@ def _apply_distinct_engine_dependencies(
     deps_manifest = temp_dir / "deps.yaml"
     engine_a_manifest = temp_dir / "engine-a.yaml"
     engine_b_manifest = temp_dir / "engine-b.yaml"
-    bash_archive = temp_dir / "bash52.tar"
     deps_manifest.write_text(render_dependencies_manifest(APP_NAMESPACE, db_password=db_password), encoding="utf-8")
     engine_a_manifest.write_text(
         render_dind_manifest(DIND_NAMESPACE_A, app_namespace=APP_NAMESPACE),
@@ -97,7 +97,6 @@ def _apply_distinct_engine_dependencies(
         encoding="utf-8",
     )
     with harness.phase("dependencies"):
-        harness.command("docker-save-workspace-image", ["docker", "save", "bash:5.2", "-o", str(bash_archive)], timeout=180)
         harness.kube("apply-deps", "apply", "-f", str(deps_manifest), timeout=120)
         harness.kube("apply-engine-a", "apply", "-f", str(engine_a_manifest), timeout=120)
         harness.kube("apply-engine-b", "apply", "-f", str(engine_b_manifest), timeout=120)
@@ -107,8 +106,8 @@ def _apply_distinct_engine_dependencies(
         harness.kube("wait-engine-b", "-n", DIND_NAMESPACE_B, "rollout", "status", f"deployment/{ENGINE_NAME}", ROLLOUT_TIMEOUT_ARG, timeout=300)
         pod_a = dind_pod(harness, DIND_NAMESPACE_A, "a")
         pod_b = dind_pod(harness, DIND_NAMESPACE_B, "b")
-        harness.load_workspace_image_into_dind(pod_a, bash_archive, namespace=DIND_NAMESPACE_A)
-        harness.load_workspace_image_into_dind(pod_b, bash_archive, namespace=DIND_NAMESPACE_B)
+        harness.pull_workspace_image_into_dind(pod_a, namespace=DIND_NAMESPACE_A)
+        harness.pull_workspace_image_into_dind(pod_b, namespace=DIND_NAMESPACE_B)
         for suffix, namespace, pod in (("a", DIND_NAMESPACE_A, pod_a), ("b", DIND_NAMESPACE_B, pod_b)):
             harness.kube(
                 f"dind-create-workspace-network-{suffix}",
@@ -189,7 +188,7 @@ def _runner_placement_by_release(runners: list[dict[str, Any]]) -> dict[str, dic
 def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
     primary_items = pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-primary-runner-pods")
     secondary_items = pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
-    runners = [pod_summary(item, "saq-runner", APP_NAMESPACE) for item in primary_items] + [pod_summary(item, "saq-runner", SECONDARY_NAMESPACE) for item in secondary_items]
+    runners = [pod_summary(item, SAQ_RUNNER_COMPONENT, APP_NAMESPACE) for item in primary_items] + [pod_summary(item, SAQ_RUNNER_COMPONENT, SECONDARY_NAMESPACE) for item in secondary_items]
     by_release = _runner_placement_by_release(runners)
     nodes = sorted(str(runner["node"]) for runner in runners)
     system_items = pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-system", "get-system-pods")
@@ -201,7 +200,7 @@ def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
         raise HarnessError(f"expected no secondary saq-system pod, found {len(secondary_system_items)}")
     secondary_items_all = pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE}", "get-secondary-pods")
     secondary_components = sorted(_metadata_label(item, "app.kubernetes.io/component") for item in secondary_items_all)
-    if secondary_components != ["saq-runner"]:
+    if secondary_components != [SAQ_RUNNER_COMPONENT]:
         raise HarnessError(f"secondary release pods were {secondary_components}, expected only saq-runner")
     secondary_deployments = deployment_names(deployment_items(harness, SECONDARY_NAMESPACE, SECONDARY_RELEASE, "get-secondary-deployments"))
     if secondary_deployments != [SECONDARY_DEPLOYMENT]:

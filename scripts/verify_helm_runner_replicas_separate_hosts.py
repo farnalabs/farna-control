@@ -82,6 +82,9 @@ from verify_helm_runner_replicas_distinct_engines import (
 
 SHAPE = "helm-runner-replicas-separate-hosts"
 MODE = "separate-hosts"
+_OPT_FORMAT = "--format"
+_OPT_NAME = "--name"
+SAQ_RUNNER_COMPONENT = "saq-runner"
 DOCKER_HOST_PROXY = DOCKER_HOST_ENDPOINT
 POSTGRES_HOST_PORT = 15432
 POSTGRES_NODE_PORT = 30432
@@ -556,7 +559,7 @@ def validate_matching_source_identity(identity_a: RepoSourceIdentity, identity_b
 
 
 def probe_image_id(host: RemoteHost, image_ref: str) -> str:
-    proc = host.run("docker-image-inspect", ["docker", "image", "inspect", "--format", "{{.Id}}", image_ref], timeout=60)
+    proc = host.run("docker-image-inspect", ["docker", "image", "inspect", _OPT_FORMAT, "{{.Id}}", image_ref], timeout=60)
     image_id = proc.stdout.decode("utf-8", errors="replace").strip()
     if not _IMAGE_ID_RE.fullmatch(image_id):
         raise HarnessError(f"host {host.endpoint.label} Docker image id for {image_ref!r} is not a sha256 digest: {image_id!r}")
@@ -594,7 +597,7 @@ def _claim_failed_create(host: RemoteHost, cluster: str, attempt_started: dateti
         line.strip()
         for line in host.run(
             "docker-list-kind-cluster-containers",
-            ["docker", "ps", "-a", "--filter", f"label=io.x-k8s.kind.cluster={cluster}", "--format", "{{.ID}}"],
+            ["docker", "ps", "-a", "--filter", f"label=io.x-k8s.kind.cluster={cluster}", _OPT_FORMAT, "{{.ID}}"],
             timeout=60,
         )
         .stdout.decode("utf-8", errors="replace")
@@ -604,7 +607,7 @@ def _claim_failed_create(host: RemoteHost, cluster: str, attempt_started: dateti
     if not container_ids:
         return False
     created = _parse_created_timestamps(
-        host.run("docker-inspect-kind-cluster-containers", ["docker", "inspect", "--format", "{{.Created}}", *container_ids], timeout=60).stdout.decode("utf-8", errors="replace"),
+        host.run("docker-inspect-kind-cluster-containers", ["docker", "inspect", _OPT_FORMAT, "{{.Created}}", *container_ids], timeout=60).stdout.decode("utf-8", errors="replace"),
         cluster,
     )
     if any(created_at <= attempt_started for created_at in created):
@@ -617,7 +620,7 @@ def create_remote_cluster(host: RemoteHost, cluster: str, extra_ports: list[dict
     config = render_kind_config(HOST_WORKER_NODES, extra_port_mappings=extra_ports)
     config_path = host.write_temp_file("kind-config.yaml", config)
     try:
-        host.run("kind-create-cluster", ["kind", "create", "cluster", "--name", cluster, "--config", config_path, "--wait", "180s"], timeout=300)
+        host.run("kind-create-cluster", ["kind", "create", "cluster", _OPT_NAME, cluster, "--config", config_path, "--wait", "180s"], timeout=300)
     except (HarnessError, OSError) as exc:
         try:
             owns_cluster = _claim_failed_create(host, cluster, attempt_started)
@@ -643,7 +646,7 @@ def teardown_remote_cluster(host: RemoteHost, cluster: str) -> str:
         return "not-created"
     if getattr(host, "keep", False):
         return "kept"
-    result = host.run("kind-delete-cluster", ["kind", "delete", "cluster", "--name", cluster], timeout=240, expected=(0, 1))
+    result = host.run("kind-delete-cluster", ["kind", "delete", "cluster", _OPT_NAME, cluster], timeout=240, expected=(0, 1))
     if cluster in _kind_clusters(host):
         stderr = result.stderr.decode("utf-8", errors="replace").strip()
         raise HarnessError(f"kind cluster {cluster} on host {host.endpoint.label} still exists after deletion (exit {result.returncode}): {stderr}")
@@ -693,7 +696,7 @@ def prepare_images(
             cwd=repo_root,
             timeout=1200,
         )
-    pulls = [DIND_PULL_REF, SOCKET_PROXY_PULL_REF, BASH_IMAGE]
+    pulls = [DIND_PULL_REF, SOCKET_PROXY_PULL_REF]
     if include_dependencies:
         pulls.extend([POSTGRES_IMAGE, REDIS_IMAGE])
     for ref in pulls:
@@ -706,7 +709,7 @@ def prepare_images(
     if include_dependencies:
         loads.extend([POSTGRES_IMAGE, REDIS_IMAGE])
     for ref in loads:
-        host.run("kind-load-image", ["kind", "load", "docker-image", ref, "--name", cluster], timeout=900)
+        host.run("kind-load-image", ["kind", "load", "docker-image", ref, _OPT_NAME, cluster], timeout=900)
     return backend_repo, frontend_repo
 
 
@@ -718,9 +721,21 @@ def apply_dependencies(host: RemoteHost, db_password: str) -> None:
     host.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", _ROLLOUT_TIMEOUT_240S, timeout=300)
 
 
-def _load_workspace_image(host: RemoteHost, cluster: str, namespace: str, pod: str) -> None:
-    script = f"set -o pipefail; docker save {shlex.quote(BASH_IMAGE)} | kubectl --context {shlex.quote(cluster)} -n {shlex.quote(namespace)} exec -i {shlex.quote(pod)} -c dind -- docker load"
-    host.run("dind-load-workspace-image", ["bash", "-c", script], timeout=240)
+def _pull_workspace_image(host: RemoteHost, namespace: str, pod: str) -> None:
+    host.kube(
+        "dind-pull-workspace-image",
+        "-n",
+        namespace,
+        "exec",
+        pod,
+        "-c",
+        "dind",
+        "--",
+        "docker",
+        "pull",
+        BASH_IMAGE,
+        timeout=300,
+    )
 
 
 def apply_dind_engine(host: RemoteHost, dind_namespace: str, app_namespace: str, *, node_port: int | None, suffix: str) -> dict[str, str]:
@@ -729,7 +744,7 @@ def apply_dind_engine(host: RemoteHost, dind_namespace: str, app_namespace: str,
     host.kube(f"apply-dind-{suffix}", "apply", "-f", path, timeout=120)
     host.kube(f"wait-dind-{suffix}", "-n", dind_namespace, "rollout", "status", "deployment/docker-engine", _ROLLOUT_TIMEOUT_240S, timeout=300)
     pod = dind_pod(host, dind_namespace, suffix)
-    _load_workspace_image(host, host.context, dind_namespace, pod)
+    _pull_workspace_image(host, dind_namespace, pod)
     host.kube(f"dind-create-workspace-network-{suffix}", "-n", dind_namespace, "exec", pod, "-c", "dind", "--", "docker", "network", "create", WORKSPACE_NETWORK, timeout=120)
     return {"namespace": dind_namespace, "pod": pod, "engine_id": engine_id(host, dind_namespace, pod)}
 
@@ -830,8 +845,8 @@ def _runner_pods(host_a: RemoteHost, host_b: RemoteHost) -> tuple[dict[str, Any]
     secondary_items = pods_by_label(host_b, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
     if len(primary_items) != 1 or len(secondary_items) != 1:
         raise HarnessError(f"expected one saq-runner pod per host, found primary={len(primary_items)} secondary={len(secondary_items)}")
-    primary_runner = pod_summary(primary_items[0], "saq-runner", APP_NAMESPACE)
-    secondary_runner = pod_summary(secondary_items[0], "saq-runner", SECONDARY_NAMESPACE)
+    primary_runner = pod_summary(primary_items[0], SAQ_RUNNER_COMPONENT, APP_NAMESPACE)
+    secondary_runner = pod_summary(secondary_items[0], SAQ_RUNNER_COMPONENT, SECONDARY_NAMESPACE)
     if primary_runner["release"] != PRIMARY_RELEASE or secondary_runner["release"] != SECONDARY_RELEASE:
         raise HarnessError(f"runner pods did not map to their releases: {primary_runner['release']!r}, {secondary_runner['release']!r}")
     return primary_runner, secondary_runner
@@ -861,7 +876,7 @@ def _collect_release_extras(host_a: RemoteHost, host_b: RemoteHost) -> dict[str,
         raise HarnessError(f"expected no secondary saq-system pod, found {len(secondary_system_items)}")
     secondary_all = pods_by_label(host_b, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE}", "get-secondary-pods")
     secondary_components = sorted(str(((item.get("metadata") or {}).get("labels") or {}).get("app.kubernetes.io/component") or "") for item in secondary_all)
-    if secondary_components != ["saq-runner"]:
+    if secondary_components != [SAQ_RUNNER_COMPONENT]:
         raise HarnessError(f"secondary release pods were {secondary_components}, expected only saq-runner")
     secondary_deployments = deployment_names(deployment_items(host_b, SECONDARY_NAMESPACE, SECONDARY_RELEASE, "get-secondary-deployments"))
     if secondary_deployments != [SECONDARY_DEPLOYMENT]:
@@ -1115,7 +1130,7 @@ def _validate_runner_placement(matrix: dict[str, Any]) -> None:
         raise EvidenceError(f"runner machine ids were {matrix.get('runner_machine_ids')!r}")
     if matrix.get("runner_docker_hosts") != {PRIMARY_RELEASE: DOCKER_HOST_PROXY, SECONDARY_RELEASE: DOCKER_HOST_PROXY}:
         raise EvidenceError(f"runner Docker hosts were {matrix.get('runner_docker_hosts')!r}")
-    if matrix.get("secondary_release_pods") != ["saq-runner"]:
+    if matrix.get("secondary_release_pods") != [SAQ_RUNNER_COMPONENT]:
         raise EvidenceError(f"secondary release pods were {matrix.get('secondary_release_pods')!r}")
     if matrix.get("secondary_release_deployments") != [SECONDARY_DEPLOYMENT]:
         raise EvidenceError(f"secondary release deployments were {matrix.get('secondary_release_deployments')!r}")

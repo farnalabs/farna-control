@@ -487,6 +487,7 @@ backend/tests/unit/core/runtime_provider/test_e2b.py	3
 backend/tests/unit/core/runtime_provider/test_e2b_apply_isolation.py	3
 backend/tests/unit/core/runtime_provider/test_e2b_egress_policy.py	4
 backend/tests/unit/core/runtime_provider/test_e2b_workspace_enumeration.py	6
+backend/tests/unit/core/runtime_provider/test_enforcement_sidecar.py	4
 backend/tests/unit/core/runtime_provider/test_error_family.py	2
 backend/tests/unit/core/runtime_provider/test_k8s.py	123
 backend/tests/unit/core/runtime_provider/test_provider_close.py	3

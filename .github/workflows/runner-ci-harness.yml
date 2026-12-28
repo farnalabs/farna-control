@@ -459,7 +459,7 @@ jobs:
         run: |
           docker pull postgres:16-alpine
           docker pull redis:7-alpine
-          docker pull bash:5.2
+          docker pull bash@sha256:9618063e12f983aa9994780f5f01098e79112e1430d764d2cf4544417b78741f
       - name: Sync backend deps
         # --no-build is deliberately OFF: pytest-bdd in uv.lock is a direct
         # GitHub-archive sdist with no binary distribution, so --no-build
