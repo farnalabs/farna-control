@@ -1270,6 +1270,56 @@ describe('OnboardingSourceStep', () => {
     expect(wrapper.text()).toContain('Post the approval on a merge request')
   })
 
+  it('keeps a provider rotation target when another provider connector is created in between', async () => {
+    let healthCalls = 0
+    getMock.mockImplementation(async (url: string, options?: { params?: { path?: { connector_id?: string } } }) => {
+      if (url === '/api/v1/connectors') return ok({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/runners/workspaces/capability') return workspaceCapability()
+      if (url.endsWith('/health')) {
+        healthCalls += 1
+        if (healthCalls === 1) return ok({ ok: false, detail: 'Invalid or expired GitHub token (HTTP 401)' })
+        return ok({ ok: true, detail: 'octocat' })
+      }
+      if (url.endsWith('/code-source')) {
+        const connectorId = options?.params?.path?.connector_id
+        return ok(descriptor(connectorId === 'conn-gl' ? 'gitlab' : 'github'))
+      }
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    postMock
+      .mockImplementationOnce(async () => created({ id: 'conn-gh', name: 'Onboarding GitHub', connector_type_id: 'github' }))
+      .mockImplementationOnce(async () => created({ id: 'conn-gl', name: 'Onboarding GitLab', connector_type_id: 'gitlab' }))
+    deleteMock.mockImplementation(async () => fail(500, 'delete down'))
+    patchMock.mockImplementation(async () => ok({ id: 'conn-gh', name: 'Onboarding GitHub', connector_type_id: 'github' }))
+    const wrapper = mountStep()
+    await settle()
+
+    await connectNew(wrapper, 'ghp_wrong')
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="first-run-wizard-source-connection-change"]').trigger('click')
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-gitlab"]').setValue(true)
+    await nextTick()
+    await connectNew(wrapper, 'glpat-ok')
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').text()).toContain('Onboarding GitLab')
+    expect(postMock).toHaveBeenCalledTimes(2)
+
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-github"]').setValue(true)
+    await nextTick()
+    await connectNew(wrapper, 'ghp_corrected')
+
+    expect(postMock).toHaveBeenCalledTimes(2)
+    expect(patchMock).toHaveBeenCalledTimes(1)
+    expect(patchMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}', {
+      params: { path: { connector_id: 'conn-gh' } },
+      body: {
+        credentials: 'ghp_corrected',
+        config_json: {},
+      },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').text()).toContain('Onboarding GitHub')
+  })
+
   it('does not delete a created connector when the post-create verification is superseded', async () => {
     const healthPending = deferred<{ data: unknown; error: undefined; response: { status: number } }>()
     getMock.mockImplementation(async (url: string) => {
