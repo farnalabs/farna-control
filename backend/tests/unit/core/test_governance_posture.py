@@ -1,5 +1,3 @@
-"""FAR-1706: the read-time per-run governance-posture composer."""
-
 from __future__ import annotations
 
 import json
@@ -25,12 +23,16 @@ from farna.core.governance_posture import (
     REASON_AUTHORIZED_TARGETS_ABSENT,
     REASON_CONFORMANCE_NOT_RECORDED,
     REASON_MALFORMED_CREDENTIAL_SURFACES,
+    REASON_MALFORMED_EGRESS_PROFILE,
+    REASON_MALFORMED_SNAPSHOT_FOR_EGRESS,
+    REASON_MALFORMED_SNAPSHOT_FOR_SCOPE,
     REASON_NO_EGRESS_PROFILE,
     REASON_NO_EXECUTION_CONFIG,
     REASON_NO_EXECUTION_CONFIG_FOR_EGRESS,
     REASON_NO_LAUNCHED_CONFIG_SOURCE,
     REASON_NO_SNAPSHOT_FOR_EGRESS,
     REASON_NO_SNAPSHOT_FOR_SCOPE,
+    REASON_POSTURE_NOT_SUPPLIED,
     REASON_POSTURE_READ_FAILED,
     VERIFICATION_STATE_CONSISTENT,
     VERIFICATION_STATE_MISMATCH,
@@ -175,7 +177,7 @@ def test_absent_run_id_degrades_to_none(raw_id: Any) -> None:
 
 
 def test_source_read_failure_uses_a_distinct_unavailable_reason() -> None:
-    posture = build_governance_posture(_run(), source_read_failed=True)
+    posture = build_governance_posture(_run(), source_unavailable_reason=REASON_POSTURE_READ_FAILED)
     records = _by_field(posture)
 
     for field in (FIELD_CREDENTIAL_SCOPE, FIELD_RUN_SCOPE, FIELD_LAUNCHED_CONFIG_VERIFICATION, FIELD_EGRESS_POSTURE):
@@ -183,6 +185,15 @@ def test_source_read_failure_uses_a_distinct_unavailable_reason() -> None:
         assert records[field].reason == REASON_POSTURE_READ_FAILED
     assert records[FIELD_REQUESTED_TARGET].reason == REASON_AUTHORIZED_TARGETS_ABSENT
     assert records[FIELD_NODE_START_CONFORMANCE_REVALIDATION].reason == REASON_CONFORMANCE_NOT_RECORDED
+
+
+def test_unsupplied_posture_uses_a_not_supplied_reason() -> None:
+    posture = build_governance_posture(_run(), source_unavailable_reason=REASON_POSTURE_NOT_SUPPLIED)
+    records = _by_field(posture)
+
+    for field in (FIELD_CREDENTIAL_SCOPE, FIELD_RUN_SCOPE, FIELD_LAUNCHED_CONFIG_VERIFICATION, FIELD_EGRESS_POSTURE):
+        assert records[field].provenance_class is ProvenanceClass.UNAVAILABLE
+        assert records[field].reason == REASON_POSTURE_NOT_SUPPLIED
 
 
 def test_credential_scope_derived_from_frozen_binding_snapshot() -> None:
@@ -234,11 +245,25 @@ def test_credential_scope_explicit_empty_surface_lists_are_empty() -> None:
     assert not record.value["connectors"]
 
 
-def test_credential_scope_malformed_connector_type_refs_grant_nothing() -> None:
+def test_credential_scope_malformed_connector_type_refs_is_unavailable() -> None:
     agents = [_agent_surface(connector_type_refs=7)]
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents))
+    records = _by_field(posture)
 
-    assert not _by_field(posture)[FIELD_CREDENTIAL_SCOPE].value["agents"][0]["granted_connector_types"]
+    assert records[FIELD_CREDENTIAL_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+    assert records[FIELD_RUN_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+
+
+def test_credential_scope_reads_supported_connector_ref_shapes() -> None:
+    refs = ["github", {"type": "linear"}, {"connector_type_id": "slack"}, {"connector_type": "notion"}]
+    agents = [_agent_surface(connector_type_refs=refs)]
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents))
+    record = _by_field(posture)[FIELD_CREDENTIAL_SCOPE]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["agents"][0]["granted_connector_types"] == ["github", "linear", "notion", "slack"]
 
 
 def test_credential_scope_gated_agent_contributes_no_grant_and_absent_agent_none() -> None:
@@ -297,6 +322,84 @@ def test_malformed_credential_surface_list_is_unavailable(slot_key: str) -> None
     assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
 
 
+@pytest.mark.parametrize("slot_key", ["conformance_agents", "conformance_connectors"])
+def test_unrecognised_credential_surface_entry_is_unavailable(slot_key: str) -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"][slot_key] = [{"unexpected": "entry"}]
+    posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+    records = _by_field(posture)
+
+    assert records[FIELD_CREDENTIAL_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+    assert records[FIELD_RUN_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+
+
+def test_absent_minimal_surface_entries_are_accepted() -> None:
+    posture = build_governance_posture(
+        _run(),
+        binding_snapshot=_binding_snapshot(
+            agents=[{"agent_id": "a-absent", "present": False}],
+            connectors=[{"connector_instance_id": "c-absent", "present": False}],
+        ),
+    )
+    record = _by_field(posture)[FIELD_CREDENTIAL_SCOPE]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["agents"][0]["agent_id"] == "a-absent"
+    assert record.value["connectors"][0]["connector_instance_id"] == "c-absent"
+
+
+@pytest.mark.parametrize(
+    ("agents", "connectors"),
+    [
+        ([{"agent_id": "a1", "present": True, "connector_type_refs": ["github"]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False}], None),
+        ([{"agent_id": "a1"}], None),
+        ([{"agent_id": None, "present": True, "registry_gated": False, "connector_type_refs": []}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [""]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [{"connector_type": 7}]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [{"type": ""}]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [{}]}], None),
+        ([{"agent_id": "a1", "present": True, "registry_gated": False, "connector_type_refs": [7]}], None),
+        (None, [{"connector_instance_id": "c1", "present": True}]),
+        (None, [{"connector_instance_id": "c1", "present": True, "status": "active", "connector_type_id": "github"}]),
+        (None, [{"connector_instance_id": "c1"}]),
+        (None, [{"connector_instance_id": None, "present": True, "status": "active", "connector_type_id": "github", "allowed_operations": []}]),
+        (None, [{"connector_instance_id": "c1", "present": True, "status": 7, "connector_type_id": "github", "allowed_operations": []}]),
+        (None, [{"connector_instance_id": "c1", "present": True, "status": "active", "connector_type_id": None, "allowed_operations": []}]),
+    ],
+    ids=[
+        "agent-missing-gated",
+        "agent-missing-refs",
+        "agent-missing-present",
+        "agent-null-id",
+        "agent-blank-ref",
+        "agent-non-string-ref-type",
+        "agent-blank-ref-type",
+        "agent-empty-ref-mapping",
+        "agent-non-string-ref",
+        "connector-missing-fields",
+        "connector-missing-allowed-operations",
+        "connector-missing-present",
+        "connector-null-id",
+        "connector-invalid-status",
+        "connector-null-type",
+    ],
+)
+def test_present_surface_entry_missing_contract_fields_is_unavailable(
+    agents: Any,
+    connectors: Any,
+) -> None:
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents, connectors=connectors))
+    records = _by_field(posture)
+
+    assert records[FIELD_CREDENTIAL_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+    assert records[FIELD_RUN_SCOPE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_RUN_SCOPE].reason == REASON_MALFORMED_CREDENTIAL_SURFACES
+
+
 def test_malformed_credential_surface_entry_is_unavailable() -> None:
     snapshot = _binding_snapshot()
     snapshot["slots"][1]["binding_config"]["conformance_agents"] = ["not-a-mapping"]
@@ -341,11 +444,8 @@ def test_run_scope_aggregates_grants_bound_ids_and_gated_agents_as_per_fact_fiel
 
 
 def test_run_scope_omits_absent_connector_ids_and_absent_agents() -> None:
-    agents = [_agent_surface(agent_id=None, present=False)]
-    connectors = [
-        _connector_surface(connector_instance_id=None, present=False),
-        _connector_surface(connector_instance_id="inst-missing", present=False),
-    ]
+    agents = [_agent_surface(agent_id="agent-missing", present=False)]
+    connectors = [_connector_surface(connector_instance_id="inst-missing", present=False)]
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(agents=agents, connectors=connectors))
     value = _by_field(posture)[FIELD_RUN_SCOPE].value
 
@@ -454,6 +554,60 @@ def test_launched_config_verification_is_unverifiable_with_non_mapping_frozen_ag
     assert _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION].value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
 
 
+@pytest.mark.parametrize(
+    "pins",
+    [
+        [_pin_entry(), "corrupt-entry"],
+        [{"agent_id": _AGENT_ID}],
+        [_pin_entry(node_id=None)],
+        [_pin_entry(agent_version_id="   ")],
+    ],
+    ids=["non-mapping-entry", "only-agent-id", "missing-node-id", "blank-version-id"],
+)
+def test_launched_config_verification_is_unverifiable_when_a_pin_entry_is_malformed(pins: list[Any]) -> None:
+    posture = build_governance_posture(
+        _run(),
+        agent_provenance=_agent_provenance(pins=pins),
+        binding_snapshot=_binding_snapshot(),
+    )
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_when_pins_report_malformed_source() -> None:
+    posture = build_governance_posture(
+        _run(),
+        agent_provenance=_agent_provenance(),
+        binding_snapshot=_binding_snapshot(),
+        agent_pins_malformed=True,
+    )
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_with_malformed_pins_and_no_snapshot() -> None:
+    posture = build_governance_posture(_run(), agent_pins_malformed=True)
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_when_a_pin_lacks_agent_id() -> None:
+    posture = build_governance_posture(
+        _run(),
+        agent_provenance=_agent_provenance(pins=[_pin_entry(), _pin_entry(agent_id=None)]),
+        binding_snapshot=_binding_snapshot(),
+    )
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["checks"]["binding_snapshot_run_matches"] is True
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
 def test_launched_config_verification_with_malformed_binding_snapshot_shapes() -> None:
     snapshot = {"slots": "not-a-list"}
     posture = build_governance_posture(_run(), agent_provenance=_agent_provenance(), binding_snapshot=snapshot)
@@ -468,12 +622,11 @@ def test_launched_config_verification_with_malformed_binding_snapshot_shapes() -
     [
         ({"pins": []}, None),
         ({"pins": "not-a-list"}, None),
-        ({"pins": ["not-a-mapping"]}, None),
         ({"observed": {}}, None),
         ("not-a-mapping", None),
         (None, None),
     ],
-    ids=["empty-pins", "pins-not-list", "pin-not-mapping", "no-pins-key", "not-a-mapping", "none"],
+    ids=["empty-pins", "pins-not-list", "no-pins-key", "not-a-mapping", "none"],
 )
 def test_launched_config_verification_unavailable_without_any_record(agent_provenance: Any, binding_snapshot: Any) -> None:
     posture = build_governance_posture(_run(), agent_provenance=agent_provenance, binding_snapshot=binding_snapshot)
@@ -481,6 +634,43 @@ def test_launched_config_verification_unavailable_without_any_record(agent_prove
 
     assert record.provenance_class is ProvenanceClass.UNAVAILABLE
     assert record.reason == REASON_NO_LAUNCHED_CONFIG_SOURCE
+
+
+def test_launched_config_verification_is_unverifiable_when_connector_surfaces_are_malformed() -> None:
+    posture = build_governance_posture(
+        _run(),
+        agent_provenance=_agent_provenance(),
+        binding_snapshot=_binding_snapshot(connectors=[{"bad": "shape"}]),
+    )
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_when_egress_profile_is_malformed() -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"]["environment_profile"] = {"provider_type": "e2b", "network_policy": 123}
+    posture = build_governance_posture(_run(), agent_provenance=_agent_provenance(), binding_snapshot=snapshot)
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_when_frozen_profile_is_absent() -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"]["environment_profile"] = None
+    posture = build_governance_posture(_run(), agent_provenance=_agent_provenance(), binding_snapshot=snapshot)
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+def test_launched_config_verification_is_unverifiable_with_malformed_pins_and_no_record() -> None:
+    posture = build_governance_posture(_run(), agent_provenance={"pins": ["not-a-mapping"]})
+    record = _by_field(posture)[FIELD_LAUNCHED_CONFIG_VERIFICATION]
+
+    assert record.provenance_class is ProvenanceClass.DERIVED
+    assert record.value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
 
 
 def test_launched_config_verification_accepts_a_pydantic_agent_provenance_model() -> None:
@@ -548,6 +738,25 @@ def test_egress_posture_kubernetes_declared_only_with_deployed_manifest(monkeypa
     assert declared_value["refusal"] is None
 
 
+def test_non_mapping_binding_snapshot_is_unavailable_as_malformed() -> None:
+    posture = build_governance_posture(_run(), binding_snapshot="not-a-mapping")
+    records = _by_field(posture)
+
+    assert records[FIELD_CREDENTIAL_SCOPE].reason == REASON_MALFORMED_SNAPSHOT_FOR_SCOPE
+    assert records[FIELD_EGRESS_POSTURE].reason == REASON_MALFORMED_SNAPSHOT_FOR_EGRESS
+    assert records[FIELD_LAUNCHED_CONFIG_VERIFICATION].value["verification_state"] == VERIFICATION_STATE_UNVERIFIABLE
+
+
+@pytest.mark.parametrize("raw_policy", [123, None, "", "   ", ["none"]], ids=["int", "none", "empty", "blank", "list"])
+def test_egress_posture_malformed_network_policy_is_unavailable(raw_policy: Any) -> None:
+    snapshot = _binding_snapshot(profile={"provider_type": "e2b", "network_policy": raw_policy})
+    posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+    record = _by_field(posture)[FIELD_EGRESS_POSTURE]
+
+    assert record.provenance_class is ProvenanceClass.UNAVAILABLE
+    assert record.reason == REASON_MALFORMED_EGRESS_PROFILE
+
+
 def test_egress_posture_unknown_tier_is_refused_fail_closed() -> None:
     profile = {"provider_type": "quantum_entangler", "network_policy": "none"}
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(profile=profile))
@@ -566,6 +775,17 @@ def test_egress_posture_selected_profile_without_allowlist_is_refused() -> None:
     assert value["policy"] == "selected"
     assert value["posture"] == "none"
     assert value["refusal"]
+
+
+def test_egress_posture_non_mapping_profile_is_unavailable_as_malformed() -> None:
+    snapshot = _binding_snapshot()
+    snapshot["slots"][1]["binding_config"]["environment_profile"] = "not-a-mapping"
+    posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+    records = _by_field(posture)
+
+    assert records[FIELD_EGRESS_POSTURE].provenance_class is ProvenanceClass.UNAVAILABLE
+    assert records[FIELD_EGRESS_POSTURE].reason == REASON_MALFORMED_EGRESS_PROFILE
+    assert records[FIELD_CREDENTIAL_SCOPE].value["runtime_tier"] is None
 
 
 def test_egress_posture_missing_profile_or_provider_fails_closed() -> None:

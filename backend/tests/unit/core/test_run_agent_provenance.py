@@ -16,6 +16,7 @@ from farna.core.run_field_provenance import (
     AgentBootstrapFailure,
     AgentPinProvenance,
     RunAgentProvenance,
+    agent_pins_malformed,
     bootstrap_failure_for_error_code,
     bootstrap_stage_for_error_code,
     build_run_agent_provenance,
@@ -200,6 +201,77 @@ def test_pin_without_environment_leaf_has_no_profile_fields() -> None:
     assert pin.environment_profile_id is None
     assert pin.environment_profile_scope_source is None
     assert pin.environment_profile_runtime_digest is None
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "expected"),
+    [
+        (None, False),
+        (_snapshot(None), False),
+        (SimpleNamespace(agent_pins_json="not-a-mapping"), True),
+        (SimpleNamespace(agent_pins_json={"schemaVersion": 1}), False),
+        (SimpleNamespace(agent_pins_json={"nodes": ["not-a-mapping"]}), True),
+        (_snapshot({1: _entry()}), True),
+        (_snapshot({"   ": _entry()}), True),
+        (_snapshot({_NODE_ID: "not-a-pin"}), True),
+        (_snapshot({_NODE_ID: {"agent_id": _AGENT_ID}}), True),
+        (_snapshot({_NODE_ID: {"agent_id": _AGENT_ID, "agent_version_id": "   "}}), True),
+        (_snapshot({_NODE_ID: _entry()}), False),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json="not-a-mapping"), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"schemaVersion": 1}), False),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": []}), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": {"   ": {}}}), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": {_NODE_ID: "not-a-leaf"}}), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": {_NODE_ID: {"effective_profile_id": 7}}}), True),
+        (SimpleNamespace(agent_pins_json=None, environment_profile_pins_json={"leaves": {_NODE_ID: {"scope_source": "   "}}}), True),
+        (
+            SimpleNamespace(
+                agent_pins_json=None,
+                environment_profile_pins_json={"leaves": {_NODE_ID: {"effective_profile_id": _PROFILE_ID, "scope_source": "node", "profile_runtime_digest": _PROFILE_DIGEST}}},
+            ),
+            False,
+        ),
+        (
+            SimpleNamespace(
+                agent_pins_json=None,
+                environment_profile_pins_json={"leaves": {_NODE_ID: {"effective_profile_id": None, "scope_source": None, "profile_runtime_digest": None}}},
+            ),
+            False,
+        ),
+        (
+            SimpleNamespace(
+                agent_pins_json={"nodes": {_NODE_ID: _entry()}},
+                environment_profile_pins_json={"leaves": {_NODE_ID: "not-a-leaf"}},
+            ),
+            True,
+        ),
+    ],
+    ids=[
+        "no-snapshot",
+        "no-pins",
+        "pins-not-mapping",
+        "nodes-absent",
+        "nodes-not-mapping",
+        "non-string-node-key",
+        "blank-node-key",
+        "entry-not-mapping",
+        "missing-version-id",
+        "blank-version-id",
+        "valid",
+        "env-not-mapping",
+        "env-leaves-absent",
+        "env-leaves-not-mapping",
+        "env-blank-node-key",
+        "env-leaf-not-mapping",
+        "env-leaf-non-string-field",
+        "env-leaf-blank-field",
+        "env-leaf-valid",
+        "env-leaf-explicit-none",
+        "valid-pins-with-malformed-env",
+    ],
+)
+def test_agent_pins_malformed_detects_unrepresentable_frozen_pins(snapshot: Any, expected: bool) -> None:
+    assert agent_pins_malformed(snapshot) is expected
 
 
 def test_malformed_environment_profile_pins_are_ignored() -> None:

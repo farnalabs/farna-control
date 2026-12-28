@@ -37,7 +37,7 @@ from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverage
 from farna.core.release_evidence.model import CheckOutcome, EvidenceGap, RunReference, SkippedCheck, WaiverRecord
-from farna.core.run_field_provenance import serialize_run_agent_provenance
+from farna.core.run_field_provenance import agent_pins_malformed, serialize_run_agent_provenance
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
@@ -289,6 +289,7 @@ async def collect_release_records(
                         run,
                         agent_provenance=serialize_run_agent_provenance(snapshots_by_id.get(run.snapshot_id), run=run),
                         binding_snapshot=binding_snapshot,
+                        agent_pins_malformed=agent_pins_malformed(snapshots_by_id.get(run.snapshot_id)),
                     )
                 ),
                 matched_refs=refs,
