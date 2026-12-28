@@ -2028,7 +2028,7 @@ async def trigger_run(
         ) from None
 
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.trigger_run")
+        raise_session_contract_error(exc, _CODE_RUNS_TRIGGER_RUN)
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2052,7 +2052,7 @@ async def trigger_run(
     except (SnapshotPipelineMismatchError, DeploymentDrainError, BudgetReservationExceededError) as exc:
         raise _run_admission_refusal_http(
             exc,
-            log_label="runs.trigger_run",
+            log_label=_CODE_RUNS_TRIGGER_RUN,
             delegate=drain_or_mismatch_http,
         ) from None
 
@@ -2164,7 +2164,7 @@ async def trigger_rerun(
         ) from None
 
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.trigger_rerun")
+        raise_session_contract_error(exc, _CODE_RUNS_TRIGGER_RERUN)
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2178,7 +2178,7 @@ async def trigger_rerun(
     except (SnapshotPipelineMismatchError, BudgetReservationExceededError) as exc:
         raise _run_admission_refusal_http(
             exc,
-            log_label="runs.trigger_rerun",
+            log_label=_CODE_RUNS_TRIGGER_RERUN,
             delegate=snapshot_mismatch_http,
         ) from None
     except PipelineNotRunnableError as exc:
