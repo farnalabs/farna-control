@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -39,6 +40,7 @@ _DETAIL_GRANT_REQUIRED = "agent_bundle_grant_required: dedicated agent bundle-fe
 _DETAIL_FETCH_DENIED = "agent_bundle_fetch_denied: {reason}"
 _BEARER_HEADERS = {"WWW-Authenticate": "Bearer"}
 _FETCH_DENIED_EVENT = "agent_bundle.fetch_denied"
+_REASON_FIELD = "reason"
 
 
 async def require_agent_bundle_grant(
@@ -58,10 +60,10 @@ async def require_agent_bundle_grant(
                 key_org = None
             if key_org is not None:
                 await audit_agent_bundle_refusal(factory, org_id=key_org, version_id=version_id, reason="generic_api_key_refused")
-        _log.warning(_FETCH_DENIED_EVENT, extra={"reason": "credential_type_refused"})
+        _log.warning(_FETCH_DENIED_EVENT, extra={_REASON_FIELD: "credential_type_refused"})
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_DETAIL_GRANT_REQUIRED)
     if bundle_token_prefix(token) is None:
-        _log.info(_FETCH_DENIED_EVENT, extra={"reason": "grant_invalid"})
+        _log.info(_FETCH_DENIED_EVENT, extra={_REASON_FIELD: "grant_invalid"})
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_DETAIL_INVALID_GRANT, headers=_BEARER_HEADERS)
     org_id: uuid.UUID | None = None
     try:
@@ -73,7 +75,7 @@ async def require_agent_bundle_grant(
             detail="Agent bundle grant lookup temporarily unavailable.",
         ) from None
     if org_id is None:
-        _log.info(_FETCH_DENIED_EVENT, extra={"reason": "grant_invalid"})
+        _log.info(_FETCH_DENIED_EVENT, extra={_REASON_FIELD: "grant_invalid"})
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_DETAIL_INVALID_GRANT, headers=_BEARER_HEADERS)
     return org_id
 
@@ -82,8 +84,8 @@ async def require_agent_bundle_grant(
 @handle_db_errors("agent_bundles.fetch")
 async def get_agent_version_bundle(
     version_id: uuid.UUID,
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    factory: async_sessionmaker[AsyncSession] = Depends(get_shared_session_factory),
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_shared_session_factory)],
 ) -> Response:
     """Return the exact stored canonical bundle bytes for the grant's version."""
     token = credentials.credentials if credentials is not None else ""
@@ -91,7 +93,7 @@ async def get_agent_version_bundle(
     try:
         result = await fetch_agent_bundle_with_grant(factory, org_id=org_id, token=token, version_id=version_id)
     except AgentBundleGrantDeniedError as exc:
-        _log.info(_FETCH_DENIED_EVENT, extra={"reason": exc.reason, "agent_version_id": str(version_id)})
+        _log.info(_FETCH_DENIED_EVENT, extra={_REASON_FIELD: exc.reason, "agent_version_id": str(version_id)})
         http_status = status.HTTP_401_UNAUTHORIZED if exc.http_status == 401 else status.HTTP_403_FORBIDDEN
         headers: dict[str, str] | None = _BEARER_HEADERS if http_status == status.HTTP_401_UNAUTHORIZED else None
         raise HTTPException(
