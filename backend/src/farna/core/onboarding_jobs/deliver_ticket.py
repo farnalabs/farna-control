@@ -795,6 +795,8 @@ def _validate_local_worktree(preparation: DeliverWorkspacePreparation, workspace
 
 def _validate_relative_paths(paths: Iterable[str]) -> None:
     for path in paths:
+        if any(ord(char) < 32 or ord(char) == 127 for char in path):
+            raise BranchSafetyError(f"changed path must not contain control characters: {path!r}")
         normalized = path.replace("\\", "/")
         parts = normalized.split("/")
         if not normalized or normalized.startswith("/") or ":" in normalized or ".." in parts or "." in parts or "" in parts:
@@ -823,11 +825,25 @@ def _normalise_checks(checks: Iterable[Any]) -> tuple[dict[str, Any], ...]:
     return tuple(normalised)
 
 
+_DOTTED_ERROR_CODES: dict[str, str] = {
+    "not_found": "onboarding.code_source_not_found",
+    "no_access": "onboarding.code_source_no_access",
+    "rate_limited": "onboarding.code_source_rate_limited",
+    "missing_scope": "onboarding.code_source_missing_scope",
+    "provider_error": "onboarding.code_source_provider_error",
+    "validation_failed": "onboarding.code_source_validation_failed",
+    "unsupported_capability": "onboarding.code_source_unsupported_capability",
+    "code_source_error": "onboarding.code_source_error",
+    "ConnectorPermissionError": "onboarding.connector_permission_denied",
+}
+
+
 def _error_code(exc: Exception) -> str:
     code = getattr(exc, "error_code", None)
     if isinstance(code, str) and code:
-        return code
-    return type(exc).__name__
+        return _DOTTED_ERROR_CODES.get(code, code)
+    class_name = type(exc).__name__
+    return _DOTTED_ERROR_CODES.get(class_name, class_name)
 
 
 def _pr_event(branch: str, pull_request: Mapping[str, Any]) -> AuditEvent:

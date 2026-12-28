@@ -123,8 +123,11 @@ through checks. Checks over budget return status `budget_exceeded`; failed
 checks return `checks_failed`; a failed push returns `publish_failed`; a failed
 pull-request creation returns `pr_create_failed`. A forge check/budget failure
 best-effort pushes the changed files to the dedicated branch before returning so
-the branch and diff are preserved. Each failure preserves the branch and diff in `observed`
-facts, reports `last_successful_step`, and emits a refusal audit event. A
+the branch and diff are preserved. Outcome-level failures (checks, budget and
+pull-request creation) report `observed` facts, `last_successful_step` and emit
+a refusal audit event; a push failure records `preserved: false`; input,
+repository-context, workspace, connector, tracker and model-backend refusals
+raise a typed job error before an outcome exists. A
 successful local run returns `local_branch` with the worktree path and never
 calls a forge write. A successful forge run with `open_pr=false` pushes the
 changed files and returns `branch_pushed` with a real `branch.push` record and no

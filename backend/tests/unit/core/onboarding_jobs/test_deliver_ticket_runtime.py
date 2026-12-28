@@ -512,7 +512,7 @@ async def test_resolve_deliver_agent_invokes_backend_and_resolves_active_fallbac
 def test_repo_relative_safe_target_and_unified_diff(tmp_path: Path) -> None:
     root = tmp_path.resolve()
     assert _repo_relative("src/app.py")
-    for bad in ("", "/abs.py", "a/../b.py", "./a.py", "a\\b.py", "C:a.py", "a//b.py", "a/."):
+    for bad in ("", "/abs.py", "a/../b.py", "./a.py", "a\\b.py", "C:a.py", "a//b.py", "a/.", "a\nb.py"):
         assert not _repo_relative(bad)
     with pytest.raises(DeliverValidationError, match="repository-relative"):
         _safe_target(root, "/abs.py")
@@ -631,18 +631,11 @@ async def test_materialize_forge_workspace_pages_and_skips_bad_entries(tmp_path:
     assert (root / "src" / "ok.py").read_text(encoding="utf-8") == "print('ok')\n"
     assert not (root / "src" / "missing.py").exists()
     assert not (root / "logo.png").exists()
-    assert not (root / "src" / "large.py").exists()
+    assert (root / "src" / "large.py").exists()
     assert not (root / "escape.py").exists()
     assert not (root / ".github" / "workflows" / "ci.yml").exists()
     assert not (root / ".env").exists()
     assert not (root / "id_rsa").exists()
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._MAX_CONTEXT_FILES", 0)
-    try:
-        await _materialize_forge_workspace(cast("Any", adapter), "main", root)
-    finally:
-        monkeypatch.undo()
 
     odd_adapter = _ForgeReadAdapter(pages=[_Page([], "1")], responses={})
 
@@ -1219,14 +1212,14 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
         await executor._execute_onboarding_job_run(snapshot=snapshot, **base)
     kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert kwargs["final_status"] == "failed"
-    assert kwargs["error_code"] == "checks_failed"
+    assert kwargs["error_code"] == "onboarding.checks_failed"
     assert kwargs["error_detail"] == "failure summary"
 
     with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.run_deliver_ticket_onboarding_job", AsyncMock(side_effect=DeliverJobError("workspace refused", error_code="deliver_workspace_not_git"))):
         await executor._execute_onboarding_job_run(snapshot=snapshot, **base)
     kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert kwargs["final_status"] == "failed"
-    assert kwargs["error_code"] == "deliver_workspace_not_git"
+    assert kwargs["error_code"] == "onboarding.workspace_not_git"
     assert kwargs["error_detail"] == "workspace refused"
     assert not kwargs["completed_node_outputs"]
 

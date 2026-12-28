@@ -11,25 +11,32 @@ _DEFAULT_BRANCHES = frozenset({"main", "master", "trunk", "develop"})
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$")
 
 _FORBIDDEN_CHANGED_PREFIXES: tuple[str, ...] = (
-    ".github/workflows/",
-    ".github/actions/",
+    ".github/",
     ".gitlab/",
     ".circleci/",
     ".buildkite/",
+    ".woodpecker/",
+    ".azure-pipelines/",
 )
 _FORBIDDEN_CHANGED_FILES: frozenset[str] = frozenset(
     {
         ".gitlab-ci.yml",
-        ".github/dependabot.yml",
-        ".github/settings.yml",
-        ".github/codeowners",
+        ".gitlab-ci.yaml",
         "codeowners",
         "azure-pipelines.yml",
+        "azure-pipelines.yaml",
         "bitbucket-pipelines.yml",
+        "bitbucket-pipelines.yaml",
         "jenkinsfile",
         ".travis.yml",
         "appveyor.yml",
         ".drone.yml",
+        ".woodpecker.yml",
+        ".woodpecker.yaml",
+        "renovate.json",
+        ".gitignore",
+        ".gitattributes",
+        ".gitmodules",
     }
 )
 
@@ -96,7 +103,8 @@ def assert_changed_paths_not_forbidden(changed_paths: Iterable[str]) -> None:
     for path in changed_paths:
         normalized = _normalised_changed_path(path)
         parts = normalized.split("/")
-        if any(prefix in normalized for prefix in _FORBIDDEN_CHANGED_PREFIXES) or normalized in _FORBIDDEN_CHANGED_FILES or ".git" in parts:
+        basename = parts[-1] if parts else ""
+        if any(normalized.startswith(prefix) for prefix in _FORBIDDEN_CHANGED_PREFIXES) or basename in _FORBIDDEN_CHANGED_FILES or ".git" in parts:
             raise BranchSafetyError(f"changed path is a protected workflow, setting or git metadata path: {path!r}")
 
 

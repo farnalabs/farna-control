@@ -1006,7 +1006,7 @@ async def test_execute_push_failure_preserves_branch_and_diff_and_redacts_error(
     assert outcome.status == DELIVER_STATUS_PUBLISH_FAILED
     assert outcome.observed["preserved"] is False
     assert outcome.observed["last_successful_step"] == DELIVER_STEP_CHECKS_RUN
-    assert outcome.observed["error_code"] == "provider_error"
+    assert outcome.observed["error_code"] == "onboarding.code_source_provider_error"
     assert outcome.observed["changed_files"] == ["src/app.py"]
     assert outcome.observed["diff_sha256"] == hashlib.sha256(DEFAULT_DIFF.encode()).hexdigest()
     assert outcome.observed["checks_passed"] is True
@@ -1033,7 +1033,7 @@ async def test_execute_pr_creation_failure_preserves_branch_and_diff_and_records
     assert outcome.status == DELIVER_STATUS_PR_CREATE_FAILED
     assert outcome.observed["preserved"] is True
     assert outcome.observed["last_successful_step"] == DELIVER_STEP_BRANCH_PUSHED
-    assert outcome.observed["error_code"] == "ConnectorPermissionError"
+    assert outcome.observed["error_code"] == "onboarding.connector_permission_denied"
     assert outcome.observed["changed_files"] == ["src/app.py"]
     assert outcome.observed["diff_sha256"] == hashlib.sha256(DEFAULT_DIFF.encode()).hexdigest()
     assert len(outcome.operation_records) == 1
@@ -1095,8 +1095,8 @@ async def test_execute_refuses_dirty_start_before_branch_writes() -> None:
 
 @pytest.mark.parametrize(
     "bad_path",
-    ["/etc/passwd", "../escape.py", "src/../../escape.py", "C:/windows/x", "", "src//app.py", "src/./app.py"],
-    ids=["absolute", "parent", "nested-parent", "drive", "empty", "empty-segment", "dot-segment"],
+    ["/etc/passwd", "../escape.py", "src/../../escape.py", "C:/windows/x", "", "src//app.py", "src/./app.py", "src/control\x01.py", "src/line\nbreak.py"],
+    ids=["absolute", "parent", "nested-parent", "drive", "empty", "empty-segment", "dot-segment", "control-char", "newline"],
 )
 async def test_execute_rejects_unsafe_changed_paths(bad_path: str) -> None:
     adapter = FakeDeliverAdapter()

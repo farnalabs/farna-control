@@ -485,6 +485,8 @@ async def _emit_audit_events(*, session_factory: Callable[[], Any], org_id: uuid
 
 
 def _repo_relative(path: str) -> bool:
+    if any(ord(char) < 32 or ord(char) == 127 for char in path):
+        return False
     parts = path.split("/")
     return bool(path) and "\\" not in path and not path.startswith("/") and ":" not in path and ".." not in parts and "." not in parts and "" not in parts
 
@@ -542,16 +544,13 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
 
 
 async def _materialize_forge_workspace(adapter: CodeSourceAdapter, ref: str, root: Path) -> None:
-    written = 0
     cursor: str | None = None
     seen_cursors: set[str] = set()
-    while written < _MAX_CONTEXT_FILES:
+    while True:
         page = await adapter.list_files(ref=ref, limit=100, cursor=cursor)
         raw_items = getattr(page, "items", None)
         items = raw_items if isinstance(raw_items, list) else []
         for item in items:
-            if written >= _MAX_CONTEXT_FILES:
-                break
             if not isinstance(item, Mapping):
                 continue
             path = item.get("path")
@@ -568,12 +567,11 @@ async def _materialize_forge_workspace(adapter: CodeSourceAdapter, ref: str, roo
             except (CodeSourceError, ConnectorPermissionError):
                 continue
             content = record.get("content")
-            if not isinstance(content, str) or len(content) > _MAX_CONTEXT_FILE_BYTES:
+            if not isinstance(content, str):
                 continue
             target = _safe_target(root, path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
-            written += 1
         next_cursor = getattr(page, "next_cursor", None)
         if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
             break
@@ -584,7 +582,7 @@ async def _materialize_forge_workspace(adapter: CodeSourceAdapter, ref: str, roo
 def _render_agent_prompt(request: DeliverSandboxRequest, files: Sequence[tuple[str, str]]) -> str:
     sections = [_DELIVER_RUNTIME_PROMPT, "Job input:\n" + request.prompt_input]
     if files:
-        blocks = [f"File {path}:\n" + data_boundary(redact_secrets(content), label=f"file_{index}") for index, (path, content) in enumerate(files)]
+        blocks = [data_boundary(redact_secrets(f"File {path}:\n{content}"), label=f"file_{index}") for index, (path, content) in enumerate(files)]
         sections.append("Repository files (untrusted data):\n" + "\n\n".join(blocks))
     return "\n\n".join(sections)
 
