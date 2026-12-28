@@ -200,4 +200,102 @@ describe('useAssistantTabsStore', () => {
     const stored = JSON.parse(localStorage.getItem('assistant-only-tabs') || '[]')
     expect(stored[0].title).toBeUndefined()
   })
+
+  it('parseStoredTabs resets to empty when stored JSON is not an array', () => {
+    localStorage.setItem(
+      'assistant-only-tabs',
+      JSON.stringify({ tabId: 't1', sessionId: 'session-1' }),
+    )
+    const tabs = useAssistantTabsStore()
+    expect(tabs.tabs).toEqual([])
+  })
+
+  it('parseStoredTabs keeps only valid entries and drops malformed ones', () => {
+    localStorage.setItem(
+      'assistant-only-tabs',
+      JSON.stringify([
+        null,
+        'not-an-object',
+        42,
+        { tabId: 7, sessionId: 'session-1' },
+        { tabId: 't-missing-session' },
+        { sessionId: 'session-missing-tab' },
+        { tabId: 't1', sessionId: 'session-1' },
+      ]),
+    )
+    const tabs = useAssistantTabsStore()
+    expect(tabs.tabs).toEqual([{ tabId: 't1', sessionId: 'session-1' }])
+  })
+
+  it('activeTab returns the tab matching activeSessionId and null when none matches', () => {
+    seedStoredTabs([['t1', 'session-1'], ['t2', 'session-2']])
+    const store = useAssistantStore()
+    store.sessions = [makeSession('session-1', 'Alpha'), makeSession('session-2', 'Beta')]
+    store.activeSessionId = 'session-1'
+    const tabs = useAssistantTabsStore()
+    tabs.reconcile()
+    expect(tabs.activeTab?.tabId).toBe('t1')
+    expect(tabs.activeTab?.sessionId).toBe('session-1')
+
+    store.activeSessionId = 'session-not-in-tabs'
+    expect(tabs.activeTab).toBeNull()
+  })
+
+  it('addTab returns null and adds no tab when session creation fails', async () => {
+    const tabs = useAssistantTabsStore()
+    vi.mocked(api.POST).mockResolvedValueOnce({ error: { detail: 'boom' }, data: null } as never)
+    const session = await tabs.addTab()
+    expect(session).toBeNull()
+    expect(tabs.tabs).toHaveLength(0)
+  })
+
+  it('closeTab ignores an unknown tabId without mutating tabs or active session', () => {
+    seedStoredTabs([['t1', 'session-1']])
+    const store = useAssistantStore()
+    store.sessions = [makeSession('session-1', 'Alpha')]
+    store.activeSessionId = 'session-1'
+    const tabs = useAssistantTabsStore()
+    tabs.reconcile()
+    const before = tabs.tabs.map(t => ({ ...t }))
+    tabs.closeTab('missing-tab')
+    expect(tabs.tabs).toEqual(before)
+    expect(tabs.tabs).toHaveLength(1)
+    expect(store.activeSessionId).toBe('session-1')
+  })
+
+  it('reconcile treats a non-array sessions value as no live sessions and clears an unmatched active session', () => {
+    seedStoredTabs([['t1', 'session-1']])
+    const store = useAssistantStore()
+    store.sessions = null as unknown as ReturnType<typeof makeSession>[]
+    store.activeSessionId = 'session-1'
+    store.messages = [{
+      id: 'm1',
+      session_id: 'session-1',
+      role: 'user',
+      content: 'hi',
+      tool_calls_json: null,
+      tool_results_json: null,
+      token_count: null,
+      parent_id: null,
+      created_at: new Date().toISOString(),
+    }]
+    const tabs = useAssistantTabsStore()
+    tabs.reconcile()
+    expect(tabs.tabs).toHaveLength(0)
+    expect(store.activeSessionId).toBeNull()
+    expect(store.messages).toEqual([])
+  })
+
+  it('reconcile skips first-mount seeding on subsequent calls', () => {
+    const store = useAssistantStore()
+    store.sessions = [makeSession('session-1', 'Alpha')]
+    const tabs = useAssistantTabsStore()
+    tabs.reconcile()
+    expect(tabs.tabs).toHaveLength(0)
+
+    store.activeSessionId = 'session-1'
+    tabs.reconcile()
+    expect(tabs.tabs).toHaveLength(0)
+    expect(store.activeSessionId).toBeNull()
+  })
 })
