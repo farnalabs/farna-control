@@ -24,6 +24,7 @@ from farna.core.sanitize_log import sanitise_log_value
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.crud.run import get_dialect_name
 from farna.db.crud.run_node_outputs import dialect_insert
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -763,6 +764,12 @@ async def list_audit_events(
     Returns dict with items, next_cursor, total. Previous-page cursor
     is not provided — this is a forward-only cursor pattern. Callers
     should reset cursor to None to go back to the first page.
+
+    The org-wide listing runs inside :func:`team_blind_org_scope`, so a caller
+    holding a team-scoped RLS context (a team-bound user or credential) still
+    reads the whole organisation's audit trail rather than only their team's
+    slice. The helper only widens the TEAM clause within *org_id*; the org gate
+    is unchanged and the caller's GUCs are restored on exit.
     """
     resolved_limit = max(LIST_MIN_LIMIT, min(limit, LIST_MAX_LIMIT))
 
@@ -777,10 +784,9 @@ async def list_audit_events(
         principal_kind=principal_kind,
     )
 
-    # Total count (before pagination)
+    # Total count (before pagination), built from the filtered query BEFORE the
+    # cursor predicate and limit are applied.
     count_query = select(func.count()).select_from(query.subquery())
-    total_result = await session.execute(count_query)
-    total = total_result.scalar() or 0
 
     # Composite cursor: decode created_at + id from JSON
     if cursor:
@@ -798,8 +804,14 @@ async def list_audit_events(
 
     query = query.order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(resolved_limit + 1)
 
-    result = await session.execute(query)
-    events: list[Any] = list(result.scalars())
+    async with team_blind_org_scope(session, org_id):
+        # Total count (before pagination) and the page read both run inside the
+        # widened TEAM clause so a team-scoped GUC cannot narrow the org listing.
+        total_result = await session.execute(count_query)
+        total = total_result.scalar() or 0
+
+        result = await session.execute(query)
+        events: list[Any] = list(result.scalars())
 
     has_more = len(events) > resolved_limit
     if has_more:

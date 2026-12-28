@@ -13,7 +13,10 @@ The organisation is always taken from the authenticated principal, never from
 query input. The route runs inside ``session.begin()`` with the RLS org and
 user context set, and the generator itself also filters every query by
 ``organisation_id`` - the tenant boundary does not depend on either layer
-alone.
+alone. The index is an org-wide read (it aggregates every team's runs and run
+snapshots), so the build runs inside ``team_blind_org_scope``: the caller's
+team context cannot narrow it, and the helper widens ONLY the team clause
+within the caller's organisation.
 
 On Postgres the transaction also carries a bounded ``statement_timeout``: the
 index runs org-wide aggregate scans, and a mature instance must degrade to an
@@ -54,6 +57,7 @@ from farna.compliance.evidence_index import (
 # transaction-local statement_timeout SQL fragment; the value has no shared
 # home yet and the duplicate-logic baseline is shrink-only (FAR-2055).
 from farna.core.analytics.guardrails import _SQL_SET_STATEMENT_TIMEOUT
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.sqlstates import is_statement_timeout
 
@@ -155,12 +159,19 @@ async def get_evidence_index_endpoint(
             await set_rls_org(session, organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             await _bound_statement_timeout(session)
-            return await build_evidence_index(
-                session,
-                organisation_id,
-                period_from=period_from,
-                period_to=period_to,
-            )
+            # ADR 070: the index is an org-wide evidence read (it aggregates
+            # every team's runs and run snapshots), so it must not be narrowed
+            # by the caller's team-scoped RLS context. team_blind_org_scope
+            # widens ONLY the team clause within this organisation and restores
+            # the caller's GUCs on exit; a future non-admin holder of the
+            # permission therefore still gets the whole-org index.
+            async with team_blind_org_scope(session, organisation_id):
+                return await build_evidence_index(
+                    session,
+                    organisation_id,
+                    period_from=period_from,
+                    period_to=period_to,
+                )
     except DBAPIError as exc:
         if is_statement_timeout(exc):
             # Operationally visible, not just a client-facing 503: an instance

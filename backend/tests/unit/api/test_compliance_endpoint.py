@@ -14,7 +14,8 @@ from __future__ import annotations
 import inspect
 import logging
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
@@ -625,3 +626,36 @@ class TestStatementTimeoutFailureArm:
 
         assert str(raised.value.detail) != _MSG_TIMEOUT
         assert str(raised.value.detail) == "Database temporarily unavailable."
+
+
+class TestEvidenceIndexTeamBlindScope:
+    """ADR 070: the org-wide evidence index is built inside team_blind_org_scope.
+
+    A future non-admin holder of the evidence-index permission must still get the
+    whole-organisation index, not only the slice their team-scoped RLS context
+    covers. Removing the wrap fails the wiring assertion below.
+    """
+
+    async def test_index_build_runs_inside_team_blind_org_scope(
+        self,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        org_id, account_id = await _seed_minimal_org(session)
+        entered: list[tuple[object, uuid.UUID]] = []
+        real_scope = compliance.team_blind_org_scope
+
+        @asynccontextmanager
+        async def _recording_scope(inner_session: AsyncSession, inner_org: uuid.UUID) -> AsyncIterator[None]:
+            entered.append((inner_session, inner_org))
+            async with real_scope(inner_session, inner_org):
+                yield
+
+        monkeypatch.setattr(compliance, "team_blind_org_scope", _recording_scope)
+
+        index = await get_evidence_index_endpoint(session=session, principal=_admin_principal(org_id, account_id))
+
+        assert index.organisation_id == str(org_id)
+        assert len(entered) == 1
+        assert entered[0][0] is session
+        assert entered[0][1] == org_id

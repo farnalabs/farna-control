@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_RUN_NOT_FOUND
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.run_scope import load_run_in_scope
+from farna.auth.dependencies import set_rls_credential_scope_for_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.composition_root.workspace_rules import build_workspace_rules_view
@@ -153,6 +154,7 @@ async def get_workspace_rules(
     """Return the read-only compiled rule artefact, source and named drift state."""
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_credential_scope_for_principal(session, principal)
         row = await load_workspace_rules(session, organisation_id=principal.organisation_id)
         view = build_workspace_rules_view(
             repository_url=getattr(row, "repository_url", None),

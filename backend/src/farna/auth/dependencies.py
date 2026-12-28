@@ -18,6 +18,7 @@ from farna.auth.jwt import (
 )
 from farna.auth.permissions import _clamp_role
 from farna.core.logging_config import org_id_var
+from farna.db.rls import CREDENTIAL_SCOPE_ORG, set_rls_credential_scope
 from farna.settings import Settings, get_settings
 
 if TYPE_CHECKING:
@@ -79,6 +80,51 @@ class OrganisationMembershipNotFound(HTTPException):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Organisation membership required",
         )
+
+
+def credential_scope_for_principal(principal: AuthenticatedPrincipal) -> str | None:
+    """Return the ADR 070 §5 RLS credential-scope value for *principal*, else ``None``.
+
+    Derived ONLY from server-resolved principal fields — never request input. A
+    request body carries a ``team_id`` field (``ApiKeyCreate`` / ``ApiKeyUpdate``)
+    that persists an API-key row; it never reaches this function. The
+    principal's ``via_api_key`` / ``key_scope`` / ``team_id`` are stamped by the
+    server-side credential binding (a decoded JWT or the validated ``mk_`` key
+    row) in :func:`_bind_api_key_principal` and :func:`get_current_tenant_user`.
+
+    An org-scoped API key with no team gets ``CREDENTIAL_SCOPE_ORG``. Every other
+    principal — a browser JWT, a user-scoped key, a team-scoped key, an unknown
+    scope — gets ``None`` (fail closed: the GUC stays unset).
+    """
+    if not getattr(principal, "via_api_key", False):
+        return None
+    if getattr(principal, "team_id", None) is not None:
+        return None
+    # Imported lazily so this module stays import-light and cannot cycle through
+    # farna.auth.api_key (which imports farna.db.rls).
+    from farna.auth.api_key import KEY_SCOPE_ORG
+
+    if getattr(principal, "key_scope", None) != KEY_SCOPE_ORG:
+        return None
+    return CREDENTIAL_SCOPE_ORG
+
+
+async def set_rls_credential_scope_for_principal(
+    session: AsyncSession,
+    principal: AuthenticatedPrincipal,
+) -> None:
+    """Bind ``app.credential_scope`` on *session* from the resolved *principal*.
+
+    The ONE call shape request-path transactions use. The value is derived from
+    the server-side principal (:func:`credential_scope_for_principal`) and is a
+    no-op for every principal that is not an org-scoped API key with no team.
+    Its only input is the resolved principal, so no client-supplied value can
+    reach the underlying GUC setter through it.
+    """
+    scope = credential_scope_for_principal(principal)
+    if scope is None:
+        return
+    await set_rls_credential_scope(session, scope)
 
 
 def bind_principal_context(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax

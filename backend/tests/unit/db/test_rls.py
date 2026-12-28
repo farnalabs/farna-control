@@ -15,6 +15,8 @@ from farna.db.rls import (
     _RLS_CONFIG_NAMES,
     _TENANT_KEY_BOOTSTRAP,
     BOOTSTRAP_CONTEXT_GUC,
+    CREDENTIAL_SCOPE_GUC,
+    CREDENTIAL_SCOPE_ORG,
     _read_guc_org,
     _set_config_statement,
     _target_is_connection,
@@ -22,6 +24,7 @@ from farna.db.rls import (
     read_rls_org,
     register_rls_reset_hook,
     set_rls_bootstrap_context,
+    set_rls_credential_scope,
     set_rls_org,
     set_rls_user_context,
 )
@@ -261,7 +264,7 @@ class TestCheckoutResetListener:
 
         self._listener()(connection, MagicMock(), MagicMock())
 
-        assert cursor.execute.call_count == 5
+        assert cursor.execute.call_count == 6
         executed_sql = [str(call) for call in cursor.execute.call_args_list]
         for config_name in (
             "app.organisation_id",
@@ -272,6 +275,10 @@ class TestCheckoutResetListener:
             # survive a pool checkout, or a later request sharing the connection
             # would inherit a four-table widening.
             "app.bootstrap_context",
+            # ADR 070 §5: the org-scoped-credential arm must never survive a pool
+            # checkout, or a later request sharing the connection would inherit
+            # org-wide visibility.
+            "app.credential_scope",
         ):
             assert any(f"set_config('{config_name}'" in sql for sql in executed_sql)
         cursor.close.assert_called_once()
@@ -484,6 +491,18 @@ class TestSetRlsBootstrapContext:
 
         assert session.info[_TENANT_KEY_BOOTSTRAP] is True
 
+    async def test_never_sets_the_credential_scope_guc(self) -> None:
+        """The pre-auth bootstrap grant is independent of the credential arm."""
+        session = _make_session(dialect="postgresql")
+
+        await set_rls_bootstrap_context(session)
+
+        assert session.execute.await_count == 1
+        call_args = session.execute.await_args
+        assert call_args is not None
+        assert CREDENTIAL_SCOPE_GUC not in str(call_args[0][0])
+        assert call_args[0][1] == {"name": BOOTSTRAP_CONTEXT_GUC}
+
 
 class TestClearRlsBootstrapContext:
     """Clearing the grant must be safe to call in every session state.
@@ -519,6 +538,24 @@ class TestClearRlsBootstrapContext:
 
         assert _TENANT_KEY_BOOTSTRAP not in session.info
 
+    async def test_never_sets_the_credential_scope_guc(self) -> None:
+        """The bootstrap clear path must touch ONLY app.bootstrap_context.
+
+        The interactive-bootstrap clear path runs at the end of every
+        ``bootstrap_read`` block; if it also wrote ``app.credential_scope`` it
+        would grant the org-scoped-credential arm to pre-auth flows.
+        """
+        session = _make_session(dialect="postgresql")
+
+        await clear_rls_bootstrap_context(session)
+
+        assert session.execute.await_count == 1
+        call_args = session.execute.await_args
+        assert call_args is not None
+        assert CREDENTIAL_SCOPE_GUC not in str(call_args[0][0])
+        assert CREDENTIAL_SCOPE_GUC not in str(call_args[0][1])
+        assert call_args[0][1] == {"name": BOOTSTRAP_CONTEXT_GUC}
+
     async def test_re_raises_cancelled_error(self) -> None:
         session = _make_session(dialect="postgresql")
         session.execute = AsyncMock(side_effect=asyncio.CancelledError)
@@ -537,3 +574,54 @@ class TestClearRlsBootstrapContext:
             await clear_rls_bootstrap_context(session)
 
         assert any("bootstrap_context_clear_failed" in message for message in caplog.messages)
+
+
+class TestSetRlsCredentialScope:
+    """ADR 070 §5: the org-scoped-credential arm is a transaction-local GUC.
+
+    The setter accepts only a closed vocabulary (``org``) and writes it with
+    ``set_config(..., is_local=true)`` so it dies at COMMIT/ROLLBACK and can
+    never be stored as an unvalidated client string.
+    """
+
+    async def test_sets_the_credential_scope_transaction_locally(self) -> None:
+        session = _make_session(dialect="postgresql")
+
+        await set_rls_credential_scope(session, CREDENTIAL_SCOPE_ORG)
+
+        session.execute.assert_awaited_once()
+        call_args = session.execute.await_args
+        assert call_args is not None
+        assert str(call_args[0][0]) == "SELECT set_config(:name, :scope, true)"
+        assert call_args[0][1] == {"name": CREDENTIAL_SCOPE_GUC, "scope": CREDENTIAL_SCOPE_ORG}
+        # The GUC name is the constant the checkout reset also clears.
+        assert CREDENTIAL_SCOPE_GUC in _RLS_CONFIG_NAMES
+        assert CREDENTIAL_SCOPE_GUC == "app.credential_scope"
+
+    async def test_none_is_a_deliberate_noop(self) -> None:
+        session = _make_session(dialect="postgresql")
+
+        await set_rls_credential_scope(session, None)
+
+        session.execute.assert_not_called()
+
+    async def test_rejects_a_value_outside_the_closed_vocabulary(self) -> None:
+        session = _make_session(dialect="postgresql")
+
+        with pytest.raises(ValueError, match="Unknown RLS credential scope"):
+            await set_rls_credential_scope(session, "team-a")
+
+        session.execute.assert_not_called()
+
+    async def test_requires_an_active_transaction(self) -> None:
+        session = _make_session(in_tx=False, dialect="postgresql")
+
+        with pytest.raises(RuntimeError, match="requires an active transaction"):
+            await set_rls_credential_scope(session, CREDENTIAL_SCOPE_ORG)
+
+    async def test_generic_backend_issues_no_guc(self) -> None:
+        session = _make_session(dialect="sqlite")
+
+        await set_rls_credential_scope(session, CREDENTIAL_SCOPE_ORG)
+
+        session.execute.assert_not_called()

@@ -54,7 +54,7 @@ from farna.api.routes.pipelines import _masked_snapshot_graph
 from farna.api.run_scope import load_run_in_scope, run_visible_to_principal
 from farna.api.services.run_application import ManualRunCommand, create_manual_run, create_rerun_run
 from farna.api.team_scope import enforce_run_start_team_gate, resolve_trigger_run_team_scope
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
+from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, set_rls_credential_scope_for_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot import CapabilityDeltaRecord
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
@@ -376,6 +376,7 @@ async def _do_get_binding_snapshot(
     """
     async with factory() as session, session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_credential_scope_for_principal(session, principal)
         snapshots = await load_run_binding_snapshot_in_session(
             session,
             org_id=principal.organisation_id,
@@ -392,6 +393,7 @@ async def _do_get_child_run_rollup(
     """(child cost, child count) rollup for a single run (0.000000, 0 if none)."""
     async with factory() as session, session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_credential_scope_for_principal(session, principal)
         rollup = await get_child_run_rollup(session, [run_id])
         cost, count = rollup.get(run_id, (_COST_ROLLUP_ZERO, 0))
         return _quantize_cost_rollup(cost), count
@@ -399,17 +401,20 @@ async def _do_get_child_run_rollup(
 
 async def _do_get_otel_endpoint(
     factory: async_sessionmaker[AsyncSession],
-    org_id: uuid.UUID,
+    principal: TenantPrincipal,
 ) -> str:
     """Return the org's configured OTLP endpoint, or ``""`` when unset.
 
     Best-effort enrichment (FAR-198 trace_url deep-link): a DB failure must
     never turn a run-detail request into an error — the run response is valid
-    without a trace_url.
+    without a trace_url. Takes the resolved principal (not a bare org id) so
+    the ADR 070 §5 credential scope is derived from the server-side binding.
     """
+    org_id = principal.organisation_id
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             config = await get_otel_config(session, org_id)
         return config.get("otlp_endpoint") or ""
     except asyncio.CancelledError:
@@ -435,6 +440,7 @@ async def _do_get_workspace_inputs(
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             # One audit row per (run_id, node_id, attempt_key): take the LATEST
             # attempt so a per-attempt re-run cannot raise MultipleResultsFound
             # (the table PK is (run_id, node_id, attempt_key)) and silently
@@ -487,6 +493,7 @@ async def _do_get_capability_deltas(
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             rows = list(
                 (
                     await session.execute(
@@ -532,6 +539,7 @@ async def _do_get_run_outputs(
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             outputs_map = await read_run_outputs_map(
                 session,
                 run_ids=[run_id],
@@ -561,6 +569,7 @@ async def _do_get_run_telemetry(
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             return await read_run_telemetry(session, run_id=run_id, organisation_id=principal.organisation_id)
     except asyncio.CancelledError:
         raise
@@ -704,6 +713,7 @@ async def _do_get_deadline_triage(
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             markers = await read_run_markers(session, run_id=run_id, organisation_id=principal.organisation_id)
             return _deadline_triage_from_markers(markers, run_attempt_count=run_attempt_count)
     except asyncio.CancelledError:
@@ -2291,7 +2301,7 @@ async def get_run_status(
         run, gate_fired = await _run_with_retry(lambda: _do_get_run_with_gate(factory, principal, run_id))
         binding_snapshot = await _run_with_retry(lambda: _do_get_binding_snapshot(factory, principal, run_id))
         child_cost, child_count = await _run_with_retry(lambda: _do_get_child_run_rollup(factory, principal, run_id))
-        otlp_endpoint = await _do_get_otel_endpoint(factory, principal.organisation_id)
+        otlp_endpoint = await _do_get_otel_endpoint(factory, principal)
         trigger_actor, capacity, child_runs = await _run_with_retry(lambda: _do_get_run_observability(factory, principal, run))
         workspace_inputs = await _run_with_retry(lambda: _do_get_workspace_inputs(factory, principal, run_id))
         capability_deltas = await _run_with_retry(lambda: _do_get_capability_deltas(factory, principal, run_id))
@@ -2802,6 +2812,7 @@ async def get_run_work_item_enrichment(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             run = await _load_run_in_scope(session, principal, run_id)
             if run is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
@@ -5131,6 +5142,7 @@ async def get_run_schema_enforcement(
 
     async with session_factory() as session, session.begin():
         await set_rls_org(session, current_user.organisation_id)
+        await set_rls_credential_scope_for_principal(session, current_user)
         # Query enforcement records from run_node_outputs (non-final, non-meta)
         stmt = (
             select(

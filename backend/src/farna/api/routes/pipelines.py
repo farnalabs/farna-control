@@ -73,8 +73,8 @@ from farna.api.team_scope import (
     team_membership_exists,
     validate_owner_team_for_create,
 )
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, set_rls_credential_scope_for_principal
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import (
     PermissionDenied,
     assert_org_role,
@@ -578,6 +578,7 @@ async def _deny_hitl_review(
     pipeline_id: uuid.UUID,
     exc: HitlReviewWeakeningDenied,
     request_id: str | None = None,
+    principal: AuthenticatedPrincipal | None = None,
 ) -> None:
     """Append the denial audit event and translate to HTTP (hitl-gate-removal-guard-plan.md v19 §5).
 
@@ -588,6 +589,8 @@ async def _deny_hitl_review(
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
+            if principal is not None:
+                await set_rls_credential_scope_for_principal(session, principal)
             payload = exc.payload_json or {
                 "caller_type": "rest",
                 "reason_code": exc.reason_code,
@@ -681,6 +684,7 @@ async def _handle_graph_write_denials(
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
+            principal=principal,
         )
         return
     raise HTTPException(
@@ -7352,6 +7356,7 @@ async def _finalize_locked_graph_save(
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
+            principal=principal,
         )
     if isinstance(exc, GuardrailBindingStripDenied):
         raise HTTPException(

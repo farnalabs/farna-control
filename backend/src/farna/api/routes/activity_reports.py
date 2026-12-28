@@ -14,7 +14,7 @@ from farna.api.dependencies import (
     require_permission,
     require_permission_any_credential,
 )
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import get_current_tenant_user, set_rls_credential_scope_for_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.reports.activity_report import (
@@ -146,6 +146,7 @@ async def get_activity_report(
     config: dict[str, Any] = {"format": format, "start": start.isoformat() if start else None, "end": end.isoformat()}
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_credential_scope_for_principal(session, principal)
         try:
             report = await generate_activity_report(session, principal.organisation_id, config)
         except ValueError as exc:
