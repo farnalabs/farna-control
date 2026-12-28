@@ -289,6 +289,13 @@ def test_config_digest_keeps_clearly_non_secret_values(first: dict[str, Any], se
     assert _config_digest(first) != _config_digest(second)
 
 
+def test_config_without_a_command_still_excludes_short_flag_values() -> None:
+    first = {"type": "stdio", "args": ["-p", "fake-one"]}
+    second = {"type": "stdio", "args": ["-p", "fake-two"]}
+
+    assert _config_digest(first) == _config_digest(second)
+
+
 def test_config_digest_masks_secret_shaped_json_keys() -> None:
     blob = '{"ghp_' + "a" * 24 + '": 1}'
 
