@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "7364631463ab9714429bd49cf11eaab72a8d1c0f",
-  "batch_head_sha": "10bc989abdecc887f8eb057ed2c0d85b3cabac64",
+  "batch_head_sha": "afe85830a7453a4507c06bd03528e99ba059f9f5",
   "batch_id": "1798446628-be0de2a8",
   "branch": "batch/1798446628-be0de2a8",
-  "checkpointed_at": "2026-12-28T08:30:58Z",
+  "checkpointed_at": "2026-12-28T08:31:02Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -34,6 +34,13 @@
       "included_count": 4,
       "pending_count": 4,
       "pr_number": 4863
+    },
+    {
+      "checkpointed_at": "2026-12-28T08:31:02Z",
+      "head_sha": "afe85830a7453a4507c06bd03528e99ba059f9f5",
+      "included_count": 5,
+      "pending_count": 3,
+      "pr_number": 4864
     }
   ],
   "created_at": "2026-12-28T08:30:28Z",
@@ -135,13 +142,7 @@
       ],
       "number": 4863,
       "title": "fix(FAR-3639): drop legacy workspace_path when saving environment profile form"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3640-workspace-selection-issue",
       "head_sha": "045691868ea5f6af685ae795f41a9a9194c417b0",
@@ -153,7 +154,13 @@
       ],
       "number": 4864,
       "title": "fix(FAR-3640): return unsupported-provider issue from workspaceSelectionIssue"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3641-backslash-logical-paths",
       "head_sha": "559419d7b1844e1378c159afc62809103f986047",
@@ -191,6 +198,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T08:30:58Z",
+  "updated_at": "2026-12-28T08:31:02Z",
   "version": 1
 }
