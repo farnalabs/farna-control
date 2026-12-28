@@ -29,6 +29,7 @@ from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT
 from farna.core.library_service.onboarding_deliver_ticket import LOCAL_CONNECTOR_TYPE
 from farna.core.onboarding_jobs.branch_safety import (
     BranchSafetyError,
+    assert_changed_paths_in_scope,
     assert_changed_paths_not_forbidden,
     assert_valid_ref_name,
 )
@@ -514,7 +515,11 @@ async def _materialize_forge_workspace(adapter: CodeSourceAdapter, ref: str, roo
         path = item.get("path")
         if not isinstance(path, str) or item.get("type") == "tree" or not _repo_relative(path):
             continue
-        if Path(path).suffix.lower() in _BINARY_SUFFIXES:
+        if Path(path).suffix.lower() in _BINARY_SUFFIXES or _sensitive_context_file(path):
+            continue
+        try:
+            assert_changed_paths_not_forbidden([path])
+        except BranchSafetyError:
             continue
         try:
             record = await adapter.read_file(path, ref=ref)
@@ -678,6 +683,11 @@ class _WorkspaceDeliverSandbox:
             if path not in changes:
                 originals[path] = target.read_text(encoding="utf-8", errors="replace") if target.exists() else ""
             changes[path] = content
+        if request.changed_path_scope:
+            try:
+                assert_changed_paths_in_scope(changes.keys(), request.changed_path_scope)
+            except BranchSafetyError as exc:
+                raise DeliverValidationError(str(exc)) from exc
         diff_parts: list[str] = []
         deliver_files: list[DeliverChangedFile] = []
         for path, content in changes.items():

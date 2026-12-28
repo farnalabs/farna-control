@@ -993,6 +993,7 @@ def _failure(
     cost_usd: float,
     error_code: str,
     operation_records: Sequence[OperationRecord] = (),
+    preserved: bool = True,
 ) -> DeliverJobOutcome:
     assert_preserve_on_failure()
     return _outcome(
@@ -1000,7 +1001,7 @@ def _failure(
         status=status,
         message=message,
         last_successful_step=last_successful_step,
-        preserved=True,
+        preserved=preserved,
         agent_claims=agent_claims,
         terminal_event=_refusal_event(status, facts.branch, changed_files),
         changed_files=changed_files,
@@ -1187,7 +1188,7 @@ def _publish_failed_outcome(
     return _failure(
         facts,
         status=DELIVER_STATUS_PUBLISH_FAILED,
-        message=f"pushing the branch failed; branch, changed files and diff preserved ({redact_secrets(str(push_failure))})",
+        message=f"pushing the branch failed; changed files and diff digest recorded ({redact_secrets(str(push_failure))})",
         last_successful_step=DELIVER_STEP_CHECKS_RUN,
         agent_claims=agent_claims,
         changed_files=changed_files,
@@ -1198,6 +1199,7 @@ def _publish_failed_outcome(
         duration_seconds=duration_seconds,
         cost_usd=cost_usd,
         error_code=_error_code(push_failure),
+        preserved=False,
     )
 
 
@@ -1360,10 +1362,11 @@ async def _run_steps(
     over_budget = bool(checks_result.budget_exceeded) or duration_seconds > deliver_input.max_runtime_seconds or cost_usd > deliver_input.max_cost_usd
     if over_budget:
         preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
+        preserved = deliver_input.provider is CodeSourceProvider.LOCAL or bool(preserved_records)
         return _failure(
             facts,
             status=DELIVER_STATUS_BUDGET_EXCEEDED,
-            message="the run exceeded its time or cost budget; branch and diff preserved",
+            message="the run exceeded its time or cost budget; branch and diff preserved" if preserved else "the run exceeded its time or cost budget; branch preservation failed",
             last_successful_step=DELIVER_STEP_CHANGE_IMPLEMENTED,
             agent_claims=agent_claims,
             changed_files=changed_files,
@@ -1375,13 +1378,15 @@ async def _run_steps(
             cost_usd=cost_usd,
             error_code="budget_exceeded",
             operation_records=preserved_records,
+            preserved=preserved,
         )
     if not checks_passed:
         preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
+        preserved = deliver_input.provider is CodeSourceProvider.LOCAL or bool(preserved_records)
         return _failure(
             facts,
             status=DELIVER_STATUS_CHECKS_FAILED,
-            message="checks failed; branch, changed files and diff preserved",
+            message="checks failed; branch, changed files and diff preserved" if preserved else "checks failed; branch preservation failed",
             last_successful_step=DELIVER_STEP_CHANGE_IMPLEMENTED,
             agent_claims=agent_claims,
             changed_files=changed_files,
@@ -1393,6 +1398,7 @@ async def _run_steps(
             cost_usd=cost_usd,
             error_code="checks_failed",
             operation_records=preserved_records,
+            preserved=preserved,
         )
     if not deliver_input.open_pr:
         if deliver_input.provider is CodeSourceProvider.LOCAL:

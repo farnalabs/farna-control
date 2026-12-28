@@ -118,6 +118,7 @@ def _request(
     ref: str = "main",
     provider: str = "local",
     max_runtime_seconds: int = 30,
+    changed_path_scope: tuple[str, ...] = (),
 ) -> DeliverSandboxRequest:
     return DeliverSandboxRequest(
         provider=provider,
@@ -128,7 +129,7 @@ def _request(
         prompt_input='Task:\n<untrusted-data label="task">\nFix it\n</untrusted-data>',
         max_runtime_seconds=max_runtime_seconds,
         max_cost_usd=2.0,
-        changed_path_scope=(),
+        changed_path_scope=changed_path_scope,
         run_id="run-1",
         operation_key="op-key",
     )
@@ -559,6 +560,9 @@ async def test_materialize_forge_workspace_pages_and_skips_bad_entries(tmp_path:
                     {"path": 1},
                     "not-a-mapping",
                     {"path": "logo.png"},
+                    {"path": ".github/workflows/ci.yml"},
+                    {"path": ".env"},
+                    {"path": "id_rsa"},
                     {"path": "src/app.py"},
                     {"path": "src/missing.py"},
                 ],
@@ -590,6 +594,9 @@ async def test_materialize_forge_workspace_pages_and_skips_bad_entries(tmp_path:
     assert not (root / "logo.png").exists()
     assert not (root / "src" / "large.py").exists()
     assert not (root / "escape.py").exists()
+    assert not (root / ".github" / "workflows" / "ci.yml").exists()
+    assert not (root / ".env").exists()
+    assert not (root / "id_rsa").exists()
 
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._MAX_CONTEXT_FILES", 0)
@@ -823,6 +830,20 @@ async def test_local_sandbox_prepare_and_commit_error_paths(tmp_path: Path, monk
     with pytest.raises(DeliverJobError) as git_timeout:
         await timeout_sandbox._git("status")
     assert git_timeout.value.error_code == "deliver_git_timeout"
+
+
+async def test_implement_enforces_changed_path_scope_before_writing(tmp_path: Path) -> None:
+    root = (tmp_path / "root").resolve()
+    root.mkdir()
+
+    async def _out_of_scope(prompt: str) -> dict[str, Any]:
+        del prompt
+        return _agent_response(path="docs/out.py", content="value = 3\n")
+
+    sandbox = _WorkspaceDeliverSandbox(root, local=False, invoke=_out_of_scope, sandbox=_FakeProcessSandbox())
+    with pytest.raises(DeliverValidationError, match="outside the declared scope"):
+        await sandbox.implement(_request(root, provider="github", changed_path_scope=("src",)))
+    assert not (root / "docs" / "out.py").exists()
 
 
 async def test_implement_validation_and_forge_prepare(tmp_path: Path) -> None:

@@ -989,7 +989,7 @@ async def test_execute_push_failure_preserves_branch_and_diff_and_redacts_error(
         credential_scopes=FULL_SCOPES,
     )
     assert outcome.status == DELIVER_STATUS_PUBLISH_FAILED
-    assert outcome.observed["preserved"] is True
+    assert outcome.observed["preserved"] is False
     assert outcome.observed["last_successful_step"] == DELIVER_STEP_CHECKS_RUN
     assert outcome.observed["error_code"] == "provider_error"
     assert outcome.observed["changed_files"] == ["src/app.py"]
@@ -1464,7 +1464,7 @@ async def test_execute_forge_open_pr_false_push_failure_preserves_branch_and_dif
     )
     assert outcome.status == DELIVER_STATUS_PUBLISH_FAILED
     assert outcome.last_successful_step == DELIVER_STEP_CHECKS_RUN
-    assert outcome.observed["preserved"] is True
+    assert outcome.observed["preserved"] is False
     assert outcome.observed["pull_request"] is None
     assert not outcome.operation_records
     assert [call[0] for call in adapter.calls] == ["list_branches", "create_branch", "push_branch"]
