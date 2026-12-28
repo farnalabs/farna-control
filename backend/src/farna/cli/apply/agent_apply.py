@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from farna.cli.apply import _CREATED
 from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure
 from farna.cli.apply.models import (
     AgentEntity,
