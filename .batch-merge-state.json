@@ -1,5 +1,89 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T16:00:45Z",
+  "attempt": 0,
+  "base_sha": "dd34164f518e6e20b7478bf008b4a12152c6b29a",
+  "batch_head_sha": "dd34164f518e6e20b7478bf008b4a12152c6b29a",
+  "batch_id": "1798475426-d95b0706",
+  "branch": "batch/1798475426-d95b0706",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T16:30:27Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "4f12628381d03a38469e6f656436afe4a7d3b8e4",
+      "number": 4857,
+      "reason": "not approved",
+      "title": "feat(FAR-3568): onboarding runner preflight and immutable run snapshot"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "3d33df6589c566ca765395c2b5ea4129f2a5547b",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "4a1262b38afff4de4c1bdc706e59371d33212cb0",
+      "number": 4884,
+      "reason": "not approved",
+      "title": "feat(FAR-3403): run digest-pinned job container with enforcement sidecar"
+    },
+    {
+      "head_sha": "2f0087fa6c1ae4a755ea0d8ce61bf58081122753",
+      "number": 4885,
+      "reason": "not approved",
+      "title": "ci(FAR-3675): trim high-frequency workflow triggers and runner spend"
+    },
+    {
+      "head_sha": "9b9ff666475ebcd1d17c7e1c404e52ad15c61e68",
+      "number": 4890,
+      "reason": "not approved",
+      "title": "feat(FAR-3656) [partial]: show admins which SCIM changes were rejected"
+    },
+    {
+      "head_sha": "f18061d55802351baa87f5e17084275f0d40ed30",
+      "number": 4899,
+      "reason": "not approved",
+      "title": "ci(FAR-3672): cut failed and superseded CI and validation runner waste"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "slop/FAR-3175-settings-license-spec",
+      "head_sha": "e4b1a3172e63b142298dd3b9186054ffe42238d8",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend"
+      ],
+      "number": 4898,
+      "title": "test(FAR-3175) [partial]: type SettingsLicenseView.spec.ts"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T16:30:27Z",
   "version": 1
 }
