@@ -201,19 +201,26 @@ class FindFixSandbox(Protocol):
     """Runtime seam that edits the workspace, runs commands and commits."""
 
     @property
-    def worktree_path(self) -> str | None: ...
+    def worktree_path(self) -> str | None:
+        raise NotImplementedError("worktree_path is provided by the selected sandbox runner")
 
-    async def is_clean(self) -> bool: ...
+    async def is_clean(self) -> bool:
+        raise NotImplementedError("is_clean is provided by the selected sandbox runner")
 
-    async def prepare(self, *, branch: str, base_ref: str) -> None: ...
+    async def prepare(self, *, branch: str, base_ref: str) -> None:
+        raise NotImplementedError("prepare is provided by the selected sandbox runner")
 
-    async def write_file(self, path: str, content: str) -> None: ...
+    async def write_file(self, path: str, content: str) -> None:
+        raise NotImplementedError("write_file is provided by the selected sandbox runner")
 
-    async def run_command(self, command: str) -> Any: ...
+    async def run_command(self, command: str) -> Any:
+        raise NotImplementedError("run_command is provided by the selected sandbox runner")
 
-    async def changed_files(self) -> Sequence[str]: ...
+    async def changed_files(self) -> Sequence[str]:
+        raise NotImplementedError("changed_files is provided by the selected sandbox runner")
 
-    async def commit(self, message: str) -> Any: ...
+    async def commit(self, message: str) -> Any:
+        raise NotImplementedError("commit is provided by the selected sandbox runner")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1106,23 +1113,6 @@ async def _publish_forge_change(
         return _outcome(
             status=STATUS_PR_OPENED,
             summary="existing pull request reused; no duplicate created",
-            observed=observed,
-            agent_reported=_agent_report(proposal),
-            input_sha256=input_sha256,
-            operation_key=keys["run"],
-            records=records,
-            trail=trail,
-        )
-    pr_record = _find_record(records, keys["pr"])
-    if pr_record is not None:
-        pr = _pr_from_record(pr_record)
-        observed["pull_request"] = pr
-        trail.add(AuditEventType.RECOVERY, {"recovery_action": "pr_create_already_recorded", "branch": branch})
-        trail.add(AuditEventType.PR_RECORDED, {"pr_id": pr["id"] or pr["number"] or "", "pr_url": pr["url"] or ""})
-        _audit_workspace(trail, "forge_pr_record_reused")
-        return _outcome(
-            status=STATUS_PR_OPENED,
-            summary="existing pull request recorded; no duplicate created",
             observed=observed,
             agent_reported=_agent_report(proposal),
             input_sha256=input_sha256,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -36,9 +37,21 @@ from farna.core.onboarding_jobs.find_and_fix import (
     STATUS_PR_OPENED,
     CommandObservation,
     CommitObservation,
+    DefectReport,
+    FileChange,
     FindFixInput,
     FindFixInputError,
+    FindFixProposal,
+    FindFixSandbox,
     FindFixValidationError,
+    _BudgetTracker,
+    _coerce_command_observation,
+    _coerce_commit_observation,
+    _file_content,
+    _find_existing_branch,
+    _result_pull_request,
+    _validate_observed_changed_paths,
+    _verify_proposal,
     collect_find_fix_context,
     execute_find_and_fix_job,
     parse_find_fix_input,
@@ -463,6 +476,7 @@ async def test_existing_open_pr_is_reused_without_duplicate() -> None:
         "source_branch": branch,
         "url": "https://forge.test/acme/repo/pull/3",
     }
+    adapter.pull_requests.append({"id": "1", "source_branch": "unrelated"})
     adapter.pull_requests.append(existing)
     sandbox = FakeSandbox(script=_valid_script())
     outcome = await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
@@ -545,6 +559,7 @@ async def test_existing_matching_branch_is_reused_without_duplicate_push() -> No
     branch = _branch_for(request)
     for change in VALID_PROPOSAL["changes"]:
         adapter.remote_files[(branch, change["path"])] = change["content"]
+    adapter.branches.append({"name": "unrelated-branch", "commit_sha": "other-sha"})
     adapter.branches.append({"name": branch, "commit_sha": "remote-branch-sha"})
     sandbox = FakeSandbox(script=_valid_script())
     outcome = await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=_proposal_callback(VALID_PROPOSAL))
@@ -787,3 +802,408 @@ def test_operation_record_round_trip_keeps_existing_identifier() -> None:
     records = (OperationRecord(key=key, operation="pr.create", identifier="https://forge.test/pr/1"),)
     assert records[0].operation == "pr.create"
     assert records[0].identifier == "https://forge.test/pr/1"
+
+
+def test_parse_input_covers_edge_validation_errors() -> None:
+    with pytest.raises(FindFixInputError):
+        parse_find_fix_input(["not", "a", "mapping"])  # type: ignore[arg-type]
+    base: dict[str, Any] = {
+        "provider": "github",
+        "owner": "acme",
+        "repository": "repo",
+        "run_id": "r",
+        "credential_scopes": _scopes(),
+    }
+    bad_payloads: list[dict[str, Any]] = [
+        {**base, "provider": ""},
+        {**base, "provider": None},
+        {**base, "owner": 42},
+        {**base, "ref": ""},
+        {**base, "ref": 7},
+        {**base, "credential_scopes": ["repository.read", ""]},
+        {**base, "default_branch": 5},
+        {**base, "default_branch": "  "},
+        {**base, "bug_focus": "bad\x00text"},
+        {**base, "bug_focus": "bad\x07text"},
+        {**base, "allowed_paths": "src"},
+        {**base, "allowed_paths": [f"d{index}" for index in range(21)]},
+        {**base, "allowed_paths": [42]},
+        {**base, "allowed_paths": ["  "]},
+        {**base, "allowed_paths": ["C:\\abs"]},
+        {**base, "allowed_paths": ["/abs"]},
+        {**base, "allowed_paths": ["src/.git"]},
+        {**base, "max_seconds": "60"},
+        {**base, "max_seconds": True},
+        {**base, "max_cost_usd": "5"},
+        {**base, "max_cost_usd": True},
+    ]
+    for payload in bad_payloads:
+        with pytest.raises(FindFixInputError):
+            parse_find_fix_input(payload)
+    whitespace_focus = parse_find_fix_input({**base, "bug_focus": "   "})
+    assert whitespace_focus.focus is None
+    duplicate_paths = parse_find_fix_input({**base, "allowed_paths": ["src", "src/"]})
+    assert duplicate_paths.allowed_paths == ("src",)
+    with_subfolder = parse_find_fix_input({**base, "subfolder": "packages/a"})
+    assert with_subfolder.source.subfolder == "packages/a"
+
+
+def test_proposal_validation_covers_structural_errors_and_objects() -> None:
+    with pytest.raises(FindFixValidationError):
+        validate_find_fix_proposal(["not", "a", "mapping"])  # type: ignore[arg-type]
+    bad_proposals: list[dict[str, Any]] = [
+        {**VALID_PROPOSAL, "defect": {"summary": "x", "extra": 1}},
+        {**VALID_PROPOSAL, "defect": {"summary": "x", "file": "../escape.py"}},
+        {**VALID_PROPOSAL, "defect": {"summary": "x", "line": True}},
+        {**VALID_PROPOSAL, "summary": "x" * 4001},
+        {**VALID_PROPOSAL, "test_command": None},
+        {**VALID_PROPOSAL, "test_command": ""},
+        {**VALID_PROPOSAL, "test_files": None},
+        {**VALID_PROPOSAL, "test_files": "tests/test_calc.py"},
+        {**VALID_PROPOSAL, "test_files": [f"f{index}.py" for index in range(11)]},
+        {**VALID_PROPOSAL, "test_files": [42]},
+        {**VALID_PROPOSAL, "checks": "ruff check"},
+        {**VALID_PROPOSAL, "checks": [f"check {index}" for index in range(11)]},
+        {**VALID_PROPOSAL, "checks": ["   "]},
+        {**VALID_PROPOSAL, "changes": []},
+        {**VALID_PROPOSAL, "changes": "not-a-list"},
+        {
+            **VALID_PROPOSAL,
+            "changes": [{"path": f"src/f{index}.py", "content": "x"} for index in range(11)],
+            "test_files": ["src/f0.py"],
+        },
+        {
+            **VALID_PROPOSAL,
+            "changes": [{"path": "src/calc.py", "content": "x"}, "not-a-mapping"],
+            "test_files": ["src/calc.py"],
+        },
+        {
+            **VALID_PROPOSAL,
+            "changes": [{"path": "src/calc.py", "content": "x", "extra": 1}],
+            "test_files": ["src/calc.py"],
+        },
+        {
+            **VALID_PROPOSAL,
+            "changes": [{"path": 42, "content": "x"}],
+            "test_files": ["src/calc.py"],
+        },
+        {
+            **VALID_PROPOSAL,
+            "changes": [{"path": "src/calc.py", "content": 42}],
+            "test_files": ["src/calc.py"],
+        },
+        {
+            **VALID_PROPOSAL,
+            "changes": [{"path": "src/big.py", "content": "x" * 200001}],
+            "test_files": ["src/big.py"],
+        },
+        {
+            **VALID_PROPOSAL,
+            "changes": [{"path": f"src/big{index}.py", "content": "x" * 150000} for index in range(3)],
+            "test_files": ["src/big0.py"],
+        },
+        {**VALID_PROPOSAL, "agent_reported": "claim"},
+        {**VALID_PROPOSAL, "agent_reported": {f"k{index}": "v" for index in range(6)}},
+        {**VALID_PROPOSAL, "agent_reported": {"": "v"}},
+    ]
+    for payload in bad_proposals:
+        with pytest.raises(FindFixValidationError):
+            validate_find_fix_proposal(payload)
+    no_defect_object = FindFixProposal(
+        found=False,
+        summary="No defect.",
+        defect=None,
+        test_command=None,
+        test_files=(),
+        checks=(),
+        changes=(),
+        agent_reported={},
+    )
+    accepted_no_defect = validate_find_fix_proposal(no_defect_object)
+    assert not accepted_no_defect.found
+    defect_object = FindFixProposal(
+        found=True,
+        summary="A defect.",
+        defect=DefectReport(summary="Bad divide.", file="src/calc.py", line=2, evidence="raises"),
+        test_command="pytest -q",
+        test_files=("tests/test_calc.py",),
+        checks=(),
+        changes=(FileChange(path="tests/test_calc.py", content="def test(): pass\n"),),
+        agent_reported={"summary": "fixed"},
+    )
+    accepted_defect = validate_find_fix_proposal(defect_object)
+    assert accepted_defect.defect is not None
+    assert accepted_defect.defect.summary == "Bad divide."
+    no_checks_none = {**VALID_PROPOSAL, "checks": None}
+    parsed = validate_find_fix_proposal(no_checks_none)
+    assert not parsed.checks
+    no_defect_default_agent = {**NO_DEFECT_PROPOSAL}
+    del no_defect_default_agent["changes"]
+    parsed_no_defect = validate_find_fix_proposal(no_defect_default_agent)
+    assert not parsed_no_defect.agent_reported
+    minimal_defect = {
+        "found": True,
+        "summary": "A defect without location fields.",
+        "defect": {"summary": "Minimal."},
+        "test_command": "pytest -q",
+        "test_files": ["tests/test_calc.py"],
+        "changes": [{"path": "tests/test_calc.py", "content": "def test(): pass\n"}],
+    }
+    parsed_minimal = validate_find_fix_proposal(minimal_defect)
+    assert parsed_minimal.defect is not None
+    assert parsed_minimal.defect.file is None
+    assert parsed_minimal.defect.line is None
+    assert parsed_minimal.defect.evidence is None
+
+
+def test_observation_coercers_cover_mapping_attribute_and_invalid_inputs() -> None:
+    existing_command = CommandObservation(exit_code=1, output="o", elapsed_seconds=1.0, cost_usd=0.1)
+    assert _coerce_command_observation(existing_command) == existing_command
+    mapped = _coerce_command_observation({"exit_code": 0, "stdout": "from stdout", "elapsed_seconds": 2, "cost_usd": 0.5})
+    assert mapped.exit_code == 0
+    assert mapped.output == "from stdout"
+    assert mapped.cost_usd == 0.5
+    attributed = _coerce_command_observation(SimpleNamespace(exit_code=1, stdout="attr stdout", elapsed_seconds=1, cost_usd=0))
+    assert attributed.output == "attr stdout"
+    attributed_output = _coerce_command_observation(SimpleNamespace(exit_code=0, output="attr output"))
+    assert attributed_output.output == "attr output"
+    for raw in (
+        {"exit_code": True},
+        {"exit_code": "1"},
+        {"exit_code": 0, "output": 42},
+        {"exit_code": 0, "elapsed_seconds": True},
+        {"exit_code": 0, "elapsed_seconds": -1},
+        {"exit_code": 0, "elapsed_seconds": float("nan")},
+        {"exit_code": 0, "cost_usd": True},
+        {"exit_code": 0, "cost_usd": -1},
+        {"exit_code": 0, "cost_usd": float("inf")},
+    ):
+        with pytest.raises(FindFixValidationError):
+            _coerce_command_observation(raw)
+    existing_commit = CommitObservation(commit_sha="abc", branch="main")
+    assert _coerce_commit_observation(existing_commit) == existing_commit
+    mapped_commit = _coerce_commit_observation({"commit_sha": " abc ", "branch": "feature"})
+    assert mapped_commit.commit_sha == "abc"
+    mapped_without_branch = _coerce_commit_observation({"commit_sha": "ghi"})
+    assert not mapped_without_branch.branch
+    object_commit = _coerce_commit_observation(SimpleNamespace(commit_sha="def", branch=42))
+    assert object_commit.commit_sha == "def"
+    assert not object_commit.branch
+    for raw in ({}, {"commit_sha": "  "}, {"commit_sha": 42}):
+        with pytest.raises(FindFixValidationError):
+            _coerce_commit_observation(raw)
+
+
+def test_file_content_and_result_pr_helpers_cover_fallbacks() -> None:
+    assert _file_content({"content": "hello"}) == "hello"
+    assert not _file_content({"content": 42})
+    assert not _file_content("not-a-mapping")
+    assert not _file_content(None)
+    pr = _result_pull_request({"number": "7", "url": "https://forge.test/pr/7"}, existing=True)
+    assert pr["id"] == "7"
+    assert pr["number"] == "7"
+    assert pr["url"] == "https://forge.test/pr/7"
+    assert pr["existing"] is True
+    empty_pr = _result_pull_request({})
+    assert empty_pr["id"] is None
+    assert empty_pr["number"] is None
+    assert empty_pr["url"] is None
+
+
+def test_changed_path_validation_rejects_empty_and_out_of_scope() -> None:
+    with pytest.raises(BranchSafetyError, match="no changed files"):
+        _validate_observed_changed_paths([], _input())
+    request = _input(allowed_paths=["src"])
+    assert _validate_observed_changed_paths(["src/calc.py"], request) == ("src/calc.py",)
+    with pytest.raises(BranchSafetyError, match="outside the declared scope"):
+        _validate_observed_changed_paths(["tests/test_calc.py"], request)
+    with pytest.raises(FindFixValidationError):
+        _validate_observed_changed_paths(["../escape.py"], request)
+
+
+async def test_find_existing_branch_returns_none_for_local_provider() -> None:
+    local_request = _input(provider="local", owner=None, repository=None, workspace="/host/workspace")
+    found = await _find_existing_branch(FakeAdapter(provider=CodeSourceProvider.LOCAL), branch="onboarding/find-and-fix/x", request=local_request)
+    assert found is None
+
+
+async def test_existing_branch_with_different_content_pushes_without_recreating_branch() -> None:
+    adapter = FakeAdapter()
+    request = _input()
+    branch = _branch_for(request)
+    adapter.branches.append({"name": branch, "commit_sha": "old-sha"})
+    adapter.remote_files[(branch, "tests/test_calc.py")] = "old test"
+    sandbox = FakeSandbox(script=_valid_script())
+    outcome = await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_PR_OPENED
+    assert outcome.observed["existing_branch"] is True
+    names = _call_names(adapter)
+    assert "create_branch" not in names
+    assert names.count("push_branch") == 2
+    _assert_schema_valid(outcome)
+    missing_adapter = FakeAdapter()
+    missing_adapter.branches.append({"name": branch, "commit_sha": "old-sha"})
+    missing_outcome = await execute_find_and_fix_job(
+        missing_adapter,
+        FakeSandbox(script=_valid_script()),
+        request=request,
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+    )
+    assert missing_outcome.status == STATUS_PR_OPENED
+    assert _call_names(missing_adapter).count("push_branch") == 2
+
+
+async def test_context_skips_invalid_list_entries_and_duplicate_paths() -> None:
+    class WeirdListAdapter(FakeAdapter):
+        async def list_files(self, **kwargs: Any) -> _ListResult:
+            self.calls.append(("list_files", kwargs))
+            return _ListResult(
+                [
+                    {"path": "dir/"},
+                    {"path": "../escape.py"},
+                    "not-a-mapping",
+                    {"path": "src/calc.py"},
+                    {"path": "src/calc.py"},
+                ]
+            )
+
+    context = await collect_find_fix_context(WeirdListAdapter(), _input())
+    assert context.inspected_paths == ("src/calc.py",)
+
+
+async def test_sandbox_protocol_methods_fail_loudly_when_unimplemented() -> None:
+    class _UnimplementedSandbox(FindFixSandbox):
+        pass
+
+    sandbox = _UnimplementedSandbox()
+    with pytest.raises(NotImplementedError):
+        _ = sandbox.worktree_path
+    with pytest.raises(NotImplementedError):
+        await sandbox.is_clean()
+    with pytest.raises(NotImplementedError):
+        await sandbox.prepare(branch="b", base_ref="main")
+    with pytest.raises(NotImplementedError):
+        await sandbox.write_file("a.py", "x")
+    with pytest.raises(NotImplementedError):
+        await sandbox.run_command("echo hi")
+    with pytest.raises(NotImplementedError):
+        await sandbox.changed_files()
+    with pytest.raises(NotImplementedError):
+        await sandbox.commit("message")
+
+
+async def test_existing_pull_request_found_only_after_branch_push_is_reused() -> None:
+    class PostPushAdapter(FakeAdapter):
+        async def create_branch(self, branch: str, *, from_ref: str = "main", **kwargs: Any) -> dict[str, Any]:
+            created = await super().create_branch(branch, from_ref=from_ref, **kwargs)
+            self.pull_requests.append({"id": "9", "number": "3", "source_branch": branch, "url": "https://forge.test/pr/3"})
+            return created
+
+    adapter = PostPushAdapter()
+    sandbox = FakeSandbox(script=_valid_script())
+    outcome = await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_PR_OPENED
+    assert outcome.observed["pull_request"]["url"] == "https://forge.test/pr/3"
+    assert outcome.observed["pull_request"]["existing"] is True
+    assert "create_pull_request" not in _call_names(adapter)
+    _assert_schema_valid(outcome)
+
+
+async def test_budget_exceeded_after_post_fix_test_and_after_check() -> None:
+    adapter = FakeAdapter()
+    request = _input(max_seconds=60, max_cost_usd=1.0)
+    post_fix_over = FakeSandbox(
+        script=[
+            CommandObservation(exit_code=1, output="fails", elapsed_seconds=10, cost_usd=0.1),
+            CommandObservation(exit_code=0, output="passes", elapsed_seconds=51, cost_usd=0.1),
+        ]
+    )
+    outcome = await execute_find_and_fix_job(adapter, post_fix_over, request=request, run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_FAILED
+    assert outcome.failure_code == FAILURE_BUDGET_EXCEEDED
+    check_over = FakeSandbox(
+        script=[
+            CommandObservation(exit_code=1, output="fails", elapsed_seconds=10, cost_usd=0.1),
+            CommandObservation(exit_code=0, output="passes", elapsed_seconds=10, cost_usd=0.1),
+            CommandObservation(exit_code=0, output="check", elapsed_seconds=45, cost_usd=0.1),
+        ]
+    )
+    outcome_check = await execute_find_and_fix_job(adapter, check_over, request=request, run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome_check.status == STATUS_FAILED
+    assert outcome_check.failure_code == FAILURE_BUDGET_EXCEEDED
+
+
+async def test_observed_changed_file_outside_proposal_is_refused() -> None:
+    adapter = FakeAdapter()
+    sandbox = FakeSandbox(script=_valid_script(), changed_override=["src/calc.py", "tests/test_calc.py", "src/extra.py"])
+    with pytest.raises(FindFixValidationError, match="outside the proposal"):
+        await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+
+
+async def test_verify_proposal_guard_requires_defect_and_test_command() -> None:
+    invalid_proposal = FindFixProposal(
+        found=True,
+        summary="Claim without details",
+        defect=None,
+        test_command=None,
+        test_files=(),
+        checks=(),
+        changes=(),
+        agent_reported={},
+    )
+    with pytest.raises(FindFixValidationError, match="requires a defect and test command"):
+        await _verify_proposal(
+            FakeSandbox(),
+            proposal=invalid_proposal,
+            observed={"test_runs": [], "checks": []},
+            budget=_BudgetTracker(60, 1.0),
+        )
+
+
+async def test_gitlab_source_without_owner_uses_repository_location() -> None:
+    adapter = FakeAdapter(provider=CodeSourceProvider.GITLAB)
+    sandbox = FakeSandbox(script=_valid_script())
+    request = _input(provider="gitlab", owner=None, repository="group/repo")
+    outcome = await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_PR_OPENED
+    assert outcome.observed["target"] == "gitlab:group/repo"
+    _assert_schema_valid(outcome)
+
+
+async def test_context_includes_subfolder_metadata_and_redacts_file_content() -> None:
+    adapter = FakeAdapter(files={"src/calc.py": f"token = '{SECRET_TOKEN}'\n"})
+    request = _input(subfolder="src")
+    context = await collect_find_fix_context(adapter, request)
+    assert SECRET_TOKEN not in context.prompt_input
+    assert "subfolder" in context.prompt_input
+    assert DATA_START in context.prompt_input
+
+
+async def test_retry_with_pr_record_only_returns_recorded_pull_request() -> None:
+    adapter = FakeAdapter()
+    request = _input()
+    target = "github:acme/repo"
+    records = (
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="run.create", run_id="run-1"),
+            operation="run.create",
+            identifier="run-1",
+        ),
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="pr.create", run_id="run-1"),
+            operation="pr.create",
+            identifier="42",
+        ),
+    )
+    outcome = await execute_find_and_fix_job(
+        adapter,
+        FakeSandbox(script=_valid_script()),
+        request=request,
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+        records=records,
+    )
+    assert outcome.status == STATUS_PR_OPENED
+    assert outcome.observed["pull_request"]["id"] == "42"
+    assert outcome.observed["pull_request"]["existing"] is True
+    assert not adapter.calls
+    _assert_schema_valid(outcome)
