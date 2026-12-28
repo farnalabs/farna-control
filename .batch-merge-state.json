@@ -1,5 +1,103 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T03:03:19Z",
+  "attempt": 0,
+  "base_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+  "batch_head_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+  "batch_id": "1798427066-69fb1396",
+  "branch": "batch/1798427066-69fb1396",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T03:04:26Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "0027ae66920a771980fb52e465b2739f43f83ceb",
+      "number": 4791,
+      "reason": "not approved",
+      "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
+    },
+    {
+      "head_sha": "c2c9a254f56514299d7d46d2e04238aae69a3e44",
+      "number": 4823,
+      "reason": "not approved",
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "93f982690bc236d984a80e095d39c72100b44cff",
+      "number": 4846,
+      "reason": "not approved",
+      "title": "fix(FAR-1706): land post-merge governance posture follow-ups"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "sonarqube/code-smells-3",
+      "head_sha": "6e750e9fa5aea6d0d6f4ff40b572cad2ebb407b8",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "sonarqube",
+        "batch-carry-forward"
+      ],
+      "number": 4841,
+      "title": "fix(FAR-366) [partial]: code_smells - cli apply SonarCloud findings"
+    },
+    {
+      "head_ref": "deliver/far-1396-minors",
+      "head_sha": "907c1974b1399cfa2c8286f923cbb7766091c472",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4847,
+      "title": "fix(FAR-1396): address set_relation follow-up review minors"
+    },
+    {
+      "head_ref": "fix/far-2343-release-followups",
+      "head_sha": "ccfc490fff41e28c661bba817f9533f2fbce7951",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4848,
+      "title": "docs(FAR-2343): land release multi-arch follow-up wording fixes"
+    },
+    {
+      "head_ref": "renovate/javascript-dependencies",
+      "head_sha": "cadd5b49e12c4e65adc04b9e7598b6a017df4b1b",
+      "labels": [
+        "area: frontend"
+      ],
+      "number": 4849,
+      "title": "chore(deps): update javascript dependencies"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T03:04:26Z",
   "version": 1
 }
