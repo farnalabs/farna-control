@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     case,
+    literal_column,
     text,
 )
 from sqlalchemy.ext.compiler import compiles
@@ -409,7 +410,7 @@ class Run(OrgScoped):
     @classmethod
     def _trigger_type_expression(cls) -> ColumnElement[str]:
         return case(
-            (cls.alert_provider.isnot(None), OBSERVABILITY_ALERT_TRIGGER_TYPE),
+            (cls.alert_provider.isnot(None), literal_column("'observability_alert'")),
             else_=cls.stored_trigger_type,
         )
 

@@ -8,7 +8,8 @@ from types import ModuleType
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 
 from farna.db.crud.run import (
@@ -315,3 +316,13 @@ def test_build_created_run_persists_observability_provenance() -> None:
     assert alert_run.alert_provider == "sentry"
     assert plain_run.trigger_type == "webhook"
     assert plain_run.alert_provider is None
+
+
+def test_hybrid_trigger_type_expressions_compile_without_bound_parameters() -> None:
+    for model in (Trigger, Run, TriggerEvent):
+        stmt = select(model.trigger_type, func.count()).group_by(model.trigger_type)
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        assert "THEN 'observability_alert'" in sql
+        assert "%(param_" not in sql
+        assert "observability_alert" not in {str(value) for value in compiled.params.values()}

@@ -12,6 +12,7 @@ from sqlalchemy import (
     Uuid,
     case,
     func,
+    literal_column,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
@@ -123,6 +124,6 @@ class TriggerEvent(OrgScoped):
     @classmethod
     def _trigger_type_expression(cls) -> ColumnElement[str]:
         return case(
-            (cls.alert_provider.isnot(None), OBSERVABILITY_ALERT_TRIGGER_TYPE),
+            (cls.alert_provider.isnot(None), literal_column("'observability_alert'")),
             else_=cls.stored_trigger_type,
         )

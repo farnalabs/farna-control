@@ -17,6 +17,7 @@ from sqlalchemy import (
     case,
     event,
     func,
+    literal_column,
     text,
 )
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -139,7 +140,7 @@ class Trigger(SoftDeleteMixin, OrgScoped):
     @classmethod
     def _trigger_type_expression(cls) -> ColumnElement[str]:
         return case(
-            (cls.alert_provider.isnot(None), OBSERVABILITY_ALERT_TRIGGER_TYPE),
+            (cls.alert_provider.isnot(None), literal_column("'observability_alert'")),
             else_=cls.stored_trigger_type,
         )
 
