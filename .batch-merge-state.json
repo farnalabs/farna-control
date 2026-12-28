@@ -1,5 +1,216 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T02:00:27Z",
+  "attempt": 0,
+  "base_sha": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac",
+  "batch_head_sha": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac",
+  "batch_id": "1798423295-66eebe36",
+  "branch": "batch/1798423295-66eebe36",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T02:01:36Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "f5b528a9bd35edd2c1f9dbc7876c7ec7e14e0d89",
+      "number": 4791,
+      "reason": "not approved",
+      "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
+    },
+    {
+      "head_sha": "c2c9a254f56514299d7d46d2e04238aae69a3e44",
+      "number": 4823,
+      "reason": "not approved",
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "aaa17960fab5019d1268e5f894f86877f4ed0784",
+      "number": 4846,
+      "reason": "not approved",
+      "title": "fix(FAR-1706): land post-merge governance posture follow-ups"
+    },
+    {
+      "head_sha": "9fda9cc302a9c9f0651a2c61c9487f6e23fdd58d",
+      "number": 4847,
+      "reason": "not approved",
+      "title": "fix(FAR-1396): address set_relation follow-up review minors"
+    },
+    {
+      "head_sha": "ccfc490fff41e28c661bba817f9533f2fbce7951",
+      "number": 4848,
+      "reason": "not approved",
+      "title": "docs(FAR-2343): land release multi-arch follow-up wording fixes"
+    },
+    {
+      "head_sha": "a8ecdc0139832b940643ec6e0fe18c0d5af73de0",
+      "number": 4849,
+      "reason": "not approved",
+      "title": "chore(deps): update javascript dependencies"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3634-recommendation-cap",
+      "head_sha": "be8dfd4fc3f143a5940df828824015082ce9afc2",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4834,
+      "title": "fix(FAR-3634): stop a recommendation raising autonomy above the earned level"
+    },
+    {
+      "head_ref": "fix/far-3644-scim-okta-group-patch",
+      "head_sha": "a75eee4eaecfc9bd4e5109b9ceb98151d92ebb22",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4835,
+      "title": "fix(FAR-3644): accept Okta SCIM PATCH member display and echoed resource id"
+    },
+    {
+      "head_ref": "slop/FAR-3175-pipeline-editor-branch-spec",
+      "head_sha": "8553d0edaa3b2b87f18b407251d9fa696bf702d0",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend"
+      ],
+      "number": 4836,
+      "title": "test(FAR-3175) [partial]: type PipelineEditorViewBranch.spec.ts"
+    },
+    {
+      "head_ref": "sonarqube/code-smells-0",
+      "head_sha": "c8beaf4c361de6f55e2c28b460fd0f6eb080f159",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "sonarqube"
+      ],
+      "number": 4837,
+      "title": "fix(FAR-366) [partial]: code_smells - scripts SonarCloud findings"
+    },
+    {
+      "head_ref": "sonarqube/code-smells-1",
+      "head_sha": "44885feaaa0b8332d5a4f9be00e08e95cdf47757",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "sonarqube"
+      ],
+      "number": 4838,
+      "title": "fix(FAR-366) [partial]: code_smells - core SonarCloud findings"
+    },
+    {
+      "head_ref": "sonarqube/code-smells-2",
+      "head_sha": "1b9777072672a5a6ace9dfa45fab1f3daca35537",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "sonarqube"
+      ],
+      "number": 4839,
+      "title": "fix(FAR-366) [partial]: code_smells - api SonarCloud findings"
+    },
+    {
+      "head_ref": "slop/FAR-3293-next3",
+      "head_sha": "c4b227377cb5ee8e8afb599d69a76e7b69a4894a",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend"
+      ],
+      "number": 4840,
+      "title": "refactor(FAR-3293) [partial]: extract node inspector from PipelineEditorView"
+    },
+    {
+      "head_ref": "sonarqube/code-smells-3",
+      "head_sha": "43dbdf703bdfa7dea9477b003d4d479e70aea25a",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "sonarqube"
+      ],
+      "number": 4841,
+      "title": "fix(FAR-366) [partial]: code_smells - cli apply SonarCloud findings"
+    },
+    {
+      "head_ref": "sonarqube/code-smells-4",
+      "head_sha": "2eb710a11590f3a4ee906516431f6953445cfd2d",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend",
+        "sonarqube"
+      ],
+      "number": 4842,
+      "title": "fix(FAR-366) [partial]: code_smells - frontend composables SonarCloud findings"
+    },
+    {
+      "head_ref": "sonarqube/code-smells-5",
+      "head_sha": "fcd549b9c3e12afe8f80e6d0f3a2f3ade606dc65",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: ci",
+        "sonarqube"
+      ],
+      "number": 4843,
+      "title": "fix(FAR-366) [partial]: code_smells - deploy Dockerfile SonarCloud findings"
+    },
+    {
+      "head_ref": "sonarqube/code-smells-6",
+      "head_sha": "7aac0bf304068b39f7a02de4234673429620c92c",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: ci",
+        "sonarqube"
+      ],
+      "number": 4844,
+      "title": "fix(FAR-366) [partial]: code_smells - .github dedup script SonarCloud findings"
+    },
+    {
+      "head_ref": "sonarqube/code-smells-7",
+      "head_sha": "867982f0af9462ce46b7da0f2c7c267a0d6957da",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "sonarqube"
+      ],
+      "number": 4845,
+      "title": "fix(FAR-366) [partial]: code_smells - launcher upgrade SonarCloud findings"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T02:01:36Z",
   "version": 1
 }
