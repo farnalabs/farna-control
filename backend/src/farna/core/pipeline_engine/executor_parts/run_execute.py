@@ -59,6 +59,7 @@ from farna.core.pipeline_engine.error_codes import (
     canonicalize_error_for_write,
     exception_error_code,
     is_check_blocked_code,
+    sanitize_error_text,
 )
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.event_broker import RunEventBroker
@@ -1328,7 +1329,7 @@ class RunExecuteMixin(_ExecutorHost):
         connector_hub: Any | None,
     ) -> Run | None:
         from farna.core.onboarding_jobs.contracts import JobKind
-        from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED
+        from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED, FindFixError
         from farna.core.onboarding_jobs.find_and_fix_runtime import run_find_and_fix_onboarding_job
         from farna.core.onboarding_jobs.policy import parse_onboarding_job_policy
 
@@ -1361,10 +1362,24 @@ class RunExecuteMixin(_ExecutorHost):
                 final_status = "failed"
                 error_code = outcome.failure_code or "onboarding_job_failed"
                 error_detail = outcome.summary
-        except Exception as exc:
+        except FindFixError as exc:
+            _log.warning(
+                "pipeline.onboarding_job_failed",
+                extra={"run_id": str(run_id), "error_code": exc.error_code},
+                exc_info=True,
+            )
             final_status = "failed"
-            error_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
-            error_detail = str(exc)
+            error_code = exc.error_code
+            error_detail = sanitize_error_text(str(exc))
+        except Exception as exc:
+            _log.exception(
+                "pipeline.onboarding_job_failed",
+                extra={"run_id": str(run_id)},
+                exc_info=True,
+            )
+            final_status = "failed"
+            error_code = exception_error_code(exc)
+            error_detail = sanitize_error_text(str(exc))
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,

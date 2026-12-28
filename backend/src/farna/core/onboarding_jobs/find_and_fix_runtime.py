@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
-import re
 import shlex
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
@@ -20,8 +22,10 @@ from farna.connectors.code_source import (
     CodeSourceProvider,
 )
 from farna.core.connector_hub import ConnectorNotFoundError
+from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT_TOKEN_RATE
 from farna.core.library_service.onboarding_find_fix import FIND_FIX_INPUT_SCHEMA, FIND_FIX_PROMPT
 from farna.core.onboarding_jobs.branch_safety import BranchSafetyError, assert_valid_ref_name
+from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.find_and_fix import (
     CommandObservation,
     CommitObservation,
@@ -32,20 +36,51 @@ from farna.core.onboarding_jobs.find_and_fix import (
     FindFixOutcome,
     FindFixValidationError,
     _is_repo_relative_path,
+    _validate_command,
     execute_find_and_fix_job,
     parse_find_fix_input,
 )
+from farna.core.onboarding_jobs.idempotency import OPERATIONS, OperationRecord
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
+from farna.core.pricing import get_pricing
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
+from farna.db.crud.run_node_outputs import read_run_outputs
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
 from farna.db.rls import set_rls_org
 
 _INPUT_SCHEMA_FIELDS = frozenset(FIND_FIX_INPUT_SCHEMA["properties"]) | {"run_id"}
-_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_COMMAND_OUTPUT_BYTES = 4096
+_SCRUBBED_ENV_KEYS = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "VIRTUAL_ENV",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+)
+
+
+def _scrubbed_command_env() -> dict[str, str]:
+    env = {key: os.environ[key] for key in _SCRUBBED_ENV_KEYS if key in os.environ}
+    env["HOME"] = tempfile.gettempdir()
+    return env
+
+
+async def _reap_process(process: Any) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
+    await process.wait()
 
 
 class _LocalCodeSourceAdapter:
@@ -106,15 +141,18 @@ class _LocalGitSandbox:
             "git",
             *args,
             cwd=str(self._root),
+            env=_scrubbed_command_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=wait_seconds or _GIT_TIMEOUT_SECONDS)
         except TimeoutError:
-            process.kill()
-            await process.wait()
+            await _reap_process(process)
             raise FindFixError("git operation timed out", error_code="find_fix_git_timeout") from None
+        except asyncio.CancelledError:
+            await _reap_process(process)
+            raise
         return process.returncode or 0, stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace")
 
     async def is_clean(self) -> bool:
@@ -148,35 +186,31 @@ class _LocalGitSandbox:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 
-    async def run_command(self, command: str) -> CommandObservation:
+    async def run_command(self, command: str, *, timeout_seconds: float | None = None) -> CommandObservation:
+        _validate_command(command, "sandbox command")
         tokens = shlex.split(command)
-        if not tokens:
-            raise FindFixValidationError("command must not be empty")
-        env = os.environ.copy()
-        index = 0
-        while index < len(tokens) and _ENV_ASSIGNMENT_RE.fullmatch(tokens[index]):
-            key, value = tokens[index].split("=", 1)
-            env[key] = value
-            index += 1
-        if index >= len(tokens):
-            raise FindFixValidationError("command has no executable")
+        timeout = float(self._timeout)
+        if timeout_seconds is not None:
+            timeout = max(0.001, min(float(timeout_seconds), timeout))
         started = time.monotonic()
         process = await asyncio.create_subprocess_exec(
-            *tokens[index:],
+            *tokens,
             cwd=str(self._root),
-            env=env,
+            env=_scrubbed_command_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=self._timeout)
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
             exit_code = int(process.returncode or 0)
             output = (stdout + stderr).decode("utf-8", errors="replace")
         except TimeoutError:
-            process.kill()
-            await process.wait()
+            await _reap_process(process)
             exit_code = 124
             output = "command timed out"
+        except asyncio.CancelledError:
+            await _reap_process(process)
+            raise
         return CommandObservation(
             exit_code=exit_code,
             output=output[-_MAX_COMMAND_OUTPUT_BYTES:],
@@ -224,23 +258,38 @@ class _LocalGitSandbox:
         return CommitObservation(commit_sha=stdout.strip(), branch=self._branch)
 
 
-def _apply_policy_scopes(payload: dict[str, Any], policy: OnboardingJobPolicy) -> None:
-    raw_scopes = payload.get("credential_scopes")
-    if raw_scopes is None:
-        payload["credential_scopes"] = sorted(policy.credential_scopes)
+def _resolve_open_pr(payload: dict[str, Any], policy: OnboardingJobPolicy) -> bool:
+    if "open_pr" not in payload:
+        return policy.open_pr
+    raw_open_pr = payload["open_pr"]
+    if not isinstance(raw_open_pr, bool):
+        raise FindFixInputError("open_pr must be a boolean")
+    if raw_open_pr and not policy.open_pr:
+        raise FindFixInputError("open_pr is not permitted by the onboarding policy")
+    return raw_open_pr
+
+
+def _apply_policy_scopes(payload: dict[str, Any], policy: OnboardingJobPolicy, *, effective_open_pr: bool) -> None:
+    if "credential_scopes" not in payload:
+        allowed = allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=effective_open_pr)
+        payload["credential_scopes"] = sorted(set(policy.credential_scopes) & allowed)
         return
+    raw_scopes = payload["credential_scopes"]
     if isinstance(raw_scopes, Sequence) and not isinstance(raw_scopes, str):
         excess = {str(scope).strip() for scope in raw_scopes if isinstance(scope, str)} - set(policy.credential_scopes)
         if excess:
             raise FindFixInputError(f"credential_scopes exceed the onboarding policy: {sorted(excess)}")
 
 
-def _apply_policy_open_pr(payload: dict[str, Any], policy: OnboardingJobPolicy) -> None:
-    raw_open_pr = payload.get("open_pr")
-    if raw_open_pr is True and not policy.open_pr:
-        raise FindFixInputError("open_pr is not permitted by the onboarding policy")
-    payload.setdefault("open_pr", policy.open_pr)
-    payload.setdefault("default_branch", policy.default_branch)
+def _apply_policy_open_pr(payload: dict[str, Any], policy: OnboardingJobPolicy) -> bool:
+    effective_open_pr = _resolve_open_pr(payload, policy)
+    payload["open_pr"] = effective_open_pr
+    if "default_branch" in payload:
+        raw_branch = payload["default_branch"]
+        if not isinstance(raw_branch, str) or raw_branch.strip() != policy.default_branch:
+            raise FindFixInputError("default_branch must match the onboarding policy default branch")
+    payload["default_branch"] = policy.default_branch
+    return effective_open_pr
 
 
 def _apply_policy_paths(payload: dict[str, Any], policy: OnboardingJobPolicy) -> None:
@@ -261,8 +310,8 @@ def _apply_policy_paths(payload: dict[str, Any], policy: OnboardingJobPolicy) ->
 def build_find_fix_input(*, run_id: str, input_payload: Mapping[str, Any], policy: OnboardingJobPolicy) -> FindFixInput:
     payload: dict[str, Any] = {key: value for key, value in input_payload.items() if key in _INPUT_SCHEMA_FIELDS and key != "run_id"}
     payload["run_id"] = str(run_id)
-    _apply_policy_scopes(payload, policy)
-    _apply_policy_open_pr(payload, policy)
+    effective_open_pr = _apply_policy_open_pr(payload, policy)
+    _apply_policy_scopes(payload, policy, effective_open_pr=effective_open_pr)
     _apply_policy_paths(payload, policy)
     return parse_find_fix_input(payload)
 
@@ -394,6 +443,52 @@ async def _resolve_backend_id(*, org_id: uuid.UUID, session_factory: Callable[[]
     return cast(uuid.UUID, backend.id)
 
 
+def _coerce_token_count(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if value < 0:
+        return None
+    return int(value)
+
+
+def _reply_token_usage(reply: Any) -> dict[str, int] | None:
+    usage = getattr(reply, "usage_metadata", None)
+    if not isinstance(usage, Mapping):
+        metadata = getattr(reply, "response_metadata", None)
+        usage = (metadata.get("token_usage") or metadata.get("usage")) if isinstance(metadata, Mapping) else None
+    if not isinstance(usage, Mapping):
+        return None
+    input_tokens = _coerce_token_count(usage.get("input_tokens", usage.get("prompt_tokens")))
+    output_tokens = _coerce_token_count(usage.get("output_tokens", usage.get("completion_tokens")))
+    if input_tokens is None and output_tokens is None:
+        return None
+    total_tokens = _coerce_token_count(usage.get("total_tokens"))
+    resolved_input = input_tokens or 0
+    resolved_output = output_tokens or 0
+    if total_tokens is None:
+        total_tokens = resolved_input + resolved_output
+    return {"input_tokens": resolved_input, "output_tokens": resolved_output, "total_tokens": total_tokens}
+
+
+def _backend_provider_model(backend: Any) -> tuple[str, str]:
+    identifier = getattr(backend, "backend_id", "")
+    if isinstance(identifier, str) and "/" in identifier:
+        provider, model_id = identifier.split("/", 1)
+        return provider, model_id
+    return "", ""
+
+
+def _estimate_model_cost(provider: str, model_id: str, usage: Mapping[str, int] | None) -> float:
+    if not usage:
+        return 0.0
+    input_tokens = int(usage.get("input_tokens", 0))
+    output_tokens = int(usage.get("output_tokens", 0))
+    pricing = get_pricing(provider, model_id)
+    if pricing is not None:
+        return (input_tokens / 1000.0) * pricing.input_price_per_1k + (output_tokens / 1000.0) * pricing.output_price_per_1k
+    return float(Decimal(input_tokens) * INPUT_TOKEN_RATE + Decimal(output_tokens) * OUTPUT_TOKEN_RATE)
+
+
 async def resolve_find_fix_agent(
     request: FindFixInput,
     *,
@@ -407,13 +502,56 @@ async def resolve_find_fix_agent(
         raise FindFixError("no model backend hub is available for the find-and-fix agent", error_code="find_fix_model_backend_unavailable")
     backend_id = await _resolve_backend_id(org_id=org_id, session_factory=session_factory, graph_json=graph_json)
     backend = await model_backend_hub.get(backend_id)
+    provider, model_id = _backend_provider_model(backend)
 
-    async def _run(context: FindFixContext) -> dict[str, Any]:
+    async def _run(context: FindFixContext) -> tuple[dict[str, Any], float, dict[str, int] | None]:
         rendered = FIND_FIX_PROMPT.replace("{{ input }}", context.prompt_input)
         reply = await backend.invoke([HumanMessage(content=rendered)])
-        return _extract_json_object(_response_text(reply))
+        usage = _reply_token_usage(reply)
+        cost = _estimate_model_cost(provider, model_id, usage)
+        return _extract_json_object(_response_text(reply)), cost, usage
 
     return _run
+
+
+def operation_records_from_stored_outputs(outputs: Mapping[str, Any] | None) -> tuple[OperationRecord, ...]:
+    """Extract idempotency records from a run's persisted node outputs."""
+    if not isinstance(outputs, Mapping):
+        return ()
+    records: dict[str, OperationRecord] = {}
+    for output in outputs.values():
+        if not isinstance(output, Mapping):
+            continue
+        evidence = output.get("evidence")
+        if not isinstance(evidence, Mapping):
+            continue
+        raw_records = evidence.get("operation_records")
+        if isinstance(raw_records, str) or not isinstance(raw_records, Sequence):
+            continue
+        for item in raw_records:
+            if not isinstance(item, Mapping):
+                continue
+            key = item.get("key")
+            operation = item.get("operation")
+            identifier = item.get("identifier")
+            if not isinstance(key, str) or not key or not isinstance(operation, str) or operation not in OPERATIONS:
+                continue
+            if identifier is not None and not isinstance(identifier, str):
+                continue
+            records.setdefault(key, OperationRecord(key=key, operation=operation, identifier=identifier))
+    return tuple(records.values())
+
+
+async def load_find_fix_operation_records(*, run_id: str, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> tuple[OperationRecord, ...]:
+    """Load idempotency records persisted in the run's node output evidence."""
+    try:
+        parsed_run_id = uuid.UUID(str(run_id))
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise FindFixError("run_id must be a UUID to load persisted operation records", error_code="find_fix_invalid_run_id") from exc
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        outputs = await read_run_outputs(session, run_id=parsed_run_id, organisation_id=org_id)
+    return operation_records_from_stored_outputs(outputs)
 
 
 async def run_find_and_fix_onboarding_job(
@@ -426,9 +564,10 @@ async def run_find_and_fix_onboarding_job(
     connector_hub: Any | None,
     model_backend_hub: Any | None,
     graph_json: Mapping[str, Any],
-    records: Sequence[Any] = (),
+    records: Sequence[OperationRecord] | None = None,
 ) -> FindFixOutcome:
     request = build_find_fix_input(run_id=run_id, input_payload=input_payload, policy=policy)
+    effective_records = tuple(records) if records is not None else await load_find_fix_operation_records(run_id=run_id, org_id=org_id, session_factory=session_factory)
     adapter = await resolve_code_source_adapter(request, org_id=org_id, session_factory=session_factory, connector_hub=connector_hub)
     sandbox = await resolve_find_fix_sandbox(request, org_id=org_id, session_factory=session_factory)
     run_agent = await resolve_find_fix_agent(
@@ -438,11 +577,13 @@ async def run_find_and_fix_onboarding_job(
         model_backend_hub=model_backend_hub,
         graph_json=graph_json,
     )
-    return await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=run_agent, records=records)
+    return await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=run_agent, records=effective_records)
 
 
 __all__ = [
     "build_find_fix_input",
+    "load_find_fix_operation_records",
+    "operation_records_from_stored_outputs",
     "resolve_code_source_adapter",
     "resolve_find_fix_agent",
     "resolve_find_fix_sandbox",

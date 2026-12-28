@@ -94,41 +94,195 @@ _PROPOSAL_FIELDS = frozenset({"found", "summary", "defect", "test_command", "tes
 _DEFECT_FIELDS = frozenset({"summary", "file", "line", "evidence"})
 _CHANGE_FIELDS = frozenset({"path", "content"})
 _SHELL_METACHARS = (";", "&", "|", "`", "$(", "${", "\n", "\r", "\x00", "(", ")")
-_SHELL_WRAPPERS = frozenset(
+_ALLOWED_TEST_EXECUTABLES = frozenset(
     {
-        "sh",
-        "bash",
-        "zsh",
-        "dash",
-        "ksh",
-        "fish",
-        "csh",
-        "tcsh",
-        "cmd",
-        "cmd.exe",
-        "powershell",
-        "powershell.exe",
-        "pwsh",
-        "pwsh.exe",
-        "env",
-        "sudo",
-        "su",
-        "doas",
-        "eval",
-        "exec",
-        "command",
-        "xargs",
-        "busybox",
+        "pytest",
+        "py.test",
+        "python",
+        "python3",
+        "ruff",
+        "mypy",
+        "flake8",
+        "coverage",
+        "node",
+        "npm",
+        "pnpm",
+        "yarn",
+        "vitest",
+        "jest",
+        "eslint",
+        "tsc",
+        "vue-tsc",
+        "go",
+        "cargo",
+        "git",
     }
 )
-_DANGEROUS_GIT_SUBCOMMANDS = frozenset({"push", "merge", "rebase", "reset", "clean", "tag", "filter-branch", "update-ref", "gc", "prune"})
-_GIT_GLOBAL_VALUE_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix"})
+_ALLOWED_PYTHON_MODULES = frozenset({"pytest", "unittest", "ruff", "mypy", "flake8", "coverage", "compileall"})
+_ALLOWED_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "show", "rev-parse", "ls-files", "branch", "checkout", "switch"})
+_ALLOWED_GIT_READ_FLAGS = frozenset(
+    {
+        "--porcelain",
+        "--short",
+        "-s",
+        "--stat",
+        "--oneline",
+        "--name-only",
+        "--quiet",
+        "-w",
+        "--untracked-files",
+        "--show-current",
+        "--",
+    }
+)
+_ALLOWED_GIT_BRANCH_FLAGS = frozenset({"-a", "-r", "--list", "--show-current"})
+_ALLOWED_GIT_CHECKOUT_FLAGS = frozenset({"-b", "-B", "--quiet", "-q"})
+_ALLOWED_RUFF_SUBCOMMANDS = frozenset({"check", "format"})
+_ALLOWED_PACKAGE_SUBCOMMANDS = frozenset({"test", "run"})
+_ALLOWED_GO_SUBCOMMANDS = frozenset({"test", "vet", "build", "version"})
+_ALLOWED_CARGO_SUBCOMMANDS = frozenset({"test", "check", "clippy", "build", "version"})
+_TOOL_FLAGS: dict[str, frozenset[str]] = {
+    "pytest": frozenset(
+        {
+            "-q",
+            "-v",
+            "-vv",
+            "-x",
+            "-s",
+            "-ra",
+            "-rf",
+            "-l",
+            "-W",
+            "-k",
+            "-m",
+            "-p",
+            "--tb",
+            "--disable-warnings",
+            "--no-header",
+            "--no-summary",
+            "--co",
+            "--collect-only",
+            "--maxfail",
+            "--timeout",
+            "--",
+        }
+    ),
+    "ruff": frozenset(
+        {
+            "--fix",
+            "--diff",
+            "--check",
+            "--quiet",
+            "--verbose",
+            "--no-cache",
+            "--select",
+            "--ignore",
+            "--extend-select",
+            "--extend-ignore",
+            "--line-length",
+            "--target-version",
+            "--output-format",
+            "--preview",
+            "--respect-gitignore",
+            "--show-files",
+            "--statistics",
+            "--",
+        }
+    ),
+    "mypy": frozenset(
+        {
+            "--strict",
+            "--ignore-missing-imports",
+            "--no-error-summary",
+            "--python-version",
+            "--show-error-codes",
+            "--package",
+            "--module",
+            "--exclude",
+            "--no-incremental",
+            "--cache-dir",
+            "--",
+        }
+    ),
+    "flake8": frozenset({"--select", "--ignore", "--max-line-length", "--count", "--statistics", "--quiet", "--"}),
+    "coverage": frozenset({"run", "report", "--branch", "--include", "--omit", "--fail-under", "--quiet", "--"}),
+    "git": _ALLOWED_GIT_READ_FLAGS,
+    "node": frozenset({"--test", "--check", "--version", "--"}),
+    "eslint": frozenset({"--quiet", "--max-warnings", "--no-cache", "--ext", "--format", "--", "run"}),
+    "tsc": frozenset({"--noEmit", "--project", "-p", "--build", "-b", "--pretty", "--version", "--"}),
+    "vue-tsc": frozenset({"--noEmit", "--project", "-p", "--build", "-b", "--pretty", "--version", "--"}),
+    "vitest": frozenset({"run", "--run", "--coverage", "--reporter", "--project", "--", "test"}),
+    "jest": frozenset({"run", "--run", "--coverage", "--reporter", "--", "test"}),
+    "go": frozenset(
+        {
+            "-v",
+            "-run",
+            "-count",
+            "-race",
+            "-short",
+            "-mod",
+            "--",
+        }
+    ),
+    "cargo": frozenset(
+        {
+            "--all-targets",
+            "--all-features",
+            "--no-default-features",
+            "-q",
+            "--quiet",
+            "--workspace",
+            "-p",
+            "--package",
+            "--features",
+            "--",
+        }
+    ),
+    "npm": frozenset({"--silent", "--quiet", "--no-color", "--", "-s", "--version", "-v"}),
+    "pnpm": frozenset({"--silent", "--quiet", "--no-color", "--", "-s", "--version", "-v"}),
+    "yarn": frozenset({"--silent", "--quiet", "--no-color", "--", "-s", "--version", "-v"}),
+}
+_VALUE_FLAGS = frozenset(
+    {
+        "-k",
+        "-m",
+        "-p",
+        "-W",
+        "--tb",
+        "--maxfail",
+        "--timeout",
+        "--select",
+        "--ignore",
+        "--extend-select",
+        "--extend-ignore",
+        "--line-length",
+        "--target-version",
+        "--output-format",
+        "--python-version",
+        "--package",
+        "--module",
+        "--exclude",
+        "--cache-dir",
+        "--max-line-length",
+        "--include",
+        "--omit",
+        "--fail-under",
+        "--max-warnings",
+        "--ext",
+        "--format",
+        "--project",
+        "--reporter",
+        "-run",
+        "-count",
+        "-mod",
+        "--features",
+    }
+)
 _DEFAULT_BRANCH_NAMES = frozenset({"main", "master", "trunk", "develop"})
-_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
-_BRANCH_DELETE_FLAG_RE = re.compile(r"^-[A-Za-z]*[dD][A-Za-z]*$")
-_RM_FLAG_RE = re.compile(r"^-[A-Za-z]*[rfRF][A-Za-z]*$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _MARKER_TEXT_RE = re.compile(r"(?i)<\s*/?\s*untrusted-data")
+_SAFE_ARG_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@%\[\]#\-]+$")
+_SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@%\[\]# \-]+$")
 
 
 class FindFixError(RuntimeError):
@@ -237,7 +391,7 @@ class FindFixSandbox(Protocol):
     async def write_file(self, path: str, content: str) -> None:
         raise NotImplementedError("write_file is provided by the selected sandbox runner")
 
-    async def run_command(self, command: str) -> Any:
+    async def run_command(self, command: str, *, timeout_seconds: float | None = None) -> Any:
         raise NotImplementedError("run_command is provided by the selected sandbox runner")
 
     async def changed_files(self) -> Sequence[str]:
@@ -301,6 +455,10 @@ class _BudgetTracker:
         self.max_cost_usd = max_cost_usd
         self.elapsed_seconds = 0.0
         self.cost_usd = 0.0
+        self.agent_cost_usd = 0.0
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self._has_agent_usage = False
         self._started_at = time.monotonic()
         self._timed_out = False
 
@@ -311,8 +469,24 @@ class _BudgetTracker:
         self.elapsed_seconds += observation.elapsed_seconds
         self.cost_usd += observation.cost_usd
 
-    def record_agent_cost(self, cost_usd: float) -> None:
-        self.cost_usd += max(0.0, float(cost_usd))
+    def record_agent_cost(self, cost_usd: float, *, input_tokens: int | None = None, output_tokens: int | None = None) -> None:
+        cost = max(0.0, float(cost_usd))
+        self.cost_usd += cost
+        self.agent_cost_usd += cost
+        if input_tokens is not None and output_tokens is not None:
+            self._has_agent_usage = True
+            self.input_tokens += max(0, int(input_tokens))
+            self.output_tokens += max(0, int(output_tokens))
+
+    def agent_usage_snapshot(self) -> dict[str, Any] | None:
+        if not self._has_agent_usage:
+            return None
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "total_tokens": self.input_tokens + self.output_tokens,
+            "cost_usd": round(self.agent_cost_usd, 6),
+        }
 
     def mark_timed_out(self) -> None:
         self._timed_out = True
@@ -336,9 +510,9 @@ class _BudgetTracker:
 
 
 def _optional_text(payload: Mapping[str, Any], key: str) -> str | None:
-    value = payload.get(key)
-    if value is None:
+    if key not in payload:
         return None
+    value = payload[key]
     if not isinstance(value, str):
         raise FindFixInputError(f"{key} must be a string")
     return value
@@ -357,8 +531,6 @@ def _normalise_provider(raw: Any) -> CodeSourceProvider:
 
 
 def _validate_focus(raw: Any) -> str | None:
-    if raw is None:
-        return None
     if not isinstance(raw, str):
         raise FindFixInputError("bug_focus must be a string")
     if "\x00" in raw:
@@ -374,8 +546,6 @@ def _validate_focus(raw: Any) -> str | None:
 
 
 def _validate_allowed_paths(raw: Any) -> tuple[str, ...]:
-    if raw is None:
-        return ()
     if isinstance(raw, str) or not isinstance(raw, Sequence):
         raise FindFixInputError("allowed_paths must be a list of repository-relative path prefixes")
     if len(raw) > MAX_ALLOWED_PATH_PREFIXES:
@@ -393,8 +563,6 @@ def _validate_allowed_paths(raw: Any) -> tuple[str, ...]:
 
 
 def _validate_seconds(raw: Any) -> int:
-    if raw is None:
-        return DEFAULT_MAX_SECONDS
     if isinstance(raw, bool) or not isinstance(raw, int):
         raise FindFixInputError("max_seconds must be an integer")
     if not MIN_SECONDS <= raw <= MAX_SECONDS:
@@ -403,8 +571,6 @@ def _validate_seconds(raw: Any) -> int:
 
 
 def _validate_cost(raw: Any) -> float:
-    if raw is None:
-        return DEFAULT_MAX_COST_USD
     if isinstance(raw, bool) or not isinstance(raw, int | float):
         raise FindFixInputError("max_cost_usd must be a number")
     value = float(raw)
@@ -415,9 +581,13 @@ def _validate_cost(raw: Any) -> float:
 
 def _parse_source(payload: Mapping[str, Any]) -> CodeSource:
     provider = _normalise_provider(payload.get("provider"))
+    if provider is CodeSourceProvider.LOCAL and ("owner" in payload or "repository" in payload):
+        raise FindFixInputError("local code sources cannot use owner/repository")
     owner = _optional_text(payload, "owner")
     repository = _optional_text(payload, "repository")
     workspace = _optional_text(payload, "workspace")
+    if not isinstance(workspace, str) or not workspace.strip():
+        raise FindFixInputError("workspace is required for the find-and-fix job")
     ref_raw = payload.get("ref", "main")
     if not isinstance(ref_raw, str) or not ref_raw.strip():
         raise FindFixInputError("ref must be a non-empty string")
@@ -473,15 +643,19 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
     open_pr = payload.get("open_pr", True)
     if not isinstance(open_pr, bool):
         raise FindFixInputError("open_pr must be a boolean")
+    focus = _validate_focus(payload["bug_focus"]) if "bug_focus" in payload else None
+    allowed_paths = _validate_allowed_paths(payload["allowed_paths"]) if "allowed_paths" in payload else ()
+    max_seconds = _validate_seconds(payload["max_seconds"]) if "max_seconds" in payload else DEFAULT_MAX_SECONDS
+    max_cost_usd = _validate_cost(payload["max_cost_usd"]) if "max_cost_usd" in payload else DEFAULT_MAX_COST_USD
     return FindFixInput(
         source=source,
         run_id=run_id.strip(),
         credential_scopes=_parse_scopes(payload, open_pr=open_pr),
         open_pr=open_pr,
-        focus=_validate_focus(payload.get("bug_focus")),
-        allowed_paths=_validate_allowed_paths(payload.get("allowed_paths")),
-        max_seconds=_validate_seconds(payload.get("max_seconds")),
-        max_cost_usd=_validate_cost(payload.get("max_cost_usd")),
+        focus=focus,
+        allowed_paths=allowed_paths,
+        max_seconds=max_seconds,
+        max_cost_usd=max_cost_usd,
         default_branch=_parse_default_branch(payload),
     )
 
@@ -510,38 +684,7 @@ def _validate_repo_path(value: Any, label: str) -> str:
 
 
 def _reject_forbidden_command(command: str, label: str) -> None:
-    raise FindFixValidationError(f"{label} requests a forbidden shell or repository operation: {command!r}")
-
-
-def _git_subcommand(tokens: Sequence[str]) -> int:
-    index = 0
-    while index < len(tokens) and tokens[index].startswith("-"):
-        flag = tokens[index]
-        if flag in _GIT_GLOBAL_VALUE_FLAGS:
-            index += 2
-            continue
-        index += 1
-    return index
-
-
-def _validate_git_tokens(command: str, label: str, tokens: Sequence[str], start: int) -> None:
-    args = tokens[start:]
-    sub_index = _git_subcommand(args)
-    if sub_index >= len(args):
-        return
-    subcommand = args[sub_index].lower()
-    rest = args[sub_index + 1 :]
-    if subcommand in _DANGEROUS_GIT_SUBCOMMANDS:
-        _reject_forbidden_command(command, label)
-    if subcommand == "branch" and any(arg in {"-d", "-D", "--delete", "-m", "-M", "--move"} or _BRANCH_DELETE_FLAG_RE.fullmatch(arg) or arg.startswith("--delete=") for arg in rest):
-        _reject_forbidden_command(command, label)
-    if subcommand in {"checkout", "switch"}:
-        for index, arg in enumerate(rest):
-            lowered = arg.lower()
-            if lowered in _DEFAULT_BRANCH_NAMES:
-                _reject_forbidden_command(command, label)
-            if arg in {"-b", "-B"} and index + 1 < len(rest) and rest[index + 1].lower() in _DEFAULT_BRANCH_NAMES:
-                _reject_forbidden_command(command, label)
+    raise FindFixValidationError(f"{label} requests a forbidden or unsupported command: {command!r}")
 
 
 def _parse_command_tokens(command: str, label: str) -> list[str]:
@@ -551,31 +694,158 @@ def _parse_command_tokens(command: str, label: str) -> list[str]:
         raise FindFixValidationError(f"{label} is not a parseable command: {exc}") from exc
 
 
-def _executable_token_index(tokens: Sequence[str], command: str, label: str) -> int:
-    index = 0
-    while index < len(tokens) and _ENV_ASSIGNMENT_RE.fullmatch(tokens[index]):
-        index += 1
-    if index >= len(tokens):
-        _reject_forbidden_command(command, label)
-    return index
-
-
 def _executable_name(executable: str, command: str, label: str) -> str:
-    if "/" in executable or "\\" in executable:
+    if "/" in executable or "\\" in executable or not executable:
         _reject_forbidden_command(command, label)
-    name = executable.lower()
-    if name in _SHELL_WRAPPERS:
-        _reject_forbidden_command(command, label)
-    return name
+    return executable.lower()
 
 
-def _validate_special_command(name: str, args: Sequence[str], command: str, label: str, tokens: Sequence[str], index: int) -> None:
-    if name == "git":
-        _validate_git_tokens(command, label, tokens, index + 1)
-    if name == "gh" and len(args) >= 2 and args[0].lower() == "pr" and args[1].lower() == "merge":
+def _is_unsafe_argument(token: str) -> bool:
+    if token.startswith(("@", "/", "~")):
+        return True
+    if "\\" in token or ".." in token.split("/"):
+        return True
+    return len(token) >= 2 and token[1] == ":" and token[0].isalpha()
+
+
+def _is_safe_positional(token: str) -> bool:
+    return bool(_SAFE_ARG_RE.fullmatch(token)) and not token.startswith("-") and not _is_unsafe_argument(token)
+
+
+def _is_safe_flag_value(value: str) -> bool:
+    return bool(value) and bool(_SAFE_VALUE_RE.fullmatch(value)) and not _is_unsafe_argument(value)
+
+
+def _validate_tool_args(tool: str, args: Sequence[str], command: str, label: str) -> None:
+    allowed_flags = _TOOL_FLAGS.get(tool, frozenset())
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            if any(not _is_safe_positional(rest) for rest in args[index + 1 :]):
+                _reject_forbidden_command(command, label)
+            return
+        if arg.startswith("-"):
+            flag, has_value, value = arg.partition("=")
+            if flag not in allowed_flags:
+                _reject_forbidden_command(command, label)
+            if has_value and not _is_safe_flag_value(value):
+                _reject_forbidden_command(command, label)
+            if not has_value and flag in _VALUE_FLAGS:
+                index += 1
+                if index >= len(args) or not _is_safe_flag_value(args[index]):
+                    _reject_forbidden_command(command, label)
+            index += 1
+            continue
+        if not _is_safe_positional(arg):
+            _reject_forbidden_command(command, label)
+        index += 1
+
+
+def _validate_python_command(args: Sequence[str], command: str, label: str) -> None:
+    if len(args) == 1 and args[0] in {"--version", "-V"}:
+        return
+    if len(args) < 2 or args[0] != "-m" or args[1] not in _ALLOWED_PYTHON_MODULES:
         _reject_forbidden_command(command, label)
-    if name == "rm" and any(_RM_FLAG_RE.fullmatch(arg) or arg in {"--recursive", "--force"} for arg in args):
+    module = args[1]
+    rest = args[2:]
+    if module == "pytest":
+        _validate_tool_args("pytest", rest, command, label)
+        return
+    if module == "ruff":
+        _validate_ruff_command(rest, command, label)
+        return
+    _validate_tool_args(module, rest, command, label)
+
+
+def _validate_ruff_command(args: Sequence[str], command: str, label: str) -> None:
+    if not args:
         _reject_forbidden_command(command, label)
+    subcommand = args[0].lower()
+    if subcommand in {"version", "--version"}:
+        if len(args) != 1:
+            _reject_forbidden_command(command, label)
+        return
+    if subcommand not in _ALLOWED_RUFF_SUBCOMMANDS:
+        _reject_forbidden_command(command, label)
+    _validate_tool_args("ruff", args[1:], command, label)
+
+
+def _validate_git_ref_args(args: Sequence[str], allowed_flags: frozenset[str], command: str, label: str) -> None:
+    for arg in args:
+        if arg in allowed_flags:
+            continue
+        if arg.startswith("-") or not _is_safe_positional(arg) or arg.lower() in _DEFAULT_BRANCH_NAMES:
+            _reject_forbidden_command(command, label)
+        try:
+            assert_valid_ref_name(arg)
+        except BranchSafetyError as exc:
+            raise FindFixValidationError(f"{label} requests an invalid git ref: {arg!r}") from exc
+
+
+def _validate_git_command(args: Sequence[str], command: str, label: str) -> None:
+    if not args:
+        _reject_forbidden_command(command, label)
+    subcommand = args[0].lower()
+    if subcommand in {"--version", "version"}:
+        if len(args) != 1:
+            _reject_forbidden_command(command, label)
+        return
+    if subcommand not in _ALLOWED_GIT_SUBCOMMANDS:
+        _reject_forbidden_command(command, label)
+    rest = args[1:]
+    if subcommand == "branch":
+        _validate_git_ref_args(rest, _ALLOWED_GIT_BRANCH_FLAGS, command, label)
+        return
+    if subcommand in {"checkout", "switch"}:
+        _validate_git_ref_args(rest, _ALLOWED_GIT_CHECKOUT_FLAGS, command, label)
+        return
+    _validate_tool_args("git", rest, command, label)
+
+
+def _validate_package_runner(name: str, args: Sequence[str], command: str, label: str) -> None:
+    if len(args) == 1 and args[0] in {"--version", "-v"}:
+        return
+    if not args or args[0] not in _ALLOWED_PACKAGE_SUBCOMMANDS:
+        _reject_forbidden_command(command, label)
+    rest = args[1:]
+    if args[0] == "run":
+        if not rest or not _is_safe_positional(rest[0]):
+            _reject_forbidden_command(command, label)
+        rest = rest[1:]
+    _validate_tool_args(name, rest, command, label)
+
+
+def _validate_subcommand_tool(name: str, subcommands: frozenset[str], args: Sequence[str], command: str, label: str) -> None:
+    if not args:
+        _reject_forbidden_command(command, label)
+    subcommand = args[0].lower()
+    if subcommand in {"version", "--version"}:
+        if len(args) != 1:
+            _reject_forbidden_command(command, label)
+        return
+    if subcommand not in subcommands:
+        _reject_forbidden_command(command, label)
+    _validate_tool_args(name, args[1:], command, label)
+
+
+def _validate_allowed_command(executable: str, args: Sequence[str], command: str, label: str) -> None:
+    if executable == "git":
+        _validate_git_command(args, command, label)
+    elif executable in {"python", "python3"}:
+        _validate_python_command(args, command, label)
+    elif executable == "ruff":
+        _validate_ruff_command(args, command, label)
+    elif executable in {"npm", "pnpm", "yarn"}:
+        _validate_package_runner(executable, args, command, label)
+    elif executable == "go":
+        _validate_subcommand_tool("go", _ALLOWED_GO_SUBCOMMANDS, args, command, label)
+    elif executable == "cargo":
+        _validate_subcommand_tool("cargo", _ALLOWED_CARGO_SUBCOMMANDS, args, command, label)
+    elif executable in {"pytest", "py.test"}:
+        _validate_tool_args("pytest", args, command, label)
+    else:
+        _validate_tool_args(executable, args, command, label)
 
 
 def _validate_command(value: Any, label: str) -> str:
@@ -587,9 +857,10 @@ def _validate_command(value: Any, label: str) -> str:
     if any(meta in command for meta in _SHELL_METACHARS):
         _reject_forbidden_command(command, label)
     tokens = _parse_command_tokens(command, label)
-    index = _executable_token_index(tokens, command, label)
-    name = _executable_name(tokens[index].strip(), command, label)
-    _validate_special_command(name, tokens[index + 1 :], command, label, tokens, index)
+    executable = _executable_name(tokens[0].strip(), command, label)
+    if executable not in _ALLOWED_TEST_EXECUTABLES:
+        _reject_forbidden_command(command, label)
+    _validate_allowed_command(executable, tokens[1:], command, label)
     return command
 
 
@@ -654,14 +925,69 @@ def _parse_changes(raw: Any) -> tuple[FileChange, ...]:
     return tuple(changes)
 
 
-def _parse_string_list(raw: Any, label: str, *, max_items: int) -> tuple[str, ...]:
-    if raw is None:
-        return ()
+def _parse_string_list(raw: Any, label: str, *, max_items: int, min_items: int = 0) -> tuple[str, ...]:
     if isinstance(raw, str) or not isinstance(raw, Sequence):
         raise FindFixValidationError(f"{label} must be a list")
+    if len(raw) < min_items:
+        raise FindFixValidationError(f"{label} must contain at least {min_items} items")
     if len(raw) > max_items:
         raise FindFixValidationError(f"{label} must contain at most {max_items} items")
-    return tuple(raw)
+    items: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise FindFixValidationError(f"{label} entries must be non-empty strings")
+        items.append(item)
+    return tuple(items)
+
+
+def _parse_optional_agent_reported(payload: Mapping[str, Any]) -> dict[str, str]:
+    if "agent_reported" not in payload:
+        return {}
+    return _parse_agent_reported(payload["agent_reported"])
+
+
+def _validate_no_defect_proposal_fields(payload: Mapping[str, Any]) -> None:
+    raw_changes = payload.get("changes", ())
+    if isinstance(raw_changes, str) or not isinstance(raw_changes, Sequence) or len(raw_changes) != 0:
+        raise FindFixValidationError("a no-defect proposal must not carry file changes")
+    if "defect" in payload:
+        _parse_defect(payload["defect"])
+    if "test_command" in payload:
+        _validate_agent_text(payload["test_command"], "test_command")
+    if "test_files" in payload:
+        _parse_string_list(payload["test_files"], "test_files", max_items=MAX_CHANGED_FILES, min_items=1)
+    if "checks" in payload:
+        _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS)
+
+
+def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> FindFixProposal:
+    if "defect" not in payload:
+        raise FindFixValidationError("a defect proposal requires a defect")
+    defect = _parse_defect(payload["defect"])
+    if "test_command" not in payload:
+        raise FindFixValidationError("a defect proposal requires a test command")
+    test_command = _validate_command(payload["test_command"], "test_command")
+    if "test_files" not in payload:
+        raise FindFixValidationError("a defect proposal requires at least one test file")
+    raw_test_files = _parse_string_list(payload["test_files"], "test_files", max_items=MAX_CHANGED_FILES, min_items=1)
+    test_files = tuple(_validate_repo_path(path, "test_files") for path in raw_test_files)
+    raw_checks = _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS) if "checks" in payload else ()
+    checks = tuple(_validate_command(command, "checks") for command in raw_checks)
+    changes = _parse_changes(payload.get("changes"))
+    change_paths = {change.path for change in changes}
+    missing_tests = [path for path in test_files if path not in change_paths]
+    if missing_tests:
+        raise FindFixValidationError(f"test_files must be included in changes: {missing_tests}")
+    return FindFixProposal(
+        found=True,
+        summary=summary,
+        defect=defect,
+        test_command=test_command,
+        test_files=test_files,
+        checks=checks,
+        changes=changes,
+        agent_reported=_parse_optional_agent_reported(payload),
+    )
 
 
 def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any]) -> FindFixProposal:
@@ -678,8 +1004,7 @@ def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any]) -> 
         raise FindFixValidationError("agent proposal requires found as a boolean")
     summary = _validate_agent_text(payload.get("summary"), "summary")
     if not found:
-        if payload.get("changes"):
-            raise FindFixValidationError("a no-defect proposal must not carry file changes")
+        _validate_no_defect_proposal_fields(payload)
         return FindFixProposal(
             found=False,
             summary=summary,
@@ -688,36 +1013,12 @@ def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any]) -> 
             test_files=(),
             checks=(),
             changes=(),
-            agent_reported=_parse_agent_reported(payload.get("agent_reported")),
+            agent_reported=_parse_optional_agent_reported(payload),
         )
-    defect = _parse_defect(payload.get("defect"))
-    test_command = _validate_command(payload.get("test_command"), "test_command")
-    raw_test_files = _parse_string_list(payload.get("test_files"), "test_files", max_items=MAX_CHANGED_FILES)
-    if not raw_test_files:
-        raise FindFixValidationError("a defect proposal requires at least one test file")
-    test_files = tuple(_validate_repo_path(path, "test_files") for path in raw_test_files)
-    raw_checks = _parse_string_list(payload.get("checks"), "checks", max_items=MAX_CHECKS)
-    checks = tuple(_validate_command(command, "checks") for command in raw_checks)
-    changes = _parse_changes(payload.get("changes"))
-    change_paths = {change.path for change in changes}
-    missing_tests = [path for path in test_files if path not in change_paths]
-    if missing_tests:
-        raise FindFixValidationError(f"test_files must be included in changes: {missing_tests}")
-    return FindFixProposal(
-        found=True,
-        summary=summary,
-        defect=defect,
-        test_command=test_command,
-        test_files=test_files,
-        checks=checks,
-        changes=changes,
-        agent_reported=_parse_agent_reported(payload.get("agent_reported")),
-    )
+    return _parse_defect_proposal_fields(payload, summary)
 
 
 def _parse_agent_reported(raw: Any) -> dict[str, str]:
-    if raw is None:
-        return {}
     if not isinstance(raw, Mapping):
         raise FindFixValidationError("agent_reported must be an object")
     if len(raw) > 5:
@@ -731,25 +1032,25 @@ def _parse_agent_reported(raw: Any) -> dict[str, str]:
 
 
 def _proposal_to_dict(proposal: FindFixProposal) -> dict[str, Any]:
-    return {
-        "found": proposal.found,
-        "summary": proposal.summary,
-        "defect": (
-            None
-            if proposal.defect is None
-            else {
-                "summary": proposal.defect.summary,
-                "file": proposal.defect.file,
-                "line": proposal.defect.line,
-                "evidence": proposal.defect.evidence,
-            }
-        ),
-        "test_command": proposal.test_command,
-        "test_files": list(proposal.test_files),
-        "checks": list(proposal.checks),
-        "changes": [{"path": change.path, "content": change.content} for change in proposal.changes],
-        "agent_reported": dict(proposal.agent_reported),
-    }
+    payload: dict[str, Any] = {"found": proposal.found, "summary": proposal.summary}
+    if proposal.defect is not None:
+        payload["defect"] = {
+            "summary": proposal.defect.summary,
+            "file": proposal.defect.file,
+            "line": proposal.defect.line,
+            "evidence": proposal.defect.evidence,
+        }
+    if proposal.test_command is not None:
+        payload["test_command"] = proposal.test_command
+    if proposal.test_files:
+        payload["test_files"] = list(proposal.test_files)
+    if proposal.checks:
+        payload["checks"] = list(proposal.checks)
+    if proposal.changes:
+        payload["changes"] = [{"path": change.path, "content": change.content} for change in proposal.changes]
+    if proposal.agent_reported:
+        payload["agent_reported"] = dict(proposal.agent_reported)
+    return payload
 
 
 def _source_location(source: CodeSource) -> str:
@@ -994,6 +1295,11 @@ async def _remote_matches_changes(
     return True
 
 
+def _pr_body_run_line(item: Mapping[str, Any]) -> str:
+    label = item.get("phase") or "check"
+    return f"- {label}: exit {item.get('exit_code')} ({redact_secrets(str(item.get('command', '')))})"
+
+
 def _pr_body(
     proposal: FindFixProposal,
     *,
@@ -1005,7 +1311,7 @@ def _pr_body(
 ) -> str:
     defect = proposal.defect
     defect_line = f"{defect.file}:{defect.line}" if defect and defect.file and defect.line else (defect.file if defect and defect.file else "not named")
-    test_lines = "\n".join(f"- {item.get('phase')}: exit {item.get('exit_code')} ({redact_secrets(str(item.get('command', '')))})" for item in test_runs)
+    test_lines = "\n".join(_pr_body_run_line(item) for item in test_runs)
     return (
         f"Find and fix: {_sanitise_message(proposal.summary)}\n\n"
         f"Defect: {_sanitise_message(defect.summary if defect else proposal.summary, 400)}\n"
@@ -1055,6 +1361,7 @@ def _base_observed(
         "worktree_path": worktree_path,
         "failure_code": None,
         "existing_branch": False,
+        "model_usage": None,
         "budget": budget.snapshot(),
     }
 
@@ -1137,15 +1444,36 @@ async def _invoke_agent(run_agent: Callable[[FindFixContext], Any], context: Fin
     return produced
 
 
+def _coerce_agent_usage(raw: Any) -> tuple[int, int] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    input_tokens = raw.get("input_tokens")
+    output_tokens = raw.get("output_tokens")
+    if isinstance(input_tokens, bool) or not isinstance(input_tokens, int | float):
+        return None
+    if isinstance(output_tokens, bool) or not isinstance(output_tokens, int | float):
+        return None
+    if input_tokens < 0 or output_tokens < 0:
+        return None
+    return int(input_tokens), int(output_tokens)
+
+
 async def _run_agent(run_agent: Callable[[FindFixContext], Any], context: FindFixContext, budget: _BudgetTracker) -> Any:
     remaining = budget.remaining_seconds()
     if remaining <= 0:
         raise TimeoutError
     produced = await asyncio.wait_for(_invoke_agent(run_agent, context), timeout=remaining)
     cost = 0.0
-    if isinstance(produced, tuple) and len(produced) == 2 and isinstance(produced[1], int | float) and not isinstance(produced[1], bool):
-        produced, cost = produced[0], float(produced[1])
-    budget.record_agent_cost(cost)
+    usage: tuple[int, int] | None = None
+    if isinstance(produced, tuple) and len(produced) in {2, 3} and isinstance(produced[1], int | float) and not isinstance(produced[1], bool):
+        cost = float(produced[1])
+        if len(produced) == 3:
+            usage = _coerce_agent_usage(produced[2])
+        produced = produced[0]
+    if usage is None:
+        budget.record_agent_cost(cost)
+    else:
+        budget.record_agent_cost(cost, input_tokens=usage[0], output_tokens=usage[1])
     return produced
 
 
@@ -1516,7 +1844,7 @@ async def _run_sandbox_command(
             budget.mark_timed_out()
             observation = CommandObservation(exit_code=124, output="command skipped: the job budget is exhausted")
         else:
-            observation = _coerce_command_observation(await asyncio.wait_for(sandbox.run_command(command), timeout=remaining))
+            observation = _coerce_command_observation(await sandbox.run_command(command, timeout_seconds=remaining))
     except TimeoutError:
         budget.mark_timed_out()
         observation = CommandObservation(exit_code=124, output="command exceeded the job time budget")
@@ -1865,6 +2193,7 @@ async def execute_find_and_fix_job(
     except TimeoutError:
         budget.mark_timed_out()
         return _budget_failure(context.input_sha256)
+    observed["model_usage"] = budget.agent_usage_snapshot()
     if budget.exceeded():
         return _budget_failure(context.input_sha256)
     proposal = validate_find_fix_proposal(raw_proposal)

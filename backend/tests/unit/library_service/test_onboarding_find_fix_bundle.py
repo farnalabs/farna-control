@@ -254,7 +254,7 @@ def test_agent_proposal_schema_matches_prompt_output_and_separates_claims() -> N
 
 
 def test_input_schema_required_fields_match_the_parser() -> None:
-    from farna.core.onboarding_jobs.find_and_fix import parse_find_fix_input
+    from farna.core.onboarding_jobs.find_and_fix import FindFixInputError, parse_find_fix_input
 
     validator = Draft202012Validator(onboarding_find_fix.FIND_FIX_INPUT_SCHEMA)
     scopes = sorted(onboarding_find_fix.REQUIRED_CREDENTIAL_SCOPES)
@@ -262,6 +262,7 @@ def test_input_schema_required_fields_match_the_parser() -> None:
         "provider": "github",
         "owner": "acme",
         "repository": "repo",
+        "workspace": "/host/workspace",
         "run_id": "run-1",
         "credential_scopes": scopes,
     }
@@ -280,6 +281,9 @@ def test_input_schema_required_fields_match_the_parser() -> None:
     assert not validator.is_valid({**valid, "provider": "unknown-forge"})
     assert not validator.is_valid({**valid, "credential_scopes": ["repository.read"]})
     assert not validator.is_valid({**local, "owner": "acme"})
+    assert not validator.is_valid({key: value for key, value in valid.items() if key != "workspace"})
+    with pytest.raises(FindFixInputError):
+        parse_find_fix_input({key: value for key, value in valid.items() if key != "workspace"})
     assert not validator.is_valid({**valid, "max_seconds": 30})
     assert not validator.is_valid({**valid, "open_pr": False, "credential_scopes": scopes})
 

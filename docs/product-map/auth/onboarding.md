@@ -127,7 +127,13 @@ the installed pipeline whose snapshot carries the `find-and-fix` onboarding
 policy is dispatched by `PipelineExecutor` into
 `execute_find_and_fix_job` through
 `backend/src/farna/core/onboarding_jobs/find_and_fix_runtime.py`, with the
-runtime refusing a workspace outside the organisation allowlist. Pinned by
+runtime refusing a workspace outside the organisation allowlist. A local
+workspace checkout is required for every provider (the job runs tests and
+commits there), test/check commands are validated against an executable and
+argument allowlist and run with a scrubbed environment, the cost budget is
+enforced from the model backend's reported token usage, and operation records
+are persisted in the run's node output so a retry reuses them instead of
+duplicating a branch or pull request. Pinned by
 `backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.

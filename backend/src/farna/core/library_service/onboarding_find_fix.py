@@ -57,7 +57,7 @@ _PROVIDER_VALUES = ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "lo
 
 FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "required": ["provider", "run_id", "credential_scopes"],
+    "required": ["provider", "run_id", "credential_scopes", "workspace"],
     "properties": {
         "provider": {
             "type": "string",
@@ -66,7 +66,7 @@ FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
         },
         "owner": {"type": "string", "description": "Repository owner, workspace or project where applicable."},
         "repository": {"type": "string", "description": "Repository or project name."},
-        "workspace": {"type": "string", "description": "Selected local host workspace reference for a local code source."},
+        "workspace": {"type": "string", "minLength": 1, "description": "Selected local host workspace checkout for the code source; required for every provider because the job runs tests and commits in a local checkout."},
         "ref": {"type": "string", "pattern": "\\S", "description": "The branch or commit to inspect."},
         "subfolder": {"type": "string", "description": "Optional repository-relative subfolder to inspect."},
         "bug_focus": {"type": "string", "maxLength": 2000, "description": "Optional description of the bug or area to inspect; never required."},
@@ -94,7 +94,6 @@ FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
         {
             "if": {"properties": {"provider": {"enum": ["local", "filesystem"]}}, "required": ["provider"]},
             "then": {
-                "required": ["workspace"],
                 "not": {"anyOf": [{"required": ["owner"]}, {"required": ["repository"]}]},
             },
             "else": {
@@ -164,6 +163,17 @@ _OBSERVED_OBJECT_SCHEMA: dict[str, Any] = {
         "worktree_path": {"type": ["string", "null"]},
         "failure_code": {"type": ["string", "null"]},
         "existing_branch": {"type": "boolean"},
+        "model_usage": {
+            "type": ["object", "null"],
+            "additionalProperties": False,
+            "required": ["input_tokens", "output_tokens", "total_tokens", "cost_usd"],
+            "properties": {
+                "input_tokens": {"type": "integer", "minimum": 0},
+                "output_tokens": {"type": "integer", "minimum": 0},
+                "total_tokens": {"type": "integer", "minimum": 0},
+                "cost_usd": {"type": "number", "minimum": 0},
+            },
+        },
         "budget": {
             "type": "object",
             "required": ["max_seconds", "max_cost_usd", "elapsed_seconds", "cost_usd"],

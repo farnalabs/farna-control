@@ -176,7 +176,11 @@ merges, force-pushes or deletes user work; a no-confident-bug outcome is valid
 with evidence; retries are idempotent; and repository/focus text is treated as
 untrusted data with secrets redacted. The installed pipeline run dispatches
 through `PipelineExecutor` into the job runtime, which requires an allowlisted
-local workspace. It is exercised by
+local workspace checkout for every provider, validates test/check commands
+against an executable and argument allowlist with a scrubbed environment,
+enforces the cost budget from reported model token usage, and reloads persisted
+operation records on a retry so branch and pull-request side effects are not
+duplicated. It is exercised by
 `backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.

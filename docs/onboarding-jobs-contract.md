@@ -66,29 +66,60 @@ installed pipeline.
 `parse_find_fix_input` validates the provider/source, optional bug focus, bounds
 on time and cost, `allowed_paths`, `default_branch` and credential scopes
 (over-scoped credentials raise `CredentialScopeError`; the job requires the four
-core scopes and never accepts a merge scope). Context collection reads a bounded
-number of repository files, redacts secrets and wraps source metadata, bug focus
-and file text in `data_boundary`, then hands the agent a single prompt input
-whose hash is recorded. The proposal is validated strictly: unknown fields,
-unsafe paths, forbidden commands (`git push`, merge, force-push, reset, branch
-delete), duplicate paths and out-of-scope test files are refused.
+core scopes and never accepts a merge scope). `workspace` is required for every
+provider because the job runs tests and commits in a local checkout; local
+sources must not carry `owner`/`repository` and forge sources require
+`repository` (and `owner` except GitLab), matching the input schema. The runtime
+policy applies the policy `default_branch` (a payload that names a different
+branch is rejected) and resolves the effective `open_pr` before defaulting
+`credential_scopes`, narrowing the defaulted scopes to
+`allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=effective_open_pr)` so a
+branch-only request is accepted with core scopes only. Context collection reads
+a bounded number of repository files, redacts secrets and wraps source metadata,
+bug focus and file text in `data_boundary`, then hands the agent a single prompt
+input whose hash is recorded. The proposal is validated strictly against the
+same shape as the proposal schema: unknown fields, unsafe paths, duplicate
+paths, out-of-scope test files, non-array or non-empty `changes` on a
+no-defect proposal, wrong-typed ignored fields and commands outside the
+test/check allowlist are refused.
+
+Test and check commands are validated against an explicit executable and
+argument allowlist (`pytest`, `python -m pytest`, `ruff`, `mypy`, `npm`/`pnpm`
+test and run scripts, `git` read/checkout/branch commands, etc.); shell
+wrappers, arbitrary binaries, path escapes, absolute paths, environment
+assignments and unsafe flags are refused. The local sandbox runner executes
+commands with an argv list (no shell) in the workspace using a scrubbed
+environment: only a small allowlist of non-secret variables (`PATH`, locale,
+temporary-directory and Python/venv settings) plus a controlled `HOME` is
+inherited, so host credentials such as `SECRET_KEY`, `FERNET_KEY` and database
+URLs never reach command-derived subprocesses.
 
 The job verifies the fix with observed commands: the failing test must exit
 non-zero before the change, then exit zero after the change, followed by the
-declared checks; a budget overrun stops the job. A failure preserves the
-dedicated branch, commit and changed paths and never deletes work. The changed
-paths are checked against the repository-relative path rules and the declared
-`allowed_paths` scope, then committed on the dedicated branch. Observed facts
-(test exit codes, changed files, commit SHA, branch, worktree path, pull request
-URL, failure code) are returned separately from the agent's reported claims, with
-audit events and operation records in the evidence.
+declared checks; a budget overrun stops the job. The cost budget is enforced
+from the agent backend's reported token usage: the runtime extracts
+`usage_metadata` (or `response_metadata.token_usage`) from the reply, prices it
+with the model pricing table (falling back to the platform per-token rates for
+unlisted models) and records the usage and cost in `observed.model_usage` and
+`observed.budget`; local sandbox commands report zero model cost. A command
+timeout or cancellation kills and reaps the child process instead of leaving it
+running. A failure preserves the dedicated branch, commit and changed paths and
+never deletes work. The changed paths are checked against the
+repository-relative path rules and the declared `allowed_paths` scope, then
+committed on the dedicated branch. Observed facts (test exit codes, changed
+files, commit SHA, branch, worktree path, model usage, pull request URL, failure
+code) are returned separately from the agent's reported claims, with audit
+events and operation records in the evidence.
 
 Publishing never writes the default branch, never merges, never force-pushes and
 never deletes user work: a local code source reports the local branch and
 worktree path without forge writes; a forge without `push` or `pr.create`
 permission reports a branch-only result; a permitted forge pushes the branch and
 opens a pull request. Retries are idempotent across `run.create`, `branch.push`
-and `pr.create`: existing operation records and existing branches/pull requests
+and `pr.create`: the executor persists the outcome (including operation records)
+as the run's node output, `run_find_and_fix_onboarding_job` reloads those
+operation records from the run's stored node outputs when the same run is
+re-executed, and existing operation records and existing branches/pull requests
 are detected and reused instead of duplicated. A valid no-confident-bug proposal
 returns `no_defect_found` with the inspected files and input hash; it is not a
 failure.
@@ -104,7 +135,9 @@ The runtime resolves the code-source adapter from the run connector hub (or the
 local filesystem workspace), requires a local checkout workspace inside the
 organisation's runner workspace allowlist for the git sandbox, and resolves the
 agent callback from the run model backend hub. A workspace outside the allowlist
-or an over-scoped policy request fails closed. Pinned by
+or an over-scoped policy request fails closed. An expected job failure keeps its
+typed error code; an unexpected failure is logged with exc_info and mapped
+through the canonical error taxonomy with a sanitised detail. Pinned by
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
 
 ## Pipeline policy declaration hook
