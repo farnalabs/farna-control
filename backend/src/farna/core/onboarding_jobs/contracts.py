@@ -47,9 +47,6 @@ def allowed_scopes_for(job: JobKind | str, *, open_pr: bool = True) -> frozenset
         return _READ_AND_LOCAL_WRITE | (_PUBLISH_PAIR if open_pr else frozenset())
     if selected is JobKind.REVIEW_A_PR:
         return frozenset({"pr.review"})
-    # Deliver a ticket may publish a branch without opening a pull request
-    # (forge open_pr=false), so ``push`` is allowed even when ``open_pr`` is
-    # false; ``pr.create`` remains gated on ``open_pr``.
     return _READ_AND_LOCAL_WRITE | _PUSH_SCOPE | (_PR_SCOPE if open_pr else frozenset())
 
 

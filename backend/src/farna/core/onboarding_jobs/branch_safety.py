@@ -10,10 +10,6 @@ from collections.abc import Iterable
 _DEFAULT_BRANCHES = frozenset({"main", "master", "trunk", "develop"})
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$")
 
-# Paths an onboarding job must never write, even when a caller supplies an
-# otherwise-empty or wide changed-path scope: repository workflow/CI settings
-# can execute arbitrary code or widen permissions, and git metadata controls
-# what a checkout records.
 _FORBIDDEN_CHANGED_PREFIXES: tuple[str, ...] = (
     ".github/workflows/",
     ".github/actions/",

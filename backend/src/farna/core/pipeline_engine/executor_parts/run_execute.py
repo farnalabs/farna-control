@@ -1240,6 +1240,20 @@ class RunExecuteMixin(_ExecutorHost):
             graph_json=graph_json,
             pipeline_name=pipeline.name,
         )
+        onboarding_run = await self._execute_onboarding_job_run(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json=graph_json,
+            snapshot=snapshot,
+            input_payload=input_payload,
+            node_type_map=node_type_map,
+            model_backend_hub=model_backend_hub,
+            connector_hub=connector_hub,
+        )
+        if onboarding_run is not None:
+            clear_run_binding_snapshot()
+            return onboarding_run
         graph_idempotent = _ref("_graph_is_idempotent")(graph_json)
 
         # Phase 6: Prepare stream config
@@ -1297,6 +1311,94 @@ class RunExecuteMixin(_ExecutorHost):
             retry_policy_eligible=retry_policy_eligible,
             failure_class_code=failure_class_code,
             transient_retry=transient_retry,
+        )
+
+    async def _execute_onboarding_job_run(
+        self,
+        *,
+        run_id: uuid.UUID,
+        org_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        graph_json: dict[str, Any],
+        snapshot: PipelineSnapshot,
+        input_payload: dict[str, Any],
+        node_type_map: dict[str, str],
+        model_backend_hub: ModelBackendHub | None,
+        connector_hub: Any | None,
+    ) -> Run | None:
+        from farna.core.onboarding_jobs.contracts import JobKind
+        from farna.core.onboarding_jobs.deliver_ticket import (
+            DELIVER_STATUS_BUDGET_EXCEEDED,
+            DELIVER_STATUS_CHECKS_FAILED,
+            DELIVER_STATUS_PR_CREATE_FAILED,
+            DELIVER_STATUS_PUBLISH_FAILED,
+        )
+        from farna.core.onboarding_jobs.deliver_ticket_runtime import run_deliver_ticket_onboarding_job
+        from farna.core.onboarding_jobs.policy import parse_onboarding_job_policy
+
+        raw_config = getattr(snapshot, "config_json", None)
+        if not isinstance(raw_config, dict):
+            return None
+        policy = parse_onboarding_job_policy(raw_config)
+        if policy is None or policy.job is not JobKind.DELIVER_A_TICKET:
+            return None
+        node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
+        completed_node_outputs: dict[str, Any] = {}
+        final_status = "complete"
+        error_code: str | None = None
+        error_detail: str | None = None
+        try:
+            outcome = await run_deliver_ticket_onboarding_job(
+                run_id=str(run_id),
+                org_id=org_id,
+                input_payload=input_payload,
+                policy=policy,
+                session_factory=self._session_factory,
+                connector_hub=connector_hub,
+                model_backend_hub=model_backend_hub,
+                graph_json=graph_json,
+            )
+            node_id = next(iter(node_ids), None)
+            if node_id is not None:
+                completed_node_outputs[node_id] = outcome.to_dict()
+            if outcome.status in {
+                DELIVER_STATUS_CHECKS_FAILED,
+                DELIVER_STATUS_PUBLISH_FAILED,
+                DELIVER_STATUS_PR_CREATE_FAILED,
+                DELIVER_STATUS_BUDGET_EXCEEDED,
+            }:
+                final_status = "failed"
+                error_code = str(outcome.observed.get("error_code") or outcome.status)
+                error_detail = outcome.message
+        except Exception as exc:
+            final_status = "failed"
+            error_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
+            error_detail = str(exc)
+        final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            completed_node_outputs=completed_node_outputs,
+            model_backend_hub=model_backend_hub,
+            connector_hub=connector_hub,
+            node_type_map=node_type_map,
+        )
+        error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
+        return await self._finalize_then_publish_completed(
+            defer_close=final_status == "complete",
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            node_type_map=node_type_map,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            node_token_usage=None,
+            completed_node_outputs=completed_node_outputs,
+            node_ids=node_ids,
         )
 
     async def _execute_admit_pre_stream(

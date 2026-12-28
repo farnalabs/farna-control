@@ -132,12 +132,31 @@ and runs `opencode run --model {{ model }} --auto --format json <
 for the supported code sources. The agent writes its `agent_claims` object to
 `/home/user/output.json` under `DELIVER_AGENT_OUTPUT_SCHEMA`, while
 `DELIVER_RESULT_SCHEMA` describes the deterministic job result with observed
-facts. The static pipeline policy declares the provider-neutral base credential
-scopes and omits `open_pr`; the run derives the selected provider's write scopes
-and publication mode from the chosen CodeSource. `execute_deliver_job` is a
-production job entry point, but the production `DeliverSandboxRunner` adapter
-that drives the pipeline engine's sandbox dispatch and the run-execution call
-site that invokes the job are not yet wired in this change.
+facts. The prompt template renders its job input through the `untrusted_data`
+sandbox template filter, which redacts secrets and wraps the value in
+`data_boundary` markers with spoofed boundary markers neutralised. The static
+pipeline policy declares the provider-neutral base credential scopes and omits
+`open_pr`: the runtime derives the selected provider's write scopes and
+publication mode from the chosen CodeSource (a forge needs `push`, plus
+`pr.create` only when opening a pull/merge request; a local workspace needs no
+forge publish scope). The collection's code-source connector references and
+requirements share the `code_source` alternative group, so one configured
+provider from the group satisfies install readiness.
+
+`backend/src/farna/core/onboarding_jobs/deliver_ticket_runtime.py` provides the
+production `DeliverSandboxRunner` and entry point
+`run_deliver_ticket_onboarding_job`: it resolves the selected allowlisted local
+workspace or a forge connector, materialises forge repository files into a
+temporary workspace, invokes the model backend to produce full-file changes
+plus agent claims and check commands, commits local branch changes, runs the
+check commands with observed exit codes, and calls `execute_deliver_job`. The
+pipeline executor calls it from `RunExecuteMixin._execute_onboarding_job_run`
+for a snapshot whose `config_json` declares the `deliver-a-ticket` onboarding
+policy, so the deterministic job runs instead of the bare sandbox node while
+pipelines without an onboarding policy are unchanged. Tests live in
+`backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`,
+`backend/tests/unit/core/onboarding_jobs/test_deliver_ticket_runtime.py` and
+`backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`.
 
 ## Audit
 
