@@ -115,7 +115,7 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
       `export_pipeline_bundle_v2`)
       <!-- behaviour: library-10 | tests: backend/tests/bdd/features/workflows/export.feature -->
 - [x] Workflow import (`import.feature`) is covered by executing BDD driving the real
-      two-phase REST surface - `POST /api/v1/libraries/import/analyse` resolves every
+      two-phase REST surface – `POST /api/v1/libraries/import/analyse` resolves every
       bundle reference (connector types to the org's local instances, schemas by
       abstract_name, model backends by name) and detects pipeline-name conflicts with a
       disambiguation suffix suggestion, then `POST /api/v1/libraries/import/confirm`
@@ -132,7 +132,7 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
       steps shows no select and keeps the automatic path; the success notice's View
       pipeline link opens `/pipelines/:id/editor`
       (`frontend/src/__tests__/LibraryPipelineWizard.spec.ts`)
-      <!-- behaviour: library-12 | tests: frontend/src/__tests__/LibraryPipelineWizard.spec.ts -->
+      <!-- behaviour: library-12 | tests: frontend/src/__tests__/LibraryPipelineWizard.spec.ts::filters unusable model backends out of the select, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no select and posts no model_backend_id when exactly one backend is usable, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no model backend select for a template with no agent steps, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::links View pipeline to the pipeline editor -->
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
