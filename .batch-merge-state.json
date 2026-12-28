@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "63c2317e1b9b263870e61d29b9b1a784cb805ceb",
-  "batch_head_sha": "476983b982e122648322440d0324f73dd6389698",
+  "batch_head_sha": "e18d953e0e55393ec820045b5bd8882c3e3ac755",
   "batch_id": "1798484431-07f15e16",
   "branch": "batch/1798484431-07f15e16",
-  "checkpointed_at": "2026-12-28T19:00:48Z",
+  "checkpointed_at": "2026-12-28T19:00:52Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 3,
       "pr_number": 4906
+    },
+    {
+      "checkpointed_at": "2026-12-28T19:00:52Z",
+      "head_sha": "e18d953e0e55393ec820045b5bd8882c3e3ac755",
+      "included_count": 2,
+      "pending_count": 2,
+      "pr_number": 4907
     }
   ],
   "created_at": "2026-12-28T19:00:31Z",
@@ -108,13 +115,7 @@
       ],
       "number": 4906,
       "title": "fix(FAR-3695): add space between snapshot identity label and digest"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3667-child-marker",
       "head_sha": "76d0cfc96a4c0d13d5fd5b3979d34f1876974800",
@@ -127,7 +128,13 @@
       ],
       "number": 4907,
       "title": "feat(FAR-3667): add owner_unresolved to the three runs child tables"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3688-invite-account-takeover",
       "head_sha": "2a59a550560dbda4ce6e994e2697a906384008e1",
@@ -157,6 +164,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T19:00:48Z",
+  "updated_at": "2026-12-28T19:00:52Z",
   "version": 1
 }
