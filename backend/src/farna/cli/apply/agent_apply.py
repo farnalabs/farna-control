@@ -28,6 +28,7 @@ from farna.cli.apply.plan import (
     KIND_BACKEND,
     KIND_SCHEMA,
     KIND_SNIPPET,
+    STATUS_CREATED,
     canonical_hash,
 )
 from farna.core.agent_composition import HARNESS_TARGETS
@@ -40,7 +41,6 @@ _AGENT_COMMANDS = "agent_commands"
 _ALLOWED_TOOLS = "allowed_tools"
 _ARCHIVED = "archived"
 _CONTENT = "content"
-_CREATED = "created"
 _DESCRIPTION = "description"
 _ENV_VAR = "env_var"
 _HARNESS = "harness"
@@ -921,7 +921,7 @@ def _apply_one_agent(  # NOSONAR S3776 - one agent apply orchestration step over
     current_entities: dict[str, Any],
 ) -> str:
     current_agents: dict[str, dict[str, Any]] = current_entities.setdefault(KIND_AGENT, {})
-    if status == _CREATED:
+    if status == STATUS_CREATED:
         response = _create_agent_identity(executor, agent)
         agent_id = str(response["id"])
         current_agent: dict[str, Any] = {
@@ -967,7 +967,7 @@ def _apply_one_agent(  # NOSONAR S3776 - one agent apply orchestration step over
         for version in sorted(agent.versions, key=lambda item: item.version):
             _apply_agent_version(executor, entity_set, agent, version, current_entities, current_agent, status)
     except Exception:
-        if status == _CREATED:
+        if status == STATUS_CREATED:
             _remove_created_agent_state(current_entities, current_agents, agent, agent_id)
         raise
     return agent_id
@@ -1021,7 +1021,7 @@ def apply_agents(  # NOSONAR S3776 - apply command orchestration over entity pla
 ) -> None:
     """Create/update agents and their immutable versions per the plan report."""
     statuses: dict[str, str] = {}
-    for report_status in (_CREATED, "updated"):
+    for report_status in (STATUS_CREATED, "updated"):
         for entry in report[report_status]:
             if entry["kind"] == KIND_AGENT:
                 statuses[entry["name"]] = report_status

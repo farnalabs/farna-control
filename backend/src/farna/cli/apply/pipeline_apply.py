@@ -32,7 +32,7 @@ from farna.cli.apply.models import (
     graph_declares_secrets,
     strip_secret_shaped_graph,
 )
-from farna.cli.apply.plan import KIND_PIPELINE, canonical_hash
+from farna.cli.apply.plan import KIND_PIPELINE, STATUS_CREATED, canonical_hash
 
 if TYPE_CHECKING:
     from farna.cli.apply.executor import ApplyExecutor
@@ -44,7 +44,6 @@ _AGENT_SLUGS_KEY = "agent_slugs"
 _DECLARED_AGENTS_KEY = "declared_agents"
 _AGENT_SLUG_BY_ID_KEY = "agent_slug_by_id"
 
-_CREATED = "created"
 _UPDATED = "updated"
 
 
@@ -589,7 +588,7 @@ def _apply_one_pipeline(
     """
     graph = resolve_graph(entity, agents, git_resolver=git_resolver, **_agent_resolution_maps(current_entities)) if entity.graph is not None else None
     business_owner_id, reliability_owner_id = resolve_owner_ids(entity, current_entities)
-    if status == _CREATED:
+    if status == STATUS_CREATED:
         response = executor._post("/pipelines", _create_payload(entity, business_owner_id, reliability_owner_id))
         pipeline_id = str(response["id"])
         # FAR-1530: a declared run_enabled (only ever false) pauses the
@@ -679,7 +678,7 @@ def _record_pipeline_failure(
         exc=exc,
         entity_label="pipeline",
     )
-    if status == _CREATED and entity is not None:
+    if status == STATUS_CREATED and entity is not None:
         pipeline_ids.pop(entity.name, None)
 
 
@@ -727,7 +726,7 @@ def apply_pipelines(
     agents = current_entities.get("agents") or {}
     current_pipelines = current_entities.get(KIND_PIPELINE) or {}
     pipeline_ids: dict[str, str] = {name: str(item["id"]) for name, item in current_pipelines.items() if item.get("id") is not None}
-    for status in (_CREATED, _UPDATED):
+    for status in (STATUS_CREATED, _UPDATED):
         for entry in tuple(report[status]):
             if entry["kind"] != KIND_PIPELINE:
                 continue
