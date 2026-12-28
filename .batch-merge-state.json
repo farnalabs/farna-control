@@ -25,14 +25,14 @@
   "continuation_run_id": "aabf8310-00c3-46b8-a2ad-2890cb8255d9",
   "created_at": "2026-12-28T04:04:25Z",
   "deterministic_repair": {
-    "at": "2026-12-28T05:18:50Z",
-    "attempt": 2,
+    "at": "2026-12-28T05:53:06Z",
+    "attempt": 3,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 4/6)')",
-    "run_id": 52225661085,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: new issues gate (SonarCloud)')",
+    "run_id": 52231010677,
     "status": "fallback",
     "transforms": []
   },
@@ -195,8 +195,60 @@
     }
   ],
   "repair_commit": "8ce6e95fc6ed5d47f5377d095439388d80a285a3",
+  "repair_retries": {
+    "52231010677::job:Validation: new issues gate (SonarCloud)": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": ",\"sessionID\":\"ses_d44c7fb99ffebwGLOvBg9dc6eD\",\"part\":{\"id\":\"prt_2bb38a1fc0017FZL0L2gy1XBqi\",\"messageID\":\"msg_2bb389304001h64OITQUXtRe4W\",\"sessionID\":\"ses_d44c7fb99ffebwGLOvBg9dc6eD\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798437381217,\"sessionID\":\"ses_d44c7fb99ffebwGLOvBg9dc6eD\",\"part\":{\"id\":\"prt_2bb38a255001h0CVTfsmg7k3Q6\",\"messageID\":\"msg_2bb389304001h64OITQUXtRe4W\",\"sessionID\":\"ses_d44c7fb99ffebwGLOvBg9dc6eD\",\"type\":\"text\",\"text\":\"Fixed the sole blocking SonarCloud issue (`python:S3776`, cognitive complexity 16 \u2192 \u226415) in `backend/src/farna/core/governance_posture.py` by extracting `_parse_environment_profile` from `_parse_binding_snapshot`, preserving behavior. `git diff --check` and `py_compile` passed; ruff/pytest unavailable in this environment.\",\"time\":{\"start\":1798437380693,\"end\":1798437381179}}}\n{\"type\":\"step_finish\",\"timestamp\":1798437381217,\"sessionID\":\"ses_d44c7fb99ffebwGLOvBg9dc6eD\",\"part\":{\"id\":\"prt_2bb38a43f001HHKKqGdUaDJUYS\",\"reason\":\"stop\",\"messageID\":\"msg_2bb389304001h64OITQUXtRe4W\",\"sessionID\":\"ses_d44c7fb99ffebwGLOvBg9dc6eD\",\"type\":\"step-finish\",\"tokens\":{\"total\":33968,\"input\":334,\"output\":82,\"reasoning\":16,\"cache\":{\"write\":0,\"read\":33536}},\"cost\":0}}\n",
+        "quick_gate_failure": "- ruff_format: Would reformat: backend/src/farna/core/governance_posture.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: new issues gate (SonarCloud)",
+      "last_failure_at": "2026-12-28T05:56:24Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/core/governance_posture.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "Would reformat: backend/src/farna/core/governance_posture.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format",
+            "status": "failed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "Would reformat: backend/src/farna/core/governance_posture.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 52231010677,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52231010677,
-  "updated_at": "2026-12-28T05:52:38Z",
+  "updated_at": "2026-12-28T05:56:24Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4852,
   "version": 1
