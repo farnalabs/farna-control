@@ -1,5 +1,71 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T04:03:07Z",
+  "attempt": 0,
+  "base_sha": "594f2b8b37b583496446307957d648759fcbc74b",
+  "batch_head_sha": "594f2b8b37b583496446307957d648759fcbc74b",
+  "batch_id": "1798430665-3366d657",
+  "branch": "batch/1798430665-3366d657",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T04:04:25Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "c2c9a254f56514299d7d46d2e04238aae69a3e44",
+      "number": 4823,
+      "reason": "not approved",
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-59-observability-alert-trigger",
+      "head_sha": "26c4a18b5e9cbc3a2a3403bcbb4f540bcac1ed4d",
+      "labels": [
+        "agent-generated",
+        "needs-review",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4791,
+      "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
+    },
+    {
+      "head_ref": "deliver/far-1706-governance-posture",
+      "head_sha": "93f982690bc236d984a80e095d39c72100b44cff",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4846,
+      "title": "fix(FAR-1706): land post-merge governance posture follow-ups"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T04:04:25Z",
   "version": 1
 }
