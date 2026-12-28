@@ -1,0 +1,14 @@
+{
+  "fixture": "media-and-errors.json",
+  "transaction": "error.400.invalidSyntax.patch-verb",
+  "status": 400,
+  "content_type": "application/scim+json",
+  "error": {
+    "schemas": [
+      "urn:ietf:params:scim:api:messages:2.0:Error"
+    ],
+    "detail": "Unsupported PATCH operation 'merge'. Supported: add, remove, replace",
+    "status": "400",
+    "scimType": "invalidSyntax"
+  }
+}

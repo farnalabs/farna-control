@@ -25,6 +25,7 @@ from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
 
 _AZURE_DEVOPS_API = "https://dev.azure.com"
+_API_VERSION_PARAM = "api-version"
 
 
 _STATUS_MAP: dict[str, CIRunStatus] = {
@@ -50,6 +51,8 @@ class AzurePipelinesConnector(ConnectorBase):
     for ``https://dev.azure.com/myorg``). The *project* name (or GUID) is the
     Azure DevOps project that contains the pipelines.
     """
+
+    ci_redaction_profile = "azure_pipelines"
 
     def __init__(self, token: str, organization: str, project: str = "") -> None:
         self._token = token
@@ -123,7 +126,7 @@ class AzurePipelinesConnector(ConnectorBase):
             async with self._client() as client:
                 r = await client.get(
                     f"/{self._organization}/_apis/projects",
-                    params={"api-version": "7.0"},
+                    params={_API_VERSION_PARAM: "7.0"},
                 )
             if r.status_code == 200:
                 return HealthResult(ok=True)
@@ -162,7 +165,7 @@ class AzurePipelinesConnector(ConnectorBase):
         async with self._client() as client:
             r = await client.post(
                 f"{self._pipelines_base()}/{pipeline_id}/runs",
-                params={"api-version": "7.0"},
+                params={_API_VERSION_PARAM: "7.0"},
                 json=body,
             )
             r.raise_for_status()
@@ -178,17 +181,17 @@ class AzurePipelinesConnector(ConnectorBase):
                 raise ValueError(
                     f"Azure Pipelines accepted the run request for {pipeline_id!r} but the response did not yield a consumable run id — refusing to return an unusable run id",
                 ) from exc
-            return run
+            return self._redact_retrieved_run(run)
 
     async def get_run_status(self, run_id: str) -> CIRun:
         pipeline_id, run_identifier = self._split_run_id(run_id)
         async with self._client() as client:
             r = await client.get(
                 f"{self._pipelines_base()}/{pipeline_id}/runs/{run_identifier}",
-                params={"api-version": "7.0"},
+                params={_API_VERSION_PARAM: "7.0"},
             )
             r.raise_for_status()
-            return self._parse_run(r.json(), pipeline_ref=pipeline_id)
+            return self._redact_retrieved_run(self._parse_run(r.json(), pipeline_ref=pipeline_id))
 
     @staticmethod
     def _split_run_id(run_id: str) -> tuple[str, str]:
@@ -211,7 +214,7 @@ class AzurePipelinesConnector(ConnectorBase):
         async with self._client() as client:
             logs_r = await client.get(
                 f"{self._pipelines_base()}/{pipeline_id}/runs/{run_identifier}/logs",
-                params={"api-version": "7.0"},
+                params={_API_VERSION_PARAM: "7.0"},
             )
             logs_r.raise_for_status()
             logs_body = logs_r.json()
@@ -222,10 +225,12 @@ class AzurePipelinesConnector(ConnectorBase):
 
             all_lines = await self._collect_log_lines(client, logs_data)
 
-            return CIRunLog(
-                run_id=run_id,
-                lines=all_lines,
-                next_cursor=str(len(all_lines)) if cursor else None,
+            return self._redact_retrieved_log(
+                CIRunLog(
+                    run_id=run_id,
+                    lines=all_lines,
+                    next_cursor=str(len(all_lines)) if cursor else None,
+                ),
             )
 
     async def _collect_log_lines(self, client: httpx.AsyncClient, logs_data: Any) -> list[str]:
@@ -259,7 +264,7 @@ class AzurePipelinesConnector(ConnectorBase):
     ) -> list[CIRun]:
         if not pipeline_id:
             return []
-        params: dict[str, Any] = {"api-version": "7.0"}
+        params: dict[str, Any] = {_API_VERSION_PARAM: "7.0"}
         async with self._client() as client:
             r = await client.get(
                 f"{self._pipelines_base()}/{pipeline_id}/runs",
@@ -271,7 +276,7 @@ class AzurePipelinesConnector(ConnectorBase):
             runs = [self._parse_run(run, pipeline_ref=pipeline_id) for run in raw_runs]
             if status:
                 runs = [r for r in runs if r.status == status]
-            return runs[:limit]
+            return self._redact_retrieved_runs(runs[:limit])
 
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         async with self._client() as client:
@@ -279,24 +284,28 @@ class AzurePipelinesConnector(ConnectorBase):
                 case "projects":
                     r = await client.get(
                         f"/{self._organization}/_apis/projects",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION_PARAM: "7.0"},
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(
-                        records=_safe_records(body, "value"),
-                        total=_safe_paging_total(body, "count"),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=_safe_records(body, "value"),
+                            total=_safe_paging_total(body, "count"),
+                        )
                     )
                 case "pipelines":
                     r = await client.get(
                         f"{self._pipelines_base()}",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION_PARAM: "7.0"},
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(
-                        records=_safe_records(body, "value"),
-                        total=_safe_paging_total(body, "count"),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=_safe_records(body, "value"),
+                            total=_safe_paging_total(body, "count"),
+                        )
                     )
                 case "runs":
                     pipeline_id = q.filters.get("pipeline_id", "")
@@ -304,24 +313,28 @@ class AzurePipelinesConnector(ConnectorBase):
                         raise ValueError("Azure Pipelines runs query requires 'pipeline_id' filter")
                     r = await client.get(
                         f"{self._pipelines_base()}/{pipeline_id}/runs",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION_PARAM: "7.0"},
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(
-                        records=_safe_records(body, "value"),
-                        total=_safe_paging_total(body, "count"),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=_safe_records(body, "value"),
+                            total=_safe_paging_total(body, "count"),
+                        )
                     )
                 case "releases":
                     r = await client.get(
                         f"/{self._organization}/{self._project}/_apis/release/releases",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION_PARAM: "7.0"},
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(
-                        records=_safe_records(body, "value"),
-                        total=_safe_paging_total(body, "count"),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=_safe_records(body, "value"),
+                            total=_safe_paging_total(body, "count"),
+                        )
                     )
                 case _:
                     raise ValueError(f"Unsupported query resource: {q.resource!r}")
@@ -344,7 +357,7 @@ class AzurePipelinesConnector(ConnectorBase):
                         }
                     r = await client.post(
                         f"{self._pipelines_base()}/{pipeline_id}/runs",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION_PARAM: "7.0"},
                         json=body,
                     )
                     r.raise_for_status()
@@ -359,7 +372,7 @@ class AzurePipelinesConnector(ConnectorBase):
                         body["description"] = description
                     r = await client.post(
                         f"/{self._organization}/{self._project}/_apis/release/releases",
-                        params={"api-version": "7.0"},
+                        params={_API_VERSION_PARAM: "7.0"},
                         json=body,
                     )
                     r.raise_for_status()
@@ -472,7 +485,7 @@ class _AzurePipelinesTestDouble(CITestDoubleMixin, AzurePipelinesConnector):
         return CIRunLog(run_id=run_id, lines=self._run_logs)
 
     async def query(self, _q: ConnectorQuery) -> ConnectorResult:
-        return ConnectorResult(records=[])
+        return self._redact_retrieved_result(ConnectorResult(records=[]))
 
     async def write(self, _payload: ConnectorPayload) -> dict[str, Any]:
         return {}

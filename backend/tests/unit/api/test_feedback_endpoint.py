@@ -224,6 +224,27 @@ class TestCreateFeedback:
         assert resp.status_code == 201
         assert resp.json()["feedback_status"] == "pending"
 
+    def test_foreign_snapshot_returns_409(self, client: TestClient) -> None:
+        from farna.core.exceptions import SnapshotPipelineMismatchError
+
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.create_feedback_record") as mock_create,
+        ):
+            mock_create.side_effect = SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+            resp = client.post(
+                f"/api/v1/runs/{_RUN_ID}/feedback",
+                json={
+                    "review_id": "gate-1",
+                    "rejection_reason": "Wrong output",
+                    "rejected_output": {"result": "bad"},
+                    "producing_node_id": "node-b",
+                    "feedback_handler_type": "ai",
+                },
+            )
+
+        assert resp.status_code == 409
+
     def test_pipeline_not_runnable_returns_409(self, client: TestClient) -> None:
         """FAR-1528: an AI feedback handler spawns its correction run through
         the create_run choke point — an archived/soft-deleted pipeline is
@@ -893,6 +914,24 @@ class TestReviewFeedback:
                 json={"action": "mark_reviewed"},
             )
         assert resp.status_code == 404
+
+    def test_create_correction_run_with_foreign_snapshot_returns_409(self, client: TestClient) -> None:
+        from farna.core.exceptions import SnapshotPipelineMismatchError
+
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
+            patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run") as mock_spawn,
+        ):
+            mock_get.return_value = _make_mock_record(feedback_status="pending")
+            mock_spawn.side_effect = SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+
+            resp = client.post(
+                f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+                json={"action": "create_correction_run"},
+            )
+
+        assert resp.status_code == 409
 
     def test_create_correction_run_returns_404_when_original_run_missing(self, client: TestClient) -> None:
         """A missing original run is a specific, narrowed 404 — not the broad base-class catch."""

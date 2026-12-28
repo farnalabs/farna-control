@@ -704,6 +704,8 @@ export default {
       "table_view": "Table view",
       "card_view": "Card view",
       "archived": "Archived",
+      "show_archived": "Show archived",
+      "showing_first_loaded_of_total": "Showing {loaded} of {total} pipelines. Folder counts reflect the loaded pipelines only.",
       "no_description": "No description",
       "folders": "Folders",
       "all_pipelines": "All Pipelines",

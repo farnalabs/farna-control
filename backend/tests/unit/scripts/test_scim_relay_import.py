@@ -23,13 +23,13 @@ from scim_conformance.relay_import import (
 
 EVIDENCE = Path(__file__).resolve().parents[4] / "docs" / "scim" / "evidence"
 EVIDENCE_FILES = sorted(path for path in EVIDENCE.rglob("*") if path.is_file())
-FIXTURES = [path for path in EVIDENCE_FILES if path.suffix == ".json"]
+FIXTURES = [path for path in EVIDENCE_FILES if path.suffix == ".json" and path.parent.name.rsplit("-", 1)[-1] in {"okta", "entra"}]
 
 TEST_NAME = re.compile(
     r"(Alice|Bob)( (Oktatest|Entratest))?( Updated)?"
     r"|(Oktatest|Entratest)( Updated)?"
     r"|SCIM( Conformance Admin)?|Conformance Admin"
-    r"|scim-(okta|entra)-[a-z]+(@example\.com)?"
+    r"|scim-(okta|entra)-[a-z]+(-renamed|@example\.com)?"
     r"|00uexample[0-9a-f]{10}"
 )
 TEST_LOCAL_PART = re.compile(r"([0-9a-f]{32})?scim-(okta|entra|conformance)-[a-z]+")

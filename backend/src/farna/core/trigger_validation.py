@@ -16,10 +16,39 @@ types pass through unvalidated.
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+
+SNAPSHOT_PIN_ERROR = "snapshot_id must refer to a snapshot of this trigger's pipeline"
+
+
+async def is_valid_snapshot_pin(session: AsyncSession, value: object, *, pipeline_id: uuid.UUID, org_id: uuid.UUID) -> bool:
+    if not value:
+        return True
+    try:
+        snapshot_id = uuid.UUID(str(value))
+    except ValueError:
+        return False
+    result = await session.execute(
+        select(PipelineSnapshot.id).where(
+            PipelineSnapshot.id == snapshot_id,
+            PipelineSnapshot.pipeline_id == pipeline_id,
+            PipelineSnapshot.organisation_id == org_id,
+        )
+    )
+    return result.scalar_one_or_none() is not None
+
+
+async def require_snapshot_pin(session: AsyncSession, value: object, *, pipeline_id: uuid.UUID, org_id: uuid.UUID) -> None:
+    if not await is_valid_snapshot_pin(session, value, pipeline_id=pipeline_id, org_id=org_id):
+        raise HTTPException(status_code=422, detail=SNAPSHOT_PIN_ERROR)
 
 
 def validate_ongoing_config(
@@ -116,7 +145,8 @@ def validate_trigger_config_keys(
                 f"{unrecognised}. "
                 f"Recognised keys: {sorted(_RECOGNISED_TRIGGER_CONFIG_KEYS)}. "
                 "If you intended to filter events, use 'accepted_events' "
-                "(event-type gate) or 'event_filters' (value gate). "
+                "(event-type gate), 'event_filters' (value gate) or "
+                "'event_exclude_filters' (exclusion gate). "
                 "To remove a stale key, send it as null "
                 '(e.g. {"events": null}).'
             ),

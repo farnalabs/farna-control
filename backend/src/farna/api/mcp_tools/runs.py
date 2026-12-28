@@ -81,10 +81,12 @@ from farna.api.mcp_tools._patch_surface import (
 from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
+    SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
     DeploymentDrainError,
     OrgDeletedError,
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
 )
 from farna.core.governance_posture import (
     REASON_POSTURE_NOT_SUPPLIED,
@@ -394,6 +396,9 @@ async def trigger_pipeline(
             "pipeline_id": pipeline_id,
             "detail": f"Pipeline {pipeline_id} is {exc.state} and cannot start a run",
         }
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("trigger_pipeline refused — snapshot pipeline mismatch pipeline=%s", pipeline_id)
+        return {"error": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON, "detail": str(exc)}
     except StorageExhaustedError as exc:
         _log.warning("trigger_pipeline refused — storage exhausted (FAR-426)")
         return {"error": "storage_exhausted", "detail": str(exc)}

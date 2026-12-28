@@ -224,8 +224,8 @@ consume unchanged when it offers the local filesystem as a first-class source:
   runner capability flags, never a host path), `supportsWorkspaceSelection()`
   (`local` and `runner_docker` only), `providerSupportsReadOnly()` and
   `workspaceSelectionIssue()` (the save-time guard that mirrors backend
-  validation: stale allowlist entry, missing on disk, read-only unsupported,
-  unloaded/unverified capability).
+  validation: unsupported provider with a selection, stale allowlist entry,
+  missing on disk, read-only unsupported, unloaded/unverified capability).
 - `frontend/src/components/runners/WorkspaceFolderSelector.vue` is the
   presentational control: it renders loading, error-with-retry, empty, stale,
   missing-on-disk, read-only-unsupported and selected-folder states and emits

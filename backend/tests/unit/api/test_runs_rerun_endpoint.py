@@ -538,3 +538,19 @@ def test_rerun_unauthenticated_rejected() -> None:
         assert resp.status_code in (401, 403)
     finally:
         app.dependency_overrides.clear()
+
+
+def test_rerun_with_foreign_snapshot_returns_409(client: TestClient) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=_make_source_run()),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run", side_effect=SnapshotPipelineMismatchError(pipeline_id=_PIPELINE_ID)),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.set_rls_user_context"),
+    ):
+        resp = client.post(f"/api/v1/runs/{_SOURCE_RUN_ID}/rerun", json={})
+
+    assert resp.status_code == 409
+    assert "does not belong to this pipeline" in resp.json()["detail"]

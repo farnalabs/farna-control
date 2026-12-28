@@ -33,7 +33,7 @@ from farna.api.constants import (
     MSG_INTERNAL_SERVER_ERROR,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     _get_engine,
@@ -66,7 +66,12 @@ from farna.core.audit_logger import append_audit_event
 from farna.core.dispatch import dispatch_run
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.error_tracking import ErrorIngestionService
-from farna.core.exceptions import PipelineNotRunnableError, SnapshotLockNotAvailableError, TriggersPausedError
+from farna.core.exceptions import (
+    PipelineNotRunnableError,
+    SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 from farna.core.library.branch_fixer import PushMode, PushModeError, extract_push_mode
 from farna.core.logging_config import org_id_var
 from farna.core.pipeline_engine.error_codes import is_check_blocked_code
@@ -504,6 +509,31 @@ async def _record_rejected_delivery(
             alert_provider=alert_provider,
         )
     return True
+
+
+async def _refuse_snapshot_mismatch(
+    exc: SnapshotPipelineMismatchError,
+    *,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID | None,
+    raw_body: bytes | None,
+    raw_payload: dict[str, Any] | None,
+    source_event_id: uuid.UUID | None = None,
+) -> NoReturn:
+    _log.warning("webhooks.snapshot_pipeline_mismatch trigger=%s pipeline=%s", trigger_id, exc.pipeline_id)
+    if org_id is not None:
+        await _record_refused_delivery(
+            trigger_id=trigger_id,
+            org_id=org_id,
+            trigger_type="webhook",
+            validation_result="validation_failed",
+            error_detail=str(exc),
+            payload_hash=sha256_hex(raw_body) if raw_body is not None else None,
+            source_event_id=source_event_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
+    raise snapshot_mismatch_http(exc) from None
 
 
 def _dispatch_or_ack(
@@ -1600,6 +1630,15 @@ async def _raise_unexpected_delivery_error(
     source_event_id: uuid.UUID | None = None,
 ) -> NoReturn:
     """The shared tail of both routes' ladders (refs refusal, DB map, 500)."""
+    if isinstance(exc, SnapshotPipelineMismatchError):
+        await _refuse_snapshot_mismatch(
+            exc,
+            trigger_id=trigger_id,
+            org_id=state.org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            source_event_id=source_event_id,
+        )
     if isinstance(exc, WorkItemRefsRequiredHTTPError):
         # FAR-1916: a ``work_item_refs_required`` pipeline refused the
         # delivery. The engine's in-transaction ``required_refs_missing``
@@ -2057,6 +2096,8 @@ async def _handle_tracker_unexpected_error(
     ``WorkItemRefsRequiredHTTPError`` is an ``HTTPException`` subclass, so it is
     handled before the generic passthrough.
     """
+    if isinstance(exc, SnapshotPipelineMismatchError):
+        await _refuse_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
     if isinstance(exc, WorkItemRefsRequiredHTTPError):
         _log.info("webhooks.receive_tracker_event.required_refs_missing trigger=%s pipeline=%s", trigger_id, exc.pipeline_id)
         await _record_rejected_delivery(

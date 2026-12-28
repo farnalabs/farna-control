@@ -16,7 +16,13 @@ from sqlalchemy.exc import (
 
 from farna.api.constants import MSG_UNEXPECTED_ERROR
 from farna.api.db_error_reporting import log_service_unavailable
-from farna.core.exceptions import DeploymentDrainError, OrgDeletedError, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    DeploymentDrainError,
+    OrgDeletedError,
+    PipelineNotRunnableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
@@ -255,6 +261,15 @@ def _handle_pipeline_not_runnable(exc: PipelineNotRunnableError, log_prefix: str
     ) from None
 
 
+def snapshot_mismatch_http(exc: SnapshotPipelineMismatchError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+def _handle_snapshot_mismatch(exc: SnapshotPipelineMismatchError, log_prefix: str) -> NoReturn:
+    _log.warning("%s.snapshot_pipeline_mismatch pipeline=%s", log_prefix, exc.pipeline_id)
+    raise snapshot_mismatch_http(exc) from None
+
+
 def _handle_deployment_drain(exc: DeploymentDrainError, log_prefix: str) -> NoReturn:
     """Map the deployment-drain admission refusal to 409 (FAR-1589 sibling).
 
@@ -375,6 +390,7 @@ _EXCEPTION_HANDLERS: tuple[tuple[type[BaseException], _ExcHandler], ...] = (
     (UnboundSlotError, _handle_unbound_slot),
     (BindingRefusedError, _handle_binding_refused),
     (PipelineNotRunnableError, _handle_pipeline_not_runnable),
+    (SnapshotPipelineMismatchError, _handle_snapshot_mismatch),
     (DeploymentDrainError, _handle_deployment_drain),
     (TriggersPausedError, _handle_triggers_paused),
     (OrgDeletedError, _handle_org_deleted),

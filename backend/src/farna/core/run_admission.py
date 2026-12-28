@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import DateTime, and_, bindparam, func, or_, select, text
+from sqlalchemy import DateTime, Integer, and_, bindparam, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
@@ -271,6 +271,8 @@ async def evaluate_gate_claim_admission(
 # can never be miscounted as a hang.
 _SLOT_RELEASE_DETAIL = "Slot reconciliation: heartbeat stale past threshold; pipeline slot force-released (FAR-604)."
 
+_HEARTBEAT_STALE_ERROR_CODE = "harness.heartbeat_stale"
+
 # FAR-779 / FAR-812: heartbeat-stale auto-retry budget for this sweep lives in
 # settings as HEARTBEAT_STALE_RETRY_BUDGET (default 3 since FAR-812, was 1).
 # A ``running`` run swept as heartbeat-stale is RESET to ``pending`` for
@@ -409,27 +411,16 @@ _PARK_RUNS_SQL = text(
     "RETURNING runs.id, runs.pipeline_id, runs.organisation_id"
 )
 
-# FAR-779 / FAR-812: auto-retry heartbeat-stale runs instead of terminal-failing
-# them immediately. When claim_count <= retry_budget
-# (settings.heartbeat_stale_retry_budget), the run is reset to pending (clearing
-# dispatched_at/dispatcher/heartbeat_at) so dispatcher_reconcile re-dispatches
-# it on its next 60s tick. When claim_count > budget, the run is terminal-failed
-# — it has been claimed multiple times and still goes heartbeat-stale, meaning
-# it is genuinely stuck.
-# FAR-1649 qa iteration 2 (finding 5): the UPDATE's WHERE excludes durably
-# node-STARTED rows (first_node_dispatched) from the RETRY-RESET arm only — see
-# the SQL comment below; over-budget node-started rows are still terminal-failed
-# here so their pipeline slot is released promptly.
 _RECONCILE_RUNS_SQL = text(
     "UPDATE runs SET "
     "status = CASE "
-    "  WHEN claim_count <= :retry_budget THEN 'pending' "
+    "  WHEN claim_count <= :retry_budget AND (:attempt_cap IS NULL OR COALESCE(execution_attempt_count, 0) < :attempt_cap) THEN 'pending' "
     "  ELSE 'failed' "
     "END, "
     "error_code = 'harness.heartbeat_stale', "
     "error_detail = :detail, "
     "completed_at = CASE "
-    "  WHEN claim_count <= :retry_budget THEN NULL "
+    "  WHEN claim_count <= :retry_budget AND (:attempt_cap IS NULL OR COALESCE(execution_attempt_count, 0) < :attempt_cap) THEN NULL "
     "  ELSE now() "
     "END, "
     "dispatched_at = NULL, "
@@ -440,23 +431,13 @@ _RECONCILE_RUNS_SQL = text(
     "AND cancellation_requested = false "
     "AND COALESCE(heartbeat_at, started_at, created_at) "
     "    < now() - (:stale_seconds * interval '1 second') "
-    # FAR-1649 qa iteration 2 (finding 5): the node-started exclusion applies
-    # to the RETRY-RESET arm only (claim_count <= budget). The retry reset
-    # clears ``dispatched_at``, which would admit the row to the reconcile
-    # re-dispatch legs and RE-EXECUTE the started node (side effects can
-    # duplicate) — so an in-budget node-started row is left ``running`` for the
-    # in-process watchdogs and the reconcile age gate's truthful
-    # ``run.no_progress`` (the generic stale-heartbeat leg of the reconcile
-    # predicate carries the SAME exclusion so nothing re-dispatches it in
-    # between). The OVER-budget arm (claim_count > budget) still terminal-fails
-    # the row: terminal-fail re-executes nothing, and skipping it there only
-    # delays the pipeline-slot release until the age gate collects the same row
-    # much later. A NULL phase = no durable node-start evidence (legacy rows)
-    # and stays fully eligible for both arms.
     "AND (claim_count > :retry_budget "
+    "     OR (:attempt_cap IS NOT NULL AND COALESCE(execution_attempt_count, 0) >= :attempt_cap) "
     "     OR dispatch_phase IS NULL "
     "     OR dispatch_phase <> :first_node_phase) "
-    "RETURNING id, organisation_id, pipeline_id, claim_count"
+    "RETURNING id, organisation_id, pipeline_id, claim_count, execution_attempt_count"
+).bindparams(
+    bindparam("attempt_cap", type_=Integer),
 )
 
 #: FAR-2005: the floor (seconds) of the terminal-fail-only dead-heartbeat
@@ -873,10 +854,19 @@ async def _reconcile_one_org(
     Both statements run in the SAME org transaction, so a row touched by the
     reap is already ``failed`` when the legacy UPDATE evaluates it.
 
+    The heartbeat-stale reset is bounded by both ``claim_count <= retry_budget``
+    and the heartbeat-stale class's registry execution cap: the UPDATE binds
+    the resolved cap and a row at or above it is terminal-failed, matching the
+    same predicate the row classification applies.
+
     A bounded-wait expiry (SQLSTATE 55P03) is SKIPPED with a WARNING (the org
     transaction rolled back whole); every other failure re-raises into the
     ``SlotReconciliationError`` contract.
     """
+    from farna.core.cron_helpers import _class_attempt_cap, _spent_class_attempt_cap
+    from farna.core.retry_budget import retry_executions_consumed
+
+    heartbeat_attempt_cap = _class_attempt_cap(_HEARTBEAT_STALE_ERROR_CODE)
     now = datetime.now(UTC)
     try:
         async with _org_lock_bounded_conn(async_engine, org_id) as conn:
@@ -907,11 +897,14 @@ async def _reconcile_one_org(
                     "stale_seconds": window,
                     "detail": _SLOT_RELEASE_DETAIL,
                     "retry_budget": retry_budget,
+                    "attempt_cap": heartbeat_attempt_cap,
                     "first_node_phase": PHASE_FIRST_NODE_DISPATCHED,
                 },
             )
             for row in result.all():
-                if getattr(row, "claim_count", 0) <= retry_budget:
+                consumed = retry_executions_consumed(execution_attempt_count=getattr(row, "execution_attempt_count", 0))
+                cap_spent = _spent_class_attempt_cap(_HEARTBEAT_STALE_ERROR_CODE, consumed)
+                if getattr(row, "claim_count", 0) <= retry_budget and cap_spent is None:
                     retried.append(row)
                 else:
                     released.append(row)
@@ -956,12 +949,13 @@ async def _finalise_reconciled_runs(
     for row in released:
         per_pipeline[str(row.pipeline_id)] += 1
         _log.info(
-            "slot_reconciliation.released run=%s pipeline=%s org=%s (heartbeat stale past %ss, claim_count=%d exceeded budget %d)",
+            "slot_reconciliation.released run=%s pipeline=%s org=%s (heartbeat stale past %ss, claim_count=%d, execution_attempt_count=%s — terminalised: claim_count exceeded budget %d or error-class attempt cap spent)",
             row.id,
             row.pipeline_id,
             row.organisation_id,
             window,
             getattr(row, "claim_count", 0),
+            getattr(row, "execution_attempt_count", 0),
             retry_budget,
         )
         await _advance_released_run(async_engine, row.id, row.organisation_id)
@@ -1059,9 +1053,10 @@ async def reconcile_pipeline_slots(
 
     Returns ``{"released": int, "retried": int, "reaped": int,
     "per_pipeline": {pipeline_id: count}}``: ``released`` counts heartbeat-stale
-    runs terminal-failed as ``heartbeat_stale`` (``claim_count`` over budget),
-    ``retried`` counts those reset to ``pending`` for re-dispatch (``claim_count``
-    within budget), ``reaped`` counts node-started runs terminal-failed at the
+    runs terminal-failed as ``heartbeat_stale`` (``claim_count`` over budget or
+    the heartbeat-stale class execution cap spent), ``retried`` counts those
+    reset to ``pending`` for re-dispatch (``claim_count`` within budget and the
+    class cap not spent), ``reaped`` counts node-started runs terminal-failed at the
     FAR-2005 short dead-heartbeat bound (never re-dispatched), and
     ``per_pipeline`` totals all three classes per pipeline.
     """
