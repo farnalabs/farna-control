@@ -499,4 +499,10 @@ __all__ = [
     "_rename_object_name",
     "_trigger_type_setter",
     "_trigger_type_expression",
+    # --- FAR-3403 EXEC-04 enforcement sidecar floor report: ``assert_floor``
+    #     is the live base-cell inspection assertion, exercised by
+    #     tests/unit/core/runtime_provider/test_enforcement_sidecar.py and
+    #     tests/integration/test_enforcement_sidecar_base_cell.py; vulture
+    #     scans src/ only so the test call sites are invisible. ---
+    "assert_floor",
 ]

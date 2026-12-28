@@ -27,6 +27,12 @@ from farna.core.runtime_provider import (
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
+from farna.core.runtime_provider.enforcement_sidecar import (
+    EnforcementSidecarError,
+    assert_digest_pinned_runner_image,
+    build_enforcement_sidecar_config,
+    sidecar_container_name,
+)
 from farna.core.runtime_provider.workspace_layout import (
     CONTROL_HOME,
     WORKSPACE_DIR_ENV,
@@ -234,6 +240,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         self._client: aiodocker.Docker | None = None
         self._client_lock = asyncio.Lock()
         self._workspaces: dict[str, str] = {}
+        # EXEC-04: enforcement sidecar container ids keyed by workspace ref.
+        self._sidecars: dict[str, str] = {}
         self._host_workspaces: set[str] = set()
         self._workspace_input_roots: dict[str, dict[str, str]] = {}
 
@@ -512,9 +520,21 @@ class DockerRuntimeProvider(RuntimeProvider):
         dedicated workspace bridge network (``none`` opt-in per profile),
         structured labels from ``spec.workspace_metadata`` + the machine
         deployment-identity label.
+
+        EXEC-04: when ``spec.enforcement_sidecar`` is set the image ref must be
+        digest-pinned (fail closed before any container is created) and a
+        second hardened enforcement sidecar container is created + started
+        after the job container, sharing the job container's network namespace
+        (``NetworkMode: container:<job container id>``). A sidecar failure
+        removes the job container best-effort and raises
+        :class:`EnforcementSidecarError`; no orphan sidecar is left behind.
         """
         client = await self._get_client()
         image = spec.image_ref.strip() if spec.image_ref else self._default_image
+        if spec.enforcement_sidecar:
+            # Fail closed before any side effect when the runner image is not
+            # digest-pinned.
+            assert_digest_pinned_runner_image(image)
         ref = uuid.uuid4().hex[:_UUID_TRUNC_LEN]
         memory_mb = self._resolve_memory_mb(spec.resource_limits.get("memory_mb", _DEFAULT_HARDENING_MEMORY_MB))
         container_name = f"{WORKSPACE_DIR_PREFIX}{ref}"
@@ -561,9 +581,81 @@ class DockerRuntimeProvider(RuntimeProvider):
             raise
 
         self._workspaces[ref] = container.id
+        if spec.enforcement_sidecar:
+            try:
+                sidecar_id = await self._create_enforcement_sidecar(
+                    client,
+                    image=image,
+                    job_container_id=container.id,
+                    labels=workspace_labels,
+                    memory_mb=memory_mb,
+                    container_name=container_name,
+                )
+            except EnforcementSidecarError:
+                # Do not leave a running job container behind when its
+                # enforcement sidecar could not start; force-delete removes a
+                # running container and confirms removal.
+                await self._remove_container(client, container, container.id)
+                self._workspaces.pop(ref, None)
+                raise
+            self._sidecars[ref] = sidecar_id
         if spec.host_workspace_path:
             self._host_workspaces.add(ref)
         return ref
+
+    async def _create_enforcement_sidecar(
+        self,
+        client: aiodocker.Docker,
+        *,
+        image: str,
+        job_container_id: str,
+        labels: dict[str, str],
+        memory_mb: int,
+        container_name: str,
+    ) -> str:
+        """Create + start the EXEC-04 enforcement sidecar for a job container.
+
+        The sidecar shares the job container's network namespace (the job
+        container already exists and is running at this point). A failure
+        removes any partially-created sidecar best-effort and raises
+        :class:`EnforcementSidecarError` so the caller can remove the job
+        container and fail the dispatch closed.
+        """
+        sidecar_config = build_enforcement_sidecar_config(
+            image_ref=image,
+            job_container_id=job_container_id,
+            labels=labels,
+            memory_mb=memory_mb,
+            nano_cpus=int(_DEFAULT_HARDENING_CPU * 1_000_000_000),
+        )
+        sidecar_name = sidecar_container_name(container_name)
+        sidecar: Any = None
+        try:
+            sidecar = await asyncio.wait_for(
+                client.containers.create(config=sidecar_config, name=sidecar_name),
+                timeout=self._create_timeout,
+            )
+            await asyncio.wait_for(sidecar.start(), timeout=self._start_timeout)
+        except asyncio.CancelledError:
+            await self._cleanup_failed_sidecar(sidecar)
+            raise
+        except Exception as exc:
+            await self._cleanup_failed_sidecar(sidecar)
+            raise EnforcementSidecarError(f"Failed to start enforcement sidecar for workspace container {job_container_id}: {exc}") from exc
+        return str(sidecar.id)
+
+    async def _cleanup_failed_sidecar(self, sidecar: Any) -> None:
+        """Force-delete a partially-created sidecar best-effort (never leaks)."""
+        if sidecar is None:
+            return
+        try:
+            await sidecar.delete(force=True)
+        except Exception:
+            _log.warning("Failed to remove partially-created enforcement sidecar", exc_info=True)
+
+    def enforcement_sidecar_id(self, provider_ref: str) -> str | None:
+        """Return the tracked enforcement sidecar container id for *provider_ref*, if any."""
+        return self._sidecars.get(provider_ref)
 
     @staticmethod
     def _deployment_identity() -> str:
@@ -885,9 +977,19 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         Best-effort: if the container is already gone (e.g. due to
         ``AutoRemove``) the error is logged and swallowed.
+
+        EXEC-04: when the workspace owns an enforcement sidecar it is
+        stopped and force-deleted too (Docker keeps a sidecar sharing the job
+        container's network namespace running after the job container is
+        removed, so it must be removed explicitly), then the job container is
+        removed as before.
         """
         self._host_workspaces.discard(provider_ref)
         self._workspace_input_roots.pop(provider_ref, None)
+        sidecar_id = self.enforcement_sidecar_id(provider_ref)
+        if sidecar_id is not None:
+            self._sidecars.pop(provider_ref, None)
+            await self._destroy_sidecar_container(sidecar_id)
         container_id = self._workspaces.pop(provider_ref, None)
         if container_id is None:
             return
@@ -917,6 +1019,32 @@ class DockerRuntimeProvider(RuntimeProvider):
             _log.warning("Failed to stop container %s; deleting it anyway", container_id, exc_info=True)
 
         await self._remove_container(client, container, container_id)
+
+    async def _destroy_sidecar_container(self, sidecar_id: str) -> None:
+        """Stop and force-delete one tracked enforcement sidecar (best-effort).
+
+        Mirrors the job-container teardown style: an already-removed sidecar
+        (404) is logged and swallowed, and an unexpected error never blocks
+        the job-container destroy that follows.
+        """
+        try:
+            client = await self._get_client()
+            sidecar = await client.containers.get(sidecar_id)
+        except aiodocker.exceptions.DockerError as exc:
+            status = getattr(exc, "status", None)
+            if status == 404:
+                _log.warning("Enforcement sidecar %s already removed", sidecar_id)
+            else:
+                _log.warning("Failed to resolve enforcement sidecar %s (status %s)", sidecar_id, status)
+            return
+        except Exception:
+            _log.exception("Failed to destroy enforcement sidecar %s", sidecar_id)
+            return
+        try:
+            await sidecar.stop()
+        except Exception:
+            _log.warning("Failed to stop enforcement sidecar %s; deleting it anyway", sidecar_id, exc_info=True)
+        await self._remove_container(client, sidecar, sidecar_id)
 
     async def _remove_container(self, client: aiodocker.Docker, container: Any, container_id: str) -> None:
         """Force-delete *container* and confirm the daemon finished removing it.

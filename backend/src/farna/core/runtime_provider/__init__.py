@@ -370,6 +370,11 @@ class WorkspaceSpec:
     # rather than stored on the shared provider instance, so concurrent local
     # dispatches cannot cross-wire folders.
     pending_workspace_selection: Any | None = field(default=None, repr=False)
+    # EXEC-04: when True the local Docker runner starts an enforcement sidecar
+    # container alongside the job container (digest-pinned image required,
+    # sidecar shares the job container's network namespace). Default False
+    # keeps every other caller unchanged; non-Docker tiers ignore it.
+    enforcement_sidecar: bool = False
 
 
 @dataclass(frozen=True)

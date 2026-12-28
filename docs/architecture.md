@@ -1889,6 +1889,37 @@ control, not host-compromise protection. The legacy E2B route wiring,
 runner-image bundle bake and the packaging enforcement sidecar ship with
 follow-on FLOOR requirements.
 
+The local Docker runner (EXEC-04) starts each Bundled Runner job container
+together with an enforcement sidecar container from the same digest-pinned
+runner image (`backend/src/farna/core/runtime_provider/enforcement_sidecar.py`).
+The sidecar shares the job container's network namespace (`NetworkMode:
+container:<job container id>`), runs as a non-root uid with a read-only rootfs,
+dropped capabilities and the same seccomp/AppArmor confinement as the job
+container, carries the pinned policy bundle identity (`FARNA_POLICY_BUNDLE_ID`,
+`FARNA_POLICY_BUNDLE_VERSION`, `FARNA_POLICY_BUNDLE_DIGEST`) in its environment
+and mounts no host path. A dispatch whose profile resolves to the local Docker
+provider (`runner_docker` or `docker`) sets `WorkspaceSpec.enforcement_sidecar`;
+the provider refuses a non-digest-pinned image ref before creating any container
+(`ImageDigestPinRequiredError`), starts the sidecar after the job container,
+removes the job container if the sidecar cannot start and removes the sidecar on
+`destroy_workspace`. The live base-cell test
+`backend/tests/integration/test_enforcement_sidecar_base_cell.py` inspects the
+running pair and asserts the six-name closed enforcement floor through
+`inspect_enforcement_floor`: `immutable_image` (both containers reference the
+pinned image ref and digest and share one image id), `read_only_policy` (sidecar
+read-only rootfs plus the pinned policy bundle identity env, and a denied write
+to the read-only policy bundle in the job workspace), `non_root_execution`
+(non-root uid in both container configs and both live probes),
+`no_ambient_provider_credentials` (the egress-broker container and probe
+credential inspection on both containers), `mediated_egress` (the sidecar
+shares the job container's network namespace, is attached to no network of its
+own, and the job's network mode is `none` or a named workspace network, never
+`host`, `default` or `bridge`), and `restricted_mounts` (no host bind mount
+except the single allowlisted `/workspace` destination, Docker-managed anonymous
+volumes are not host binds, and no `docker.sock` reference in mounts or the job
+mount table). The inspection is a runtime check of container configuration and
+in-container probes; it does not claim host-compromise protection.
+
 ## Rules projection port
 
 The rules-projection port (`backend/src/farna/ports/rules_projection.py`) is a

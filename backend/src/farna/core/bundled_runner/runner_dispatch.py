@@ -1098,6 +1098,9 @@ def _workspace_spec_for_dispatch(
         host_workspace_path=host_bind_path,
         host_workspace_read_only=bool(getattr(workspace_folder, "read_only", False)) if workspace_folder is not None else False,
         host_workspace_daemon_mapped=host_bind_mapped,
+        # EXEC-04: the local Docker runner starts an enforcement sidecar
+        # beside the job container; every other tier keeps no sidecar.
+        enforcement_sidecar=_provider_type in {"runner_docker", "docker"},
     )
 
 
