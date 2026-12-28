@@ -582,3 +582,27 @@ async def test_run_refuses_to_post_when_autonomy_state_is_unreadable(monkeypatch
     assert result["artifacts"][0]["status"] == "failed"
     assert f"{failure}_unreadable" in result["artifacts"][0]["error"]
     assert not fake.calls
+
+
+async def test_run_fails_closed_without_identity_for_short_lived_connector(monkeypatch):
+    from farna.connectors.credential_issuance import set_run_agent_identities
+
+    fake = _FakeConnector(result={"id": 1})
+    fake.credential_class = "short_lived"
+    _patch_connector(monkeypatch, fake)
+    state = {
+        "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+        "output": {"decision": "APPROVE", "summary": "looks good"},
+    }
+    set_run_agent_identities(None)
+    result = await prv._run_publish_review_node(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        connector_type="github",
+        allowed_connectors=None,
+    )
+    artifact = result["artifacts"][0]
+    assert artifact["status"] == "failed"
+    assert "credential.identity_missing" in artifact["error"]
+    assert not fake.calls

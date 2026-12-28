@@ -245,3 +245,56 @@ def test_run_agent_identities_context_round_trip() -> None:
     finally:
         set_run_agent_identities(None)
     assert current_agent_identity(_NODE) is None
+
+
+def test_agent_identities_for_nodes_skips_missing_id_and_accepts_plain_version() -> None:
+    identities = agent_identities_for_nodes(
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        nodes=[{"id": None}, {"id": _NODE}],
+        agent_versions_by_node={_NODE: "raw-version"},
+    )
+
+    assert list(identities) == [_NODE]
+    assert identities[_NODE].agent_version == "raw-version"
+
+
+def test_agent_identities_from_snapshot_tolerates_malformed_shapes() -> None:
+    base = {
+        "organisation_id": uuid.UUID(_ORG),
+        "pipeline_id": uuid.UUID(_PIPELINE),
+        "graph_json": None,
+        "agent_pins_json": None,
+        "connector_bindings_json": None,
+    }
+
+    bad_pins = agent_identities_from_snapshot(SimpleNamespace(**{**base, "agent_pins_json": []}))
+    bad_pin_nodes = agent_identities_from_snapshot(SimpleNamespace(**{**base, "agent_pins_json": {"nodes": "bad"}}))
+    malformed = agent_identities_from_snapshot(
+        SimpleNamespace(
+            **{
+                **base,
+                "agent_pins_json": {"nodes": {"bad-entry": "not-a-mapping"}},
+                "connector_bindings_json": [{"node_id": None}, "not-a-mapping"],
+                "graph_json": {"nodes": "not-a-list"},
+            },
+        ),
+    )
+
+    assert not bad_pins
+    assert not bad_pin_nodes
+    assert not malformed
+
+
+def test_agent_identities_from_snapshot_ignores_non_sequence_bindings() -> None:
+    snapshot = SimpleNamespace(
+        organisation_id=uuid.UUID(_ORG),
+        pipeline_id=uuid.UUID(_PIPELINE),
+        graph_json={"nodes": [{"id": _NODE}]},
+        agent_pins_json=None,
+        connector_bindings_json={"not": "a-sequence"},
+    )
+
+    identities = agent_identities_from_snapshot(snapshot)
+
+    assert identities[_NODE].agent_version == UNPINNED_AGENT_VERSION

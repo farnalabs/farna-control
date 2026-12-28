@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import jwt
@@ -549,3 +549,74 @@ async def test_app_mode_health_check_reports_network_failure(private_key: str) -
 
     assert result.ok is False
     assert result.detail == "down"
+
+
+def test_derive_scope_accepts_absent_capability_scope() -> None:
+    scope = derive_github_installation_scope(
+        capability_scope=None,
+        operation="query",
+        resources=("pulls",),
+        filters={"repo": "octo/hello"},
+    )
+
+    assert scope.repositories == ("hello",)
+    assert scope.permissions == {"pull_requests": "read"}
+
+
+def test_derive_scope_rejects_non_mapping_capability_scope() -> None:
+    with pytest.raises(ConnectorCredentialScopeError) as excinfo:
+        derive_github_installation_scope(
+            capability_scope=cast("Any", "not-a-mapping"),
+            operation="query",
+            resources=("pulls",),
+            filters={"repo": "octo/hello"},
+        )
+
+    assert excinfo.value.code == "github_scope_invalid"
+
+
+@pytest.mark.parametrize("repo_value", ["   ", 123])
+def test_derive_scope_rejects_blank_or_non_string_repo(repo_value: Any) -> None:
+    with pytest.raises(ConnectorCredentialScopeError) as excinfo:
+        derive_github_installation_scope(
+            capability_scope={},
+            operation="query",
+            resources=("pulls",),
+            filters={"repo": repo_value},
+        )
+
+    assert excinfo.value.code == "github_scope_unresolvable"
+
+
+@pytest.mark.asyncio
+async def test_app_health_check_without_app_credentials_fails_actionably() -> None:
+    result = await GitHubConnector(token="ghp_fallback")._app_health_check()
+
+    assert result.ok is False
+    assert "GitHub App credentials are not configured" in result.detail
+    assert "ghp_fallback" not in result.detail
+
+
+@pytest.mark.asyncio
+async def test_app_health_check_reports_non_200_status(private_key: str) -> None:
+    connector = GitHubConnector(
+        app=_app(private_key),
+        transport=httpx.MockTransport(lambda request: httpx.Response(500, text="boom")),
+    )
+
+    result = await connector.health_check()
+
+    assert result.ok is False
+    assert "HTTP 500" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_app_health_check_reports_unparseable_body(private_key: str) -> None:
+    connector = GitHubConnector(
+        app=_app(private_key),
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, text="not json")),
+    )
+
+    result = await connector.health_check()
+
+    assert result.ok is False

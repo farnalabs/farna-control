@@ -357,3 +357,16 @@ async def test_connector_resolution_error_artifact_is_returned(monkeypatch: pyte
         allowed_connectors=None,
     )
     assert result == error_artifact
+
+
+async def test_short_lived_connector_without_identity_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.connectors.credential_issuance import set_run_agent_identities
+
+    connector = _FakeConnector()
+    connector.credential_class = "short_lived"
+    set_run_agent_identities(None)
+    result = await _run(monkeypatch, _node_def(), _state(repo="o/r", issue_number=7), connector)
+    artifact = result["artifacts"][0]
+    assert artifact["status"] == "failed"
+    assert "credential.identity_missing" in artifact["error"]
+    assert not connector.calls

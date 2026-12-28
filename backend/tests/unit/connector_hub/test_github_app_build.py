@@ -73,3 +73,26 @@ def test_build_github_with_non_string_private_key_raises() -> None:
             {"github_app_id": "42", "github_installation_id": "77"},
             {"app_private_key": 123},
         )
+
+
+def test_build_github_with_pat_and_base_url_sets_base_url() -> None:
+    connector = _build_connector("github", {"base_url": "https://ghe.example.com/api/v3"}, {"token": "ghp_pat"})
+
+    assert connector._base_url == "https://ghe.example.com/api/v3"
+    assert connector._app is None
+
+
+def test_build_github_app_with_base_url_and_non_string_fallback_token() -> None:
+    connector = _build_connector(
+        "github",
+        {
+            "base_url": "https://ghe.example.com/api/v3",
+            "github_app_id": "42",
+            "github_installation_id": "77",
+        },
+        {"app_private_key": _PEM, "token": 123},
+    )
+
+    assert connector._base_url == "https://ghe.example.com/api/v3"
+    assert connector._token is None
+    assert connector._app is not None
