@@ -6597,7 +6597,7 @@ export default {
           "invalid_credentials": "The forge rejected these credentials. Check the token and try again.",
           "unreachable": "The forge could not be reached. Check the API base URL and network, then try again.",
           "invalid_input": "The connection details are not valid. Check the values and try again.",
-          "already_exists": "A connector with this name already exists. Select the existing connection from the list, or reload the list to refresh it.",
+          "already_exists": "A connector with this name already exists. Select the existing connection from the list, or update or remove that connector in Connectors administration.",
           "provider_error": "The forge request failed. Try again or check the connection."
         },
         "connection": {
