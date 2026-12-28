@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -43,6 +43,7 @@ from farna.version_manifest import (
     VersionManifest,
     load_manifest,
 )
+from farna.version_manifest import CapabilityDelta as ManifestCapabilityDelta
 
 SCHEMA_VERSION: Final[int] = 1
 INVENTORY_FILENAME: Final[str] = "components_inventory.json"
@@ -243,7 +244,7 @@ def _source_identity(port: str, adapter: str) -> str:
     return f"{adapter} {port.replace('_', ' ')}"
 
 
-def _capability_delta_record(manifest: VersionManifest, index: int, delta: Any) -> ComponentCapabilityDeltaRecord:
+def _capability_delta_record(manifest: VersionManifest, index: int, delta: ManifestCapabilityDelta) -> ComponentCapabilityDeltaRecord:
     label = f"capability delta #{index + 1}"
     port = _require_text(delta.port, f"{label} port")
     adapter = _require_text(delta.adapter, f"{label} adapter")
@@ -354,10 +355,15 @@ def inventory_problems(committed_text: str, manifest: VersionManifest | None = N
     committed_lines = committed_text.splitlines()
     fresh_lines = fresh.splitlines()
     first_difference = next(
-        (index + 1, committed_lines[index] if index < len(committed_lines) else "<missing>", fresh_lines[index] if index < len(fresh_lines) else "<missing>")
-        for index in range(max(len(committed_lines), len(fresh_lines)))
-        if (committed_lines[index] if index < len(committed_lines) else None) != (fresh_lines[index] if index < len(fresh_lines) else None)
+        (
+            (index + 1, committed_lines[index] if index < len(committed_lines) else "<missing>", fresh_lines[index] if index < len(fresh_lines) else "<missing>")
+            for index in range(max(len(committed_lines), len(fresh_lines)))
+            if (committed_lines[index] if index < len(committed_lines) else None) != (fresh_lines[index] if index < len(fresh_lines) else None)
+        ),
+        None,
     )
+    if first_difference is None:
+        return ["components inventory differs from a fresh render only in trailing line endings; run scripts/generate_components_inventory.py --write"]
     return [f"components inventory diverges from the version manifest at line {first_difference[0]}: committed={first_difference[1]!r}, fresh={first_difference[2]!r}; run scripts/generate_components_inventory.py --write"]
 
 

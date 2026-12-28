@@ -239,6 +239,11 @@ def test_inventory_problems_detects_a_hand_edited_inventory() -> None:
     assert problems
     assert "diverges from the version manifest" in problems[0]
 
+    trailing_newline_problems = inventory_problems(fresh.rstrip("\n"))
+
+    assert trailing_newline_problems
+    assert "trailing line endings" in trailing_newline_problems[0]
+
 
 def test_generator_main_checks_committed_inventory_and_reports_drift(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     inventory_file = tmp_path / "components_inventory.json"

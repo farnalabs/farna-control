@@ -38,7 +38,7 @@ render, and `GET /api/v1/components` serves that generated artifact read-only.
 
 Each installed component shows its version or version source, digest (or "not
 pinned"), licence, pin source, status and curatorial health. The page also shows
-the reference stack and its supported stack tuple, the supported stack tuples
+the reference stack and its declared stack tuple, the supported stack tuples
 with their exact versions, support window and proof record, the declared stack
 tuples not yet supported, and the capability deltas. Curatorial health is a
 curation signal about the component record, never a readiness assessment.
@@ -47,7 +47,10 @@ Each absent or degraded optional capability is rendered as a named capability
 delta in one plain sentence naming the source identity, the capability and its
 effect, reusing the shared capability-delta row in plain-summary mode. A delta
 field that is not reported renders an explicit named placeholder rather than a
-silent unknown state. Buyer-facing copy avoids the excluded terminology.
+silent unknown state. Each delta's `reference` is the deterministic manifest row
+locator `version_manifest.capability_deltas:<port>:<adapter>:<capability>` because
+this static inventory has no run snapshot or event to reference. Buyer-facing
+copy avoids the excluded terminology.
 
 ## Behaviors
 
