@@ -35,6 +35,14 @@ on:
   # of the last 14 validation runs failed, and the architecture gate (e.g.
   # retired-brand drift in a new file) was one of the two dominant classes. The
   # composed-tree validation still runs the suite as the final proof.
+  # The ADR 070 tenancy gates also run per PR as `backend-rls-policy-gate`
+  # (FAR-3670, backend changes only): tests/integration/test_rls_policy_gate.py
+  # and tests/integration/test_tenant_scope_registry.py are integration-tier
+  # (real Postgres via Testcontainers), which the PR-tier affected-tests
+  # selector defers, so without that job a policy regression was first seen in
+  # the composed-tree validation's integration shards at merge time. The
+  # composed-tree validation still runs both files in its integration shards
+  # as the final proof.
   # The PR tier ALSO runs its own SonarCloud PR analysis + new-issues COUNT gate
   # (the `sonarcloud` job, FAR-2949). A composed validation validates a BRANCH
   # and passes no PR number, so a validation-only count gate could neither
@@ -829,6 +837,59 @@ jobs:
         working-directory: backend
         shell: bash
         run: uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=300 -n auto -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+
+  backend-rls-policy-gate:
+    # FAR-3670 (ADR 070 Phase 1B PR4): the ADR 070 tenancy gate
+    # (tests/integration/test_rls_policy_gate.py) and the tenant-scope registry
+    # agreement gate (tests/integration/test_tenant_scope_registry.py) are
+    # integration-tier because a mock cannot prove a Postgres RLS policy. The
+    # PR-tier affected-tests selector (scripts/run_affected_tests.py --prepush)
+    # deliberately defers the integration suite, so those two files ran only in
+    # merge-validate.yml's integration shards (the merge train) and a policy
+    # regression surfaced after merge rather than on the PR that caused it.
+    #
+    # A dedicated job, NOT a path filter on the files it guards: a migration, a
+    # model change or an RLS helper edit can break the boundary without
+    # touching either gate file. It runs on EVERY backend-touching PR via the
+    # broad `backend` change output (`!= 'false'` is the fail-open form; the
+    # output is false only when every changed file is under frontend/ or is
+    # docs). Testcontainers starts its own postgres:16-alpine through the
+    # shared integration fixtures (the same way contract-roundtrip and the
+    # train's integration shards do), so no services: Postgres container is
+    # needed. The train's integration shards keep running both files as the
+    # final proof. With `-m integration`, removing both markers would select
+    # zero tests and pytest would exit 5, so the gate cannot go quietly green.
+    # Cost: one extra ubicloud-standard-2 job per backend-touching PR; the two
+    # files run 116 tests in ~30s measured locally (about 80s of recorded
+    # per-test time on the CI runner), plus checkout, uv sync and testcontainer
+    # boot, bounded by timeout-minutes: 30.
+    name: Test (Backend) RLS policy gate
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.backend != 'false'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        if: needs.changes.outputs.backend != 'false'
+        working-directory: backend
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Run the ADR 070 RLS policy and tenant-scope registry gates
+        if: needs.changes.outputs.backend != 'false'
+        working-directory: backend
+        shell: bash
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+        run: uv run --no-build --no-sync pytest tests/integration/test_rls_policy_gate.py tests/integration/test_tenant_scope_registry.py -m integration -q --tb=short --timeout=300 --timeout-method=thread -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
   frontend-lint:
     # The PR-tier frontend gate: ESLint, vue-tsc, the cheap ratchet guards
@@ -1868,8 +1929,9 @@ jobs:
     # current-head pull_request and must stay listed here; it is skipped only on
     # superseded runs, which the superseded-check suppresses. `sonarcloud`
     # (FAR-2949) is PR-only and CAN fail on a pull_request, so its failure must
-    # reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
+    # reach the Branch Fixer and it is listed. `backend-rls-policy-gate` is a
+    # per-PR tenancy gate that can fail, so it is listed.
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, backend-rls-policy-gate, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -2409,7 +2471,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, backend-rls-policy-gate, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
