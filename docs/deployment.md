@@ -771,8 +771,8 @@ replica rehearsal (kind)".
 **What is not yet proved (deferred).**
 
 - A **live** result for runner workers on **separate physical machines**. All
-  observed proofs above run on one physical host (dev-1 or the
-  GitHub-hosted `ubicloud-standard-4` runner); kind nodes are containers on
+  observed proofs above run on one physical host (dev-1 or a GitHub-hosted
+  Ubicloud runner); kind nodes are containers on
   that host's one Docker daemon, not separate physical machines. The
   `--mode separate-hosts` harness and its unit tests are ready (Linux hosts,
   same clean checkout revision and tree, recorded image IDs, pinned known
