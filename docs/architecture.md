@@ -1891,8 +1891,8 @@ follow-on FLOOR requirements.
 
 ### Sandbox enforcement floor
 
-The enforced floor is the out-of-process sandbox with six properties:
-immutable image, read-only policy, non-root execution, no ambient provider
+The out-of-process sandbox floor contract defines six properties for a governed
+run: immutable image, read-only policy, non-root execution, no ambient provider
 credentials, mediated egress and restricted mounts.
 `backend/src/farna/core/sandbox_floor.py` owns the closed six-property
 vocabulary, the per-run job container spec and the enforcement-sidecar spec. A
@@ -1900,20 +1900,30 @@ floor-protected container spec is refused before any container starts when its
 image reference is not digest-pinned, its root filesystem or baked control-plane
 policy bundle is not read-only with the pinned digest, execution is allowed as
 root instead of uid/gid 1001:1001, an ambient provider credential is present,
-the network is not the single internal per-run network shared with its peer, or
-a mount exists beyond the single read-only policy bundle file (no Docker socket,
-no host root). The launcher starts the internal per-run network, the job
+the network is not the single internal per-run network shared with its peer,
+a host mount exists beyond the single read-only policy bundle file, or tmpfs
+exists outside the fixed `/tmp` and `/home/user` workdirs (no Docker socket, no
+host root). The launcher starts the internal per-run network, the job
 container and the enforcement sidecar, and removes the exact containers and
 network it started. Live inspection maps Docker inspect snapshots plus
 in-container probe outputs (`/proc/1/environ`, `/proc/self/mountinfo`, `id -u`,
-root and policy write probes, and a direct external egress attempt) to met or
-missing per property, and a missing property raises the named
-`sandbox.floor_violation` error naming that property. The live base-cell proof
-in `backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
+root and policy write probes, and a direct external egress attempt against a
+reachable target listener, with a missing probe tool reported as a probe error
+rather than a blocked connection) to met or missing per property, and a missing
+property raises the named `sandbox.floor_violation` error naming that property.
+The live base-cell proof in
+`backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
 container and the enforcement sidecar on a live Docker engine and asserts each
-property in both; a plain container started without the floor is the live
-negative control. Scope limit: the claim is limited to these six listed
-properties and is not a claim about host compromise or escape.
+property in both, with a non-internal control container reaching the same egress
+target that the internal-only floor containers are blocked from; a plain
+container started without the floor is the live negative control. What ships
+today is this contract module, its start-time refusal and the live base-cell
+proof. Per-run sandbox dispatch wiring is not built yet: no governed-run
+dispatch starts the job container and enforcement sidecar through
+`start_sandbox_floor`, validates the spec through `validate_sandbox_floor_spec`
+or inspects the started containers through `inspect_sandbox_floor`; that wiring
+lands with EXEC-04 (FAR-3403). Scope limit: the claim is limited to these six
+listed properties and is not a claim about host compromise or escape.
 
 ## Rules projection port
 

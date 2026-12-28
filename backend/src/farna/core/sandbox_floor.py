@@ -1,7 +1,6 @@
-"""Out-of-process sandbox enforcement floor (FLOOR-02).
+"""Out-of-process sandbox enforcement floor contract (FLOOR-02).
 
-The enforced floor for a governed run is the out-of-process sandbox with six
-properties:
+The six-property out-of-process sandbox floor target for a governed run is:
 
 - ``immutable_image`` - the container image is pinned by digest and resolves to
   the pinned image id;
@@ -11,16 +10,19 @@ properties:
 - ``no_ambient_provider_credentials`` - no provider credential or forbidden
   secret appears in the container environment;
 - ``mediated_egress`` - the job container and the enforcement sidecar share
-  only the internal per-run network and a direct external egress attempt is
-  blocked;
-- ``restricted_mounts`` - the only container mount is the single read-only
-  policy bundle file (no Docker socket, no host root).
+  only the internal per-run network and a direct external egress attempt
+  against a reachable peer is blocked;
+- ``restricted_mounts`` - the only host-backed mount is the single read-only
+  policy bundle file and tmpfs is limited to the fixed ``/tmp`` and
+  ``/home/user`` workdirs (no Docker socket, no host root).
 
 This module owns the closed six-property vocabulary, the per-run job container
 and enforcement sidecar specs, start-time refusal of a violating spec, and the
 live inspection that maps Docker inspect snapshots plus in-container probe
 outputs to met/missing results. A missing property fails closed with the named
-``sandbox.floor_violation`` error.
+``sandbox.floor_violation`` error. The per-run sandbox dispatch wiring that runs
+a governed run through this module is not built yet and lands with the EXEC-04
+sandbox dispatch work; no governed-run dispatch calls the module today.
 
 Scope limit: the claim is limited to these six properties on the job container
 and the enforcement sidecar and is not a claim about host compromise or escape.
@@ -66,6 +68,13 @@ _ROLE_LABEL_KEY: Final[str] = "farna.sandbox.role"
 _FLOOR_LABEL_VALUE: Final[str] = "enforced"
 _DOCKER_SOCKET_FRAGMENT: Final[str] = "docker.sock"
 _TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
+_TMPFS_WORKDIR: Final[str] = "/home/user"
+#: The only tmpfs destinations a floor container may declare. The fixed
+#: workdirs are the container-side scratch space; any other tmpfs destination is
+#: a restricted-mounts violation.
+SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({_TMPFS_TMP, _TMPFS_WORKDIR})
+_EGRESS_ALLOWED_TOKEN: Final[str] = "EGRESS_ALLOWED"
+_EGRESS_BLOCKED_TOKEN: Final[str] = "EGRESS_BLOCKED"
 
 
 class SandboxFloorProperty(StrEnum):
@@ -189,7 +198,7 @@ class SandboxFloorSpec:
 def _default_tmpfs() -> dict[str, str]:
     return {
         _TMPFS_TMP: "size=32m,mode=1777",
-        "/home/user": "size=32m,mode=0700,uid=1001,gid=1001",
+        _TMPFS_WORKDIR: "size=32m,mode=0700,uid=1001,gid=1001",
     }
 
 
@@ -368,12 +377,26 @@ def _mediated_egress_violation(spec: ContainerFloorSpec, network: FloorNetworkSp
     return None
 
 
+def _tmpfs_destination_violation(entries: Any) -> str | None:
+    if entries is None:
+        return None
+    if not isinstance(entries, Mapping):
+        return "container tmpfs configuration is not a mapping"
+    for destination in entries:
+        if destination not in SANDBOX_FLOOR_TMPFS_DESTINATIONS:
+            return f"unexpected tmpfs destination {destination!r}"
+    return None
+
+
 def _restricted_mounts_violation(spec: ContainerFloorSpec) -> str | None:
     host_path = spec.policy_bundle_host_path
     if not host_path.startswith("/") or host_path == "/" or _DOCKER_SOCKET_FRAGMENT in host_path:
         return f"policy bundle host path {host_path!r} is not a restricted host file"
     if len(spec.mounts) != 1:
-        return f"expected only the single read-only policy bundle mount, found {len(spec.mounts)}"
+        return f"expected only the single read-only policy bundle host mount, found {len(spec.mounts)}"
+    tmpfs_violation = _tmpfs_destination_violation(spec.tmpfs)
+    if tmpfs_violation is not None:
+        return tmpfs_violation
     mount = spec.mounts[0]
     if mount.destination != spec.policy_bundle_path:
         return f"unexpected host mount destination {mount.destination!r}"
@@ -529,6 +552,28 @@ async def stop_sandbox_floor(started: StartedSandboxFloor, *, client: Any) -> No
 # ---------------------------------------------------------------------------
 
 
+class DirectEgressProbeOutcome(StrEnum):
+    """What one in-container direct-egress probe observed."""
+
+    ALLOWED = "allowed"
+    BLOCKED = "blocked"
+    PROBE_ERROR = "probe_error"
+
+
+def parse_direct_egress_probe_output(output: str) -> DirectEgressProbeOutcome:
+    """Map one in-container egress probe result line to its outcome.
+
+    A missing probe tool or an unrecognised result is ``PROBE_ERROR``, never
+    ``BLOCKED``: a tool failure says nothing about whether egress was blocked.
+    """
+    token = output.strip()
+    if token == _EGRESS_ALLOWED_TOKEN:
+        return DirectEgressProbeOutcome.ALLOWED
+    if token == _EGRESS_BLOCKED_TOKEN:
+        return DirectEgressProbeOutcome.BLOCKED
+    return DirectEgressProbeOutcome.PROBE_ERROR
+
+
 @dataclass(frozen=True)
 class ContainerFloorProbes:
     """In-container observations collected from one started container."""
@@ -540,7 +585,7 @@ class ContainerFloorProbes:
     root_write_blocked: bool
     policy_write_blocked: bool
     policy_bundle_sha256: str | None
-    direct_egress_blocked: bool
+    direct_egress_outcome: DirectEgressProbeOutcome
 
 
 @dataclass(frozen=True)
@@ -727,7 +772,9 @@ def _inspect_mediated_egress(
         return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, False, "per-run network is not marked internal")
     if _network_container_ids(network_snapshot) != expected_peer_ids:
         return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, False, "network peers are not exactly the job container and sidecar")
-    if not probes.direct_egress_blocked:
+    if probes.direct_egress_outcome == DirectEgressProbeOutcome.PROBE_ERROR:
+        return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, False, "direct external egress probe could not run (missing probe tool or unrecognised result)")
+    if probes.direct_egress_outcome != DirectEgressProbeOutcome.BLOCKED:
         return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, False, "direct external egress attempt was not blocked")
     return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, True, "internal-only per-run network with blocked direct egress")
 
@@ -749,11 +796,14 @@ def _inspect_restricted_mounts(role: str, spec: ContainerFloorSpec, snapshot: Ma
     expected_bind = f"{spec.policy_bundle_host_path}:{spec.policy_bundle_path}:ro"
     if host_config.get("Binds") != [expected_bind]:
         return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, "container binds are not the single read-only policy bundle bind")
+    tmpfs_violation = _tmpfs_destination_violation(host_config.get("Tmpfs"))
+    if tmpfs_violation is not None:
+        return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, tmpfs_violation)
     if _DOCKER_SOCKET_FRAGMENT in probes.mountinfo:
         return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, "docker socket mount is visible in the container mount table")
     if not _mountinfo_has_read_only_mount(probes.mountinfo, spec.policy_bundle_path):
         return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, "policy bundle mount is not shown read-only in the container mount table")
-    return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, True, "only the single read-only policy bundle file is mounted")
+    return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, True, "only the single read-only policy bundle file is the host-backed mount and tmpfs is limited to the fixed workdirs")
 
 
 def _inspect_container_floor(
@@ -805,8 +855,10 @@ __all__ = [
     "SANDBOX_FLOOR_POLICY_BUNDLE_SHA256",
     "SANDBOX_FLOOR_PROPERTIES",
     "SANDBOX_FLOOR_SCOPE_LIMIT",
+    "SANDBOX_FLOOR_TMPFS_DESTINATIONS",
     "ContainerFloorProbes",
     "ContainerFloorSpec",
+    "DirectEgressProbeOutcome",
     "FloorMount",
     "FloorNetworkSpec",
     "FloorPropertyResult",
@@ -820,6 +872,7 @@ __all__ = [
     "build_job_container_spec",
     "build_sandbox_floor_spec",
     "inspect_sandbox_floor",
+    "parse_direct_egress_probe_output",
     "start_sandbox_floor",
     "stop_sandbox_floor",
     "validate_sandbox_floor_spec",

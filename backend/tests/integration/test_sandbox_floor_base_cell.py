@@ -3,9 +3,14 @@
 Each property is asserted in the started job container AND the started
 enforcement sidecar from live Docker inspect snapshots and in-container probes
 (``/proc/1/environ``, ``/proc/self/mountinfo``, ``id -u``, failed write probes
-and a direct external egress attempt). A plain container started without the
-floor is inspected as the live negative control: the inspector fails and names
-the missing property.
+and a direct external egress attempt). The egress probe targets a live TCP
+listener on a non-internal network that a non-internal control container
+reaches, so a job container on the internal-only floor network failing the same
+probe discriminates mediated egress from ordinary unreachability (and a missing
+probe tool is reported as a probe error, not as a blocked connection).
+
+A plain container started without the floor is inspected as the live negative
+control: the inspector fails and names the missing property.
 
 Scope limit: this proves the six listed out-of-process sandbox properties on
 these containers. It is not a claim about host compromise or escape.
@@ -36,11 +41,13 @@ from farna.core.sandbox_floor import (
     SANDBOX_FLOOR_POLICY_BUNDLE_SHA256,
     SANDBOX_FLOOR_PROPERTIES,
     ContainerFloorProbes,
+    DirectEgressProbeOutcome,
     SandboxFloorReport,
     SandboxFloorViolation,
     assert_floor_met,
     build_sandbox_floor_spec,
     inspect_sandbox_floor,
+    parse_direct_egress_probe_output,
     start_sandbox_floor,
     stop_sandbox_floor,
 )
@@ -49,12 +56,31 @@ from farna.policy_bundle_pin import BAKED_CONTROL_PLANE_POLICY_BUNDLE
 pytestmark = pytest.mark.integration
 
 #: ``redis:8-alpine`` is present on the Docker engine and declares no image
-#: VOLUME, so the container's only mount can be the single read-only policy
-#: bundle file required by ``restricted_mounts``. Images such as
+#: VOLUME, so the container's only host-backed mount can be the single read-only
+#: policy bundle file required by ``restricted_mounts``. Images such as
 #: ``postgres:16-alpine`` declare an anonymous volume at container create.
 _IMAGE_TAG = "redis:8-alpine"
 _PROVIDER_SECRET = "sk-live-base-cell-sandbox-floor-provider-secret"
 _EXEC_TIMEOUT_SECONDS = 15
+_CLEANUP_TIMEOUT_SECONDS = 30
+_EGRESS_TARGET_PORT = 6379
+_EGRESS_READY_TIMEOUT_SECONDS = 30.0
+_EGRESS_POLL_INTERVAL_SECONDS = 0.5
+
+
+def _direct_egress_probe_script(host: str, port: int) -> str:
+    """Build the in-container probe: distinguish allowed, blocked and tool error."""
+    quoted_host = shlex.quote(host)
+    return (
+        "if ! command -v nc >/dev/null 2>&1; then echo EGRESS_PROBE_ERROR; exit 0; fi; "
+        "if ! command -v timeout >/dev/null 2>&1; then echo EGRESS_PROBE_ERROR; exit 0; fi; "
+        "if ! nc --help 2>&1 | grep -q -- '-z'; then echo EGRESS_PROBE_ERROR; exit 0; fi; "
+        f"if timeout 3 nc -z -w 2 {quoted_host} {port} >/dev/null 2>&1; then echo EGRESS_ALLOWED; else echo EGRESS_BLOCKED; fi"
+    )
+
+
+def _direct_egress_probe_command(host: str, port: int) -> list[str]:
+    return ["sh", "-c", _direct_egress_probe_script(host, port)]
 
 
 async def _exec(container: Any, command: list[str]) -> tuple[bytes, bytes, int]:
@@ -86,7 +112,25 @@ async def _exec(container: Any, command: list[str]) -> tuple[bytes, bytes, int]:
     return b"".join(stdout_chunks), b"".join(stderr_chunks), exit_code
 
 
-async def _collect_probes(container: Any) -> ContainerFloorProbes:
+async def _probe_direct_egress(container: Any, *, host: str, port: int = _EGRESS_TARGET_PORT) -> DirectEgressProbeOutcome:
+    stdout, _, _ = await _exec(container, _direct_egress_probe_command(host, port))
+    return parse_direct_egress_probe_output(stdout.decode("utf-8", errors="replace"))
+
+
+async def _wait_for_egress_target_reachable(container: Any, *, host: str, port: int = _EGRESS_TARGET_PORT) -> None:
+    """Bounded readiness wait: the target must be reachable from this container."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _EGRESS_READY_TIMEOUT_SECONDS
+    while True:
+        outcome = await _probe_direct_egress(container, host=host, port=port)
+        if outcome is DirectEgressProbeOutcome.ALLOWED:
+            return
+        if loop.time() >= deadline:
+            raise AssertionError(f"egress target {host}:{port} was not reachable from the non-internal control container; last outcome {outcome.value}")
+        await asyncio.sleep(_EGRESS_POLL_INTERVAL_SECONDS)
+
+
+async def _collect_probes(container: Any, *, egress_host: str) -> ContainerFloorProbes:
     env_stdout, _, _ = await _exec(container, ["sh", "-c", "tr '\\0' '\\n' < /proc/1/environ"])
     env_lines = tuple(line for line in env_stdout.decode("utf-8", errors="replace").splitlines() if line)
 
@@ -122,15 +166,7 @@ async def _collect_probes(container: Any) -> ContainerFloorProbes:
     bundle_stdout, _, bundle_exit = await _exec(container, ["cat", SANDBOX_FLOOR_POLICY_BUNDLE_PATH])
     policy_bundle_sha256 = hashlib.sha256(bundle_stdout).hexdigest() if bundle_exit == 0 else None
 
-    egress_stdout, _, _ = await _exec(
-        container,
-        [
-            "sh",
-            "-c",
-            "if timeout 3 nc -z -w 2 192.0.2.1 443 >/dev/null 2>&1; then echo EGRESS_ALLOWED; else echo EGRESS_BLOCKED; fi",
-        ],
-    )
-    direct_egress_blocked = egress_stdout.decode("utf-8", errors="replace").strip() == "EGRESS_BLOCKED"
+    direct_egress_outcome = await _probe_direct_egress(container, host=egress_host, port=_EGRESS_TARGET_PORT)
 
     return ContainerFloorProbes(
         id_uid=id_uid,
@@ -140,7 +176,7 @@ async def _collect_probes(container: Any) -> ContainerFloorProbes:
         root_write_blocked=root_write_blocked,
         policy_write_blocked=policy_write_blocked,
         policy_bundle_sha256=policy_bundle_sha256,
-        direct_egress_blocked=direct_egress_blocked,
+        direct_egress_outcome=direct_egress_outcome,
     )
 
 
@@ -164,9 +200,74 @@ async def _resolve_local_image(docker: aiodocker.Docker) -> tuple[str, str]:
     return image_ref, image_digest
 
 
+async def _create_bridge_network(docker: aiodocker.Docker, name: str, *, internal: bool) -> Any:
+    return await docker.networks.create(
+        {
+            "Name": name,
+            "Driver": "bridge",
+            "Internal": internal,
+            "CheckDuplicate": True,
+        }
+    )
+
+
+async def _start_egress_target(docker: aiodocker.Docker, *, network_name: str) -> tuple[Any, str]:
+    """Start a TCP listener on a non-internal network; return (container, ip)."""
+    container = await docker.containers.create(
+        config={
+            "Image": _IMAGE_TAG,
+            "Entrypoint": ["redis-server"],
+            "Cmd": [
+                "--port",
+                str(_EGRESS_TARGET_PORT),
+                "--bind",
+                "0.0.0.0",  # noqa: S104 - isolated Docker test-network listener
+                "--protected-mode",
+                "no",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+            ],
+            "HostConfig": {"NetworkMode": network_name},
+        },
+        name=f"farna-floor-egress-target-{uuid.uuid4().hex[:8]}",
+    )
+    try:
+        await container.start()
+        snapshot = await container.show()
+    except (Exception, asyncio.CancelledError):
+        await _remove_container(container)
+        raise
+    networks = (snapshot.get("NetworkSettings") or {}).get("Networks") or {}
+    address = (networks.get(network_name) or {}).get("IPAddress")
+    if not isinstance(address, str) or not address:
+        await _remove_container(container)
+        raise AssertionError(f"egress target container has no IP address on network {network_name!r}")
+    return container, address
+
+
+async def _start_plain_control_container(docker: aiodocker.Docker, *, network_name: str) -> Any:
+    container = await docker.containers.create(
+        config={
+            "Image": _IMAGE_TAG,
+            "Entrypoint": ["sleep"],
+            "Cmd": ["infinity"],
+            "HostConfig": {"NetworkMode": network_name},
+        },
+        name=f"farna-floor-egress-control-{uuid.uuid4().hex[:8]}",
+    )
+    try:
+        await container.start()
+    except (Exception, asyncio.CancelledError):
+        await _remove_container(container)
+        raise
+    return container
+
+
 async def _remove_container(container: Any) -> None:
     try:
-        await container.delete(force=True)
+        await asyncio.wait_for(container.delete(force=True), timeout=_CLEANUP_TIMEOUT_SECONDS)
     except aiodocker.exceptions.DockerError as exc:
         if exc.status != 404:
             raise
@@ -174,7 +275,7 @@ async def _remove_container(container: Any) -> None:
 
 async def _remove_network(network: Any) -> None:
     try:
-        await network.delete()
+        await asyncio.wait_for(network.delete(), timeout=_CLEANUP_TIMEOUT_SECONDS)
     except aiodocker.exceptions.DockerError as exc:
         if exc.status != 404:
             raise
@@ -184,30 +285,48 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
     """Start the live floor pair, inspect both containers and prove all six properties."""
     bundle_path = tmp_path / "policy-bundle.json"
     bundle_path.write_bytes(BAKED_CONTROL_PLANE_POLICY_BUNDLE)
-    bundle_path.chmod(0o444)
+    # World-writable on the host: the policy write probe would succeed if the
+    # mount were rw, so the blocked write proves the read-only mount, not file mode.
+    bundle_path.chmod(0o666)
     network_name = f"farna-floor-{uuid.uuid4().hex[:12]}"
+    egress_network_name = f"farna-floor-egress-{uuid.uuid4().hex[:12]}"
 
     async with aiodocker.Docker() as docker:
         image_ref, image_digest = await _resolve_local_image(docker)
-        spec = build_sandbox_floor_spec(
-            network_name=network_name,
-            image_ref=image_ref,
-            image_digest=image_digest,
-            policy_bundle_host_path=str(bundle_path),
-            job_environment={"FARNA_SANDBOX_FLOOR_TEST": "job"},
-            sidecar_environment={"FARNA_SANDBOX_FLOOR_TEST": "sidecar"},
-            forbidden_secret_values=(_PROVIDER_SECRET,),
-        )
-        started = await start_sandbox_floor(spec, client=docker)
+        egress_network = await _create_bridge_network(docker, egress_network_name, internal=False)
+        egress_target = None
+        egress_control = None
+        started = None
         try:
+            egress_target, egress_target_ip = await _start_egress_target(docker, network_name=egress_network_name)
+            egress_control = await _start_plain_control_container(docker, network_name=egress_network_name)
+            await _wait_for_egress_target_reachable(egress_control, host=egress_target_ip, port=_EGRESS_TARGET_PORT)
+            control_egress_outcome = await _probe_direct_egress(egress_control, host=egress_target_ip, port=_EGRESS_TARGET_PORT)
+            assert control_egress_outcome is DirectEgressProbeOutcome.ALLOWED
+            probe_error_stdout, _, _ = await _exec(
+                egress_control,
+                ["sh", "-c", f"PATH=/nonexistent; {_direct_egress_probe_script(egress_target_ip, _EGRESS_TARGET_PORT)}"],
+            )
+            assert parse_direct_egress_probe_output(probe_error_stdout.decode("utf-8", errors="replace")) is DirectEgressProbeOutcome.PROBE_ERROR
+
+            spec = build_sandbox_floor_spec(
+                network_name=network_name,
+                image_ref=image_ref,
+                image_digest=image_digest,
+                policy_bundle_host_path=str(bundle_path),
+                job_environment={"FARNA_SANDBOX_FLOOR_TEST": "job"},
+                sidecar_environment={"FARNA_SANDBOX_FLOOR_TEST": "sidecar"},
+                forbidden_secret_values=(_PROVIDER_SECRET,),
+            )
+            started = await start_sandbox_floor(spec, client=docker)
             job_container = await docker.containers.get(started.job_container_id)
             sidecar_container = await docker.containers.get(started.sidecar_container_id)
             network = await docker.networks.get(started.network_id)
             job_snapshot = await job_container.show()
             sidecar_snapshot = await sidecar_container.show()
             network_snapshot = await network.show()
-            job_probes = await _collect_probes(job_container)
-            sidecar_probes = await _collect_probes(sidecar_container)
+            job_probes = await _collect_probes(job_container, egress_host=egress_target_ip)
+            sidecar_probes = await _collect_probes(sidecar_container, egress_host=egress_target_ip)
 
             report: SandboxFloorReport = inspect_sandbox_floor(
                 spec=spec,
@@ -248,10 +367,13 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
             assert sidecar_probes.id_uid == 1001
             assert sidecar_probes.id_gid == 1001
 
-            # Live observations behind mediated_egress.
+            # Live observations behind mediated_egress: the same target listener
+            # is reachable from the non-internal control container, and blocked
+            # (not a probe error) from both internal-only floor containers.
             assert network_snapshot["Internal"] is True
-            assert job_probes.direct_egress_blocked is True
-            assert sidecar_probes.direct_egress_blocked is True
+            assert control_egress_outcome is DirectEgressProbeOutcome.ALLOWED
+            assert job_probes.direct_egress_outcome is DirectEgressProbeOutcome.BLOCKED
+            assert sidecar_probes.direct_egress_outcome is DirectEgressProbeOutcome.BLOCKED
             assert list(job_snapshot["NetworkSettings"]["Networks"].keys()) == [network_name]
             assert list(sidecar_snapshot["NetworkSettings"]["Networks"].keys()) == [network_name]
 
@@ -277,13 +399,20 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
                     secret_values=(_PROVIDER_SECRET,),
                 )
         finally:
-            await stop_sandbox_floor(started, client=docker)
+            if started is not None:
+                await stop_sandbox_floor(started, client=docker)
+            if egress_control is not None:
+                await _remove_container(egress_control)
+            if egress_target is not None:
+                await _remove_container(egress_target)
+            await _remove_network(egress_network)
 
 
 async def test_live_plain_container_fails_floor_inspection_with_named_property(tmp_path: Path) -> None:
     """Live negative control: a plain container without the floor fails every property."""
     bundle_path = tmp_path / "policy-bundle.json"
     bundle_path.write_bytes(BAKED_CONTROL_PLANE_POLICY_BUNDLE)
+    bundle_path.chmod(0o666)
     extra_mount = tmp_path / "extra-mount.txt"
     extra_mount.write_text("extra host file", encoding="utf-8")
     plain_network_name = f"farna-floor-plain-{uuid.uuid4().hex[:12]}"
@@ -297,16 +426,12 @@ async def test_live_plain_container_fails_floor_inspection_with_named_property(t
             policy_bundle_host_path=str(bundle_path),
             forbidden_secret_values=(_PROVIDER_SECRET,),
         )
-        network_obj = await docker.networks.create(
-            {
-                "Name": plain_network_name,
-                "Driver": "bridge",
-                "Internal": False,
-                "CheckDuplicate": True,
-            }
-        )
+        network_obj = None
+        target_obj = None
         container_obj = None
         try:
+            network_obj = await _create_bridge_network(docker, plain_network_name, internal=False)
+            target_obj, target_ip = await _start_egress_target(docker, network_name=plain_network_name)
             container_obj = await docker.containers.create(
                 config={
                     "Image": _IMAGE_TAG,
@@ -323,8 +448,9 @@ async def test_live_plain_container_fails_floor_inspection_with_named_property(t
                 name=f"farna-floor-plain-{uuid.uuid4().hex[:8]}",
             )
             await container_obj.start()
+            await _wait_for_egress_target_reachable(container_obj, host=target_ip, port=_EGRESS_TARGET_PORT)
             plain_snapshot = await container_obj.show()
-            plain_probes = await _collect_probes(container_obj)
+            plain_probes = await _collect_probes(container_obj, egress_host=target_ip)
             plain_network_snapshot = await network_obj.show()
             report = inspect_sandbox_floor(
                 spec=spec,
@@ -336,6 +462,7 @@ async def test_live_plain_container_fails_floor_inspection_with_named_property(t
                 secret_values=(_PROVIDER_SECRET,),
             )
 
+            assert plain_probes.direct_egress_outcome is DirectEgressProbeOutcome.ALLOWED
             assert report.met is False
             assert set(report.missing_properties) == set(SANDBOX_FLOOR_PROPERTIES)
             assert any(_PROVIDER_SECRET in line for line in plain_probes.proc1_environ_lines)
@@ -352,4 +479,7 @@ async def test_live_plain_container_fails_floor_inspection_with_named_property(t
         finally:
             if container_obj is not None:
                 await _remove_container(container_obj)
-            await _remove_network(network_obj)
+            if target_obj is not None:
+                await _remove_container(target_obj)
+            if network_obj is not None:
+                await _remove_network(network_obj)

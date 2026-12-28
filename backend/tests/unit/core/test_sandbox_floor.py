@@ -21,7 +21,9 @@ from farna.core.sandbox_floor import (
     SANDBOX_FLOOR_POLICY_BUNDLE_SHA256,
     SANDBOX_FLOOR_PROPERTIES,
     SANDBOX_FLOOR_SCOPE_LIMIT,
+    SANDBOX_FLOOR_TMPFS_DESTINATIONS,
     ContainerFloorProbes,
+    DirectEgressProbeOutcome,
     FloorMount,
     FloorNetworkSpec,
     SandboxFloorProperty,
@@ -33,6 +35,7 @@ from farna.core.sandbox_floor import (
     build_job_container_spec,
     build_sandbox_floor_spec,
     inspect_sandbox_floor,
+    parse_direct_egress_probe_output,
     start_sandbox_floor,
     stop_sandbox_floor,
     validate_sandbox_floor_spec,
@@ -71,6 +74,7 @@ def _snapshot(container_id: str, *, host_bundle: str = _HOST_BUNDLE) -> dict[str
             "ReadonlyRootfs": True,
             "NetworkMode": _NETWORK,
             "Binds": [f"{host_bundle}:{SANDBOX_FLOOR_POLICY_BUNDLE_PATH}:ro"],
+            "Tmpfs": {"/tmp": "size=32m,mode=1777", "/home/user": "size=32m,mode=0700,uid=1001,gid=1001"},
         },
         "Mounts": [
             {
@@ -94,7 +98,7 @@ def _probes() -> ContainerFloorProbes:
         root_write_blocked=True,
         policy_write_blocked=True,
         policy_bundle_sha256=SANDBOX_FLOOR_POLICY_BUNDLE_SHA256,
-        direct_egress_blocked=True,
+        direct_egress_outcome=DirectEgressProbeOutcome.BLOCKED,
     )
 
 
@@ -167,6 +171,14 @@ def test_vocabulary_is_the_closed_six_property_floor_and_scope_is_limited() -> N
     assert "immutable_image" in str(error)
 
 
+def test_parse_direct_egress_probe_output_distinguishes_blocked_allowed_and_probe_error() -> None:
+    assert parse_direct_egress_probe_output("EGRESS_ALLOWED\n") is DirectEgressProbeOutcome.ALLOWED
+    assert parse_direct_egress_probe_output("EGRESS_BLOCKED\n") is DirectEgressProbeOutcome.BLOCKED
+    assert parse_direct_egress_probe_output("EGRESS_PROBE_ERROR\n") is DirectEgressProbeOutcome.PROBE_ERROR
+    assert parse_direct_egress_probe_output("") is DirectEgressProbeOutcome.PROBE_ERROR
+    assert parse_direct_egress_probe_output("unexpected output") is DirectEgressProbeOutcome.PROBE_ERROR
+
+
 def test_build_specs_produce_floor_compliant_create_configs() -> None:
     spec = _build_spec()
     assert spec.network.internal is True
@@ -186,6 +198,7 @@ def test_build_specs_produce_floor_compliant_create_configs() -> None:
     assert host_config["NetworkMode"] == _NETWORK
     assert host_config["CapDrop"] == ["ALL"]
     assert host_config["Binds"] == [f"{_HOST_BUNDLE}:{SANDBOX_FLOOR_POLICY_BUNDLE_PATH}:ro"]
+    assert set(host_config["Tmpfs"]) == SANDBOX_FLOOR_TMPFS_DESTINATIONS
 
     rw_spec = replace(
         spec.job,
@@ -320,8 +333,19 @@ def test_validation_refuses_a_container_on_a_different_network() -> None:
             "policy_bundle_path": "/",
             "mounts": (FloorMount(destination="/", source=_HOST_BUNDLE, read_only=True),),
         },
+        {"tmpfs": {"/var/lib/extra": "size=32m"}},
+        {"tmpfs": {"/tmp": "size=32m", "/data": "size=32m"}},
     ],
-    ids=["docker-socket-first", "docker-socket-after-bundle", "host-root", "non-bind", "source-mismatch", "root-destination"],
+    ids=[
+        "docker-socket-first",
+        "docker-socket-after-bundle",
+        "host-root",
+        "non-bind",
+        "source-mismatch",
+        "root-destination",
+        "forbidden-tmpfs-only",
+        "forbidden-tmpfs-alongside-allowed",
+    ],
 )
 def test_validation_refuses_restricted_mounts_violations(changes: dict[str, Any]) -> None:
     with pytest.raises(SandboxFloorViolation, match="restricted_mounts") as exc:
@@ -464,7 +488,8 @@ def test_inspect_fails_mediated_egress_for_network_and_probe_mismatches() -> Non
         _inspect(network_snapshot=_network("job-1", "sidecar-1", Containers={"job-1": {}, "sidecar-1": {}, "other": {}})),
         "mediated_egress",
     )
-    _assert_fails_naming(_inspect(job_probes=replace(_probes(), direct_egress_blocked=False)), "mediated_egress")
+    _assert_fails_naming(_inspect(job_probes=replace(_probes(), direct_egress_outcome=DirectEgressProbeOutcome.ALLOWED)), "mediated_egress")
+    _assert_fails_naming(_inspect(job_probes=replace(_probes(), direct_egress_outcome=DirectEgressProbeOutcome.PROBE_ERROR)), "mediated_egress")
 
 
 def test_inspect_fails_restricted_mounts_for_extra_and_misconfigured_mounts() -> None:
@@ -506,6 +531,18 @@ def test_inspect_fails_restricted_mounts_for_extra_and_misconfigured_mounts() ->
     report = _inspect(job_snapshot=snapshot)
     assert "restricted_mounts" in report.missing_properties
 
+    snapshot = _snapshot("job-1")
+    snapshot["HostConfig"]["Tmpfs"]["/var/lib/extra"] = "size=32m"
+    _assert_fails_naming(_inspect(job_snapshot=snapshot), "restricted_mounts")
+
+    snapshot = _snapshot("job-1")
+    snapshot["HostConfig"]["Tmpfs"] = "not-a-mapping"
+    _assert_fails_naming(_inspect(job_snapshot=snapshot), "restricted_mounts")
+
+    snapshot = _snapshot("job-1")
+    del snapshot["HostConfig"]["Tmpfs"]
+    assert _inspect(job_snapshot=snapshot).met is True
+
 
 def test_inspect_mountinfo_parser_ignores_malformed_lines() -> None:
     probes = replace(_probes(), mountinfo="short\n" + _MOUNTINFO)
@@ -534,7 +571,7 @@ def test_inspect_reports_missing_properties_for_a_malformed_snapshot() -> None:
         root_write_blocked=False,
         policy_write_blocked=False,
         policy_bundle_sha256=None,
-        direct_egress_blocked=False,
+        direct_egress_outcome=DirectEgressProbeOutcome.PROBE_ERROR,
     )
     report = inspect_sandbox_floor(
         spec=_build_spec(),
