@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
-  "batch_head_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+  "batch_head_sha": "b2f8f4ef19d45c2f79d8a8e12487e89d90b91fab",
   "batch_id": "1798427066-69fb1396",
   "branch": "batch/1798427066-69fb1396",
-  "checkpointed_at": "2026-12-28T03:04:39Z",
+  "checkpointed_at": "2026-12-28T03:04:43Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-28T03:04:43Z",
+      "head_sha": "b2f8f4ef19d45c2f79d8a8e12487e89d90b91fab",
+      "included_count": 1,
+      "pending_count": 3,
+      "pr_number": 4841
+    }
+  ],
   "created_at": "2026-12-28T03:04:26Z",
   "dispatched_at": null,
   "excluded": [
@@ -41,12 +49,7 @@
       "title": "fix(FAR-1706): land post-merge governance posture follow-ups"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "sonarqube/code-smells-3",
       "head_sha": "6e750e9fa5aea6d0d6f4ff40b572cad2ebb407b8",
@@ -59,7 +62,13 @@
       ],
       "number": 4841,
       "title": "fix(FAR-366) [partial]: code_smells - cli apply SonarCloud findings"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-1396-minors",
       "head_sha": "907c1974b1399cfa2c8286f923cbb7766091c472",
@@ -99,6 +108,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T03:04:39Z",
+  "updated_at": "2026-12-28T03:04:43Z",
   "version": 1
 }
