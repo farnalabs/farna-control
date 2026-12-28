@@ -119,6 +119,47 @@
       "title": "feat(FAR-3653) [partial]: cap attempts for transient infrastructure error codes"
     }
   ],
+  "failed_at": "2026-12-28T13:04:33Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161732007473,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161746644667,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161746847499,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161732007473,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161746644667,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161746847499,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52296349489
+  },
   "included": [
     {
       "head_ref": "deliver/far-3624-trigger-snapshot-ownership",
@@ -270,10 +311,11 @@
     "batch_size": 12,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52296349489,
-  "updated_at": "2026-12-28T12:37:06Z",
+  "updated_at": "2026-12-28T13:04:33Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4883,
   "version": 1
 }
