@@ -53,7 +53,7 @@ about host compromise or escape. This infra-only surface has no UI route.
 
 ## Known Gaps
 
-- Per-run sandbox dispatch wiring has not landed: no governed-run dispatch starts the job container and enforcement sidecar through `start_sandbox_floor`, validates the spec through `validate_sandbox_floor_spec`, or inspects the started containers through `inspect_sandbox_floor`. The wiring lands with EXEC-04 (FAR-3403).
+- Shipped today: the out-of-process sandbox floor contract module, its start-time refusal of a violating spec and the live base-cell proof. Not yet shipped: per-run sandbox dispatch wiring; no governed-run dispatch starts the job container and enforcement sidecar through `start_sandbox_floor`, validates the spec through `validate_sandbox_floor_spec`, or inspects the started containers through `inspect_sandbox_floor`. The wiring lands with EXEC-04 (FAR-3403).
 
 ## Behaviors
 
