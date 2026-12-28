@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "594f2b8b37b583496446307957d648759fcbc74b",
   "batch_head_sha": "8ce6e95fc6ed5d47f5377d095439388d80a285a3",
   "batch_id": "1798430665-3366d657",
@@ -22,7 +22,6 @@
       "pr_number": 4846
     }
   ],
-  "continuation_run_id": "1e695d8c-931a-46d5-896b-2611230698e3",
   "created_at": "2026-12-28T04:04:25Z",
   "deterministic_repair": {
     "at": "2026-12-28T05:18:50Z",
@@ -36,7 +35,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-28T04:38:46Z",
+  "dispatched_at": "2026-12-28T05:22:20Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -57,37 +56,6 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
-  "failed_at": "2026-12-28T05:00:23Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161501729022,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161509607353,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161501729022,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161509607353,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52225661085
-  },
   "included": [
     {
       "head_ref": "deliver/far-59-observability-alert-trigger",
@@ -123,9 +91,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52221480678
+    52221480678,
+    52225661085
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -194,25 +163,8 @@
     }
   ],
   "repair_commit": "8ce6e95fc6ed5d47f5377d095439388d80a285a3",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 4/6)"
-    ],
-    "run_id": 52225661085
-  },
-  "run_id": 52225661085,
-  "updated_at": "2026-12-28T05:22:17Z",
-  "validation_conclusion": "failure",
+  "run_id": 52231010677,
+  "updated_at": "2026-12-28T05:22:51Z",
   "validation_pr_number": 4852,
   "version": 1
 }
