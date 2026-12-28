@@ -1016,6 +1016,99 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     })
   })
 
+  it('edit: drops a legacy workspace_path while preserving stored keys and the selected folder', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: {
+        timeout_seconds: 900,
+        memory_mb: 2048,
+        workspace_path: '/srv/legacy-workspace',
+        workspace_folder_id: WORKSPACE_FOLDER.id,
+      },
+    })
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.config_json).toEqual({
+      timeout_seconds: 900,
+      memory_mb: 2048,
+      sandbox: { engine: 'mxc' },
+      workspace_folder_id: WORKSPACE_FOLDER.id,
+    })
+    expect(payload.config_json).not.toHaveProperty('workspace_path')
+  })
+
+  it('edit: drops a legacy workspace_path when clearing the folder selection', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'local',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: {
+        timeout_seconds: 900,
+        workspace_path: '/srv/legacy-workspace',
+        workspace_folder_id: WORKSPACE_FOLDER.id,
+      },
+    })
+    const noneInput = wrapper.find('input[type="radio"][value=""]')
+    await noneInput.trigger('change')
+    await nextTick()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.config_json).toEqual({
+      timeout_seconds: 900,
+      sandbox: { engine: 'mxc' },
+    })
+    expect(payload.config_json).not.toHaveProperty('workspace_path')
+  })
+
+  it('edit: strips a legacy workspace_path on an unsupported provider while preserving other keys', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'e2b' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'e2b',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: {
+        timeout_seconds: 900,
+        workspace_path: '/srv/legacy-workspace',
+      },
+    })
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.config_json).toEqual({ timeout_seconds: 900 })
+    expect(payload.config_json).not.toHaveProperty('workspace_path')
+  })
+
+  it('edit: sends an empty config_json when a legacy workspace_path was the only stored key', async () => {
+    putMock.mockResolvedValue(fullProfile({ provider_type: 'e2b' }))
+    const wrapper = await mountEditProfile({
+      provider_type: 'e2b',
+      image_ref: null,
+      network_policy: 'none',
+      config_json: {
+        workspace_path: '/srv/legacy-workspace',
+      },
+    })
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    const [, payload] = putMock.mock.calls[0]
+    expect(payload.config_json).toEqual({})
+    expect(payload.config_json).not.toHaveProperty('workspace_path')
+  })
+
   it('requires replacing or clearing a saved folder no longer in the allowlist', async () => {
     putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
     const staleId = '99999999-9999-9999-9999-999999999999'

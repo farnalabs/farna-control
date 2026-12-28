@@ -1,0 +1,22 @@
+-- Provenance: observed. Final read after the captures and replays, READ ONLY transaction on the install's app machine.
+-- The organisation id is a fixed placeholder. $2 / $1 is the run's throwaway email or group-name prefix.
+
+-- throwaway_users
+SELECT count(*) AS total, count(*) FILTER (WHERE m.deactivated_at IS NOT NULL AND m.scim_deleted_at IS NOT NULL) AS scim_deleted, count(*) FILTER (WHERE m.deactivated_at IS NULL) AS live FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.email LIKE $2;
+-- parameters: 00000000-0000-4000-8000-000000000001, scim-ac-e7b1ab23%
+{"total": 9, "scim_deleted": 9, "live": 0}
+
+-- throwaway_accounts_any_org
+SELECT count(*) AS accounts, (SELECT count(*) FROM org_memberships m2 JOIN accounts a2 ON a2.id=m2.account_id WHERE a2.email LIKE $2 AND m2.organisation_id<>$1::uuid) AS memberships_elsewhere FROM accounts WHERE email LIKE $2;
+-- parameters: 00000000-0000-4000-8000-000000000001, scim-ac-e7b1ab23%
+{"accounts": 9, "memberships_elsewhere": 0}
+
+-- throwaway_groups
+SELECT count(*) AS total, count(*) FILTER (WHERE deleted_at IS NOT NULL) AS deleted FROM teams WHERE organisation_id=$1::uuid AND name LIKE $2;
+-- parameters: 00000000-0000-4000-8000-000000000001, scim-ac-e7b1ab23%
+{"total": 8, "deleted": 8}
+
+-- throwaway_team_memberships
+SELECT count(*) AS n FROM team_memberships tm JOIN accounts a ON a.id=tm.account_id WHERE a.email LIKE $1;
+-- parameters: scim-ac-e7b1ab23%
+{"n": 4}

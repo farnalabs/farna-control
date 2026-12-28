@@ -123,11 +123,21 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
       rejected 400 "Invalid bundle JSON" without creating entities. Only the DB
       read/materialization seams are patched (`test_workflows.py`)
       <!-- behaviour: library-11 | tests: backend/tests/bdd/features/workflows/import.feature, backend/tests/bdd/steps/test_workflows.py -->
+- [x] Create Pipeline wizard (FAR-3645): for a workflow template whose
+      `content_json.nodes` names agent steps and an organisation with more than one
+      usable model backend (active, credentialed, not `in_dev`, org-visible), the
+      wizard offers a required Model backend select loaded from
+      `GET /api/v1/model-backends` and sends the chosen id as `model_backend_id`;
+      exactly one usable backend, zero usable backends or a template with no agent
+      steps shows no select and keeps the automatic path; the success notice's View
+      pipeline link opens `/pipelines/:id/editor`
+      (`frontend/src/__tests__/LibraryPipelineWizard.spec.ts`)
+      <!-- behaviour: library-12 | tests: frontend/src/__tests__/LibraryPipelineWizard.spec.ts::filters unusable model backends out of the select, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no select and posts no model_backend_id when exactly one backend is usable, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no model backend select for a template with no agent steps, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::links View pipeline to the pipeline editor -->
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
 The shipped catalogue is **twelve `library_collection` entries among
-fifty-seven built-in primitives**. Simplest Workflow is a `workflow` primitive,
+sixty-seven built-in primitives**. Simplest Workflow is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
@@ -166,6 +176,14 @@ and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
   matching only.
 
 ## QA History
+
+- 2026-12-27: **FAR-3645** - added the Create Pipeline wizard behavior: the Model
+  backend select for a materialised companion agent (usable-backend filter mirrored
+  from the create route's eligibility rule, `model_backend_id` posted only when the
+  select is shown) and the View pipeline link pointing at `/pipelines/:id/editor`.
+  Pinned by `frontend/src/__tests__/LibraryPipelineWizard.spec.ts`; the new
+  `library-wizard-model-backend` testid is registered in the manifest elements
+  inventory for `/library/:id/create-pipeline`.
 
 - 2026-10-05: **Improve Architecture product-map walk** – tracked the FAR-1380
   composite library-primitive credential-masking surface, which shipped in

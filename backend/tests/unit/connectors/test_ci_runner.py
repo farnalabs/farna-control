@@ -300,10 +300,22 @@ async def test_gh_get_run_logs(gh_runner):
 @respx.mock
 async def test_gh_get_run_logs_cursor_accumulates_offset(gh_runner):
     """next_cursor must keep the cumulative start_line offset, not reset it."""
-    respx.get("https://api.github.com/repos/owner/repo/actions/runs/12345/logs").mock(return_value=httpx.Response(200, text="line5\nline6\n"))
+    respx.get("https://api.github.com/repos/owner/repo/actions/runs/12345/logs").mock(
+        return_value=httpx.Response(200, text="line1\nline2\nline3\nline4\nline5\nline6\n"),
+    )
     logs = await gh_runner.get_run_logs("owner/repo/12345", cursor="4")
     assert logs.lines == ["line5", "line6"]
     assert logs.next_cursor == "6"
+
+
+@respx.mock
+async def test_gh_get_run_logs_cursor_at_end_returns_no_next_cursor(gh_runner):
+    respx.get("https://api.github.com/repos/owner/repo/actions/runs/12345/logs").mock(
+        return_value=httpx.Response(200, text="line1\nline2\nline3\n"),
+    )
+    logs = await gh_runner.get_run_logs("owner/repo/12345", cursor="3")
+    assert not logs.lines
+    assert logs.next_cursor is None
 
 
 # ---------------------------------------------------------------------------

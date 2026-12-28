@@ -579,14 +579,29 @@ def _handback_row(execution_attempt_count: int) -> SimpleNamespace:
     )
 
 
-def test_handback_grants_the_third_execution_and_refuses_the_fourth() -> None:
-    allowed, reason = _node_started_policy_allows(_handback_row(2))
+def test_handback_grants_the_second_execution_and_refuses_the_third() -> None:
+    """The policy ceiling is 3 executions but the worker-loss class cap is 2."""
+    allowed, reason = _node_started_policy_allows(_handback_row(1))
     assert allowed
     assert reason == ""
 
+    capped, cap_reason = _node_started_policy_allows(_handback_row(2))
+    assert not capped
+    assert "attempt cap" in cap_reason
+
     refused, reason = _node_started_policy_allows(_handback_row(3))
     assert not refused
-    assert "budget exhausted" in reason
+    assert "budget" in reason
+
+
+def test_spent_class_attempt_cap_resolves_legacy_aliases() -> None:
+    """The shared class-cap helper resolves legacy spellings like the registry."""
+    assert ch._spent_class_attempt_cap("worker_lost", 1) is None
+    assert ch._spent_class_attempt_cap("worker_lost", 2) == 2
+    assert ch._spent_class_attempt_cap("harness.heartbeat_stale", 1) is None
+    assert ch._spent_class_attempt_cap("harness.heartbeat_stale", 2) == 2
+    assert ch._spent_class_attempt_cap("sandbox.queue_timeout", 9) is None
+    assert ch._spent_class_attempt_cap(None, 9) is None
 
 
 # ---------------------------------------------------------------------------
@@ -791,6 +806,70 @@ async def test_reconcile_without_policy_preserves_the_old_recovery() -> None:
     dispatch_mock.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    ("error_code", "expected_cap"),
+    [
+        ("harness.worker_lost", 2),
+        ("harness.heartbeat_stale", 2),
+        ("worker_lost", 2),
+    ],
+)
+async def test_reconcile_backstop_terminalises_a_row_whose_class_cap_is_spent(
+    error_code: str,
+    expected_cap: int,
+) -> None:
+    """The backstop refuses a re-dispatch once the row's error class cap is spent,
+    even with no retry_policy budget at all."""
+    row = _pending_row(execution_attempt_count=expected_cap, retry_policy=None, error_code=error_code)
+
+    dispatch_mock, budget_fail_mock, summary, terminalized = await _run_one_row(row)
+
+    assert summary["retry_budget_exhausted"] == 1
+    assert terminalized == [(row.id, ORG)]
+    assert budget_fail_mock.await_args is not None
+    assert budget_fail_mock.await_args.kwargs["ceiling"] == expected_cap
+    assert budget_fail_mock.await_args.kwargs["error_class"] == error_code
+    dispatch_mock.assert_not_awaited()
+
+
+async def test_reconcile_backstop_recovers_a_row_within_its_class_cap() -> None:
+    row = _pending_row(execution_attempt_count=1, retry_policy=None, error_code="harness.worker_lost")
+
+    dispatch_mock, budget_fail_mock, summary, terminalized = await _run_one_row(row)
+
+    assert summary["retry_budget_exhausted"] == 0
+    assert terminalized == []
+    budget_fail_mock.assert_not_awaited()
+    dispatch_mock.assert_awaited_once()
+
+
+async def test_reconcile_backstop_recovers_an_uncapped_error_class() -> None:
+    """A class without a registry max_attempts keeps the policy-only budget."""
+    row = _pending_row(execution_attempt_count=9, retry_policy=None, error_code="sandbox.queue_timeout")
+
+    dispatch_mock, budget_fail_mock, _summary, _terminalized = await _run_one_row(row)
+
+    budget_fail_mock.assert_not_awaited()
+    dispatch_mock.assert_awaited_once()
+
+
+async def test_reconcile_backstop_applies_the_class_cap_with_a_policy_budget() -> None:
+    """A permissive retry_policy does not widen a capped class."""
+    row = _pending_row(
+        execution_attempt_count=2,
+        retry_policy={"on": ["failure"], "max_retries": 5},
+        error_code=WORKER_LOST_ERROR_CODE,
+    )
+
+    dispatch_mock, budget_fail_mock, summary, terminalized = await _run_one_row(row)
+
+    assert summary["retry_budget_exhausted"] == 1
+    assert terminalized == [(row.id, ORG)]
+    assert budget_fail_mock.await_args is not None
+    assert budget_fail_mock.await_args.kwargs["error_class"] == WORKER_LOST_ERROR_CODE
+    dispatch_mock.assert_not_awaited()
+
+
 async def test_reconcile_logs_loudly_when_the_pipeline_row_is_missing(caplog: pytest.LogCaptureFixture) -> None:
     """A policy that genuinely cannot be resolved must be loud, never a silent
     skip — the silent-skip shape is how the original defect hid."""
@@ -875,6 +954,36 @@ async def test_budget_exhausted_writer_does_nothing_when_the_row_advanced() -> N
     assert landed is False
     ingest.assert_not_awaited()
     triage.assert_not_awaited()
+
+
+async def test_attempt_cap_exhausted_writer_names_the_error_class() -> None:
+    session = _CapturingSession(rowcount=1)
+    ingest = AsyncMock()
+    triage = AsyncMock(return_value=True)
+    with (
+        patch.object(ch, "_ingest_saq_error", ingest),
+        patch.object(ch, "persist_terminal_triage_marker", triage),
+    ):
+        landed = await ch._fail_retry_budget_exhausted_run(
+            session,
+            uuid.uuid4(),
+            ORG,
+            ceiling=2,
+            execution_attempts=2,
+            claim_count=1,
+            node_attempt_count=1,
+            pipeline_id=uuid.uuid4(),
+            error_class=WORKER_LOST_ERROR_CODE,
+        )
+
+    assert landed is True
+    _sql, params = session.statements[0]
+    assert params["code"] == _CODE_HARNESS_RETRY_BUDGET_EXHAUSTED
+    assert params["ceiling"] == 2
+    assert "error_class=harness.worker_lost" in params["detail"]
+    assert "cap 2" in params["detail"]
+    assert ingest.await_args is not None
+    assert ingest.await_args.kwargs["context"]["error_class"] == WORKER_LOST_ERROR_CODE
 
 
 # ---------------------------------------------------------------------------

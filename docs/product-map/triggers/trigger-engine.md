@@ -186,9 +186,10 @@ rate-limited by the `TriggerEngine`.
 - [x] Flood protection: a duplicate payload hash → 400 and rapid duplicates are
       rate-limited → 429
       <!-- behaviour: trigger-engine-10 | tests: backend/tests/bdd/features/triggers/flood_protection.feature, backend/tests/unit/api/test_webhooks_endpoint.py::test_receive_webhook_duplicate_returns_400, backend/tests/unit/api/test_webhooks_endpoint.py::test_receive_webhook_rate_limited_persists_event_and_returns_429 -->
-- [x] Webhook payload mapping: event filters and field mappings are applied to
-      build the run context before dispatch
-      <!-- behaviour: trigger-engine-11 | tests: backend/tests/bdd/features/triggers/webhook_payload_mapping.feature -->
+- [x] Webhook payload mapping: event filters (`event_filters` allowlist and
+      `event_exclude_filters` exclusion list, including list-projected dotted
+      paths) and field mappings are applied to build the run context before dispatch
+      <!-- behaviour: trigger-engine-11 | tests: backend/tests/bdd/features/triggers/webhook_payload_mapping.feature, backend/tests/unit/trigger_engine/test_trigger_engine.py::test_matches_event_filters_helper, backend/tests/unit/trigger_engine/test_trigger_engine.py::test_handle_webhook_event_value_filter_rejects, backend/tests/unit/trigger_engine/test_trigger_engine.py::test_passes_event_exclude_filters_helper, backend/tests/unit/trigger_engine/test_trigger_engine.py::test_handle_webhook_event_exclude_filter_rejects_excluded_label -->
 - [x] Cron triggers: cron expression + IANA timezone are validated (invalid
       → 422), `next_fire_at` is computed and advanced after a fire, and the
       scheduler creates runs with `trigger_type cron`

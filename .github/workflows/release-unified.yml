@@ -3287,6 +3287,11 @@ jobs:
       target_sha: ${{ steps.rc-output.outputs.target_sha }}
       target_pinned: ${{ steps.rc-output.outputs.target_pinned }}
       ga_tag: ${{ steps.promote.outputs.ga_tag }}
+      # FAR-3105: the validated RC tag the promote step resolved (empty for
+      # cut/recut/dry-run). The promote-path bundle publish is built from this
+      # immutable validated ref, so the single-install artefact comes from the
+      # tree rc-validate proved.
+      promote_rc_tag: ${{ steps.promote.outputs.rc_tag }}
       all_in_one_digest: ${{ steps.publish_images.outputs.all_in_one_digest || steps.resume_images.outputs.all_in_one_digest || steps.retag_images.outputs.all_in_one_digest }}
       backend_digest: ${{ steps.publish_images.outputs.backend_digest || steps.resume_images.outputs.backend_digest || steps.retag_images.outputs.backend_digest }}
       frontend_digest: ${{ steps.publish_images.outputs.frontend_digest || steps.resume_images.outputs.frontend_digest || steps.retag_images.outputs.frontend_digest }}
@@ -7327,6 +7332,149 @@ jobs:
           sha256sum --check --strict SHA256SUMS
           echo "verified the published signature over SHA256SUMS under the committed release/minisign.pub, then every checksum it lists"
           # <<< far-3268 verify published bytes
+
+  # ---------------------------------------------------------------------------
+  # Single-install bundle publication on promote (FAR-3105, FAR-3108)
+  #
+  # The cut path builds and publishes the bundle; promote used to publish only
+  # the GA compose assets, so a version whose cut was cancelled before its
+  # bundle published had no bundle-v<version> release at all and the nightly
+  # canary failed on every leg. The promote path now ends with the bundle
+  # published, built from the validated RC ref (`promote_rc_tag`) with the same
+  # pinned runner-opencode digest the cut used.
+  #
+  # FAR-3108: this job DISPATCHES bundle-release.yml as its own run instead of
+  # calling it as a reusable `workflow_call`. The reusable-workflow form added
+  # by #4102 was reverted after release-unified.yml failed to start
+  # (startup_failure, zero jobs); this restore dispatches instead. The dispatched
+  # run is a first-class, separately-visible run with its own permissions and
+  # secrets (including the `release` environment); this job only dispatches it,
+  # resolves the run it created, and awaits its conclusion (bounded).
+  # bundle-release.yml is idempotent: when
+  # bundle-v<version> already exists it verifies the published bytes instead of
+  # rebuilding, so a re-dispatch is safe.
+  # ---------------------------------------------------------------------------
+  promote-bundle:
+    name: Publish the promoted single-install bundle
+    needs: [release]
+    if: >-
+      inputs.mode == 'promote' &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.promote_rc_tag != ''
+    runs-on: ubicloud-standard-2
+    # The dispatched run can take up to an hour; budget the wait plus dispatch
+    # and resolution headroom.
+    timeout-minutes: 75
+    # `actions: write` dispatches the workflow and reads the run; `contents:
+    # read` is all this job needs - the dispatched run publishes with its own
+    # permissions and its own secrets (including the `release` environment), so
+    # this job must never carry the signing key or a release-write token.
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch bundle-release.yml and await its run
+        id: dispatch
+        shell: bash
+        env:
+          # Mapped through the step env block (S7630): GitHub expressions inside
+          # a run block are interpolated before the shell parses the script, so
+          # values are passed as data, never spliced into code.
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          RC_TAG: ${{ needs.release.outputs.promote_rc_tag }}
+          BUILD_REF: ${{ needs.release.outputs.promote_rc_tag }}
+          RUNNER_IMAGE_REF: ${{ needs.release.outputs.runner_image_ref }}
+        run: |
+          set -euo pipefail
+
+          missing=""
+          [ -n "${VERSION:-}" ] || missing="${missing} version"
+          [ -n "${RC_TAG:-}" ] || missing="${missing} rc_tag"
+          [ -n "${BUILD_REF:-}" ] || missing="${missing} ref"
+          if [ -n "$missing" ]; then
+            echo "::error::promote-bundle is missing its release identity:${missing}"
+            exit 1
+          fi
+
+          # Snapshot the run ids that already exist so the run THIS dispatch
+          # creates can be identified by set difference, never by clock skew
+          # between this runner and GitHub. A failed snapshot fails the step:
+          # an empty baseline would match an older run as if it were ours.
+          before_ids="$(gh run list --workflow bundle-release.yml --event workflow_dispatch \
+            --repo "${GITHUB_REPOSITORY}" --limit 50 --json databaseId --jq '.[].databaseId')"
+
+          args=(
+            -f "version=${VERSION}"
+            -f "rc_tag=${RC_TAG}"
+            -f "ref=${BUILD_REF}"
+            -f "require_runner_image_pin=true"
+            -f "publish_release=true"
+          )
+          if [ -n "${RUNNER_IMAGE_REF:-}" ]; then
+            args+=(-f "runner_image_ref=${RUNNER_IMAGE_REF}")
+          fi
+
+          echo "Dispatching bundle-release.yml for ${VERSION} from ${BUILD_REF} ..."
+          gh workflow run bundle-release.yml --repo "${GITHUB_REPOSITORY}" --ref main "${args[@]}"
+
+          poll_seconds=30
+          deadline=$(( $(date -u +%s) + 3600 ))
+          run_id=""
+          run_url=""
+
+          # Resolve the run the dispatch just created. `gh run list` is
+          # newest-first, so the first id absent from the pre-dispatch snapshot
+          # is the newest new run - the one this job emitted.
+          while [ -z "$run_id" ]; do
+            if [ "$(date -u +%s)" -ge "$deadline" ]; then
+              echo "::error::Timed out resolving the bundle-release.yml run dispatched for ${VERSION}."
+              exit 1
+            fi
+            sleep "$poll_seconds"
+            listing="$(gh run list --workflow bundle-release.yml --event workflow_dispatch \
+              --repo "${GITHUB_REPOSITORY}" --limit 50 --json databaseId,url --jq '.[] | [.databaseId, .url] | @tsv' 2>/dev/null || true)"
+            while IFS=$'\t' read -r candidate url; do
+              [ -n "$candidate" ] || continue
+              if ! grep -Fxq -- "$candidate" <<< "$before_ids"; then
+                run_id="$candidate"
+                run_url="$url"
+                break
+              fi
+            done <<< "$listing"
+          done
+
+          echo "Dispatched bundle-release.yml run: ${run_url}"
+          echo "run_url=${run_url}" >> "$GITHUB_OUTPUT"
+
+          # Await the dispatched run's terminal conclusion, bounded.
+          while true; do
+            payload="$(gh run view "$run_id" --repo "${GITHUB_REPOSITORY}" \
+              --json status,conclusion --jq '[.status, (.conclusion // "")] | @tsv' 2>/dev/null || true)"
+            status="$(printf '%s' "$payload" | cut -f1)"
+            conclusion="$(printf '%s' "$payload" | cut -f2)"
+            if [ "$status" = "completed" ]; then
+              break
+            fi
+            if [ "$(date -u +%s)" -ge "$deadline" ]; then
+              echo "::error::Timed out waiting for bundle-release.yml run ${run_url} to conclude."
+              exit 1
+            fi
+            sleep "$poll_seconds"
+          done
+
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::The dispatched bundle-release.yml run concluded '${conclusion}': ${run_url}"
+            exit 1
+          fi
+
+          echo "The dispatched bundle-release.yml run succeeded: ${run_url}"
+          {
+            echo "### Bundle publication on promote"
+            echo ""
+            echo "Dispatched \`bundle-release.yml\` for \`${VERSION}\` from \`${BUILD_REF}\`: ${run_url}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
   # PyPI package publish (promote only). This is the repository's sole live

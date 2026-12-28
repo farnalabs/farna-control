@@ -1,0 +1,72 @@
+{
+  "fixture": "media-and-errors.json",
+  "refused_transaction": "atomicity.refused.invalid-path",
+  "refused_status": 400,
+  "refused_body": {
+    "schemas": [
+      "urn:ietf:params:scim:api:messages:2.0:Error"
+    ],
+    "detail": "Invalid attribute path 'nickName'",
+    "status": "400",
+    "scimType": "invalidPath"
+  },
+  "pre_get": {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:User"
+    ],
+    "id": "00000000-0000-4000-8000-ad7b897dec26",
+    "userName": "scim-ac-e7b1ab23-e1@example.com",
+    "name": {
+      "formatted": "Scim E1",
+      "givenName": "Scim",
+      "middleName": null,
+      "familyName": "E1"
+    },
+    "displayName": "Scim E1 e7b1ab23",
+    "active": true,
+    "emails": [
+      {
+        "value": "scim-ac-e7b1ab23-e1@example.com",
+        "type": "work",
+        "primary": true
+      }
+    ],
+    "groups": [],
+    "meta": {
+      "resourceType": "User",
+      "created": "2026-12-28T07:47:50.816824+00:00",
+      "lastModified": "2026-12-28T07:47:50.816824+00:00",
+      "location": "https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26"
+    }
+  },
+  "post_get": {
+    "schemas": [
+      "urn:ietf:params:scim:schemas:core:2.0:User"
+    ],
+    "id": "00000000-0000-4000-8000-ad7b897dec26",
+    "userName": "scim-ac-e7b1ab23-e1@example.com",
+    "name": {
+      "formatted": "Scim E1",
+      "givenName": "Scim",
+      "middleName": null,
+      "familyName": "E1"
+    },
+    "displayName": "Scim E1 e7b1ab23",
+    "active": true,
+    "emails": [
+      {
+        "value": "scim-ac-e7b1ab23-e1@example.com",
+        "type": "work",
+        "primary": true
+      }
+    ],
+    "groups": [],
+    "meta": {
+      "resourceType": "User",
+      "created": "2026-12-28T07:47:50.816824+00:00",
+      "lastModified": "2026-12-28T07:47:50.816824+00:00",
+      "location": "https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26"
+    }
+  },
+  "pre_equals_post": true
+}

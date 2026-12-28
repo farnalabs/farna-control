@@ -420,6 +420,8 @@ function workspaceErrorKey(issue: ReturnType<typeof workspaceSelectionIssue>): s
 
 function buildProfileConfigJson(): Record<string, unknown> | undefined {
   const stored = { ...loadedConfigJson.value }
+  const hadLegacyWorkspacePath = Object.hasOwn(stored, 'workspace_path')
+  delete stored.workspace_path
   const hadWorkspaceKey = Object.hasOwn(stored, 'workspace_folder_id')
   if (workspaceSupported.value) {
     const selected = (form.workspace_folder_id ?? '').trim()
@@ -434,7 +436,7 @@ function buildProfileConfigJson(): Record<string, unknown> | undefined {
     }
     return stored
   }
-  if (hadWorkspaceKey) {
+  if (hadWorkspaceKey || hadLegacyWorkspacePath) {
     delete stored.workspace_folder_id
     return stored
   }

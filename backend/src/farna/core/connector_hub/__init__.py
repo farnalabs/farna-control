@@ -988,7 +988,7 @@ class _TracedConnector(ConnectorBase):
         )
 
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
-        return cast(
+        result = cast(
             "ConnectorResult",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.query",
@@ -1000,6 +1000,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["query"],
             ),
         )
+        return self._redact_traced_ci_result(result)
 
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         payload = copy.deepcopy(payload)
@@ -1031,6 +1032,18 @@ class _TracedConnector(ConnectorBase):
             ),
         )
 
+    def _redact_traced_ci_run(self, run: CIRun) -> CIRun:
+        return self._inner._redact_retrieved_run(run)
+
+    def _redact_traced_ci_log(self, log: CIRunLog) -> CIRunLog:
+        return self._inner._redact_retrieved_log(log)
+
+    def _redact_traced_ci_runs(self, runs: list[CIRun]) -> list[CIRun]:
+        return self._inner._redact_retrieved_runs(runs)
+
+    def _redact_traced_ci_result(self, result: ConnectorResult) -> ConnectorResult:
+        return self._inner._redact_retrieved_result(result)
+
     async def trigger_run(
         self,
         pipeline_id: str,
@@ -1045,7 +1058,7 @@ class _TracedConnector(ConnectorBase):
         ``variables`` payload.
         """
         ci = cast("CIRunnerBase", self._inner)
-        return cast(
+        result = cast(
             "CIRun",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.trigger_run",
@@ -1058,11 +1071,12 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["trigger_run"],
             ),
         )
+        return self._redact_traced_ci_run(result)
 
     async def get_run_status(self, run_id: str) -> CIRun:
         """FAR-1141: traced + ACL-gated CI status read."""
         ci = cast("CIRunnerBase", self._inner)
-        return cast(
+        result = cast(
             "CIRun",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.get_run_status",
@@ -1073,6 +1087,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_run_status"],
             ),
         )
+        return self._redact_traced_ci_run(result)
 
     async def get_run_logs(self, run_id: str, cursor: str | None = None) -> CIRunLog:
         """FAR-1141: traced + ACL-gated CI log read.
@@ -1080,7 +1095,7 @@ class _TracedConnector(ConnectorBase):
         The span never carries log body content — only the run id.
         """
         ci = cast("CIRunnerBase", self._inner)
-        return cast(
+        result = cast(
             "CIRunLog",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.get_run_logs",
@@ -1092,6 +1107,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_run_logs"],
             ),
         )
+        return self._redact_traced_ci_log(result)
 
     async def list_runs(
         self,
@@ -1104,7 +1120,7 @@ class _TracedConnector(ConnectorBase):
         if pipeline_id is not None:
             extra_attrs["connector.pipeline_id"] = pipeline_id
         ci = cast("CIRunnerBase", self._inner)
-        return cast(
+        result = cast(
             "list[CIRun]",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.list_runs",
@@ -1117,6 +1133,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["list_runs"],
             ),
         )
+        return self._redact_traced_ci_runs(result)
 
     async def resolve(self, issue_ref: str) -> dict[str, Any]:
         """Traced + ACL-gated tracker issue resolution."""

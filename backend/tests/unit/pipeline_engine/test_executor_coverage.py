@@ -1608,6 +1608,22 @@ def test_attempt_capped_failure_detail_never_claims_retries_exhausted():
     assert "agent produced no output for 600s" in detail
 
 
+_HARNESS_INFRASTRUCTURE_CODES = (
+    "harness.worker_lost",
+    "harness.executor_failed",
+    "harness.dispatch_failed",
+    "harness.heartbeat_stale",
+)
+
+
+@pytest.mark.parametrize("code", _HARNESS_INFRASTRUCTURE_CODES)
+def test_harness_infrastructure_cap_refuses_a_third_execution(code: str):
+    """The resolved class cap allows the second execution and refuses the third."""
+    cap = _failure_class_attempt_cap(code)
+    assert _attempt_cap_reached(cap, 1) is False
+    assert _attempt_cap_reached(cap, 2) is True
+
+
 # ---------------------------------------------------------------------------
 # FAR-2929 — transient no-output allowance (one extra attempt over the cap)
 # ---------------------------------------------------------------------------

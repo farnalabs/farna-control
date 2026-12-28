@@ -704,6 +704,8 @@ export default {
       "table_view": "Table view",
       "card_view": "Card view",
       "archived": "Archived",
+      "show_archived": "Show archived",
+      "showing_first_loaded_of_total": "Showing {loaded} of {total} pipelines. Folder counts reflect the loaded pipelines only.",
       "no_description": "No description",
       "folders": "Folders",
       "all_pipelines": "All Pipelines",
@@ -4185,7 +4187,9 @@ export default {
       "template_agents": "Template Agent definitions ({count})",
       "creating": "Creating...",
       "cancel": "Cancel",
-      "pipeline_ready": "{name} is ready."
+      "pipeline_ready": "{name} is ready.",
+      "model_backend": "Model backend",
+      "model_backend_placeholder": "Select a model backend"
     },
     "SettingsMcpView": {
       "mcp_configuration": "MCP Configuration",

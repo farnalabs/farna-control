@@ -313,10 +313,10 @@ resolution strictly org-scoped and truthful.
       single-port installer whose SPA fallback excludes the `/scim` path space
       (`test_spa_serving.py`, `test_spa_static_files_405.py`)
       <!-- behaviour: scim-provisioning-18 | tests: backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_current_tree_passes, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_registry_covers_every_real_front_door, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_nginx_template_is_valid, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_caddy_template_is_valid, backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_absent_by_default, backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_present_when_enabled, backend/tests/architecture/test_scim_feature_switch.py::test_scim_switch_reads_its_canonical_alias, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_scim_path_is_a_scim_404, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_scim_path_is_problem_details_when_feature_off, backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_is_a_json_404_not_the_spa_shell, backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_when_scim_disabled_is_the_problem_404, backend/tests/unit/api/test_spa_static_files_405.py::test_scim_paths_are_not_served_the_spa_shell -->
-- [ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239);
-      the fixture/replay harness exists but the IdP conformance runs have not
-      been executed and are a prerequisite before the feature is offered
-      (unshipped deferral; see Known Gaps).
+- [ ] Live Okta and Microsoft Entra conformance runs are incomplete (FAR-3239);
+      partial recordings are committed under `docs/scim/evidence/` and replayed
+      in CI, but no acceptance criterion has passed, which is a prerequisite
+      before the feature is offered (unshipped deferral; see Known Gaps).
       <!-- behaviour: scim-provisioning-19 | tests: none -->
 - [x] `emails.value` filters match every stored SCIM email value
       (case-insensitively, `eq`/`ne`/`co`/`sw`/`ew`/`pr`), fall back to the
@@ -355,7 +355,7 @@ resolution strictly org-scoped and truthful.
   planned for Beta, scoped to a self-hosted,
   single-organisation install, and needs real IdP conformance against Okta and
   Microsoft Entra before it is advertised again (those FAR-3239 runs are
-  pending).
+  only partly recorded).
 - **Conformance matrix.** `docs/scim/conformance-matrix.yaml` now records the
   four FAR-3554 supported-subset rows (filtering, extension/manager `$ref`,
   attributes and the native single-port SPA fallback) as implemented with no

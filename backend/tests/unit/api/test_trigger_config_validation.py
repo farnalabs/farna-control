@@ -164,6 +164,7 @@ class TestValidateTriggerConfigKeys:
         detail = exc_info.value.detail
         assert "accepted_events" in detail
         assert "event_filters" in detail
+        assert "event_exclude_filters" in detail
 
     def test_mix_of_valid_and_invalid_rejects(self) -> None:
         """A mix of valid and invalid keys is rejected (not just the invalid ones)."""
@@ -182,6 +183,7 @@ class TestValidateTriggerConfigKeys:
         detail = exc_info.value.detail
         assert "'accepted_events'" in detail
         assert "'event_filters'" in detail
+        assert "'event_exclude_filters'" in detail
 
     def test_context_param_appears_in_error(self) -> None:
         """The context parameter labels the source in the error message."""
@@ -283,6 +285,13 @@ class TestPostMergeValidation:
 
 
 class TestRecognisedKeysSync:
+    def test_event_exclude_filters_is_accepted_by_write_gate(self) -> None:
+        """The event_exclude_filters key sits in both recognised-key sets and passes the write gate."""
+        assert "event_exclude_filters" in _RECOGNISED_TRIGGER_CONFIG_KEYS
+        assert "event_exclude_filters" in _ENGINE_KEYS
+        config = {"event_exclude_filters": {"pull_request.labels.name": ["manual-delivery"]}}
+        assert _validate_trigger_config_keys(config) is None
+
     def test_triggers_route_and_engine_keys_match(self) -> None:
         """The write-time gate (triggers.py) and load-time gate (engine) use
         the same set of recognised keys.  A key added to one and not the
