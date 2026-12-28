@@ -35,8 +35,12 @@ class ErrorCodeSpec:
     ``max_attempts`` (FAR-2562) is the class-level EXECUTION cap: the most
     executions of a run's graph this failure class may consume, the attempt that
     just failed included (so ``2`` means exactly one retry). ``None`` — the
-    default for every entry — means no class-specific cap: the run's retry
-    budgets alone bound the attempts, which is the pre-FAR-2562 behaviour.
+    default — means no class-specific cap: the run's retry budgets alone bound
+    the attempts. Only a small set of transient infrastructure classes carry a
+    cap: ``sandbox.no_output_json`` (FAR-2562) and the harness infrastructure
+    classes ``harness.executor_failed``, ``harness.dispatch_failed``,
+    ``harness.heartbeat_stale`` and ``harness.worker_lost`` added by FAR-3653,
+    each capped at two executions.
 
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
     non-retryable is never re-enabled by also carrying a cap. Only the run-level
@@ -412,11 +416,18 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Sandbox SDK task was cancelled.",
     ),
+    # FAR-3653: these four transient infrastructure harness classes each carry
+    # ``max_attempts=2`` — two executions, exactly one retry — the same bounded
+    # allowance as ``sandbox.no_output_json``. A persistent fault re-hits the
+    # same wall, so one retry keeps recovery for a genuine transient while
+    # bounding the spend. ``harness.executor_heartbeat_lost`` and
+    # ``harness.sdk_task_cancelled`` are deliberately left uncapped.
     _CODE_HARNESS_EXECUTOR_FAILED: ErrorCodeSpec(
         error_class="harness",
         retryable=True,
         alert_severity="warning",
         guidance="Executor failed during dispatch.",
+        max_attempts=2,
     ),
     "harness.executor_heartbeat_lost": ErrorCodeSpec(
         error_class="harness",
@@ -429,6 +440,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Run was never dispatched.",
+        max_attempts=2,
     ),
     # FAR-604 P1: registered (and aliased in LEGACY_ALIASES as the raw
     # ``heartbeat_stale`` spelling the sweep writes) so the heartbeat-stale
@@ -436,12 +448,14 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     # fallback and analytics buckets it as its own class, distinct from
     # ``harness.dispatch_failed`` (never dispatched). Transient like the
     # sibling harness codes; warning-level — a frozen heartbeat usually means
-    # a wedged worker or a DB storm, both worth watching.
+    # a wedged worker or a DB storm, both worth watching. Capped at two
+    # executions per FAR-3653.
     _CODE_HARNESS_HEARTBEAT_STALE: ErrorCodeSpec(
         error_class="harness",
         retryable=True,
         alert_severity="warning",
         guidance="Heartbeat stale past threshold; concurrency slot force-released by reconciliation.",
+        max_attempts=2,
     ),
     # FAR-1627: registered so the shutdown handoff's dotted spelling passes
     # through unchanged (never ``harness.unknown``) and analytics bucket it as
@@ -449,11 +463,13 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     # re-dispatch". Transient like the sibling harness codes (the run is
     # reset to pending for re-dispatch, not terminal-failed); warning-level
     # because every deploy that kills an in-flight run should be visible.
+    # Capped at two executions per FAR-3653.
     _CODE_HARNESS_WORKER_LOST: ErrorCodeSpec(
         error_class="harness",
         retryable=True,
         alert_severity="warning",
         guidance=("Worker executing the run was shut down (deploy or restart); claim released and run handed back for re-dispatch."),
+        max_attempts=2,
     ),
     # FAR-2076: the reconcile re-enqueue backstop found a pending run whose
     # retry budget was already consumed, so it terminal-failed the row instead

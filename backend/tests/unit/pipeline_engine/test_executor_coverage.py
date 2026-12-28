@@ -1609,6 +1609,40 @@ def test_attempt_capped_failure_detail_never_claims_retries_exhausted():
 
 
 # ---------------------------------------------------------------------------
+# FAR-3653 — per-class attempt cap on transient infrastructure harness codes
+# ---------------------------------------------------------------------------
+
+_FAR3653_CAPPED_HARNESS_CODES = (
+    "harness.worker_lost",
+    "harness.executor_failed",
+    "harness.dispatch_failed",
+    "harness.heartbeat_stale",
+)
+
+
+@pytest.mark.parametrize("code", _FAR3653_CAPPED_HARNESS_CODES)
+def test_harness_infrastructure_caps_are_registry_data(code: str):
+    """FAR-3653: each transient infrastructure harness class is capped at TWO
+    executions in the registry and stays RETRYABLE (a limited budget, not a
+    zero-retry verdict)."""
+    from farna.core.pipeline_engine.error_codes import is_retryable
+
+    assert _failure_class_attempt_cap(code) == 2
+    assert is_retryable(code) is True
+
+
+@pytest.mark.parametrize("code", _FAR3653_CAPPED_HARNESS_CODES)
+def test_can_fenced_requeue_grants_exactly_one_retry_for_harness_infrastructure_codes(code: str):
+    """FAR-3653: attempt 1 may requeue (the second execution is allowed);
+    attempt 2 is refused (no third execution), however much transport budget
+    remains."""
+    granted = [count for count in range(1, 7) if _can_fenced_requeue(count, 5, False, False, True, True, failure_class_code=code)]
+    assert granted == [1]
+    assert _attempt_cap_reached(2, 1) is False
+    assert _attempt_cap_reached(2, 2) is True
+
+
+# ---------------------------------------------------------------------------
 # FAR-2929 — transient no-output allowance (one extra attempt over the cap)
 # ---------------------------------------------------------------------------
 
