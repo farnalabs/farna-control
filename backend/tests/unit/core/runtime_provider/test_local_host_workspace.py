@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from pathlib import Path
+from typing import cast
 
 import anyio
 import pytest
@@ -1255,6 +1256,8 @@ async def test_map_sandbox_env_normalises_backslash_logical_paths(
         assert backslash["HOME"] == forward["HOME"]
         assert forward["LOOKALIKE"] == "/home/userish/x"
         assert backslash["LOOKALIKE"] == "/home/userish/x"
+        passthrough = provider.map_sandbox_env(ref, cast("dict[str, str]", {"COUNT": 2}))
+        assert passthrough["COUNT"] == 2
         if host_backed:
             assert backslash == forward
             assert forward["HOME"] == str(Path(provider._control_dirs[ref]) / "prompt.md")
