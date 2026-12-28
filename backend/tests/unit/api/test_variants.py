@@ -1,14 +1,17 @@
 """Unit tests for variant group API — pure function tests (no DB, no auth)."""
 
 import uuid
-from datetime import UTC
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.api.routes.variants import (
     CreateVariantGroupRequest,
@@ -27,6 +30,9 @@ from farna.api.routes.variants import (
     update_group,
 )
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+from farna.db.models.base import Base
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.variant_group import VariantGroup
 from farna.ports import UnboundSlotError
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -2401,3 +2407,71 @@ class TestGroupSnapshotPipelineRejection:
             await update_group(uuid.uuid4(), self._request(uuid.uuid4()), self._session_matching(), make_mock_principal())
 
         assert exc.value.status_code == 404
+
+    def _deleted_group(self, pipeline_id: uuid.UUID, snapshot_id: uuid.UUID) -> MagicMock:
+        group = MagicMock()
+        group.pipeline_id = pipeline_id
+        group.variants = [{"snapshot_id": str(snapshot_id), "name": "control"}]
+        return group
+
+    async def test_restore_rejects_snapshot_of_another_pipeline(self) -> None:
+        mock_session = self._session_matching()
+        pipeline_id = uuid.uuid4()
+        group = self._deleted_group(pipeline_id, uuid.uuid4())
+
+        with (
+            patch("farna.api.routes.variants.restore_variant_group", new_callable=AsyncMock, return_value=group),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await restore_group(uuid.uuid4(), mock_session, make_mock_principal())
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == self._MISMATCH
+        assert pipeline_id in self._queried_values(mock_session)
+        assert mock_session.begin.return_value.__aexit__.await_args.args[0] is HTTPException
+
+
+@pytest_asyncio.fixture
+async def real_session() -> AsyncGenerator[AsyncSession, None]:
+    engine = create_async_engine("sqlite+aiosqlite://")
+    tables = [VariantGroup.__table__, PipelineSnapshot.__table__]
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False, autobegin=False)() as session:
+            yield session
+    finally:
+        await engine.dispose()
+
+
+async def _stored_group(session: AsyncSession, org_id: uuid.UUID, *, deleted: bool) -> uuid.UUID:
+    group = VariantGroup(organisation_id=org_id, pipeline_id=uuid.uuid4(), name="stored", variants=[])
+    if deleted:
+        group.deleted_at = datetime.now(UTC)
+    async with session.begin():
+        session.add(group)
+    session.expunge_all()
+    return group.id
+
+
+@pytest.mark.asyncio
+class TestGroupWriteResponseOnRealSession:
+    async def test_restore_returns_the_restored_group(self, real_session: AsyncSession) -> None:
+        principal = make_mock_principal()
+        group_id = await _stored_group(real_session, principal.organisation_id, deleted=True)
+
+        result = await restore_group(group_id, real_session, principal)
+
+        assert result["id"] == group_id
+        assert result["updated_at"]
+
+    async def test_update_returns_the_updated_group(self, real_session: AsyncSession) -> None:
+        principal = make_mock_principal()
+        group_id = await _stored_group(real_session, principal.organisation_id, deleted=False)
+        request = CreateVariantGroupRequest(pipeline_id=uuid.uuid4(), name="renamed", variants=[])
+
+        with patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True):
+            result = await update_group(group_id, request, real_session, principal)
+
+        assert result["name"] == "renamed"
+        assert result["updated_at"]
