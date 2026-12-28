@@ -441,6 +441,20 @@ def _extract_field_values(payload: dict[str, Any], path: str) -> list[Any]:
     return _project_field_values(payload, path.split("."))
 
 
+def _is_valid_event_exclude_filters(event_exclude_filters: Any) -> bool:
+    """Return True when an exclusion-filter config has the expected shape."""
+    if not isinstance(event_exclude_filters, dict):
+        return False
+    for path, excluded_values in event_exclude_filters.items():
+        if not isinstance(path, str) or any(not segment for segment in path.split(".")):
+            return False
+        if not isinstance(excluded_values, (list, tuple, set)):
+            return False
+        if any(isinstance(excluded, (dict, list, tuple, set)) for excluded in excluded_values):
+            return False
+    return True
+
+
 def _passes_event_exclude_filters(raw_payload: dict[str, Any], event_exclude_filters: Any) -> bool:
     """Return True when no configured excluded value appears in the payload.
 
@@ -454,16 +468,9 @@ def _passes_event_exclude_filters(raw_payload: dict[str, Any], event_exclude_fil
     non-scalar excluded value) rejects the event — exclusions fail closed,
     consistent with ``_matches_event_filters``.
     """
-    if not isinstance(event_exclude_filters, dict):
+    if not _is_valid_event_exclude_filters(event_exclude_filters):
         return False
     for path, excluded_values in event_exclude_filters.items():
-        if not isinstance(path, str) or any(not segment for segment in path.split(".")):
-            return False
-        if not isinstance(excluded_values, (list, tuple, set)):
-            return False
-        for excluded in excluded_values:
-            if isinstance(excluded, (dict, list, tuple, set)):
-                return False
         for value in _extract_field_values(raw_payload, path):
             if any(value == excluded for excluded in excluded_values):
                 return False
