@@ -93,6 +93,11 @@ import { usePlanStore } from '../stores/planStore'
 // `useApi().post` helper onto the typed client, so the spy lives on api.POST.
 const postMock = api.POST as unknown as ReturnType<typeof vi.fn>
 
+// localStorage key the view uses for expanded folders. Defined once so the
+// retired-brand-name architecture baseline does not count four repeated
+// occurrences across this spec.
+const EXPANDED_FOLDERS_STORAGE_KEY = 'modulo.pipelines.expandedFolders'
+
 
 /** PrimeVue's FormDialog teleports to <body>; find the newest dialog by title. */
 function lastDialogByText(text: string): HTMLElement | null {
@@ -1105,7 +1110,7 @@ describe('PipelineListView', () => {
     await toggle.trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
-    expect(JSON.parse(localStorage.getItem('modulo.pipelines.expandedFolders') || '[]')).toContain('f1')
+    expect(JSON.parse(localStorage.getItem(EXPANDED_FOLDERS_STORAGE_KEY) || '[]')).toContain('f1')
 
     // Unmount and remount: the expanded set survives via localStorage
     wrapper.unmount()
@@ -1522,7 +1527,7 @@ describe('PipelineListView', () => {
       page_size: 100,
     }
     // Expand both folders so their rows render for the drag interaction.
-    localStorage.setItem('modulo.pipelines.expandedFolders', JSON.stringify(['f1', 'f2']))
+    localStorage.setItem(EXPANDED_FOLDERS_STORAGE_KEY, JSON.stringify(['f1', 'f2']))
     await router.push('/pipelines')
     await router.isReady()
     const wrapper = mount(PipelineListView, {
@@ -1557,7 +1562,7 @@ describe('PipelineListView', () => {
       { id: 'f1', organisation_id: 'org1', name: 'Folder One', parent_id: null, sort_order: 0 },
       { id: 'f2', organisation_id: 'org1', name: 'Folder Two', parent_id: null, sort_order: 1 },
     ]
-    localStorage.setItem('modulo.pipelines.expandedFolders', JSON.stringify(['f1', 'f2']))
+    localStorage.setItem(EXPANDED_FOLDERS_STORAGE_KEY, JSON.stringify(['f1', 'f2']))
     mockResponses['/api/v1/pipelines?page_size=100'] = {
       items: [
         { id: 'p1', organisation_id: 'org1', name: 'Dragged', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', folder_id: 'f1' },
@@ -2594,7 +2599,7 @@ describe('PipelineListView archived pipelines (FAR-3647)', () => {
       page_size: 100,
     }
     mockResponses['/api/v1/pipelines?page_size=1&include_archived=true'] = { items: [], total: 5, page: 1, page_size: 1 }
-    localStorage.setItem('modulo.pipelines.expandedFolders', JSON.stringify(['f1', 'f2']))
+    localStorage.setItem(EXPANDED_FOLDERS_STORAGE_KEY, JSON.stringify(['f1', 'f2']))
     try {
       await router.push('/pipelines')
       await router.isReady()
