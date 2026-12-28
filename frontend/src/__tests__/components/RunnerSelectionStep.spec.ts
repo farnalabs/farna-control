@@ -108,6 +108,7 @@ describe('RunnerSelectionStep', () => {
         profile_id: 'profile-1',
         job: 'find-and-fix',
         required_capabilities: [],
+        credential_scopes: [],
         read_only: false,
         source_ref: null,
         source_sha: null,

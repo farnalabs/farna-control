@@ -505,3 +505,70 @@ async def test_dispatch_workspace_validation_refuses_missing_org_context(engine:
                 provider_type="runner_docker",
             )
     assert excinfo.value.code == "workspace_allowlist_unavailable"
+
+
+async def test_preflight_refuses_read_only_request_for_docker_read_write_folder(engine: AsyncEngine, tmp_path: Path) -> None:
+    folder = tmp_path / "docker-rw"
+    folder.mkdir()
+    folder.chmod(0o777)
+    response = await _run_preflight(
+        engine,
+        config_json={"workspace_folder_id": str(_FOLDER)},
+        folder_path=str(folder),
+        folder_read_only=False,
+        request=RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX, read_only=True),
+    )
+    assert response.state == "refused"
+    assert response.error_code == "workspace_read_only_unsupported"
+
+
+async def test_preflight_accepts_read_only_docker_folder_for_read_only_request(engine: AsyncEngine, tmp_path: Path) -> None:
+    folder = tmp_path / "docker-ro"
+    folder.mkdir()
+    folder.chmod(0o555)
+    response = await _run_preflight(
+        engine,
+        config_json={"workspace_folder_id": str(_FOLDER)},
+        folder_path=str(folder),
+        folder_read_only=True,
+        request=RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX, read_only=True),
+    )
+    assert response.state == "ready"
+
+
+async def test_preflight_compromise_refuses_disallowed_job_scope(engine: AsyncEngine) -> None:
+    refused = await _run_preflight(
+        engine,
+        request=RunnerPreflightRequest(
+            profile_id=_PROFILE,
+            job=JobKind.FIND_AND_FIX,
+            credential_scopes=["merge"],
+        ),
+    )
+    assert refused.state == "refused"
+    assert refused.error_code == "capability_not_approved"
+
+
+async def test_preflight_refuses_review_job_with_delivery_scopes(engine: AsyncEngine) -> None:
+    review_refused = await _run_preflight(
+        engine,
+        request=RunnerPreflightRequest(
+            profile_id=_PROFILE,
+            job=JobKind.REVIEW_A_PR,
+            credential_scopes=["repository.read", "push", "pr.create"],
+        ),
+    )
+    assert review_refused.state == "refused"
+    assert review_refused.error_code == "capability_not_approved"
+
+
+async def test_preflight_accepts_review_job_with_review_scope(engine: AsyncEngine) -> None:
+    review_ok = await _run_preflight(
+        engine,
+        request=RunnerPreflightRequest(
+            profile_id=_PROFILE,
+            job=JobKind.REVIEW_A_PR,
+            credential_scopes=["pr.review"],
+        ),
+    )
+    assert review_ok.state == "ready"

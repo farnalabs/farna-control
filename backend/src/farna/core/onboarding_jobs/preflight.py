@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.bundled_runner.health_probe import docker_engine_configured
-from farna.core.onboarding_jobs.contracts import JobKind
+from farna.core.onboarding_jobs.contracts import CredentialScopeError, JobKind, validate_credential_scopes
 from farna.core.runtime_provider import configured_runner_providers
 from farna.core.runtime_provider.process_sandbox import local_runner_status
 from farna.core.workspace_allowlist import get_runner_workspace_folder
@@ -42,6 +42,7 @@ class RunnerPreflightRequest(BaseModel):
     profile_id: uuid.UUID
     job: JobKind
     required_capabilities: list[str] = Field(default_factory=list)
+    credential_scopes: list[str] = Field(default_factory=list)
     read_only: bool = False
     source_ref: str | None = None
     source_sha: str | None = None
@@ -158,6 +159,16 @@ async def build_runner_preflight(
     if not await _runner_available(profile):
         return _refused(request, profile, "runner_unavailable", "The selected runner has not passed its availability check.")
 
+    try:
+        validate_credential_scopes(request.job, frozenset(request.credential_scopes))
+    except CredentialScopeError as exc:
+        return _refused(
+            request,
+            profile,
+            "capability_not_approved",
+            f"The selected job does not approve the requested credential capabilities: {', '.join(sorted(exc.excess))}.",
+        )
+
     declared = {str(value).strip() for value in (profile.capabilities_json or []) if str(value).strip()}
     provider_caps = set(execution_environment_capabilities_for_provider_type(provider))
     available = declared | provider_caps
@@ -181,14 +192,14 @@ async def build_runner_preflight(
         )
     except WorkspaceSelectionRefusedError as exc:
         return _refused(request, profile, exc.code, exc.detail, capabilities=available)
-    if request.read_only and provider == "local":
+    if request.read_only:
         summary = await _workspace_summary(session, org_id=org_id, profile=profile)
-        if summary.get(SELECTED_KEY) and summary.get(READ_ONLY_KEY) is False:
+        if summary.get(SELECTED_KEY) and (provider == "local" or summary.get(READ_ONLY_KEY) is not True):
             return _refused(
                 request,
                 profile,
                 "workspace_read_only_unsupported",
-                "The OS-sandboxed local runner cannot enforce a read-only host workspace; use a read-write folder or the Docker runner.",
+                "The selected runner cannot enforce a read-only workspace for this folder; use a read-only workspace folder with the Docker runner or clear the read-only request.",
                 capabilities=available,
             )
 

@@ -24888,6 +24888,8 @@ export interface components {
             job: components["schemas"]["JobKind"];
             /** Required Capabilities */
             required_capabilities?: string[];
+            /** Credential Scopes */
+            credential_scopes?: string[];
             /**
              * Read Only
              * @default false

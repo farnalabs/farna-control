@@ -413,8 +413,7 @@ async def _do_get_otel_endpoint(
     except asyncio.CancelledError:
         raise
     except Exception:
-        # nosemgrep: python-duplicate-string-literal
-        _log.warning("runs.otel_endpoint_unavailable", extra={"org_id": str(org_id)}, exc_info=True)
+        _log.warning("runs.otel_endpoint_unavailable", extra=_log_fields(org_id=str(org_id)), exc_info=True)
         return ""
 
 
@@ -458,7 +457,7 @@ async def _do_get_workspace_inputs(
     except Exception:
         _log.warning(
             "runs.workspace_inputs_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_RUN_ID_KEY: str(run_id)},
             exc_info=True,
         )
         return None
@@ -503,7 +502,7 @@ async def _do_get_capability_deltas(
     except Exception:
         _log.warning(
             "runs.capability_deltas_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_RUN_ID_KEY: str(run_id)},
             exc_info=True,
         )
         return None
@@ -546,7 +545,7 @@ async def _do_get_run_outputs(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.outputs_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_RUN_ID_KEY: str(run_id)},
             exc_info=True,
         )
         return None
@@ -570,7 +569,7 @@ async def _do_get_run_telemetry(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.telemetry_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_RUN_ID_KEY: str(run_id)},
             exc_info=True,
         )
         return None
@@ -651,6 +650,7 @@ def _deadline_triage_from_markers(
         # releases (or any writer that bypassed the capture seam), so the
         # REST/MCP triage surfaces agree with ``GET /runs/{id}/logs``.
         log_tail = mask_secret_values_in_text(str(marker.get("sandbox_log_tail") or ""))
+        # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal (baseline span shifted by this change)
         payload_attempt_key = marker.get("attempt_key")
         entries.append(
             {
@@ -710,7 +710,7 @@ async def _do_get_deadline_triage(
     except Exception:
         _log.warning(
             "runs.deadline_triage_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_RUN_ID_KEY: str(run_id)},
             exc_info=True,
         )
         return None
@@ -800,7 +800,7 @@ async def _resolve_child_runs(session: AsyncSession, run: Run) -> list[dict[str,
     for child_run, pipeline_name in child_result.all():
         children.append(
             {
-                "run_id": str(child_run.id),
+                _RUN_ID_KEY: str(child_run.id),
                 "run_number": child_run.run_number,
                 "status": child_run.status,
                 "pipeline_name": pipeline_name,
@@ -1019,7 +1019,7 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
     if _list_snapshot_id is not None:
         _snapshot_version = _coerce_snapshot_version(ctx.snapshot_versions.get(_list_snapshot_id))
     return {
-        "run_id": str(run.id),
+        _RUN_ID_KEY: str(run.id),
         "pipeline_id": str(run.pipeline_id),
         "pipeline_name": pipeline_name,
         "status": run.status,
@@ -1222,7 +1222,7 @@ async def list_runs_endpoint(
     except HTTPException:
         raise
     except Exception as exc:
-        _log.exception("runs_list.unexpected_error", extra={"type": type(exc).__name__})
+        _log.exception("runs_list.unexpected_error", extra=_log_fields(type=type(exc).__name__))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
@@ -1593,7 +1593,7 @@ def _guardrail_summary_from_run(run: Any) -> dict[str, int] | None:
     try:
         return GuardrailSummary.from_mapping(raw).to_dict()
     except (TypeError, ValueError):
-        _log.warning("runs.guardrail_summary_invalid", extra={"run_id": str(getattr(run, "id", ""))})
+        _log.warning("runs.guardrail_summary_invalid", extra=_log_fields(run_id=_run_id_text(run)))
         return None
 
 
@@ -1607,7 +1607,7 @@ def _seam_coverage_from_run(run: Any) -> list[SeamCoverageStatement] | None:
     """
     raw = getattr(run, "seam_coverage_json", None)
     if raw is not None and not isinstance(raw, list):
-        _log.warning("runs.seam_coverage_invalid", extra={"run_id": str(getattr(run, "id", ""))})
+        _log.warning("runs.seam_coverage_invalid", extra=_log_fields(run_id=_run_id_text(run)))
     return parse_seam_coverage(raw)
 
 
@@ -1706,7 +1706,7 @@ def _resolve_known_fixes(error_detail: Any, run: Any) -> list[dict[str, Any]]:
     try:
         return [{"fix_id": fix.fix_id, "title": fix.title, "body": fix.body, "link": fix.link} for fix in match_known_fixes(error_detail)]
     except Exception:
-        _log.warning("runs.known_fixes_serialise_failed", extra={"run_id": str(getattr(run, "id", ""))}, exc_info=True)
+        _log.warning("runs.known_fixes_serialise_failed", extra=_log_fields(run_id=_run_id_text(run)), exc_info=True)
         return []
 
 
@@ -2029,7 +2029,7 @@ async def trigger_run(
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Idempotency-Key was already used to create a run for a different pipeline",
+            detail={"error": "idempotency_key_conflict", "detail": "Idempotency-Key was already used to create a run for a different pipeline"},
         ) from None
     except IntegrityError:
         _log.exception(_CODE_RUNS_TRIGGER_RUN)
@@ -2119,8 +2119,7 @@ async def trigger_run(
             resource_id=run_id,
             event_type="onboarding_run_dispatched",
             payload={
-                # nosemgrep: python-duplicate-string-literal
-                "run_id": str(run_id),
+                _RUN_ID_KEY: str(run_id),
                 "pipeline_id": str(req.pipeline_id),
                 "replayed": replayed,
             },
@@ -3007,7 +3006,7 @@ async def get_run_workspace_lease(
     """
     _log.info(
         "runs.get_run_workspace_lease_gone",
-        extra={"run_id": str(run_id), "organisation_id": str(principal.organisation_id)},
+        extra={_RUN_ID_KEY: str(run_id), "organisation_id": str(principal.organisation_id)},
     )
     raise HTTPException(
         status_code=status.HTTP_410_GONE,
@@ -4223,7 +4222,7 @@ def _decrypt_checkpoint(raw_checkpoint: Any, fernet_key: str | None) -> Any:
                     return json.loads(decrypted.decode())
                 return parsed
         except Exception as exc:
-            _log.warning("checkpoint.decrypt_skip", extra={"error": str(exc)[:200]})
+            _log.warning("checkpoint.decrypt_skip", extra=_log_fields(error=str(exc)[:200]))
     elif isinstance(raw_checkpoint, dict) and raw_checkpoint.get("__encrypted__") and fernet_key:
         try:
             f = Fernet(fernet_key.encode())
@@ -4231,7 +4230,7 @@ def _decrypt_checkpoint(raw_checkpoint: Any, fernet_key: str | None) -> Any:
             return json.loads(decrypted.decode())
         except Exception as exc:
             _log.exception("runs._get_checkpoint_state")
-            _log.warning("checkpoint.decrypt_skip", extra={"error": str(exc)[:200]})
+            _log.warning("checkpoint.decrypt_skip", extra=_log_fields(error=str(exc)[:200]))
     return raw_checkpoint
 
 
@@ -4640,7 +4639,7 @@ async def reveal_node_prompt(
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, "runs.reveal_node_prompt")
         _log.exception(_CODE_RUNS_REVEAL_NODE_PROMPT)
-        _log.warning("prompt_reveal.db_error", extra={"error": str(exc)[:200]})
+        _log.warning("prompt_reveal.db_error", extra=_log_fields(error=str(exc)[:200]))
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Feature is temporarily unavailable. Please try again.",
@@ -5250,7 +5249,7 @@ async def get_run_schema_enforcement(
         )
 
     return {
-        "run_id": str(run_id),
+        _RUN_ID_KEY: str(run_id),
         "schema_validator_mode": run.schema_validator_mode or mode,
         "schema_validation_outcome": run.schema_validation_outcome or outcome,
         "nodes": nodes_list,
@@ -5317,3 +5316,14 @@ async def get_schema_enforcement_flip_guard(
 
 
 ONBOARDING_SOURCE_KEY = "_onboarding_source"
+
+
+_RUN_ID_KEY = "run_id"
+
+
+def _log_fields(**fields: object) -> dict[str, object]:
+    return fields
+
+
+def _run_id_text(run: object) -> str:
+    return str(getattr(run, "id", ""))

@@ -174,6 +174,7 @@ def test_idempotency_key_reused_for_a_different_pipeline_is_refused(client: Test
         )
 
     assert response.status_code == 409
+    assert response.json()["code"] == "idempotency_key_conflict"
     create_manual_run.assert_not_awaited()
     refusal = audit.await_args.kwargs
     assert refusal["event_type"] == "onboarding_run_dispatch_refused"

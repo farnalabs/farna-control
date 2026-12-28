@@ -156,6 +156,7 @@ type PreflightResponse = components['schemas']['RunnerPreflightResponse']
 const props = withDefaults(defineProps<{
   modelBackendId?: string | null
   requiredCapabilities?: string[]
+  credentialScopes?: string[]
   sourceRef?: string | null
   sourceSha?: string | null
   job?: 'find-and-fix' | 'review-a-pr' | 'deliver-a-ticket'
@@ -163,6 +164,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   modelBackendId: null,
   requiredCapabilities: () => [],
+  credentialScopes: () => [],
   sourceRef: null,
   sourceSha: null,
   job: 'find-and-fix',
@@ -279,6 +281,7 @@ async function runPreflight(): Promise<void> {
         profile_id: profileId,
         job: props.job,
         required_capabilities: props.requiredCapabilities,
+        credential_scopes: props.credentialScopes,
         read_only: props.readOnly,
         source_ref: props.sourceRef,
         source_sha: props.sourceSha,

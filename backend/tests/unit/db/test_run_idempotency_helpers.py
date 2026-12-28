@@ -62,6 +62,11 @@ async def test_find_run_uses_postgres_jsonb_lookup() -> None:
 
     assert found is expected
     session.execute.assert_awaited_once()
+    statement = str(session.execute.await_args.args[0])
+    assert "runs.account_id" in statement
+    assert "runs.organisation_id" in statement
+    assert "runs.trigger_type" in statement
+    assert "pipeline_snapshots.config_json" in statement
 
 
 async def test_find_run_scans_snapshot_configs_on_sqlite_in_creation_order() -> None:
@@ -80,6 +85,10 @@ async def test_find_run_scans_snapshot_configs_on_sqlite_in_creation_order() -> 
 
     assert found is older
     session.execute.assert_awaited_once()
+    sqlite_statement = str(session.execute.await_args.args[0])
+    assert "runs.account_id" in sqlite_statement
+    assert "runs.organisation_id" in sqlite_statement
+    assert "runs.trigger_type" in sqlite_statement
 
 
 async def test_find_run_scans_candidates_on_sqlite_returns_none_when_absent() -> None:

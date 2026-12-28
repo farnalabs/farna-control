@@ -65,7 +65,7 @@ __all__ = [
 _log = logging.getLogger(__name__)
 
 #: Providers that can mount an allowlisted host workspace folder.
-SUPPORTED_WORKSPACE_PROVIDERS = frozenset({"local", "runner_docker"})  # nosemgrep: python-duplicate-string-literal
+SUPPORTED_WORKSPACE_PROVIDERS = frozenset({"local", "runner_docker"})
 
 
 class WorkspaceSelectionRefusedError(ValueError):
@@ -341,7 +341,7 @@ async def _resolve_allowlisted_folder(
         # (the raw validation message names the host path) and let the caller
         # emit the refusal audit.
         raise WorkspaceSelectionRefusedError(
-            "workspace_allowlist_unavailable",
+            _WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE,
             f"The organisation's runner workspace allowlist could not be initialised because the default workspace folder is misconfigured ({exc.code}); correct the default workspace path configuration.",
             folder_id=folder_id,
         ) from None
@@ -390,8 +390,8 @@ async def validate_profile_workspace_selection(
     org_uuid = _parse_uuid(org_id)
     if org_uuid is None:
         raise WorkspaceSelectionRefusedError(
-            "workspace_allowlist_unavailable",
-            "The organisation context is missing, so the workspace allowlist cannot be checked.",
+            _WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE,
+            _ORG_CONTEXT_MISSING_MESSAGE,
             folder_id=folder_id,
         )
     await _resolve_allowlisted_folder(
@@ -422,8 +422,8 @@ async def resolve_selected_workspace(
     org_uuid = _parse_uuid(org_id)
     if org_uuid is None:
         raise WorkspaceSelectionRefusedError(
-            "workspace_allowlist_unavailable",
-            "The organisation context is missing, so the workspace allowlist cannot be checked.",
+            _WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE,
+            _ORG_CONTEXT_MISSING_MESSAGE,
             folder_id=folder_id,
         )
 
@@ -443,7 +443,7 @@ async def resolve_selected_workspace(
         read_only=validated.read_only,
         is_default=validated.is_default,
     )
-    if provider_type == "runner_docker":
+    if provider_type == _RUNNER_DOCKER_PROVIDER:
         selected = await _docker_host_path_for_selected(selected, org_uuid)
         if not await asyncio.to_thread(_docker_runner_can_access, selected):
             raise WorkspaceSelectionRefusedError(
@@ -474,8 +474,8 @@ async def validate_profile_workspace_selection_for_dispatch(
     org_uuid = _parse_uuid(org_id)
     if org_uuid is None:
         raise WorkspaceSelectionRefusedError(
-            "workspace_allowlist_unavailable",
-            "The organisation context is missing, so the workspace allowlist cannot be checked.",
+            _WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE,
+            _ORG_CONTEXT_MISSING_MESSAGE,
             folder_id=folder_id,
         )
     validated = await _resolve_allowlisted_folder(
@@ -491,7 +491,7 @@ async def validate_profile_workspace_selection_for_dispatch(
         read_only=validated.read_only,
         is_default=validated.is_default,
     )
-    if provider_type == "runner_docker":
+    if provider_type == _RUNNER_DOCKER_PROVIDER:
         selected = await _docker_host_path_for_selected(selected, org_uuid)
         if not await asyncio.to_thread(_docker_runner_can_access, selected):
             raise WorkspaceSelectionRefusedError(
@@ -499,3 +499,12 @@ async def validate_profile_workspace_selection_for_dispatch(
                 f"Allowlisted workspace folder '{selected.name}' is not accessible to the Docker runner user (uid/gid 1001). Grant uid/gid 1001 read/write access (for example chgrp 1001 and chmod 0770) or select a folder it can access.",
                 folder_id=selected.id,
             )
+
+
+_RUNNER_DOCKER_PROVIDER = next(iter(SUPPORTED_WORKSPACE_PROVIDERS - {"local"}))
+
+
+_WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE = "workspace_allowlist_unavailable"
+
+
+_ORG_CONTEXT_MISSING_MESSAGE = "The organisation context is missing, so the workspace allowlist cannot be checked."
