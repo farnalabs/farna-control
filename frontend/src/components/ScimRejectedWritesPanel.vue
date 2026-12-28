@@ -118,7 +118,6 @@ async function acknowledge(item: RejectedWrite) {
   } catch (err) {
     ackError.value = formatApiError(err)
   }
-  // Reload either way: a 409 means the warning changed since it was read.
   await load()
   busy.value = false
 }
@@ -137,7 +136,6 @@ async function acknowledgeShown() {
   } catch (err) {
     ackError.value = formatApiError(err)
   }
-  // Reload either way: a 409 means the warning changed since it was read.
   await load()
   busy.value = false
 }
