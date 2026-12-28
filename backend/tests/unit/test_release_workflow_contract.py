@@ -4150,8 +4150,9 @@ def test_recreate_release_instance_bad_inputs_report_dispatched_false(tmp_path: 
 # FAR-3105 / FAR-3108: the bundle workflow is a dispatch target for an
 # already-promoted version. The promote-publishes-bundle wiring added by
 # FAR-3105 (#4102) as a reusable-workflow call was reverted under FAR-3108
-# after release-unified.yml stopped starting; the restore makes the promote
-# path DISPATCH bundle-release.yml as its own run instead, and
+# after release-unified.yml failed to start (startup_failure, zero jobs); the
+# restore makes the promote path DISPATCH bundle-release.yml as its own run
+# instead, and
 # scripts/publish_bundle_release.py stays as the recovery for an
 # already-promoted version whose bundle is missing.
 # ---------------------------------------------------------------------------
@@ -4172,9 +4173,9 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
     # FAR-3108: the promote path dispatches bundle-release.yml instead of
     # calling it as a reusable `workflow_call`. The promote-bundle reusable
     # wiring added by #4102 was reverted after release-unified.yml failed to
-    # start (startup_failure, zero jobs) for every dispatch mode, so the
-    # restore keeps promote dispatch-only: this job must be a plain job that
-    # dispatches the bundle run and awaits it.
+    # start (startup_failure, zero jobs). The restore keeps promote
+    # dispatch-only: this job must be a plain job that dispatches the bundle
+    # run and awaits it.
     workflow = _release_workflow()
     jobs = workflow["jobs"]
 
@@ -4198,7 +4199,14 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
     promote_steps = [step for step in jobs["release"]["steps"] if step.get("id") == "promote"]
     assert len(promote_steps) == 1, "the release output resolves steps.promote, so its step must declare `id: promote`"
     promote_script = str(promote_steps[0].get("run", ""))
-    assert 'echo "rc_tag=' in promote_script
+    assert re.search(
+        r'echo "rc_tag=\$LATEST_RC"\s*\n\s*echo "promote_sha=\$METADATA_SHA"\s*\n\s*\} >> "\$GITHUB_OUTPUT"',
+        promote_script,
+    )
+    assert re.search(
+        r'echo "rc_tag=\$RC_TAG"\s*\n\s*echo "promote_sha=\$GA_SHA"\s*\n\s*\} >> "\$GITHUB_OUTPUT"',
+        promote_script,
+    )
 
     # Dispatch only: read the repository, write actions (dispatch + read the
     # run). The dispatched run publishes with its own permissions and its own
@@ -4261,28 +4269,41 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
 
 
 def test_only_the_cut_and_rehearsal_paths_call_bundle_release_as_a_reusable_workflow() -> None:
-    """The reusable promote wiring was reverted after a startup failure; keep promote dispatch-only.
+    """Keep promote dispatch-only after the reusable wiring was reverted.
 
     FAR-3108: the nested reusable-workflow promote wiring was added by #4102
-    and the entire workflow stopped starting (startup_failure, zero jobs) for
-    every dispatch mode, so it was reverted. A blanket "no reusable call
-    anywhere" guard cannot hold because the cut/recut (`bundle`) and rehearsal
-    (`dry-run-bundle`) paths are legitimate pre-existing reusable calls. So pin
-    the precise invariant instead: the reusable `bundle-release.yml` callers
-    are exactly the two paths that predate the regression, they stay
-    build-only, and the promote path is NOT among them.
+    and release-unified.yml failed to start (startup_failure, zero jobs), so it
+    was reverted. A blanket "no reusable call anywhere" guard cannot hold
+    because the cut/recut (`bundle`) and rehearsal (`dry-run-bundle`) paths are
+    legitimate pre-existing reusable calls. So pin the precise invariant
+    instead: the reusable `bundle-release.yml` callers are exactly the two
+    paths that predate the regression, they stay build-only, and every caller
+    passes only declared inputs and required secrets. The promote path is NOT
+    among them.
     """
     workflow = _release_workflow()
     jobs = workflow["jobs"]
 
     bundle_reusable_callers = {name for name, job in jobs.items() if isinstance(job, dict) and str(job.get("uses", "")).endswith("bundle-release.yml")}
     assert bundle_reusable_callers == {"bundle", "dry-run-bundle"}
-    assert "promote-bundle" not in bundle_reusable_callers
-    assert "uses" not in jobs["promote-bundle"]
+
+    bundle_call = _triggers(_bundle_workflow())["workflow_call"]
+    declared_inputs = set(bundle_call["inputs"])
+    declared_secrets = bundle_call["secrets"]
+    required_secrets = {name for name, spec in declared_secrets.items() if spec.get("required") is True}
 
     for job_id in bundle_reusable_callers:
-        publish = (jobs[job_id].get("with") or {}).get("publish_release")
+        job = jobs[job_id]
+        overridden = dict(job.get("with") or {})
+        undeclared_inputs = set(overridden) - declared_inputs
+        assert not undeclared_inputs, f"{job_id} passes undeclared bundle-release.yml inputs: {sorted(undeclared_inputs)}"
+        publish = overridden.get("publish_release")
         assert publish is not True, f"{job_id} must stay build-only; publish_release belongs to the promote-bundle dispatch"
+        supplied_secrets = dict(job.get("secrets") or {})
+        undeclared_secrets = set(supplied_secrets) - set(declared_secrets)
+        assert not undeclared_secrets, f"{job_id} passes undeclared bundle-release.yml secrets: {sorted(undeclared_secrets)}"
+        missing_secrets = required_secrets - set(supplied_secrets)
+        assert not missing_secrets, f"{job_id} omits required bundle-release.yml secrets: {sorted(missing_secrets)}"
 
 
 def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> None:

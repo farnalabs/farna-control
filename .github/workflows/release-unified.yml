@@ -7347,9 +7347,10 @@ jobs:
   # calling it as a reusable `workflow_call`. The reusable-workflow form added
   # by #4102 was reverted after release-unified.yml failed to start
   # (startup_failure, zero jobs); this restore dispatches instead. The dispatched
-  # run is a first-class, separately-visible run that reads the repository
-  # secrets itself; this job only dispatches it, resolves the run it created,
-  # and awaits its conclusion (bounded). bundle-release.yml is idempotent: when
+  # run is a first-class, separately-visible run with its own permissions and
+  # secrets (including the `release` environment); this job only dispatches it,
+  # resolves the run it created, and awaits its conclusion (bounded).
+  # bundle-release.yml is idempotent: when
   # bundle-v<version> already exists it verifies the published bytes instead of
   # rebuilding, so a re-dispatch is safe.
   # ---------------------------------------------------------------------------
