@@ -174,10 +174,13 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "validated",
   "previous_run_ids": [],
   "run_id": 52389812754,
-  "updated_at": "2026-12-28T21:31:45Z",
+  "updated_at": "2026-12-28T21:58:12Z",
+  "validated_at": "2026-12-28T21:58:12Z",
+  "validated_run_id": 52389812754,
+  "validation_conclusion": "success",
   "validation_pr_number": 4922,
   "version": 1
 }
