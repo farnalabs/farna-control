@@ -199,6 +199,29 @@ async def test_runs_request_path_transaction_threads_the_resolved_principal() ->
     raw_setter.assert_not_awaited()
 
 
+async def test_otel_endpoint_helper_threads_the_principal_and_returns_the_endpoint() -> None:
+    """The org-only helper now takes the resolved principal and derives the scope."""
+    from farna.api.routes import runs as runs_module
+
+    session = MagicMock(spec=AsyncSession)
+    session.begin = MagicMock()
+    begin = AsyncMock()
+    begin.__aenter__ = AsyncMock(return_value=None)
+    begin.__aexit__ = AsyncMock(return_value=False)
+    session.begin.return_value = begin
+    principal = _org_scoped_teamless_key()
+    with (
+        patch.object(runs_module, "set_rls_org", new=AsyncMock()) as set_org,
+        patch.object(runs_module, "apply_principal_credential_scope", new=AsyncMock()) as apply_scope,
+        patch.object(runs_module, "get_otel_config", new=AsyncMock(return_value={"otlp_endpoint": "http://otel:4317"})),
+    ):
+        endpoint = await runs_module._do_get_otel_endpoint(_SessionFactory(session), principal)
+
+    assert endpoint == "http://otel:4317"
+    set_org.assert_awaited_once_with(session, _ORG_ID)
+    apply_scope.assert_awaited_once_with(session, principal)
+
+
 def _python_sources() -> list[Path]:
     return sorted(path for path in _SRC_DIR.rglob("*.py") if "migrations" not in path.parts)
 
