@@ -22,6 +22,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from helm_runner_replicas_driver import (
     EVIDENCE_PREFIX,
+    PROFILE_IMAGE,
     EvidenceError,
     validate_distinct_engines_evidence,
 )
@@ -124,6 +125,20 @@ def _apply_distinct_engine_dependencies(
                 "create",
                 WORKSPACE_NETWORK,
                 timeout=120,
+            )
+            harness.kube(
+                f"dind-pull-pinned-workspace-image-{suffix}",
+                "-n",
+                namespace,
+                "exec",
+                pod,
+                "-c",
+                "dind",
+                "--",
+                "docker",
+                "pull",
+                PROFILE_IMAGE,
+                timeout=300,
             )
         id_a = engine_id(harness, DIND_NAMESPACE_A, pod_a)
         id_b = engine_id(harness, DIND_NAMESPACE_B, pod_b)

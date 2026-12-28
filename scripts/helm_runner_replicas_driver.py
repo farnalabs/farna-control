@@ -23,6 +23,8 @@ MACHINE_LABEL = "farna-control.machine.id"
 CREATED_AT_LABEL = "farna-control.created_at"
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
 SANDBOX_IMAGE = "bash:5.2"
+PROFILE_IMAGE = "bash:5.2@sha256:95a86a894f58d90939fa69fdcb7a0a1a44c5acdc1ddf0d8e86d3200be108e65d"
+ENFORCEMENT_SIDECAR_ROLE_LABEL = "farna.enforcement-sidecar.role"
 ORG_CAP = 2
 RUN_COUNT = 4
 NODE_ID = "capacity-node"
@@ -61,6 +63,10 @@ class EvidenceError(AssertionError):
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise EvidenceError(message)
+
+
+def _is_enforcement_sidecar(labels: dict[str, Any]) -> bool:
+    return ENFORCEMENT_SIDECAR_ROLE_LABEL in labels
 
 
 def _validate_common_evidence(evidence: dict[str, Any], *, require_capacity_reset: bool = True) -> None:
@@ -403,7 +409,7 @@ async def seed_topology(
         profile_id,
         org_id,
         "Helm Runner Rehearsal Docker",
-        SANDBOX_IMAGE,
+        PROFILE_IMAGE,
         json.dumps({"workspace_network": workspace_network}),
         account_id,
     )
@@ -693,6 +699,8 @@ class WorkspaceObserver:
             if event.get("Type") != "container" or event.get("Action") != "create":
                 continue
             attributes = (event.get("Actor") or {}).get("Attributes") or {}
+            if _is_enforcement_sidecar(attributes):
+                continue
             run_id = attributes.get(RUN_LABEL)
             if run_id in self._run_ids:
                 self.creates[run_id] = self.creates.get(run_id, 0) + 1
@@ -752,6 +760,8 @@ class WorkspaceObserver:
             for container in containers:
                 run_id, container_id, labels = self._container_run_id(container)
                 if run_id is None or run_id not in self._run_ids:
+                    continue
+                if _is_enforcement_sidecar(labels):
                     continue
                 live.add(run_id)
                 await self._inspect_container(container, run_id, container_id, labels)
@@ -1129,6 +1139,8 @@ async def wait_for_crash_workspace(
             raw = getattr(container, "_container", None)
             labels = (raw or {}).get("Labels") or {}
             if labels.get(RUN_LABEL) != run_id:
+                continue
+            if _is_enforcement_sidecar(labels):
                 continue
             if labels.get(MACHINE_LABEL) != expected_machine_id:
                 raise EvidenceError(f"crash workspace container {container.id} carried machine-id {labels.get(MACHINE_LABEL)!r}, expected {expected_machine_id!r}")

@@ -447,15 +447,15 @@ def test_job_default_network_mode_flips_only_mediated_egress() -> None:
 
 def test_job_padded_network_mode_flips_only_mediated_egress() -> None:
     job = _job_snapshot()
-    job["HostConfig"]["NetworkMode"] = " modulo-runner-workspace "
-    job["NetworkSettings"]["Networks"] = {" modulo-runner-workspace ": {}}
+    job["HostConfig"]["NetworkMode"] = " custom-runner-workspace "
+    job["NetworkSettings"]["Networks"] = {" custom-runner-workspace ": {}}
     _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
 
 
 def test_job_named_bridge_network_is_mediated_egress() -> None:
     job = _job_snapshot()
-    job["HostConfig"]["NetworkMode"] = "modulo-runner-workspace"
-    job["NetworkSettings"]["Networks"] = {"modulo-runner-workspace": {}}
+    job["HostConfig"]["NetworkMode"] = "custom-runner-workspace"
+    job["NetworkSettings"]["Networks"] = {"custom-runner-workspace": {}}
     report = _inspect(job_snapshot=job)
     assert not report.missing()
 

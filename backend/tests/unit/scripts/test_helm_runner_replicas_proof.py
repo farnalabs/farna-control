@@ -26,6 +26,7 @@ from helm_runner_replicas_driver import (
     CRASH_EVIDENCE_PREFIX,
     CREATED_AT_LABEL,
     DISTINCT_ENDPOINT_MODE,
+    ENFORCEMENT_SIDECAR_ROLE_LABEL,
     ENGINE_PROBE_EVIDENCE_PREFIX,
     EVIDENCE_PREFIX,
     FOREIGN_MACHINE_ID,
@@ -34,11 +35,13 @@ from helm_runner_replicas_driver import (
     ORPHAN_EVIDENCE_PREFIX,
     ORPHAN_GRACE_SECONDS,
     PEER_ORPHAN_EVIDENCE_PREFIX,
+    PROFILE_IMAGE,
     PROXY_DENIED_EXPECTED_STATUS,
     PROXY_DENIED_PROBE_PATH,
     RECONCILER_STATS_KEY,
     RUN_LABEL,
     EvidenceError,
+    WorkspaceObserver,
     cleanup_injected_containers,
     inject_orphan_containers,
     observe_and_cleanup_orphans,
@@ -267,6 +270,44 @@ class _FailingDocker:
 def test_wait_for_workspace_cleanup_api_error_raises_instead_of_passing() -> None:
     with pytest.raises(EvidenceError, match="Docker container list failed"):
         asyncio.run(wait_for_workspace_cleanup(_FailingDocker(), (RUN_IDS[0],), deadline_seconds=0.0))
+
+
+class _FakeSubscriber:
+    def __init__(self, events: list[dict[str, Any]]) -> None:
+        self._events = list(events)
+
+    async def get(self) -> dict[str, Any] | None:
+        return self._events.pop(0) if self._events else None
+
+
+def test_profile_image_is_digest_pinned_for_the_enforcement_sidecar() -> None:
+    assert PROFILE_IMAGE.startswith("bash:5.2@sha256:")
+    digest = PROFILE_IMAGE.rsplit("@sha256:", 1)[1]
+    assert len(digest) == 64
+    assert set(digest) <= set("0123456789abcdef")
+
+
+def test_workspace_observer_ignores_enforcement_sidecar_create_events() -> None:
+    observer = WorkspaceObserver(None, run_ids=(RUN_IDS[0],))
+    observer._subscriber = _FakeSubscriber(
+        [
+            {"Type": "container", "Action": "create", "Actor": {"Attributes": {RUN_LABEL: RUN_IDS[0], MACHINE_LABEL: EXPECTED_MACHINE_ID}}},
+            {
+                "Type": "container",
+                "Action": "create",
+                "Actor": {
+                    "Attributes": {
+                        RUN_LABEL: RUN_IDS[0],
+                        MACHINE_LABEL: EXPECTED_MACHINE_ID,
+                        ENFORCEMENT_SIDECAR_ROLE_LABEL: "enforcement_sidecar",
+                    }
+                },
+            },
+        ]
+    )
+    asyncio.run(observer._consume_events())
+    assert observer.creates == {RUN_IDS[0]: 1}
+    assert observer.machine_ids_by_run == {RUN_IDS[0]: [EXPECTED_MACHINE_ID]}
 
 
 def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint() -> None:

@@ -35,6 +35,7 @@ from helm_runner_replicas_driver import (
     FOREIGN_MACHINE_ID,
     ORPHAN_AGE_SECONDS,
     ORPHAN_EVIDENCE_PREFIX,
+    PROFILE_IMAGE,
     TLS_CA_FILE,
     TLS_CERT_FILE,
     TLS_KEY_FILE,
@@ -1136,6 +1137,7 @@ class RunnerReplicaHarness:
             self._dind_pod = dind_pod
             self.load_workspace_image_into_dind(dind_pod, bash_archive)
             self.kube("dind-create-workspace-network", "-n", DIND_NAMESPACE, "exec", dind_pod, "-c", "dind", "--", "docker", "network", "create", WORKSPACE_NETWORK, timeout=120)
+            self.kube("dind-pull-pinned-workspace-image", "-n", DIND_NAMESPACE, "exec", dind_pod, "-c", "dind", "--", "docker", "pull", PROFILE_IMAGE, timeout=300)
         return dind_pod
 
     def install_chart(self, values_path: Path) -> None:

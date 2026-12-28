@@ -24,6 +24,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from helm_runner_replicas_driver import (
     EVIDENCE_PREFIX,
+    PROFILE_IMAGE,
     EvidenceError,
     validate_distinct_engines_evidence,
     validate_orphan_evidence,
@@ -731,6 +732,7 @@ def apply_dind_engine(host: RemoteHost, dind_namespace: str, app_namespace: str,
     pod = dind_pod(host, dind_namespace, suffix)
     _load_workspace_image(host, host.context, dind_namespace, pod)
     host.kube(f"dind-create-workspace-network-{suffix}", "-n", dind_namespace, "exec", pod, "-c", "dind", "--", "docker", "network", "create", WORKSPACE_NETWORK, timeout=120)
+    host.kube(f"dind-pull-pinned-workspace-image-{suffix}", "-n", dind_namespace, "exec", pod, "-c", "dind", "--", "docker", "pull", PROFILE_IMAGE, timeout=300)
     return {"namespace": dind_namespace, "pod": pod, "engine_id": engine_id(host, dind_namespace, pod)}
 
 
