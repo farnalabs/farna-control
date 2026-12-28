@@ -6132,7 +6132,13 @@ export default {
         "origin_changed_here": "Changed here",
         "origin_added_here": "Added here",
         "widening_error": "Permission {category} cannot be widened from {inherited} to {value}.",
-        "wildcard_combined_error": "The wildcard permission cannot be combined with specific categories."
+        "wildcard_combined_error": "The wildcard permission cannot be combined with specific categories.",
+        "all_categories": "All categories",
+        "wildcard_permission": "Permission for all categories",
+        "wildcard_note": "Applies one permission to every category. Setting it replaces individual category values; clear it to edit categories individually.",
+        "inherited_strictest": "Most restrictive inherited: {value}",
+        "wildcard_widening_error": "Wildcard permission cannot be widened from {inherited} to {value}.",
+        "wildcard_remove_error": "The wildcard permission cannot be removed."
       },
       "AgentVersionCompare": {
         "title": "Version comparison",

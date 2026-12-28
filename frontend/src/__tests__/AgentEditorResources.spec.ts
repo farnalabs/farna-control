@@ -273,6 +273,45 @@ describe('AgentEditorView resource editors and inheritance', () => {
     wrapper.unmount()
   })
 
+  it('edits a wildcard permission from an existing draft and saves only the wildcard key', async () => {
+    seedDraftEdit(['agent.update'], [draftVersion({ permissions_json: { '*': 'ask' } })])
+    const wrapper = await mountEdit()
+    expect(selectedValue(wrapper, 'agent-permission-wildcard')).toBe('ask')
+    expect(wrapper.find('[data-testid="agent-editor-resource-error"]').exists()).toBe(false)
+    await choose(wrapper, 'agent-permission-wildcard', 'allow')
+    await nextTick()
+    expect(wrapper.find('[data-testid="agent-editor-resource-error"]').text()).toContain('cannot be widened')
+    await wrapper.find('form').trigger('submit.prevent')
+    await nextTick()
+    expect(apiPATCH).not.toHaveBeenCalled()
+    await choose(wrapper, 'agent-permission-wildcard', 'deny')
+    await nextTick()
+    expect(wrapper.find('[data-testid="agent-editor-resource-error"]').exists()).toBe(false)
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPATCH.mock.calls.some((call) => call[0] === VERSION_PATCH_URL)).toBe(true))
+    const patch = apiPATCH.mock.calls.find((call) => call[0] === VERSION_PATCH_URL)
+    const body = patch?.[1].body as Record<string, unknown>
+    expect(body.permissions_json).toEqual({ '*': 'deny' })
+    wrapper.unmount()
+  })
+
+  it('rejects a removed wildcard and accepts a wildcard without inherited permissions', async () => {
+    seedDraftEdit(['agent.update'], [draftVersion({ permissions_json: { '*': null } })])
+    const removed = await mountEdit()
+    expect(removed.find('[data-testid="agent-editor-resource-error"]').text()).toContain('cannot be removed')
+    removed.unmount()
+
+    const noInheritedPreview = {
+      ...previewPayload,
+      resolved_json: { ...previewPayload.resolved_json, permissions: {} },
+      provenance: { ...previewPayload.provenance, permission: [] },
+    }
+    seedDraftEdit(['agent.update'], [draftVersion({ permissions_json: { '*': 'allow' } })], noInheritedPreview)
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-editor-resource-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('keeps secret references read-only and omits them from the payload without secret.use', async () => {
     seedDraftEdit(['agent.update', 'agent.publish'])
     const wrapper = await mountEdit()

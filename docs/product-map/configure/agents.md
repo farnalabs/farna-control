@@ -99,10 +99,12 @@ stay live.
 - [x] Agent editor authors role and guidance snippets with a version-pinned
       picker and escaped preview, skill and text files with path-safety
       validation, approved MCP server refs with pinned tools hashes, narrow-only
-      tool permissions and capability/model/harness fields; saved version
-      payloads carry include/append/override/remove modes with stable target keys
-      and path validation blocks save
-      <!-- behaviour: agents-10 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::saves snippet file MCP secret and permission operations with their modes and keys, frontend/src/__tests__/AgentEditorResources.spec.ts::blocks save when a file operation loses its content, frontend/src/__tests__/agentResourceEditors.spec.ts::pins an exact snippet version and previews its body as escaped text, frontend/src/__tests__/agentResourceEditors.spec.ts::supports append mode override and remove operations on inherited snippets, frontend/src/__tests__/agentResourceEditors.spec.ts::rejects unsafe paths and requires content before adding a file, frontend/src/__tests__/agentResourceEditors.spec.ts::lists approved servers only and pins the observed tools hash, frontend/src/__tests__/agentResourceEditors.spec.ts::offers only narrowing values for an inherited restriction and prevents removing denials -->
+      tool permissions (including an all-categories wildcard control that
+      replaces individual categories and narrows to the strictest inherited
+      permission) and capability/model/harness fields; saved version payloads
+      carry include/append/override/remove modes with stable target keys and path
+      validation blocks save
+      <!-- behaviour: agents-10 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::saves snippet file MCP secret and permission operations with their modes and keys, frontend/src/__tests__/AgentEditorResources.spec.ts::blocks save when a file operation loses its content, frontend/src/__tests__/AgentEditorResources.spec.ts::edits a wildcard permission from an existing draft and saves only the wildcard key, frontend/src/__tests__/agentResourceEditors.spec.ts::pins an exact snippet version and previews its body as escaped text, frontend/src/__tests__/agentResourceEditors.spec.ts::supports append mode override and remove operations on inherited snippets, frontend/src/__tests__/agentResourceEditors.spec.ts::rejects unsafe paths and requires content before adding a file, frontend/src/__tests__/agentResourceEditors.spec.ts::lists approved servers only and pins the observed tools hash, frontend/src/__tests__/agentResourceEditors.spec.ts::offers only narrowing values for an inherited restriction and prevents removing denials, frontend/src/__tests__/agentResourceEditors.spec.ts::edits a wildcard permission as a single control and replaces specific categories, frontend/src/__tests__/agentResourceEditors.spec.ts::restricts a wildcard to the strictest inherited permission and flags widening -->
 - [x] Secret reference binding is gated behind the effective secret.use
       permission: without it references are read-only with an explanatory notice
       and secret_refs is omitted from the update payload so existing bindings are
@@ -132,6 +134,3 @@ stay live.
 - The secret reference picker accepts validated `secretref://` references and
   inherits known environment keys; no REST endpoint lists vault key names, so a
   live vault key catalogue is not shown in the UI.
-- Tool permission editing covers the seven named categories; a local wildcard
-  entry is preserved from an existing version but not editable as a single
-  control.

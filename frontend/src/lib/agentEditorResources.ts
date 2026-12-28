@@ -1,10 +1,13 @@
 import type { components } from './api/client'
 import {
+  AGENT_PERMISSION_CATEGORIES,
+  AGENT_WILDCARD_PERMISSION_KEY,
   filePathError,
   isPermissionValue,
   isPermissionWidening,
   isValidCapability,
   normalizeAgentSecretReference,
+  strictestPermissionValue,
   targetEnvVarError,
   type AgentFileOperation,
   type AgentMcpOperation,
@@ -185,14 +188,44 @@ function secretOpsValidationError(ops: AgentSecretRefOperation[], translate: Tra
   return ''
 }
 
+function inheritedWildcardCeiling(
+  inheritedPermission: (category: string) => AgentPermissionValue | undefined,
+): AgentPermissionValue | undefined {
+  const inherited: Record<string, AgentPermissionValue | undefined> = {}
+  for (const category of AGENT_PERMISSION_CATEGORIES) {
+    inherited[category] = inheritedPermission(category)
+  }
+  return strictestPermissionValue(inherited)
+}
+
+function wildcardPermissionValidationError(
+  permissions: Record<string, AgentPermissionValue | null>,
+  inheritedPermission: (category: string) => AgentPermissionValue | undefined,
+  translate: Translate,
+): string {
+  if (!(AGENT_WILDCARD_PERMISSION_KEY in permissions)) return ''
+  if (Object.keys(permissions).length > 1) {
+    return translate('components.agents.AgentPermissionsEditor.wildcard_combined_error')
+  }
+  const value = permissions[AGENT_WILDCARD_PERMISSION_KEY]
+  if (value === null) {
+    return translate('components.agents.AgentPermissionsEditor.wildcard_remove_error')
+  }
+  const ceiling = inheritedWildcardCeiling(inheritedPermission)
+  if (!ceiling || !isPermissionWidening(ceiling, value)) return ''
+  return translate('components.agents.AgentPermissionsEditor.wildcard_widening_error', {
+    inherited: ceiling,
+    value,
+  })
+}
+
 function permissionsValidationError(
   permissions: Record<string, AgentPermissionValue | null>,
   inheritedPermission: (category: string) => AgentPermissionValue | undefined,
   translate: Translate,
 ): string {
-  if ('*' in permissions && Object.keys(permissions).length > 1) {
-    return translate('components.agents.AgentPermissionsEditor.wildcard_combined_error')
-  }
+  const wildcardError = wildcardPermissionValidationError(permissions, inheritedPermission, translate)
+  if (wildcardError) return wildcardError
   for (const [category, value] of Object.entries(permissions)) {
     const inherited = inheritedPermission(category)
     if (value === null) {

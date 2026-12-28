@@ -492,6 +492,49 @@ describe('AgentPermissionsEditor', () => {
     expect(selectedValue(wrapper, 'agent-permission-read')).toBe('')
     wrapper.unmount()
   })
+
+  it('edits a wildcard permission as a single control and replaces specific categories', async () => {
+    const wrapper = mount(AgentPermissionsEditor, {
+      props: { modelValue: { read: 'allow', write: 'deny' } },
+    })
+    expect(selectedValue(wrapper, 'agent-permission-wildcard')).toBe('')
+    expect(optionValues(wrapper, 'agent-permission-wildcard')).toEqual(['', 'allow', 'ask', 'deny'])
+    expect(wrapper.find('[data-testid="agent-permission-wildcard-inherited"]').exists()).toBe(false)
+    await choose(wrapper, 'agent-permission-wildcard', 'ask')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ '*': 'ask' })
+    await wrapper.setProps({ modelValue: { '*': 'ask' } })
+    expect(selectedValue(wrapper, 'agent-permission-wildcard')).toBe('ask')
+    await choose(wrapper, 'agent-permission-wildcard', '')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({})
+    await wrapper.setProps({ modelValue: { '*': 'ask' } })
+    const vm = wrapper.vm as unknown as { onWildcardSelect: (value: unknown) => void }
+    vm.onWildcardSelect(null)
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({})
+    wrapper.unmount()
+  })
+
+  it('restricts a wildcard to the strictest inherited permission and flags widening', async () => {
+    const deniedPreview: AgentPreviewView = {
+      resolved_json: { permissions: { read: 'ask', shell: 'deny', write: 'allow' } },
+      provenance: {
+        permission: [
+          { targetKey: 'read', value: 'ask', origin: 'parent' },
+          { targetKey: 'shell', value: 'deny', origin: 'parent' },
+          { targetKey: 'write', value: 'allow', origin: 'parent' },
+        ],
+      },
+    }
+    const wrapper = mount(AgentPermissionsEditor, {
+      props: { modelValue: { '*': 'allow' }, preview: deniedPreview },
+    })
+    expect(optionValues(wrapper, 'agent-permission-wildcard')).toEqual(['', 'deny'])
+    expect(wrapper.find('[data-testid="agent-permission-wildcard-inherited"]').text()).toContain('deny')
+    expect(wrapper.find('[data-testid="agent-permission-wildcard-error"]').text()).toContain('cannot be widened')
+    await wrapper.setProps({ modelValue: { '*': 'deny' } })
+    expect(selectedValue(wrapper, 'agent-permission-wildcard')).toBe('deny')
+    expect(wrapper.find('[data-testid="agent-permission-wildcard-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })
 
 describe('AgentInheritanceSummary and AgentResolvedPreview', () => {

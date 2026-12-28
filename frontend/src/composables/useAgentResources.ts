@@ -2,6 +2,7 @@ export const AGENT_PERMISSION_CATEGORIES = ['read', 'write', 'edit', 'shell', 'n
 export type AgentPermissionCategory = (typeof AGENT_PERMISSION_CATEGORIES)[number]
 export type AgentPermissionValue = 'allow' | 'ask' | 'deny'
 export const AGENT_PERMISSION_VALUES: AgentPermissionValue[] = ['allow', 'ask', 'deny']
+export const AGENT_WILDCARD_PERMISSION_KEY = '*'
 
 export type AgentSnippetMode = 'include' | 'override' | 'append' | 'remove'
 export type AgentFileMode = 'include' | 'override' | 'remove'
@@ -70,6 +71,25 @@ export function allowedPermissionValues(
 ): AgentPermissionValue[] {
   if (!inherited) return [...AGENT_PERMISSION_VALUES]
   return AGENT_PERMISSION_VALUES.filter((value) => !isPermissionWidening(inherited, value))
+}
+
+export function strictestPermissionValue(
+  permissions: Record<string, unknown>,
+): AgentPermissionValue | undefined {
+  let strictest: AgentPermissionValue | undefined
+  for (const value of Object.values(permissions)) {
+    if (!isPermissionValue(value)) continue
+    if (strictest === undefined || permissionRank(value) > permissionRank(strictest)) strictest = value
+  }
+  return strictest
+}
+
+export function allowedWildcardPermissionValues(
+  inherited: Record<string, unknown>,
+): AgentPermissionValue[] {
+  const strictest = strictestPermissionValue(inherited)
+  if (!strictest) return [...AGENT_PERMISSION_VALUES]
+  return AGENT_PERMISSION_VALUES.filter((value) => !isPermissionWidening(strictest, value))
 }
 
 export function isValidCapability(value: string): boolean {
