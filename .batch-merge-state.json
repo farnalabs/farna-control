@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "6791ca6bb2b8b3a8364ddb63f1be4dd34b470462",
-  "batch_head_sha": "c3013b83a8a9b9c85f7254c7f82ca0c817e1063f",
+  "batch_head_sha": "ac6e425dea1ca1091683abdf994d01508cd3473d",
   "batch_id": "1798468228-1741fed9",
   "branch": "batch/1798468228-1741fed9",
-  "checkpointed_at": "2026-12-28T14:30:45Z",
+  "checkpointed_at": "2026-12-28T14:30:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 1,
       "pr_number": 4886
+    },
+    {
+      "checkpointed_at": "2026-12-28T14:30:49Z",
+      "head_sha": "ac6e425dea1ca1091683abdf994d01508cd3473d",
+      "included_count": 2,
+      "pending_count": 0,
+      "pr_number": 4887
     }
   ],
   "created_at": "2026-12-28T14:30:28Z",
@@ -87,13 +94,7 @@
       ],
       "number": 4886,
       "title": "ci(FAR-3674): narrow Helm runner replicas workflow triggers"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/scim-privileged-account-guard",
       "head_sha": "86d9ec5dee4466e64fa4d90330c38f1e4656a5cf",
@@ -107,8 +108,13 @@
       "title": "fix(FAR-3671): protect system administrator and non-member local accounts from SCIM and org-admin changes"
     }
   ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T14:30:45Z",
+  "updated_at": "2026-12-28T14:30:49Z",
   "version": 1
 }
