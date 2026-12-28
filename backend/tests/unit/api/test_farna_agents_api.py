@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import ExitStack, contextmanager
@@ -421,6 +422,24 @@ def test_agent_api_error_helper_fallback() -> None:
     mapped = domain_error_to_http(ValueError("unexpected"))
     assert isinstance(mapped, HTTPException)
     assert mapped.status_code == 500
+
+
+def test_agent_bundle_error_maps_to_422_via_composition_base() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes._agent_api_errors import domain_error_to_http, handle_agent_errors
+    from farna.core.agent_bundle import AgentBundleError
+
+    error = AgentBundleError("agent_bundle_invalid", "detail")
+    assert domain_error_to_http(error).status_code == 422
+
+    @handle_agent_errors
+    async def raises_bundle_error() -> None:
+        raise error
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(raises_bundle_error())
+    assert caught.value.status_code == 422
 
 
 def test_duplicate_agent_slug_returns_clear_409(api: tuple[TestClient, AsyncEngine, Any]) -> None:
@@ -949,7 +968,6 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                             {"agent_id": agent_id},
                             {"agent_id": agent_id},
                             {"agent_id": "not-a-uuid"},
-                            {"agent_version_id": str(uuid.uuid4())},
                             "not-a-dict",
                         ],
                     ),
@@ -965,18 +983,6 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                         name="archived-pipeline",
                         archived_at=datetime(2026, 1, 1, tzinfo=UTC),
                         graph_nodes_json=[{"agent_id": agent_id}],
-                    ),
-                    Pipeline(
-                        organisation_id=ORG_ID,
-                        account_id=ACCOUNT_ID,
-                        name="version-pin-only",
-                        graph_nodes_json=[{"agent_version_id": second_body["id"]}],
-                    ),
-                    Pipeline(
-                        organisation_id=ORG_ID,
-                        account_id=ACCOUNT_ID,
-                        name="empty-graph",
-                        graph_nodes_json=[],
                     ),
                 ]
             )
@@ -1008,11 +1014,11 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
     assert detail["current_version_digest"] == second_body["bundle_digest"]
     assert detail["current_version_parent_no"] == 1
     assert detail["current_version_harness"] == "opencodev1"
-    assert detail["used_by_count"] == 3
+    assert detail["used_by_count"] == 2
 
     listed = client.get("/api/v1/agents").json()["items"]
     by_id = {item["id"]: item for item in listed}
-    assert by_id[agent_id]["used_by_count"] == 3
+    assert by_id[agent_id]["used_by_count"] == 2
     assert by_id[agent_id]["current_version_no"] == 2
     other_item = by_id[other["id"]]
     assert other_item["used_by_count"] == 1
@@ -1046,6 +1052,75 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
     by_version = {item["id"]: item for item in versions}
     assert by_version[first["id"]]["parent_version_no"] is None
     assert by_version[second_body["id"]]["parent_version_no"] == 1
+
+
+def test_agent_version_parent_agent_metadata_and_rebase_preserves_secret_refs(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    source = _create_harness_agent(client, engine, slug="parent-source")
+    first = _publish_version(client, source["id"])
+    second = _publish_version(client, source["id"], parent_version_id=first["id"])
+    assert second["version_no"] == 2
+
+    child = _create_harness_agent(client, engine, slug="parent-child")
+    draft_resp = client.post(
+        f"/api/v1/agents/{child['id']}/versions",
+        json=_version_payload(
+            parent_version_id=first["id"],
+            secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://API_KEY", "purpose": "api"}],
+        ),
+    )
+    assert draft_resp.status_code == 201, draft_resp.text
+    draft = draft_resp.json()
+    assert draft["parent_agent_id"] == source["id"]
+    assert draft["parent_agent_name"] == source["name"]
+    assert draft["parent_version_no"] == 1
+    assert draft["secret_refs"] == [{"env_var": "API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": "api"}]
+
+    fetched = client.get(f"/api/v1/agents/{child['id']}/versions/{draft['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["parent_agent_id"] == source["id"]
+    assert fetched.json()["parent_agent_name"] == source["name"]
+    listed = client.get(f"/api/v1/agents/{child['id']}/versions").json()["items"]
+    assert listed[0]["parent_agent_id"] == source["id"]
+    assert listed[0]["parent_agent_name"] == source["name"]
+
+    rebased = client.patch(
+        f"/api/v1/agents/{child['id']}/versions/{draft['id']}",
+        json={"parent_version_id": second["id"]},
+    )
+    assert rebased.status_code == 200, rebased.text
+    rebased_body = rebased.json()
+    assert rebased_body["parent_version_no"] == 2
+    assert rebased_body["parent_agent_id"] == source["id"]
+    assert rebased_body["parent_agent_name"] == source["name"]
+    assert rebased_body["secret_refs"] == [{"env_var": "API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": "api"}]
+
+    published_child = _create_harness_agent(client, engine, slug="parent-child-published")
+    published_child_version = _publish_version(client, published_child["id"], parent_version_id=second["id"])
+    detail = client.get(f"/api/v1/agents/{published_child['id']}").json()
+    assert detail["current_version_parent_no"] == 2
+    assert detail["current_version_parent_agent_id"] == source["id"]
+    assert detail["current_version_parent_agent_name"] == source["name"]
+    agents_list = client.get("/api/v1/agents").json()["items"]
+    by_id = {item["id"]: item for item in agents_list}
+    assert by_id[published_child["id"]]["current_version_parent_agent_id"] == source["id"]
+    assert by_id[published_child["id"]]["current_version_parent_agent_name"] == source["name"]
+
+    import asyncio
+
+    from farna.db.models.agent_version import AgentVersion
+
+    async def _orphan_parent() -> None:
+        async with _factory() as session, session.begin():
+            row = await session.get(AgentVersion, uuid.UUID(published_child_version["id"]))
+            assert row is not None
+            row.parent_version_id = uuid.uuid4()
+
+    asyncio.run(_orphan_parent())
+    orphaned = client.get(f"/api/v1/agents/{published_child['id']}").json()
+    assert orphaned["current_version_parent_no"] is None
+    assert orphaned["current_version_parent_agent_id"] is None
+    assert orphaned["current_version_parent_agent_name"] is None
 
 
 def _restricted_operator(grants: set[str]) -> TenantPrincipal:

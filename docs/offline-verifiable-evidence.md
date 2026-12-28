@@ -92,7 +92,22 @@ entry when a legacy row has no seam coverage, and every reported or unavailable
 per-field provenance fact. The list is `[]` only when the composer finds
 nothing uncovered or unverified (in Alpha `runtime_loop` is always reported as
 `not_applicable`, so a stored run normally carries at least that entry); an
-absent field is never treated as an empty list. When the run has a minted
+absent field is never treated as an empty list. It also carries
+`governance_posture` — the read-time governance posture composed by the same
+shared composer as the run detail API and MCP run status from this record's
+`agent_provenance` pins and `binding_snapshot`: `requested_target` (unavailable,
+because ADR 055 records no `authorized_targets` run-fact on this release),
+`credential_scope` and `run_scope` (derived from the frozen binding snapshot's
+agent grants and bound connector surfaces), `launched_config_verification`
+(derived snapshot-pin and binding-snapshot consistency checks with a
+`consistent` / `mismatch` / `unverifiable` state), `egress_posture` (the
+FAR-1690 typed posture enum resolved from the frozen environment profile's
+network policy and runtime tier; node-level overrides are not in the binding
+snapshot) and `node_start_conformance_revalidation` (unavailable; node-start
+re-validation writes audit events rather than a run-record outcome). Every
+field is its own provenance record with its class and qualifier, and a
+redacted pack redacts covered values while keeping those metadata fields.
+When the run has a minted
 binding snapshot, the record also carries
 `binding_snapshot` — the frozen per-slot adapter identity, capabilities and
 deltas, model identity with per-field provenance and frozen binding
@@ -1118,7 +1133,8 @@ pack and its published key were then handed to a separate
 running). The integration test that produced it is
 `backend/tests/integration/test_evidence_pack_run_record_e2e.py`. The capture
 predates the per-field provenance and NOT PROVEN additions; a current export's
-`run-record.json` additionally carries `field_provenance` and `not_proven`.
+`run-record.json` additionally carries `field_provenance`, `not_proven` and
+`governance_posture`.
 
 ```
 == the signed manifest now covers the run/delivery record ==

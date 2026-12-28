@@ -119,11 +119,6 @@
       "count": 16
     }
   },
-  "src/__tests__/PipelineEditorViewBranch.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 33
-    }
-  },
   "src/__tests__/PipelineEditorViewEdgeKeyboard.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
@@ -247,11 +242,6 @@
   "src/__tests__/pipeline-graph-projection.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "src/__tests__/planStore.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 42
     }
   },
   "src/__tests__/routerGuards.spec.ts": {

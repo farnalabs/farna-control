@@ -259,6 +259,7 @@ describe('RunDetailView role gates', () => {
 
     expect(has('run-detail-export-evidence-pack')).toBe(false)
     expect(has('run-detail-download-verification-key')).toBe(false)
+    expect(has('run-detail-agent-activity-link')).toBe(false)
   })
 
   it('offers an operator no evidence-pack export controls (admin only)', async () => {
@@ -267,6 +268,7 @@ describe('RunDetailView role gates', () => {
 
     expect(has('run-detail-export-evidence-pack')).toBe(false)
     expect(has('run-detail-download-verification-key')).toBe(false)
+    expect(has('run-detail-agent-activity-link')).toBe(false)
   })
 
   it('offers an admin both evidence-pack export controls', async () => {
@@ -275,6 +277,7 @@ describe('RunDetailView role gates', () => {
 
     expect(has('run-detail-export-evidence-pack')).toBe(true)
     expect(has('run-detail-download-verification-key')).toBe(true)
+    expect(has('run-detail-agent-activity-link')).toBe(true)
   })
 })
 

@@ -44,6 +44,7 @@ _TABLE_NAMES = {
     "pipeline_snapshots",
     "audit_events",
     "audit_chain_heads",
+    "agents",
 }
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-00000000000a")

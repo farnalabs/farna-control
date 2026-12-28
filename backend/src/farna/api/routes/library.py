@@ -3176,6 +3176,7 @@ async def _materialise_template_agent(
         agent_commands=agent_commands,
         schema_profile=schema_profile,
         kind=kind,
+        is_executable=entry["is_executable"],
     )
     materialized_version = await _materialize_template_agent_version(
         session,

@@ -1515,3 +1515,148 @@ class TestForeignSnapshotPinRefused(_AuthContext):
         assert result["error"] == "validation"
         assert result["field"] == "config_json.snapshot_id"
         mock_sesh.add.assert_not_called()
+
+
+class TestObservabilityAlertTriggerMCP(_AuthContext):
+    def setup_method(self) -> None:
+        super().setup_method()
+        from farna.api.mcp_server import _ctx_role, _ctx_user_id
+
+        _ctx_role.set("operator")
+        _ctx_user_id.set(uuid.uuid4())
+
+    def teardown_method(self) -> None:
+        from farna.api.mcp_server import _ctx_user_id
+
+        _ctx_user_id.set(None)
+        super().teardown_method()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_create_observability_alert_trigger(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.db.models.trigger import Trigger
+
+        mock_sesh = AsyncMock()
+        mock_sesh.add = MagicMock()
+        mock_sesh.flush = AsyncMock()
+        mock_session.return_value = _make_session_context(mock_sesh)
+        with (
+            patch("farna.api.mcp_tools.triggers._validate_connector_instance_team_scope", new=AsyncMock()),
+            patch(
+                "farna.api.mcp_tools.triggers.resolve_alert_provider_from_config",
+                new=AsyncMock(return_value="sentry"),
+            ),
+        ):
+            result = await create_trigger(
+                pipeline_id=str(uuid.uuid4()),
+                name="obs",
+                trigger_type="observability_alert",
+                config_json={"connector_instance_id": str(uuid.uuid4())},
+            )
+
+        assert result.get("error") is None
+        assert result["trigger_type"] == "observability_alert"
+        triggers = [call.args[0] for call in mock_sesh.add.call_args_list if isinstance(call.args[0], Trigger)]
+        assert len(triggers) == 1
+        assert triggers[0].stored_trigger_type == "webhook"
+        assert triggers[0].alert_provider == "sentry"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_create_observability_alert_trigger_rejects_bad_connector(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError
+
+        mock_sesh = AsyncMock()
+        mock_sesh.add = MagicMock()
+        mock_sesh.flush = AsyncMock()
+        mock_session.return_value = _make_session_context(mock_sesh)
+        with (
+            patch("farna.api.mcp_tools.triggers._validate_connector_instance_team_scope", new=AsyncMock()),
+            patch(
+                "farna.api.mcp_tools.triggers.resolve_alert_provider_from_config",
+                new=AsyncMock(side_effect=ObservabilityAlertConfigError("connector not found")),
+            ),
+        ):
+            result = await create_trigger(
+                pipeline_id=str(uuid.uuid4()),
+                name="obs",
+                trigger_type="observability_alert",
+                config_json={"connector_instance_id": str(uuid.uuid4())},
+            )
+
+        assert result["error"] == "validation"
+        assert "connector not found" in result["detail"]
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_update_observability_alert_trigger_refreshes_provider(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        trigger = _make_mock_trigger(
+            trigger_type="observability_alert",
+            config_json={"connector_instance_id": str(uuid.uuid4())},
+        )
+        trigger.stored_trigger_type = "webhook"
+        trigger.alert_provider = "sentry"
+        mock_sesh = AsyncMock()
+        mock_sesh.execute = AsyncMock(return_value=_make_execute_result(trigger))
+        mock_sesh.flush = AsyncMock()
+        mock_session.return_value = _make_session_context(mock_sesh)
+        with (
+            patch("farna.api.mcp_tools.triggers._validate_connector_instance_team_scope", new=AsyncMock()),
+            patch(
+                "farna.api.mcp_tools.triggers.resolve_alert_provider_from_config",
+                new=AsyncMock(return_value="datadog"),
+            ),
+        ):
+            result = await update_trigger(
+                trigger_id=str(trigger.id),
+                config_json={"connector_instance_id": str(uuid.uuid4())},
+            )
+
+        assert result.get("error") is None
+        assert trigger.alert_provider == "datadog"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_update_observability_alert_trigger_rejects_bad_connector(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError
+
+        trigger = _make_mock_trigger(
+            trigger_type="observability_alert",
+            config_json={"connector_instance_id": str(uuid.uuid4())},
+        )
+        trigger.stored_trigger_type = "webhook"
+        trigger.alert_provider = "sentry"
+        mock_sesh = AsyncMock()
+        mock_sesh.execute = AsyncMock(return_value=_make_execute_result(trigger))
+        mock_sesh.flush = AsyncMock()
+        mock_session.return_value = _make_session_context(mock_sesh)
+        with (
+            patch("farna.api.mcp_tools.triggers._validate_connector_instance_team_scope", new=AsyncMock()),
+            patch(
+                "farna.api.mcp_tools.triggers.resolve_alert_provider_from_config",
+                new=AsyncMock(side_effect=ObservabilityAlertConfigError("connector not found")),
+            ),
+        ):
+            result = await update_trigger(
+                trigger_id=str(trigger.id),
+                config_json={"connector_instance_id": str(uuid.uuid4())},
+            )
+
+        assert result["error"] == "validation"
+        assert "connector not found" in result["detail"]

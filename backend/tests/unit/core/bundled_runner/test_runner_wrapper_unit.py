@@ -216,6 +216,27 @@ def test_probe_bootstrapper_branches(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("farna-bootstrapper 0.5.1", "0.5.1"),
+        ("version 12.34.56 build", "12.34.56"),
+        ("1234.5.6", "1234.5.6"),
+        ("abc0.5.1def", "0.5.1"),
+        ("farna-bootstrapper 0.5", None),
+    ],
+    ids=["plain", "embedded", "leading-digits", "adjacent-text", "incomplete"],
+)
+def test_probe_bootstrapper_extracts_version_boundaries(monkeypatch: pytest.MonkeyPatch, output: str, expected: str | None) -> None:
+    monkeypatch.setattr(rw.shutil, "which", lambda _name: "/bin/fb")
+    monkeypatch.setattr(
+        rw.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=output, stderr=""),
+    )
+    assert rw._probe_bootstrapper() == ("/bin/fb", expected)
+
+
+@pytest.mark.parametrize(
     ("raw", "expected"),
     [("1", (1, 0, 0)), ("1.2", (1, 2, 0)), ("1.2.3", (1, 2, 3))],
     ids=["major", "major-minor", "full"],

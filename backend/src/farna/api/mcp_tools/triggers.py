@@ -70,6 +70,9 @@ from farna.api.mcp_tools._patch_surface import (
 from farna.api.middleware.sensitive_mask import mask_config_json, merge_masked_config_json
 from farna.api.routes.triggers import _encrypt_trigger_config_secrets, _validate_connector_instance_team_scope, _validate_trigger_config_keys
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+from farna.core.wire_keys import DETAIL_KEY, VALIDATION_ERROR
+from farna.db.models.trigger import OBSERVABILITY_ALERT_STORED_TYPE, OBSERVABILITY_ALERT_TRIGGER_TYPE
 
 
 async def _apply_trigger_event_trigger_filter(
@@ -447,6 +450,7 @@ def _build_trigger_record(
     account_id: uuid.UUID,
     next_fire_at: datetime | None,
     cron_expression: str | None,
+    alert_provider: str | None = None,
 ) -> tuple[Any, dict[str, Any] | None]:
     from farna.db.models.trigger import Trigger
 
@@ -462,6 +466,7 @@ def _build_trigger_record(
         pipeline_id=pid,
         name=name,
         trigger_type=trigger_type,
+        alert_provider=alert_provider,
         active=active,
         max_concurrent_runs=max_concurrent_runs,
         daily_spend_limit=Decimal(str(daily_spend_limit)) if daily_spend_limit is not None else None,
@@ -544,11 +549,19 @@ async def _create_trigger_impl(
         next_fire_at, ongoing_err = await _validate_ongoing_trigger_create(s, pid, trigger_type, max_concurrent_runs, daily_spend_limit, config_json)
         if ongoing_err:
             return ongoing_err
+        stored_trigger_type = trigger_type
+        alert_provider: str | None = None
+        if trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+            try:
+                alert_provider = await resolve_alert_provider_from_config(s, config=config_json, org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.reason}
+            stored_trigger_type = OBSERVABILITY_ALERT_STORED_TYPE
         trigger, build_err = _build_trigger_record(
             org_id,
             pid,
             clean_name,
-            trigger_type,
+            stored_trigger_type,
             active,
             max_concurrent_runs,
             daily_spend_limit,
@@ -556,6 +569,7 @@ async def _create_trigger_impl(
             account_id,
             next_fire_at,
             cron_expression,
+            alert_provider,
         )
         if build_err:
             return build_err
@@ -846,6 +860,7 @@ async def _apply_trigger_field_updates(
     cron_timezone: str | None,
     next_fire_at: datetime | None,
     prev_active: bool | None,
+    alert_provider: str | None = None,
 ) -> None:
     """Apply the field updates to the trigger row in place."""
     if active is not None:
@@ -861,6 +876,8 @@ async def _apply_trigger_field_updates(
     elif daily_spend_limit is not None:
         trigger.daily_spend_limit = Decimal(str(daily_spend_limit))
     _merge_trigger_config_json(trigger, config_json)
+    if alert_provider is not None:
+        trigger.alert_provider = alert_provider
     if cron_expression is not None:
         trigger.cron_expression = cron_expression
     if cron_timezone is not None:
@@ -920,10 +937,10 @@ async def _validate_trigger_update_config(
     trigger: Any,
     owner_team_id: uuid.UUID | None,
     config_json: dict[str, Any] | None,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, str | None]:
     """Validate a write-time config merge before mutation; returns an error envelope or None."""
     if config_json is None:
-        return None
+        return None, None
     # FAR-1735: validate the SAME recursive masked merge the write path uses
     # (REST parity) — a shallow merge would judge a different shape than
     # `_merge_trigger_config_json` persists.
@@ -931,10 +948,16 @@ async def _validate_trigger_update_config(
     try:
         _validate_trigger_config_keys(merged_config, context="merged config_json")
     except FastAPIHTTPException as exc:
-        return {"error": "validation", "detail": exc.detail}
+        return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.detail}, None
+    alert_provider: str | None = None
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        try:
+            alert_provider = await resolve_alert_provider_from_config(s, config=merged_config, org_id=org_id)
+        except ObservabilityAlertConfigError as exc:
+            return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.reason}, None
     pin_err = await _validate_snapshot_pin(s, config_json, pipeline_id=trigger.pipeline_id, org_id=org_id)
     if pin_err is not None:
-        return pin_err
+        return pin_err, None
     # FAR-1595: a NEW connector reference written through the general update
     # path is team-validated too — same shared gate REST's PUT calls, so MCP is
     # not a bypass around it. Judged on the MERGED config and against the
@@ -951,8 +974,8 @@ async def _validate_trigger_update_config(
     except FastAPIHTTPException as exc:
         from farna.core.team_visibility import CONNECTOR_TEAM_MISMATCH
 
-        return {"error": CONNECTOR_TEAM_MISMATCH, "detail": str(exc.detail)}
-    return None
+        return {"error": CONNECTOR_TEAM_MISMATCH, DETAIL_KEY: str(exc.detail)}, None
+    return None, alert_provider
 
 
 async def _update_trigger_txn(
@@ -1011,7 +1034,7 @@ async def _update_trigger_txn(
         # `_session()` wraps the body in `s.begin()`, so a clean early
         # return COMMITS — validating after mutation would persist an
         # invalid merged config while reporting a validation error.
-        config_err = await _validate_trigger_update_config(s, org_id, trigger, owner_team_id, config_json)
+        config_err, alert_provider = await _validate_trigger_update_config(s, org_id, trigger, owner_team_id, config_json)
         if config_err is not None:
             return config_err
         rename_err = await _rename_trigger_in_session(s, trigger, name)
@@ -1029,6 +1052,7 @@ async def _update_trigger_txn(
             cron_timezone,
             next_fire_at,
             prev_active,
+            alert_provider,
         )
 
         _recompute_ongoing_next_fire(trigger, max_concurrent_runs, active, prev_max, prev_active, ongoing_scan_interval_changed)

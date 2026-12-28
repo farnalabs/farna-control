@@ -18,6 +18,7 @@ export interface FieldProvenanceQualifier {
 export interface FieldProvenanceRow {
   key: string
   field: string
+  fieldLabelKey?: string
   provenanceClass: string
   badgeClass: string
   labelKey: string

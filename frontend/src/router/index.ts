@@ -60,6 +60,7 @@ const VariantCompareView = () => import('../views/VariantCompareView.vue')
 const VariantBatchCompareView = () => import('../views/VariantBatchCompareView.vue')
 const RunsListView = () => import('../views/RunsListView.vue')
 const RunDetailView = () => import('../views/RunDetailView.vue')
+const RunAgentActivityView = () => import('../views/RunAgentActivityView.vue')
 const AgentOutputDiffView = () => import('../views/AgentOutputDiffView.vue')
 const EvidenceView = () => import('../views/EvidenceView.vue')
 const RiskAssessmentView = () => import('../views/RiskAssessmentView.vue')
@@ -423,10 +424,8 @@ const router = createRouter({
       name: 'run-detail',
       component: RunDetailView,
     },
-    {
-      path: '/admin',
-      redirect: '/admin/assistant',
-    },
+    { path: '/runs/:id/activity', name: 'run-agent-activity', component: RunAgentActivityView },
+    { path: '/admin', redirect: '/admin/assistant' },
     {
       path: '/admin/my-profile',
       name: 'my-profile',

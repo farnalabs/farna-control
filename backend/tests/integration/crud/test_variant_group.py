@@ -115,7 +115,7 @@ async def _insert_run(
             organisation_id=org_id,
             pipeline_id=pipeline_id,
             snapshot_id=snapshot_id,
-            trigger_type="manual",
+            stored_trigger_type="manual",
             status="complete",
             input_hash=uuid.uuid4().hex,
             langgraph_thread_id=f"thread-{run_id.hex[:16]}",

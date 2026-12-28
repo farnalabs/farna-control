@@ -95,6 +95,6 @@ def require_execution_environment_binding(
     return decision
 
 
-def execution_environment_refusal_message(decision: BindingDecision) -> str:
+def execution_environment_refusal_message(decision: BindingDecision, *, adapter_identity: str | None = None) -> str:
     """Build the operator-facing refusal sentence for an ineligible binding."""
-    return binding_refusal_message(decision)
+    return binding_refusal_message(decision, adapter_identity=adapter_identity)

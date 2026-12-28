@@ -143,6 +143,13 @@ purging old run data.
 ## Known Gaps
 
 ## QA History
+- 2026-12-27: **FAR-3498 follow-up** - the housekeeping `stale_api_keys` scan
+  excludes internal run-scoped lifecycle keys via the shared
+  `is_internal_run_scoped_api_key_like` predicate from `farna/auth/api_key.py`
+  (the same treatment as the user-facing listing), so active, revoked and
+  orphaned internal keys are not offered as stale-key cleanup candidates while
+  normal stale user keys remain. Covered by
+  `backend/tests/unit/core/test_housekeeping_scanners.py`.
 - 2026-10-18: **FAR-1924** - documented the run-retention export wire contract
   (NDJSON, one record per line, final `{"_complete":true}` sentinel on complete
   exhaustion only) and recorded that all three streaming exports now share one

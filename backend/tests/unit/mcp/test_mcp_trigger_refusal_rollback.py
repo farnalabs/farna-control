@@ -19,6 +19,7 @@ transaction committed.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import ExitStack
@@ -191,6 +192,10 @@ class TestTriggerRefusalRollsBackSnapshot(_Ctx):
                 stack.enter_context(patcher)
             result = await trigger_pipeline(pipeline_id=str(pipeline_id))
         assert result["error"] == expected_error
+        if expected_error == "binding_refused":
+            assert "execution_environment" in result["detail"]
+            assert "adapter" in result["detail"]
+            assert "workspace.exec" in result["detail"]
 
         snapshots, pins = await _committed_row_counts(sqlite_factory)
         assert snapshots == 0
@@ -259,3 +264,20 @@ class TestTriggerRefusalRollsBackSnapshot(_Ctx):
         snapshots, pins = await _committed_row_counts(sqlite_factory)
         assert snapshots == 0
         assert pins == 0
+
+
+async def test_mcp_session_warns_and_still_yields_when_user_context_is_invalid(
+    sqlite_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A missing MCP user context is logged and never masks the yielded session."""
+    monkeypatch.setattr(ms, "_get_session_factory", MagicMock(return_value=sqlite_factory))
+    caplog.set_level(logging.WARNING, logger="farna.api.mcp_server")
+    token = ms._ctx_user_id.set(None)
+    try:
+        async with ms._session(ORG_ID) as session:
+            assert session is not None
+    finally:
+        ms._ctx_user_id.reset(token)
+    assert "mcp.session_user_context_failed" in caplog.text

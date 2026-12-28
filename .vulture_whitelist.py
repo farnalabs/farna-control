@@ -497,4 +497,6 @@ __all__ = [
     #     focused unit test (vulture scans src/ only, so the test call site is
     #     invisible). ---
     "_rename_object_name",
+    "_trigger_type_setter",
+    "_trigger_type_expression",
 ]

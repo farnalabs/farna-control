@@ -70,12 +70,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 import sqlalchemy
+from cryptography.fernet import Fernet
 from httpx import AsyncClient
 from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
+from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
+from farna.settings import get_settings
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -383,6 +386,12 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
         "seed": "run_attempt",
     },
+    {
+        "path": "/api/v1/runs/{run_id}/agent-activity",
+        "method": "get",
+        "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
+        "seed": "agent_activity_run",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -442,6 +451,18 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "webhook_trigger",
         "sign_webhook": True,
         "no_request_body": True,
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/triggers",
+        "method": "post",
+        "operation_id": "create_trigger_api_v1_pipelines__pipeline_id__triggers_post",
+        "seed": "observability_alert_create",
+        "request_json": {
+            "name": "contract-observability-alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": "00000000-0000-0000-0000-0000000000c1"},
+        },
+        "expected_status": 201,
     },
     {
         # FAR-2924 added the scheduled activity-report export. It is a live
@@ -566,6 +587,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3527 made ``get_agent_endpoint`` return the current-version
+        # metadata (version no/status/digest/parent/harness and used_by_count).
+        # The read needs an existing agent row, which the fixed-sample harness
+        # cannot seed without a per-route fixture, so the wire shape is pinned
+        # deterministically against ``AgentResponse``.
         "path": "/api/v1/agents/{agent_id}",
         "method": "get",
         "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
@@ -810,6 +836,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/registry/primitives/{slug}/download",
         "method": "post",
         "operation_id": "download_registry_primitive_endpoint_api_v1_registry_primitives__slug__download_post",
+    },
+    {
+        # The payload-mismatch fix changed ``publish_primitive_v2`` to sign and
+        # checksum the versioned canonical payload. A live call writes to the
+        # process-global in-memory registry and needs a valid Ed25519 signature,
+        # so pin its response wire shape deterministically against
+        # ``PublishResponseV2``.
+        "path": "/api/v1/registry/publish",
+        "method": "post",
+        "operation_id": "publish_primitive_v2_api_v1_registry_publish_post",
+    },
+    {
+        # The same fix changed ``verify_registry_primitive_v2`` to rebuild the
+        # versioned canonical payload for both the PEM and hex key paths. A live
+        # call needs an authenticated principal (``registry.pull``), so pin the
+        # response wire shape deterministically against ``VerifyResponseV2``.
+        "path": "/api/v1/registry/verify/{slug}",
+        "method": "get",
+        "operation_id": "verify_registry_primitive_v2_api_v1_registry_verify__slug__get",
     },
     {
         # FAR-2960 added the tracker event intake route. A live call needs a
@@ -1701,6 +1746,31 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_tag_endpoint_api_v1_tags_post",
         "status": "201",
     },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
 )
 
 
@@ -2247,6 +2317,30 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
     },
+    "/api/v1/pipelines/{pipeline_id}/triggers": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "name": "obs-alerts",
+        "trigger_type": "observability_alert",
+        "active": True,
+        "max_concurrent_runs": 1,
+        "daily_spend_limit": None,
+        "config_json": {},
+        "cron_expression": None,
+        "cron_timezone": None,
+        "last_fired_at": None,
+        "next_fire_at": None,
+        "in_flight": 0,
+        "streak_status": {
+            "enabled": False,
+            "streak": 0,
+            "threshold": 0,
+            "state": "unconfigured",
+            "deactivated_reason": None,
+            "last_outcomes": [],
+        },
+        "input_template": None,
+    },
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
@@ -2355,6 +2449,25 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "verified": True,
         "integrity_ok": True,
+    },
+    "/api/v1/registry/publish": {
+        "slug": "example/example-primitive",
+        "version": "1.0",
+        "checksum_sha256": "a" * 64,
+        "ed25519_signature_hex": "b" * 128,
+        "signing_key_fingerprint": "c" * 16,
+        "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n-----END PUBLIC KEY-----",
+        "trust_anchor_verified": False,
+        "verified": True,
+    },
+    "/api/v1/registry/verify/{slug}": {
+        "slug": "example/example-primitive",
+        "verified": True,
+        "signing_key_fingerprint": "c" * 16,
+        "publisher_status": "community",
+        "trust_tier": "green",
+        "publisher_name": "Example Publisher",
+        "trust_anchor_verified": False,
     },
     "/api/v1/api-keys/{key_id}": {
         "id": "00000000-0000-0000-0000-000000000021",
@@ -2735,6 +2848,57 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
         "total": 1,
+    },
+    "/api/v1/runs/{run_id}/agent-activity": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "capture_scope": "metadata_and_configuration",
+        "scope_note": AGENT_ACTIVITY_SCOPE_NOTE,
+        "capture_degraded": False,
+        "degraded_capture_count": 0,
+        "degraded_capture_classes": [],
+        "capability_deltas_unavailable": False,
+        "configuration_snapshots": [
+            {
+                "capture_class": "configuration_snapshot",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "observed",
+                "fields": {
+                    "snapshot_id": "00000000-0000-0000-0000-0000000000b1",
+                    "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+                    "provenance": "observed",
+                    "configuration": {"trigger_type": "manual"},
+                },
+            }
+        ],
+        "governance_events": [],
+        "tool_calls": [],
+        "model_calls": [],
+        "approvals": [
+            {
+                "capture_class": "approval",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "attested",
+                "fields": {"approval_id": "approval-1", "decision": "approved", "provenance": "attested"},
+            }
+        ],
+        "policy_decisions": [],
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "The tracker binding is bound by issue reference and does not list work items.",
+                "effect": "Ticket read, link and write remain available.",
+                "reference": "binding_snapshot.tracker:linear",
+            }
+        ],
     },
     "/api/v1/runs/{run_id}/checks": {
         "items": [
@@ -3946,13 +4110,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "template_id": None,
         "agent_commands": None,
         "kind": "inline_llm",
-        "current_version_id": None,
-        "current_version_no": None,
-        "current_version_status": None,
-        "current_version_digest": None,
-        "current_version_parent_no": None,
-        "current_version_harness": None,
-        "used_by_count": 0,
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -5880,20 +6037,15 @@ async def _seed_tier_backend_mapping_install(
     return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
 
 
-async def _seed_webhook_trigger(
-    url: str,
+async def _seed_minimal_pipeline(
     db_engine: Any,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
-) -> str:
-    """Seed a runnable pipeline + an HMAC-protected webhook trigger.
-
-    The pipeline carries the minimal manual node ``create_snapshot_from_live_graph``
-    needs; the trigger stores the sample's HMAC secret so the signed delivery
-    authenticates. Returns the sample URL with ``{trigger_id}`` filled in.
-    """
+    *,
+    name_prefix: str,
+) -> uuid.UUID:
+    """Seed a runnable pipeline carrying the minimal manual node."""
     pipeline_id = uuid.uuid4()
-    trigger_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         from tests.helpers.run_binding import insert_local_profile
 
@@ -5909,12 +6061,30 @@ async def _seed_webhook_trigger(
             {
                 "id": str(pipeline_id),
                 "oid": str(org_id),
-                "name": f"contract-webhook-{pipeline_id.hex[:8]}",
+                "name": f"{name_prefix}-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
                 "profile": str(profile_id),
             },
         )
+    return pipeline_id
+
+
+async def _seed_webhook_trigger(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> str:
+    """Seed a runnable pipeline + an HMAC-protected webhook trigger.
+
+    The pipeline carries the minimal manual node ``create_snapshot_from_live_graph``
+    needs; the trigger stores the sample's HMAC secret so the signed delivery
+    authenticates. Returns the sample URL with ``{trigger_id}`` filled in.
+    """
+    pipeline_id = await _seed_minimal_pipeline(db_engine, org_id, account_id, name_prefix="contract-webhook")
+    trigger_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
                 "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind) VALUES (:id, :oid, :pid, :name, 'webhook', true, 1, (:config)::jsonb, :uid, 'run')",
@@ -5929,6 +6099,42 @@ async def _seed_webhook_trigger(
             },
         )
     return url.replace("{trigger_id}", str(trigger_id))
+
+
+async def _seed_observability_alert_create(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> tuple[str, str]:
+    """Seed a runnable pipeline + Sentry connector for the live trigger-create sample.
+
+    Returns the URL with ``{pipeline_id}`` filled and the connector's id string
+    (injected into the sample's ``config_json.connector_instance_id``).
+    """
+    pipeline_id = await _seed_minimal_pipeline(db_engine, org_id, account_id, name_prefix="contract-obs-alert")
+    connector_id = uuid.uuid4()
+    credentials = {
+        "token": "contract-sentry-token",
+        "webhook_signing_secret": "contract-sentry-client-secret",
+    }
+    ciphertext = Fernet(get_settings().fernet_key.encode()).encrypt(json.dumps(credentials).encode("utf-8"))
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status, visibility) VALUES (:id, :oid, :name, :ctype, :aid, :cred, (:config)::json, '[]'::json, 'active', 'org')",
+            ),
+            {
+                "id": str(connector_id),
+                "oid": str(org_id),
+                "name": f"contract-obs-sentry-{connector_id.hex[:8]}",
+                "ctype": "sentry",
+                "aid": str(account_id),
+                "cred": ciphertext,
+                "config": json.dumps({"organization": "contract", "base_url": "https://sentry.io"}),
+            },
+        )
+    return url.replace("{pipeline_id}", str(pipeline_id)), str(connector_id)
 
 
 async def _seed_run_start(
@@ -5973,7 +6179,7 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed in {"run", "detection_only_run", "run_attempt"}:
+    if seed in {"run", "detection_only_run", "run_attempt", "agent_activity_run"}:
         if seed == "detection_only_run":
             from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -5988,6 +6194,35 @@ async def _seed_run_start(
                     output={"violations": 1},
                     author="harness-runner",
                     summary="Hook reported one finding.",
+                )
+        if seed == "agent_activity_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.observation_capture import capture_record
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="configuration_snapshot",
+                    payload={
+                        "snapshot_id": str(uuid.uuid4()),
+                        "pipeline_id": str(pipeline_id),
+                        "contract_version": "1",
+                        "provenance": "observed",
+                        "configuration": {"trigger_type": "manual"},
+                    },
+                )
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="approval",
+                    payload={
+                        "approval_id": "approval-1",
+                        "decision": "approved",
+                        "provenance": "attested",
+                    },
                 )
         if seed == "run_attempt":
             from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -6131,6 +6366,12 @@ async def test_live_response_matches_openapi_and_generated_type(
         url = await _seed_tier_backend_mapping_install(url, db_engine, org_id, account_id)
     elif sample.get("seed") == "webhook_trigger":
         url = await _seed_webhook_trigger(url, db_engine, org_id, account_id)
+    elif sample.get("seed") == "observability_alert_create":
+        url, connector_instance_id = await _seed_observability_alert_create(url, db_engine, org_id, account_id)
+        request_json = {
+            **(request_json or {}),
+            "config_json": {"connector_instance_id": connector_instance_id},
+        }
     elif sample.get("seed") == "refresh_session":
         # The refresh credential is the httpOnly cookie a real password login
         # mints; log in through the same API so the client carries that cookie.
@@ -6287,6 +6528,18 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert item["author"] == "harness-runner"
         assert item["source_kind"] == "in_harness_hook"
         assert not find_prevention_claims(json.dumps(body))
+
+    if sample["path"] == "/api/v1/runs/{run_id}/agent-activity":
+        assert body["capture_scope"] == "metadata_and_configuration"
+        assert body["capture_degraded"] is False
+        assert body["capability_deltas_unavailable"] is False
+        assert body["degraded_capture_count"] == 0
+        assert body["configuration_snapshots"]
+        assert body["configuration_snapshots"][0]["provenance"] == "observed"
+        assert body["approvals"]
+        assert body["approvals"][0]["fields"]["decision"] == "approved"
+        assert "raw_reasoning" not in json.dumps(body)
+        assert "See every internals" not in json.dumps(body)
 
 
 async def test_live_valid_invite_token_reports_the_invited_identity(

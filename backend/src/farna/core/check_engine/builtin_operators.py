@@ -9,7 +9,9 @@ from typing import Any
 
 SET_RELATION_FUNCTION = "set_relation"
 SET_RELATIONS: tuple[str, ...] = ("subset", "equal", "disjoint")
-_SET_RELATION_CONFIG_KEYS = frozenset({"left_field", "right_field", "relation"})
+_LEFT_FIELD_KEY = "left_field"
+_RIGHT_FIELD_KEY = "right_field"
+_SET_RELATION_CONFIG_KEYS = frozenset({_LEFT_FIELD_KEY, _RIGHT_FIELD_KEY, "relation"})
 
 
 class BuiltinOperatorConfigError(ValueError):
@@ -33,7 +35,6 @@ BuiltinOperatorValidate = Callable[[Any], None]
 class BuiltinOperator:
     """A deterministic operator resolved by name for ``custom_function`` checks."""
 
-    name: str
     evaluate: BuiltinOperatorEvaluate
     validate: BuiltinOperatorValidate
 
@@ -67,10 +68,10 @@ def parse_set_relation_config(raw: Any) -> SetRelationConfig:
     unknown = sorted(str(key) for key in set(raw) - _SET_RELATION_CONFIG_KEYS)
     if unknown:
         raise BuiltinOperatorConfigError(f"set_relation configuration has unknown key(s): {', '.join(unknown)}")
-    left_field = raw.get("left_field")
-    right_field = raw.get("right_field")
+    left_field = raw.get(_LEFT_FIELD_KEY)
+    right_field = raw.get(_RIGHT_FIELD_KEY)
     relation = raw.get("relation")
-    for name, value in (("left_field", left_field), ("right_field", right_field)):
+    for name, value in ((_LEFT_FIELD_KEY, left_field), (_RIGHT_FIELD_KEY, right_field)):
         if not isinstance(value, str) or not value.strip() or not is_dotted_path(value):
             raise BuiltinOperatorConfigError(f"set_relation '{name}' must be a non-empty dotted field path")
     if not isinstance(relation, str) or relation not in SET_RELATIONS:
@@ -84,14 +85,33 @@ def validate_set_relation_config(raw: Any) -> None:
 
 
 def _error_payload(detail: str) -> dict[str, Any]:
-    return {"outcome": "error", "error_code": "judge.configuration", "detail": detail}
+    from farna.core.check_engine.typed_judge.errors import JUDGE_CONFIGURATION_CODE
+
+    return {"outcome": "error", "error_code": JUDGE_CONFIGURATION_CODE, "detail": detail}
 
 
 def _verdict_payload(passed: bool, detail: str) -> dict[str, Any]:
     return {"passed": passed, "score": 1.0 if passed else 0.0, "detail": detail}
 
 
+def _assert_json_safe(value: Any) -> None:
+    if isinstance(value, (type(None), bool, int, float, str)):
+        return
+    if isinstance(value, list):
+        for item in value:
+            _assert_json_safe(item)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(f"non-string object key type {type(key).__name__}")
+            _assert_json_safe(item)
+        return
+    raise TypeError(f"unsupported JSON type {type(value).__name__}")
+
+
 def _canonical_element_key(value: Any) -> str:
+    _assert_json_safe(value)
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
@@ -112,8 +132,9 @@ def evaluate_set_relation(output: Mapping[str, Any], raw_config: Any) -> dict[st
 
     Returns a judge-callable legacy verdict dict for a defined relation and a
     typed ``error`` verdict for malformed config, an unresolvable field, a
-    non-list value or a non-JSON element (all fail closed). Empty lists are
-    valid sets and are evaluated by the relation.
+    non-list value or a non-JSON-safe value such as a Python-only tuple or a
+    mapping with non-string keys (all fail closed). Empty lists are valid sets
+    and are evaluated by the relation.
     """
     try:
         config = parse_set_relation_config(raw_config)
@@ -143,7 +164,6 @@ def evaluate_set_relation(output: Mapping[str, Any], raw_config: Any) -> dict[st
 
 BUILTIN_OPERATORS: dict[str, BuiltinOperator] = {
     SET_RELATION_FUNCTION: BuiltinOperator(
-        name=SET_RELATION_FUNCTION,
         evaluate=evaluate_set_relation,
         validate=validate_set_relation_config,
     ),

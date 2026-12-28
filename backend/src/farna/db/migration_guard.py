@@ -36,7 +36,7 @@ _REPO_REVISIONS: set[str] | None = None
 
 # FAR-3536: process-wide lock serialising the synchronous Alembic
 # migration-tree parses that readiness triggers (this module's cached
-# revision-set parse and the migration-head parse in ``api.routes.health``,
+# revision-set parse and the migration-head parse in ``core.health``,
 # which shares this lock).  A parse imports and executes every migration
 # module — CPU + filesystem work that holds the GIL in bursts while it runs
 # in a worker thread.  Readiness runs several DB sub-checks concurrently on a

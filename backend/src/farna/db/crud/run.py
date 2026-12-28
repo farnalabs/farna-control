@@ -82,10 +82,16 @@ from farna.db.models.run import (
     TERMINAL_STATUSES,
     Run,
 )
+from farna.db.models.trigger import (
+    OBSERVABILITY_ALERT_PROVIDERS,
+    OBSERVABILITY_ALERT_STORED_TYPE,
+    OBSERVABILITY_ALERT_TRIGGER_TYPE,
+)
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
 from farna.lifecycle import allowed_from_for_target
+from farna.ports import BindingRefusedError
 from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL, to_storage_status, to_storage_statuses
 
 _log = logging.getLogger(__name__)
@@ -1104,7 +1110,7 @@ DEPLOYMENT_DRAIN_CONFIG_KEY = "deployment_drain"
 #: re-delivered, an agent-signal child is dropped, and a Slack mention gets no
 #: reply. An interactive caller, by contrast, is present and can retry, so a
 #: clear 409 is better than a silently deferred surprise run minutes later.
-DRAIN_DEFERRABLE_TRIGGER_TYPES = frozenset({"cron", "polling", "ongoing", "webhook", "agent_signal", "slack_app_mention"})
+DRAIN_DEFERRABLE_TRIGGER_TYPES = frozenset({"cron", "polling", "ongoing", "webhook", "agent_signal", "slack_app_mention", "observability_alert"})
 
 
 async def _deployment_drain_defers(session: AsyncSession, snapshot_id: uuid.UUID, *, trigger_type: str) -> bool:
@@ -2429,6 +2435,7 @@ class CreateRunOptions(TypedDict, total=False):
     run_group_kind: str | None
     thread_id: str | None
     connector_binding_resolver: Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]] | None
+    alert_provider: str | None
 
 
 @dataclass(frozen=True)
@@ -2465,6 +2472,7 @@ class _CreateRunOptionsView:
     run_group_kind: str | None
     thread_id: str | None
     connector_binding_resolver: Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]] | None
+    alert_provider: str | None
 
 
 def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView:
@@ -2492,7 +2500,18 @@ def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView
         run_group_kind=options.get("run_group_kind"),
         thread_id=options.get("thread_id"),
         connector_binding_resolver=options.get("connector_binding_resolver"),
+        alert_provider=options.get("alert_provider"),
     )
+
+
+def _validate_run_alert_provider(trigger_type: str, alert_provider: str | None) -> str | None:
+    if trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        if alert_provider not in OBSERVABILITY_ALERT_PROVIDERS:
+            raise ValueError("observability_alert runs require an alert_provider in ('sentry', 'datadog')")
+        return alert_provider
+    if alert_provider is not None:
+        raise ValueError("alert_provider is only valid for observability_alert runs")
+    return None
 
 
 async def create_run(
@@ -2508,6 +2527,7 @@ async def create_run(
     """Create a run; optional run metadata rides on :class:`CreateRunOptions`."""
     _reject_unknown_options(options, CreateRunOptions.__annotations__, "create_run")
     opts = _read_create_run_options(options)
+    _validate_run_alert_provider(trigger_type, opts.alert_provider)
     # FAR-153 / §15.1 — validate the grouping kwargs at the persist boundary
     # BEFORE any DB write (the ``run_idempotency_key`` fail-loud pattern).
     await _validate_run_grouping_kwargs(
@@ -2519,14 +2539,27 @@ async def create_run(
         thread_id=opts.thread_id,
     )
 
-    guardrails_kill_switch, admission_deferred = await _enforce_run_creation_gates(
-        session,
-        org_id=org_id,
-        pipeline_id=pipeline_id,
-        snapshot_id=snapshot_id,
-        trigger_id=opts.trigger_id,
-        trigger_type=trigger_type,
-    )
+    try:
+        guardrails_kill_switch, admission_deferred = await _enforce_run_creation_gates(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_id=opts.trigger_id,
+            trigger_type=trigger_type,
+        )
+    except BindingRefusedError as exc:
+        from farna.composition_root.binding_validation import defer_capability_binding_refusal_audit
+
+        defer_capability_binding_refusal_audit(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type=trigger_type,
+            error=exc,
+        )
+        raise
 
     # Reserved-key strip (FAR-142 security control, ALWAYS-ON): reserved keys
     # are system-managed and must never be forgeable via input_payload. The
@@ -2603,17 +2636,30 @@ async def create_run(
         record_class="configuration_snapshot",
         payload=capture_payload,
     )
-    await mint_run_binding_snapshot_in_session(
-        session,
-        run_id=run_id,
-        org_id=org_id,
-        pipeline_id=pipeline_id,
-        graph_json=graph_json,
-        model_backend_pins_json=model_backend_pins_json,
-        environment_profile_id=environment_profile_id,
-        variant_config_snapshot=opts.variant_config_snapshot,
-        connector_binding_resolver=opts.connector_binding_resolver,
-    )
+    try:
+        await mint_run_binding_snapshot_in_session(
+            session,
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json=graph_json,
+            model_backend_pins_json=model_backend_pins_json,
+            environment_profile_id=environment_profile_id,
+            variant_config_snapshot=opts.variant_config_snapshot,
+            connector_binding_resolver=opts.connector_binding_resolver,
+        )
+    except BindingRefusedError as exc:
+        from farna.composition_root.binding_validation import defer_capability_binding_refusal_audit
+
+        defer_capability_binding_refusal_audit(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type=trigger_type,
+            error=exc,
+        )
+        raise
     await _finalise_created_run(
         session,
         run,
@@ -2956,12 +3002,14 @@ def _build_created_run(
     A guardrail-blocked run becomes terminal at creation and is NOT stamped:
     it never needs a dispatch, so holding it for the drain would be a lie.
     """
+    stored_trigger_type = OBSERVABILITY_ALERT_STORED_TYPE if trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE else trigger_type
     run = Run(
         id=run_id,
         organisation_id=org_id,
         pipeline_id=pipeline_id,
         snapshot_id=snapshot_id,
-        trigger_type=trigger_type,
+        stored_trigger_type=stored_trigger_type,
+        alert_provider=options.alert_provider,
         execution_origin=execution_origin,
         input_hash=_input_hash(stored_payload),
         input_payload=stored_payload,

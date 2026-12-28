@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import logging
 from datetime import datetime
 from typing import Any
@@ -27,6 +26,7 @@ from farna.core.crypto import verify as crypto_pem_verify
 from farna.core.crypto import verify_trust_anchor
 from farna.core.library_service import air_gap_integration_import_refusal
 from farna.core.registry import (
+    entry_payload,
     get_publisher_status,
     get_registry_primitive,
     list_registry_primitives_ranked,
@@ -37,12 +37,9 @@ from farna.core.registry import (
     verify_bundle_integrity,
     verify_primitive_signature,
 )
-from farna.core.registry.crypto import (
-    generate_keypair as crypto_generate_keypair,
-)
-from farna.core.registry.crypto import (
-    verify_signature as crypto_verify_signature,
-)
+from farna.core.registry.crypto import canonical_json
+from farna.core.registry.crypto import generate_keypair as crypto_generate_keypair
+from farna.core.registry.crypto import verify_signature as crypto_verify_signature
 from farna.core.secret_use import (
     actor_from_principal,
     enforce_library_primitive_secret_use,
@@ -402,6 +399,7 @@ async def download_registry_primitive_endpoint(
 class PublishRequestV2(BaseModel):
     author: str = Field(min_length=1, max_length=255)
     name: str = Field(min_length=1, max_length=255)
+    version: str = Field(default="1.0", min_length=1, max_length=64, description="Primitive version covered by the signature")
     primitive_type: str = Field(pattern=r"^(schema|workflow|agent|integration|test_fixture|pipeline_template)$")
     description: str = ""
     tags: list[str] = Field(default_factory=list)
@@ -459,23 +457,22 @@ async def publish_primitive_v2(
 ) -> PublishResponseV2:
     """Publish a primitive to the registry (v2 protocol).
 
-    Accepts a signed payload — the client signs the primitive data with
-    their Ed25519 private key and sends the signature + public key.
-    The server verifies the signature before accepting.
+    Accepts a signed payload — the client signs the canonical primitive payload
+    (``author``, ``name``, ``version``, ``primitive_type``, ``description``,
+    ``tags``, ``content_json``) with their Ed25519 private key and sends the
+    signature + public key. The server verifies the signature before accepting.
     """
     try:
-        payload_bytes = json.dumps(
-            {
-                "author": req.author,
-                "name": req.name,
-                "primitive_type": req.primitive_type,
-                "description": req.description,
-                "tags": req.tags,
-                "content_json": req.content_json,
-            },
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode()
+        payload = entry_payload(
+            req.author,
+            req.name,
+            req.version,
+            req.primitive_type,
+            req.description,
+            req.tags,
+            req.content_json,
+        )
+        payload_bytes = canonical_json(payload)
 
         if not crypto_pem_verify(req.public_key_pem, payload_bytes, req.signature):
             raise HTTPException(
@@ -508,12 +505,14 @@ async def publish_primitive_v2(
             tags=req.tags,
             content_json=req.content_json,
             signing_key_hex=temp_keypair["private_key"],
+            version=req.version,
         )
 
         entry.ed25519_signature_hex = sig_hex
         entry.signing_key_fingerprint = fingerprint
 
         checksum = hashlib.sha256(payload_bytes).hexdigest()
+        entry.checksum_sha256 = checksum
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -610,34 +609,32 @@ async def verify_registry_primitive_v2(
     trust_anchor_verified = False
 
     if public_key_pem:
-        payload_bytes = json.dumps(
-            {
-                "author": entry.author,
-                "name": entry.name,
-                "version": entry.version,
-                "primitive_type": entry.primitive_type,
-                "description": entry.description,
-                "tags": entry.tags,
-                "content_json": entry.content_json,
-            },
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode()
+        payload_bytes = canonical_json(
+            entry_payload(
+                entry.author,
+                entry.name,
+                entry.version,
+                entry.primitive_type,
+                entry.description,
+                entry.tags,
+                entry.content_json,
+            ),
+        )
 
         sig_b64 = base64.b64encode(bytes.fromhex(entry.ed25519_signature_hex)).decode()
 
         verified = crypto_pem_verify(public_key_pem, payload_bytes, sig_b64)
         trust_anchor_verified = verify_trust_anchor(public_key_pem, sig_b64)
     elif public_key_hex:
-        payload = {
-            "author": entry.author,
-            "name": entry.name,
-            "version": entry.version,
-            "primitive_type": entry.primitive_type,
-            "description": entry.description,
-            "tags": entry.tags,
-            "content_json": entry.content_json,
-        }
+        payload = entry_payload(
+            entry.author,
+            entry.name,
+            entry.version,
+            entry.primitive_type,
+            entry.description,
+            entry.tags,
+            entry.content_json,
+        )
         verified = crypto_verify_signature(payload, entry.ed25519_signature_hex, public_key_hex)
 
         try:

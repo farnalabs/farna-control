@@ -121,19 +121,6 @@ class ContractReferenceRuntimeBinding:
         }
 
 
-def gateway_workload_output(adapter: Any) -> dict[str, Any]:
-    """Execute the canonical gateway workload against *adapter* and return its output."""
-    inputs = workload_input(GATEWAY_SEAM)
-    prompt = str(inputs["prompt"])
-    model = str(inputs["model"])
-    return {
-        "workload": str(inputs["workload_id"]),
-        "completion": adapter.complete(prompt, model=model),
-        "health": adapter.health(),
-        "models": adapter.models(),
-    }
-
-
 class ContractReferenceGatewayBinding:
     """Contract-reference gateway binding producing the canonical gateway workload output."""
 
@@ -159,6 +146,19 @@ class ContractReferenceGatewayBinding:
     def execute_canonical_workload(self) -> dict[str, Any]:
         """Execute the canonical gateway workload and return its recorded output."""
         return gateway_workload_output(self)
+
+
+def gateway_workload_output(binding: Any) -> dict[str, Any]:
+    """Execute the canonical gateway workload against a gateway binding and return its output."""
+    inputs = workload_input(GATEWAY_SEAM)
+    prompt = str(inputs["prompt"])
+    model = str(inputs["model"])
+    return {
+        "workload": str(inputs["workload_id"]),
+        "completion": binding.complete(prompt, model=model),
+        "health": binding.health(),
+        "models": binding.models(),
+    }
 
 
 def reference_workload_output(seam: str) -> dict[str, Any]:

@@ -173,6 +173,22 @@ def _fake_snapshot(org_id: uuid.UUID = ORG) -> Any:
     )
 
 
+def _valid_binding_snapshot_rows() -> list[SimpleNamespace]:
+    agent_id = "11111111-1111-4111-8111-111111111111"
+    rows: list[SimpleNamespace] = []
+    for snapshot in build_slot_snapshots():
+        record = snapshot.to_record()
+        if snapshot.slot == "execution_environment":
+            record["binding_config"] = {
+                **record["binding_config"],
+                "environment_profile": {"provider_type": "e2b", "network_policy": "none"},
+                "conformance_agents": [{"agent_id": agent_id, "present": True, "registry_gated": False, "connector_type_refs": []}],
+                "conformance_connectors": [],
+            }
+        rows.append(SimpleNamespace(**record, run_id=RUN_ID, created_at=_MINTED_AT))
+    return rows
+
+
 def _credential_snapshot_rows() -> list[SimpleNamespace]:
     rows: list[SimpleNamespace] = []
     for snapshot in build_slot_snapshots():
@@ -267,6 +283,24 @@ class TestBuildRunRecordExtraFiles:
         assert pin["resolved_digest"] == "a" * 64
         assert pin["bundle_digest"] == "b" * 64
         assert "node_id" in fields
+
+    async def test_malformed_frozen_pins_degrade_the_signed_run_record_posture(self) -> None:
+        snapshot = _fake_snapshot()
+        snapshot.environment_profile_pins_json = {"schemaVersion": 1, "leaves": {"44444444-4444-4444-8444-444444444444": "corrupt-leaf"}}
+
+        extra = await _call(_run(), snapshot, snapshot_rows=_valid_binding_snapshot_rows())
+
+        record = json.loads(extra[RUN_RECORD_FILE])
+        assert record["governance_posture"]["launched_config_verification"]["value"]["verification_state"] == "unverifiable"
+
+    async def test_malformed_frozen_pins_degrade_the_redacted_run_record_posture(self) -> None:
+        snapshot = _fake_snapshot()
+        snapshot.environment_profile_pins_json = {"schemaVersion": 1, "leaves": {"44444444-4444-4444-8444-444444444444": "corrupt-leaf"}}
+
+        extra, _fields = await _call_redacted(_run(), snapshot, snapshot_rows=_valid_binding_snapshot_rows())
+
+        record = json.loads(extra[RUN_RECORD_FILE])
+        assert record["governance_posture"]["launched_config_verification"]["value"]["verification_state"] == "unverifiable"
 
     async def test_signed_record_carries_the_snapshot_values_from_the_snapshot_rows(self) -> None:
         snapshots = build_slot_snapshots()

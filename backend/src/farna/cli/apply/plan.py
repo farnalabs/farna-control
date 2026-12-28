@@ -56,6 +56,9 @@ KIND_PIPELINE = "pipeline"
 KIND_TRIGGER = "trigger"
 KIND_SYSTEM_MAP = "system_map"
 
+# Execution report status for an entity created during apply.
+STATUS_CREATED = "created"
+
 
 def _schema_current_view(current: dict[str, Any]) -> dict[str, Any]:
     return {
