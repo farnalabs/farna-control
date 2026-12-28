@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -20,8 +21,8 @@ import respx
 from farna.connectors.base import Capability, ConnectorPayload, ConnectorQuery, ConnectorType
 from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, CodeSourceValidationError
 from farna.connectors.forgejo import ForgejoConnector
+from farna.connectors.gitlab import _PROTECTED_BRANCHES_MAX_PAGES, REQUIRED_CHECK_CONTEXT, GitLabConnector
 from farna.connectors.gitlab import _WRITE_SCOPE_REQUIREMENTS as GITLAB_WRITE_SCOPE_REQUIREMENTS
-from farna.connectors.gitlab import REQUIRED_CHECK_CONTEXT, GitLabConnector
 from farna.connectors.required_check import (
     ENFORCEMENT_STATE_ADVISORY,
     ENFORCEMENT_STATE_UNKNOWN,
@@ -43,13 +44,14 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 SHA256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 PROJECT_URL = f"{_API}/projects/{ENCODED}"
 BRANCH_URL = f"{PROJECT_URL}/repository/branches/main"
-PROTECTED_URL = f"{PROJECT_URL}/protected_branches/main"
+PROTECTED_LIST_URL = f"{PROJECT_URL}/protected_branches"
 EXTERNAL_CHECKS_URL = f"{PROJECT_URL}/external_status_checks"
 STATUS_URL = f"{PROJECT_URL}/statuses/{SHA}"
 
 _RECORD_KEYS = (
     "context",
     "branch",
+    "connector_type",
     "protected",
     "status_checks_required",
     "enforced",
@@ -79,9 +81,15 @@ def _mock_scope() -> None:
     respx.get(_TOKEN_INFO).mock(return_value=httpx.Response(200, json=_FULL_SCOPES))
 
 
-def _mock_branch_and_protection() -> None:
-    respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
-    respx.get(PROTECTED_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
+def _mock_branch_and_protection(
+    branch: str = "main",
+    rules: list[dict[str, Any]] | None = None,
+) -> None:
+    branch_url = f"{PROJECT_URL}/repository/branches/{quote(branch, safe='')}"
+    respx.get(branch_url).mock(return_value=httpx.Response(200, json={"name": branch}))
+    respx.get(PROTECTED_LIST_URL).mock(
+        return_value=httpx.Response(200, json=[{"name": "main"}] if rules is None else rules),
+    )
 
 
 def _mock_project(body: Any) -> None:
@@ -90,12 +98,14 @@ def _mock_project(body: Any) -> None:
 
 async def _query_protection(
     connector: GitLabConnector,
+    *,
+    branch: str = "main",
     **extra_filters: Any,
 ) -> Any:
     return await connector.query(
         ConnectorQuery(
             resource="branch_protection",
-            filters={"project": PROJECT, "branch": "main", **extra_filters},
+            filters={"project": PROJECT, "branch": branch, **extra_filters},
         )
     )
 
@@ -173,9 +183,7 @@ async def test_shared_code_source_adapter_handles_forgejo_branches() -> None:
 @respx.mock
 async def test_branch_protection_not_protected_is_advisory(connector: GitLabConnector) -> None:
     branch_route = respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
-    protected_route = respx.get(PROTECTED_URL).mock(
-        return_value=httpx.Response(404, json={"message": "404 Not protected"}),
-    )
+    protected_route = respx.get(PROTECTED_LIST_URL).mock(return_value=httpx.Response(200, json=[]))
 
     result = await _query_protection(connector)
 
@@ -186,6 +194,7 @@ async def test_branch_protection_not_protected_is_advisory(connector: GitLabConn
     assert tuple(record) == _RECORD_KEYS
     assert record["context"] == REQUIRED_CHECK_CONTEXT
     assert record["branch"] == "main"
+    assert record["connector_type"] == "gitlab"
     assert record["protected"] is False
     assert record["status_checks_required"] is False
     assert record["enforced"] is False
@@ -193,6 +202,107 @@ async def test_branch_protection_not_protected_is_advisory(connector: GitLabConn
     assert record["reason"] == "branch_not_protected"
     assert not record["required_contexts"]
     assert not record["required_checks"]
+
+
+@respx.mock
+async def test_branch_protection_wildcard_rule_protects_matching_branch(connector: GitLabConnector) -> None:
+    _mock_branch_and_protection(branch="release/1.0", rules=[{"name": "release/*"}])
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": False})
+
+    result = await _query_protection(connector, branch="release/1.0")
+
+    record = result.records[0]
+    assert record["protected"] is True
+    assert record["status_checks_required"] is False
+    assert record["reason"] == "status_checks_not_required"
+
+
+@respx.mock
+async def test_branch_protection_non_matching_rule_is_not_protected(connector: GitLabConnector) -> None:
+    _mock_branch_and_protection(rules=[{"name": "release/*"}])
+
+    result = await _query_protection(connector)
+
+    record = result.records[0]
+    assert record["protected"] is False
+    assert record["status_checks_required"] is False
+    assert record["reason"] == "branch_not_protected"
+    assert not record["required_contexts"]
+    assert not record["required_checks"]
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "response_kwargs",
+    [
+        {"json": {"message": "not a list"}},
+        {"json": ["main"]},
+        {"json": [{}]},
+        {"json": [{"name": 5}]},
+        {"json": [{"name": ""}]},
+        {"text": "not-json"},
+    ],
+    ids=[
+        "non-list-body",
+        "entry-not-an-object",
+        "entry-missing-name",
+        "entry-non-string-name",
+        "entry-empty-name",
+        "invalid-json",
+    ],
+)
+async def test_branch_protection_malformed_protected_branch_list_is_unknown(
+    connector: GitLabConnector,
+    response_kwargs: dict[str, Any],
+) -> None:
+    respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
+    respx.get(PROTECTED_LIST_URL).mock(return_value=httpx.Response(200, **response_kwargs))
+
+    result = await _query_protection(connector)
+
+    record = result.records[0]
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
+    assert record["state"] == "unknown"
+    assert record["reason"] == "protection_unreadable"
+
+
+@respx.mock
+async def test_branch_protection_follows_protected_branch_pagination(connector: GitLabConnector) -> None:
+    branch_url = f"{PROJECT_URL}/repository/branches/release%2F1.0"
+    respx.get(branch_url).mock(return_value=httpx.Response(200, json={"name": "release/1.0"}))
+    pages_seen: list[str] = []
+
+    def _list_pages(request: httpx.Request) -> httpx.Response:
+        page = request.url.params.get("page", "1")
+        pages_seen.append(page)
+        if page == "1":
+            return httpx.Response(200, json=[{"name": "other"}], headers={"X-Next-Page": "2"})
+        return httpx.Response(200, json=[{"name": "release/*"}], headers={"X-Next-Page": ""})
+
+    respx.get(PROTECTED_LIST_URL).mock(side_effect=_list_pages)
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": False})
+
+    result = await _query_protection(connector, branch="release/1.0")
+
+    assert pages_seen == ["1", "2"]
+    record = result.records[0]
+    assert record["protected"] is True
+    assert record["reason"] == "status_checks_not_required"
+
+
+@respx.mock
+async def test_branch_protection_exceeding_page_bound_is_unknown(connector: GitLabConnector) -> None:
+    respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
+    list_route = respx.get(PROTECTED_LIST_URL).mock(
+        return_value=httpx.Response(200, json=[{"name": "other"}], headers={"X-Next-Page": "2"}),
+    )
+
+    result = await _query_protection(connector)
+
+    assert list_route.call_count == _PROTECTED_BRANCHES_MAX_PAGES
+    record = result.records[0]
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
+    assert record["state"] == "unknown"
 
 
 async def test_branch_protection_missing_branch_404_raises(connector: GitLabConnector) -> None:
@@ -246,7 +356,7 @@ async def test_branch_protection_unreadable_project_setting_is_unknown(
     result = await _query_protection(connector)
 
     record = result.records[0]
-    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main")
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
     assert tuple(record) == _RECORD_KEYS
     assert record["state"] == "unknown"
     assert record["reason"] == "protection_unreadable"
@@ -274,7 +384,7 @@ async def test_branch_protection_malformed_project_body_is_unknown(
     result = await _query_protection(connector)
 
     record = result.records[0]
-    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main")
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
     assert record["state"] == "unknown"
     assert record["reason"] == "protection_unreadable"
 
@@ -335,6 +445,31 @@ async def test_branch_protection_required_by_app_only_when_check_scoped_to_branc
     assert record["reason"] == "required_by_app_only"
     assert record["required_contexts"] == [REQUIRED_CHECK_CONTEXT]
     assert record["required_checks"] == [{"context": REQUIRED_CHECK_CONTEXT, "app_id": None}]
+
+
+@respx.mock
+async def test_branch_protection_wildcard_external_status_check_matches_branch(connector: GitLabConnector) -> None:
+    _mock_branch_and_protection(branch="release/1.0", rules=[{"name": "release/*"}])
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": True})
+    respx.get(EXTERNAL_CHECKS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {
+                    "id": 3,
+                    "name": REQUIRED_CHECK_CONTEXT,
+                    "protected_branches": [{"name": "release/*"}],
+                }
+            ],
+        ),
+    )
+
+    result = await _query_protection(connector, branch="release/1.0")
+
+    record = result.records[0]
+    assert record["protected"] is True
+    assert record["reason"] == "required_by_app_only"
+    assert record["required_contexts"] == [REQUIRED_CHECK_CONTEXT]
 
 
 @respx.mock
@@ -447,7 +582,7 @@ async def test_branch_protection_malformed_external_status_checks_is_unknown(
         result = await _query_protection(connector)
 
     record = result.records[0]
-    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main")
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
     assert record["state"] == "unknown"
     assert record["reason"] == "protection_unreadable"
 
@@ -461,7 +596,7 @@ async def test_branch_protection_invalid_json_external_status_checks_is_unknown(
     result = await _query_protection(connector)
 
     record = result.records[0]
-    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main")
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
     assert record["state"] == "unknown"
     assert record["reason"] == "protection_unreadable"
 
@@ -469,7 +604,7 @@ async def test_branch_protection_invalid_json_external_status_checks_is_unknown(
 @respx.mock
 async def test_branch_protection_protected_branches_non_404_error_propagates(connector: GitLabConnector) -> None:
     respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
-    respx.get(PROTECTED_URL).mock(return_value=httpx.Response(403, json={"message": "403 Forbidden"}))
+    respx.get(PROTECTED_LIST_URL).mock(return_value=httpx.Response(403, json={"message": "403 Forbidden"}))
 
     with pytest.raises(ValueError, match="GitLab API HTTP 403"):
         await _query_protection(connector)
@@ -514,11 +649,8 @@ async def test_branch_protection_accepts_an_explicit_context(connector: GitLabCo
 @respx.mock
 async def test_branch_protection_url_encodes_project_and_slash_branch(connector: GitLabConnector) -> None:
     branch_url = f"{PROJECT_URL}/repository/branches/release%2F1.0"
-    protected_url = f"{PROJECT_URL}/protected_branches/release%2F1.0"
     branch_route = respx.get(branch_url).mock(return_value=httpx.Response(200, json={"name": "release/1.0"}))
-    protected_route = respx.get(protected_url).mock(
-        return_value=httpx.Response(404, json={"message": "404 Not protected"}),
-    )
+    protected_route = respx.get(PROTECTED_LIST_URL).mock(return_value=httpx.Response(200, json=[]))
 
     result = await connector.query(
         ConnectorQuery(
@@ -536,9 +668,7 @@ async def test_branch_protection_url_encodes_project_and_slash_branch(connector:
 @respx.mock
 async def test_branch_protection_accepts_repo_filter_alias(connector: GitLabConnector) -> None:
     branch_route = respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
-    protected_route = respx.get(PROTECTED_URL).mock(
-        return_value=httpx.Response(404, json={"message": "404 Not protected"}),
-    )
+    protected_route = respx.get(PROTECTED_LIST_URL).mock(return_value=httpx.Response(200, json=[]))
 
     result = await connector.query(
         ConnectorQuery(
@@ -753,6 +883,7 @@ async def test_commit_status_returns_enforcement_when_branch_supplied(connector:
     assert result["check"]["status_id"] == 11
     enforcement = result["enforcement"]
     assert tuple(enforcement) == _RECORD_KEYS
+    assert enforcement["connector_type"] == "gitlab"
     assert enforcement["enforced"] is False
     assert enforcement["state"] == "advisory"
     assert enforcement["reason"] == "required_by_app_only"
@@ -763,7 +894,7 @@ async def test_commit_status_returns_enforcement_when_branch_supplied(connector:
 async def test_commit_status_enforcement_unprotected_branch_is_advisory(connector: GitLabConnector) -> None:
     _mock_scope()
     respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
-    respx.get(PROTECTED_URL).mock(return_value=httpx.Response(404, json={"message": "404 Not protected"}))
+    respx.get(PROTECTED_LIST_URL).mock(return_value=httpx.Response(200, json=[]))
     respx.post(STATUS_URL).mock(return_value=httpx.Response(201, json={"id": 12}))
     payload = ConnectorPayload(
         resource="commit_status",
@@ -786,14 +917,14 @@ async def test_commit_status_reads_protection_before_publishing(connector: GitLa
         return httpx.Response(200, json={"name": "main"})
 
     def _read_protection(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"message": "404 Not protected"})
+        return httpx.Response(200, json=[])
 
     def _publish(_request: httpx.Request) -> httpx.Response:
         order.append("publish")
         return httpx.Response(201, json={"id": 13})
 
     respx.get(BRANCH_URL).mock(side_effect=_read_branch)
-    respx.get(PROTECTED_URL).mock(side_effect=_read_protection)
+    respx.get(PROTECTED_LIST_URL).mock(side_effect=_read_protection)
     respx.post(STATUS_URL).mock(side_effect=_publish)
     payload = ConnectorPayload(
         resource="commit_status",

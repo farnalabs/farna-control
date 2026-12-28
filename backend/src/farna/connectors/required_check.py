@@ -1,12 +1,11 @@
 """Shared vocabulary for the Farna Control required status check.
 
 The stable commit-status context, the verdict states, the enforcement-record
-shape and the reason literals are shared across the forges that publish and
-verify the ``farna-control/verdict`` check. GitHub keeps its own implementation;
-this module is the source of truth for the Gitea-API-compatible forges (Gitea
-and Forgejo) and is pinned against GitHub's literals in
-``tests/unit/connectors/test_gitea_required_check.py`` so the vocabulary cannot
-drift.
+shape, the reason literals, the path validators and the defensive JSON helpers
+are shared by every forge connector that publishes and verifies the
+``farna-control/verdict`` check: GitHub, Gitea, Forgejo and GitLab. This module
+is the single implementation; the connectors import from it rather than keeping
+their own copies.
 
 A published status that branch protection does not require blocks nothing, so
 the record carries the enforced-versus-advisory distinction and a precise
@@ -20,6 +19,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+import httpx
 
 #: The stable commit-status context Farna Control publishes its delivery verdict
 #: under, and the exact name a customer adds to a branch-protection rule to make
@@ -48,13 +49,35 @@ REASON_PROTECTION_UNREADABLE = "protection_unreadable"
 #: status endpoint interpolates the sha into the request path, so only a complete
 #: object id is accepted — a short, relative or slash-bearing value could add a
 #: path segment and reach a different endpoint.
-_COMMIT_SHA_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+COMMIT_SHA_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 _REPO_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def json_object(response: httpx.Response) -> dict[str, Any] | None:
+    """Return *response*'s JSON body when it is an object, else ``None``.
+
+    A malformed or non-object body is unreadable configuration (reported as
+    ``protection_unreadable``), never a crash and never advisory.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def json_list(response: httpx.Response) -> list[Any] | None:
+    """Return *response*'s JSON body when it is a list, else ``None``."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, list) else None
 
 
 def validate_commit_sha(sha: str, *, forge: str, resource: str) -> str:
     """Validate a full Git object id before it enters a URL path."""
-    if _COMMIT_SHA_RE.fullmatch(sha) is None:
+    if COMMIT_SHA_RE.fullmatch(sha) is None:
         raise ValueError(f"{forge} {resource}: 'sha' must be a full 40- or 64-character hex object id: {sha!r}")
     return sha
 
@@ -80,6 +103,7 @@ def build_enforcement_record(
     *,
     context: str,
     branch: str,
+    connector_type: str,
     protected: bool,
     status_checks_required: bool,
     required_contexts: Sequence[str],
@@ -88,8 +112,8 @@ def build_enforcement_record(
 ) -> dict[str, Any]:
     """Build the structured enforced-versus-advisory record for one check.
 
-    Mirrors GitHub's ``_required_check_enforcement`` record shape and reason
-    vocabulary exactly:
+    The record carries the connector type id (``"github"``, ``"gitea"``,
+    ``"forgejo"``, ``"gitlab"``) so a consumer can render forge-accurate copy:
 
     - ``enforced`` is True only when ``context`` is one a plain commit status
       can satisfy (``satisfiable_contexts``, defaulting to all
@@ -117,6 +141,7 @@ def build_enforcement_record(
     return {
         "context": context,
         "branch": branch,
+        "connector_type": connector_type,
         "protected": protected,
         "status_checks_required": status_checks_required,
         "enforced": enforced,
@@ -127,7 +152,7 @@ def build_enforcement_record(
     }
 
 
-def unreadable_protection_record(context: str, branch: str) -> dict[str, Any]:
+def unreadable_protection_record(context: str, branch: str, *, connector_type: str) -> dict[str, Any]:
     """Build the explicit "config could not be read" record for one check.
 
     A response whose shape or fields we cannot interpret must never be presented
@@ -139,6 +164,7 @@ def unreadable_protection_record(context: str, branch: str) -> dict[str, Any]:
     return {
         "context": context,
         "branch": branch,
+        "connector_type": connector_type,
         "protected": True,
         "status_checks_required": None,
         "enforced": False,

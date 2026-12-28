@@ -67,6 +67,7 @@ async def test_branch_protection_reports_enforced_when_context_required(connecto
     result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
 
     enforcement = result.records[0]
+    assert enforcement["connector_type"] == "github"
     assert enforcement["protected"] is True
     assert enforcement["status_checks_required"] is True
     assert enforcement["enforced"] is True
@@ -250,6 +251,7 @@ async def test_branch_protection_unreadable_required_status_checks_is_unknown(co
     result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
 
     enforcement = result.records[0]
+    assert enforcement["connector_type"] == "github"
     assert enforcement["protected"] is True
     assert enforcement["status_checks_required"] is None
     assert enforcement["enforced"] is False
@@ -489,6 +491,7 @@ async def test_commit_status_returns_enforcement_when_branch_supplied(connector:
     result = await connector.write(payload)
 
     assert result["check"]["status_id"] == 11
+    assert result["enforcement"]["connector_type"] == "github"
     assert result["enforcement"]["enforced"] is True
     assert result["enforcement"]["state"] == "enforced"
 

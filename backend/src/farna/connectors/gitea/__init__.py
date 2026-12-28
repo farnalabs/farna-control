@@ -26,6 +26,7 @@ from farna.connectors.required_check import (
     REQUIRED_CHECK_CONTEXT,
     VERDICT_STATES,
     build_enforcement_record,
+    json_object,
     unreadable_protection_record,
     validate_commit_sha,
     validate_owner_repo,
@@ -51,19 +52,6 @@ def _next_page_cursor(page: int, count: int, limit: int) -> str | None:
     if count >= limit:
         return str(page + 1)
     return None
-
-
-def _json_object(response: httpx.Response) -> dict[str, Any] | None:
-    """Return *response*'s JSON body when it is an object, else ``None``.
-
-    A malformed or non-object body is unreadable configuration (reported as
-    ``protection_unreadable``), never a crash and never advisory.
-    """
-    try:
-        body = response.json()
-    except ValueError:
-        return None
-    return body if isinstance(body, dict) else None
 
 
 def _parse_status_check_config(body: dict[str, Any]) -> tuple[bool, list[str]] | None:
@@ -97,12 +85,14 @@ class GiteaConnector(ConnectorBase):
       "branch_protection" — read a branch's protection and report whether the Farna required
                  check context is in its required status checks; filters: {"repo": ...,
                  "branch": ...} and optional "context" (default REQUIRED_CHECK_CONTEXT).
-                 Returns ONE record: {context, branch, protected, status_checks_required,
-                 enforced, state, required_contexts, required_checks, reason}. A branch
-                 with no protection rule returns protected=False / enforced=False
-                 (state="advisory", reason="branch_not_protected"), not an error; a
-                 protection response whose fields cannot be read returns state="unknown"
-                 (reason "protection_unreadable") so a caller can fail closed.
+                 Reads the status-check fields from the Gitea 1.22 Branch object itself
+                 (``protected``, ``enable_status_check``, ``status_check_contexts``).
+                 Returns ONE record: {context, branch, connector_type, protected,
+                 status_checks_required, enforced, state, required_contexts, required_checks,
+                 reason}. A branch with no protection rule returns protected=False /
+                 enforced=False (state="advisory", reason="branch_not_protected"), not an
+                 error; a protection response whose fields cannot be read returns
+                 state="unknown" (reason "protection_unreadable") so a caller can fail closed.
 
     Supported write resources:
       "file"    — create/update a file; data: {"repo": ..., "path": ..., "content": ...,
@@ -361,37 +351,6 @@ class GiteaConnector(ConnectorBase):
         record = await self._read_required_check_enforcement(client, owner_repo, branch, context)
         return ConnectorResult(records=[record], total=1)
 
-    async def _read_protection_rule(
-        self,
-        client: httpx.AsyncClient,
-        owner_repo: str,
-        branch_body: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        """Resolve the effective protection object for a protected branch.
-
-        When the branch names an effective protection rule, fetch it from
-        ``/branch_protections/{name}``; otherwise the branch object itself
-        carries the status-check fields. Returns ``None`` when the rule could
-        not be read (404, non-object/invalid JSON, or an unreadable name) so the
-        caller reports ``protection_unreadable`` — fail closed, never advisory.
-        """
-        name = branch_body.get("effective_branch_protection_name")
-        if name is None or name == "":
-            return branch_body
-        if not isinstance(name, str):
-            return None
-        stripped_name = name.strip()
-        if not stripped_name:
-            return branch_body
-        try:
-            response = await client.get(f"/repos/{owner_repo}/branch_protections/{quote(stripped_name, safe='')}")
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 404:
-                return None
-            raise
-        return _json_object(response)
-
     async def _read_required_check_enforcement(
         self,
         client: httpx.AsyncClient,
@@ -399,36 +358,42 @@ class GiteaConnector(ConnectorBase):
         branch: str,
         context: str,
     ) -> dict[str, Any]:
-        """Read branch protection for one branch/context; never advisory on error."""
+        """Read branch protection for one branch/context; never advisory on error.
+
+        Gitea 1.22's Branch object carries the protection and status-check
+        fields directly (``protected``, ``enable_status_check`` and
+        ``status_check_contexts``), so no separate admin-only
+        ``/branch_protections/{name}`` fetch is needed.
+        """
+        connector_type = self.connector_type.value
         encoded_branch = quote(branch, safe="")
         response = await client.get(f"/repos/{owner_repo}/branches/{encoded_branch}")
         response.raise_for_status()
-        branch_body = _json_object(response)
+        branch_body = json_object(response)
         if branch_body is None:
-            return unreadable_protection_record(context, branch)
+            return unreadable_protection_record(context, branch, connector_type=connector_type)
         protected = branch_body.get("protected")
         if not isinstance(protected, bool):
-            return unreadable_protection_record(context, branch)
+            return unreadable_protection_record(context, branch, connector_type=connector_type)
         if not protected:
             return build_enforcement_record(
                 context=context,
                 branch=branch,
+                connector_type=connector_type,
                 protected=False,
                 status_checks_required=False,
                 required_contexts=[],
                 required_checks=[],
             )
-        protection_body = await self._read_protection_rule(client, owner_repo, branch_body)
-        if protection_body is None:
-            return unreadable_protection_record(context, branch)
-        parsed = _parse_status_check_config(protection_body)
+        parsed = _parse_status_check_config(branch_body)
         if parsed is None:
-            return unreadable_protection_record(context, branch)
+            return unreadable_protection_record(context, branch, connector_type=connector_type)
         enable_status_check, contexts = parsed
         if not enable_status_check:
             return build_enforcement_record(
                 context=context,
                 branch=branch,
+                connector_type=connector_type,
                 protected=True,
                 status_checks_required=False,
                 required_contexts=[],
@@ -437,6 +402,7 @@ class GiteaConnector(ConnectorBase):
         return build_enforcement_record(
             context=context,
             branch=branch,
+            connector_type=connector_type,
             protected=True,
             status_checks_required=True,
             required_contexts=contexts,
@@ -555,9 +521,9 @@ class GiteaConnector(ConnectorBase):
             raise ValueError(f"{label} commit_status 'context' must be a non-empty string")
         branch = data.get("branch")
         if branch is not None:
-            if not isinstance(branch, str) or not branch:
+            if not isinstance(branch, str) or not branch.strip():
                 raise ValueError(f"{label} commit_status 'branch' must be a non-empty string when supplied")
-            branch = validate_code_source_ref(branch)
+            branch = validate_code_source_ref(branch.strip())
         body: dict[str, Any] = {"state": state, "context": context}
         if "description" in data:
             if not isinstance(data["description"], str):
@@ -572,9 +538,7 @@ class GiteaConnector(ConnectorBase):
             enforcement = await self._read_required_check_enforcement(client, owner_repo, branch, context)
         r = await client.post(f"/repos/{owner_repo}/statuses/{sha}", json=body)
         r.raise_for_status()
-        published = r.json()
-        if not isinstance(published, dict):
-            published = {}
+        published = json_object(r) or {}
         result: dict[str, Any] = {
             "check": {
                 "context": context,
