@@ -1,7 +1,24 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 
-const mockRoute: Record<string, any> = {
+interface MockRouteMeta {
+  breadcrumb?: string
+  parent?: string
+}
+
+interface MockRoute {
+  path: string
+  fullPath: string
+  params: Record<string, string>
+  query: Record<string, string>
+  hash: string
+  matched: unknown[]
+  name: string | null
+  redirectedFrom: undefined
+  meta: MockRouteMeta
+}
+
+const mockRoute: MockRoute = {
   path: '/',
   fullPath: '/',
   params: {},
