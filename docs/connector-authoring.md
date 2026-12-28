@@ -215,6 +215,44 @@ class YourConnector(ConnectorBase):
         self._api_key = api_key
 ```
 
+### Short-lived credentials and agent identity
+
+A connector opts into short-lived credentials by overriding the
+`ConnectorBase` credential methods in
+`farna/connectors/credential_issuance.py`:
+
+- `issue_connector_credential(request)` returns an
+  `IssuedConnectorCredential` carrying a scoped secret that expires, or
+  `None` when the connector cannot mint one. The `request` names the
+  agent identity, the node capability scope and the resources the node
+  touches; scope derivation fails closed when the requested scope cannot
+  be expressed.
+- `revoke_connector_credential(credential)` releases the minted secret
+  when the node finishes, best effort.
+- `with_issued_credential(credential)` and `with_agent_identity(identity)`
+  return a connector bound to a minted secret or to the node's
+  `AgentIdentity`.
+
+The pipeline engine wraps each connector node action in
+`issued_node_connector` (`core/pipeline_engine/node_credential_lifecycle.py`).
+For a connector whose `credential_class` is `short_lived`, a node with no
+recorded agent identity fails closed with `credential.identity_missing`,
+minting emits a `credential.minted` audit event, and node completion
+revokes the secret and emits `credential.revoked`. Audit payloads never
+carry the secret value. A connector that keeps its configured credential
+stays `static` and is unaffected.
+
+Agent identities are derived per `(pipeline, node)` from the agent pin
+recorded in the run snapshot, as `org/pipeline/node/agent_version` plus a
+SHA-256 digest. GitHub uses it twice: an
+`Farna-Agent-Identity` request header on connector calls and a commit
+trailer of the same text. The GitHub connector's `short_lived` mode is a
+GitHub App installation credential, configured by `config_json` keys
+`github_app_id` and `github_installation_id` plus the encrypted
+`app_private_key` credential, with an optional `token` kept as a
+fallback. Installation tokens are minted with a one-hour lifetime, scoped
+from the node capability scope, and revoked on node completion.
+
 ## Swappable binding
 
 A pipeline node binds to a connector **instance** by its

@@ -30,6 +30,12 @@ Connector credentials and webhook secrets are decrypted once per run into a run-
 - Application logs
 - API responses (masked with `●●●●●` by default, with a 30-second server-authenticated reveal option)
 
+### Short-lived connector credentials
+
+A connector configured for short-lived credentials does not keep a long-lived token in the credential store. The pipeline engine mints a scoped secret per agent node at node start and revokes it when the node completes (`core/pipeline_engine/node_credential_lifecycle.py`). The mint is audited as `credential.minted` and the release as `credential.revoked`; neither payload carries the secret. A node with no recorded agent identity fails closed for a short-lived connector before any call is made. Run detail reports each connector node's `credential_class` (`static` or `short_lived`).
+
+The GitHub connector's short-lived mode is a GitHub App installation credential: `config_json` carries `github_app_id` and `github_installation_id`, and the encrypted credential carries `app_private_key`. The App private key is redacted from connector error detail and health-check output like the token. The App JWT is signed on demand and never stored; installation tokens are minted with a one-hour lifetime scoped from the node's capability scope. Keeping a `token` credential alongside the App config falls back to the long-lived token when the App settings are incomplete.
+
 ## What NOT to Commit
 
 The following must never appear in the repository:

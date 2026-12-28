@@ -15,6 +15,12 @@ from farna.connectors.ci_log_redaction import (
     redact_ci_run,
     redact_ci_runs,
 )
+from farna.connectors.credential_issuance import (
+    CREDENTIAL_CLASS_STATIC,
+    AgentIdentity,
+    ConnectorCredentialRequest,
+    IssuedConnectorCredential,
+)
 from farna.connectors.security import CredentialRedactor
 
 logger = logging.getLogger(__name__)
@@ -1122,6 +1128,7 @@ class ConnectorBase(ABC):
     """Abstract base for all external tool connectors."""
 
     ci_redaction_profile: str | None = None
+    credential_class: str = CREDENTIAL_CLASS_STATIC
 
     # FAR-1650: the TLS context for this connector's egress clients, built at
     # most once per instance by ``farna.connectors._egress.egress_ssl_context``
@@ -1237,6 +1244,24 @@ class ConnectorBase(ABC):
         ``result`` is the raw value returned by ``write()``. Implementations
         must be pure and never raise for any result shape.
         """
+        return False
+
+    def with_agent_identity(self, identity: AgentIdentity) -> "ConnectorBase":
+        return self
+
+    def with_issued_credential(self, credential: IssuedConnectorCredential) -> "ConnectorBase":
+        return self
+
+    async def issue_connector_credential(  # NOSONAR python:S7503 — async connector credential issuance capability contract
+        self,
+        request: ConnectorCredentialRequest,
+    ) -> IssuedConnectorCredential | None:
+        return None
+
+    async def revoke_connector_credential(  # NOSONAR python:S7503 — async connector credential issuance capability contract
+        self,
+        credential: IssuedConnectorCredential,
+    ) -> bool:
         return False
 
     async def compensate(  # NOSONAR python:S7503 — async connector compensation capability contract

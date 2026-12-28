@@ -45,7 +45,7 @@ import asyncio
 import json
 import time as time  # noqa: PLC0414 - compatibility re-export for legacy test seams
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from typing import Any, NoReturn, cast
 
@@ -195,6 +195,10 @@ from farna.core.pipeline_engine.node_cost import _read_reported_cost_raw as _rea
 from farna.core.pipeline_engine.node_cost import _recover_token_usage_from_raw_output as _recover_token_usage_from_raw_output  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import merge_recovered_token_usage as merge_recovered_token_usage  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_cost import recovered_reported_token_usage as recovered_reported_token_usage  # noqa: PLC0414 - explicit re-export
+from farna.core.pipeline_engine.node_credential_lifecycle import (
+    NodeCredentialError,
+    issued_node_connector,
+)
 from farna.core.pipeline_engine.node_hitl import _CONDITION_RESULT_FIELD_MAX_CHARS as _CONDITION_RESULT_FIELD_MAX_CHARS  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import _HUMAN_DECISION_ACTIONS as _HUMAN_DECISION_ACTIONS  # noqa: PLC0414 - explicit re-export
 from farna.core.pipeline_engine.node_hitl import HITL_REVIEW_ANSWER_STATE_KEY_PREFIX as HITL_REVIEW_ANSWER_STATE_KEY_PREFIX  # noqa: PLC0414 - explicit re-export
@@ -2969,31 +2973,21 @@ async def _connector_invoke_phase(
         raise AssertionError("_connector_action_failure must raise") from exc  # pragma: no cover
 
 
-async def _run_connector_node(
+async def _run_connector_node_action(
     state: dict[str, Any],
+    connector: Any,
     *,
-    binding: dict[str, Any],
+    instance_id: uuid.UUID | None,
     node_id: str,
-    connector_type: str,
-    allowed_connectors: list[str] | None,
     op: str,
     dispatch_action: str,
     await_completion: bool,
     dispatch_wait_seconds: float | None,
     session_factory: Callable[..., Any] | None,
+    resource: str,
+    filters: dict[str, Any],
+    data: dict[str, Any],
 ) -> dict[str, Any]:
-    instance_id = _parse_uuid_opt(binding.get("instance_id"))
-    await _run_conformance_gate(
-        state,
-        node_id=node_id,
-        connector_instance_ids=_conformance_instance_ids(instance_id),
-    )
-
-    connector, error_artifact = _connector_resolve_or_error(binding, node_id, connector_type, allowed_connectors)
-    if error_artifact is not None:
-        return error_artifact
-
-    resource, filters, data = _connector_inputs(binding, state)
     suppress_envelope: dict[str, Any] | None = None
     intent_active = False
     if op == "write":
@@ -3045,6 +3039,71 @@ async def _run_connector_node(
         "artifacts": [{"node_id": node_id, "status": "completed", "output": result}],
         "output": result,
     }
+
+
+async def _run_connector_node(
+    state: dict[str, Any],
+    *,
+    binding: dict[str, Any],
+    node_id: str,
+    connector_type: str,
+    allowed_connectors: list[str] | None,
+    op: str,
+    dispatch_action: str,
+    await_completion: bool,
+    dispatch_wait_seconds: float | None,
+    session_factory: Callable[..., Any] | None,
+    capability_scope: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    instance_id = _parse_uuid_opt(binding.get("instance_id"))
+    await _run_conformance_gate(
+        state,
+        node_id=node_id,
+        connector_instance_ids=_conformance_instance_ids(instance_id),
+    )
+
+    connector, error_artifact = _connector_resolve_or_error(binding, node_id, connector_type, allowed_connectors)
+    if error_artifact is not None:
+        return error_artifact
+
+    resource, filters, data = _connector_inputs(binding, state)
+    try:
+        async with issued_node_connector(
+            connector=connector,
+            node_id=node_id,
+            capability_scope=capability_scope,
+            operation=op,
+            resources=(resource,),
+            filters=filters,
+            data=data,
+            state=state,
+            session_factory=session_factory,
+        ) as active_connector:
+            return await _run_connector_node_action(
+                state,
+                active_connector,
+                instance_id=instance_id,
+                node_id=node_id,
+                op=op,
+                dispatch_action=dispatch_action,
+                await_completion=await_completion,
+                dispatch_wait_seconds=dispatch_wait_seconds,
+                session_factory=session_factory,
+                resource=resource,
+                filters=filters,
+                data=data,
+            )
+    except NodeCredentialError as exc:
+        return {
+            "artifacts": [
+                {
+                    "node_id": node_id,
+                    "status": "failed",
+                    "error": str(exc),
+                    "error_code": exc.code,
+                },
+            ],
+        }
 
 
 def make_connector_fn(
@@ -3159,6 +3218,7 @@ def make_connector_fn(
     # behaviour: the node may use anything the hub fetched.
     scope = node_def.get("capability_scope") or {}
     allowed_connectors: list[str] | None = scope.get("allowed_connectors")
+    capability_scope: Mapping[str, Any] = scope if isinstance(scope, Mapping) else {}
     connector_type: str = binding.get("type", "")
 
     @cancellable_node(timeout=timeout)
@@ -3174,6 +3234,7 @@ def make_connector_fn(
             await_completion=await_completion,
             dispatch_wait_seconds=dispatch_wait_seconds,
             session_factory=session_factory,
+            capability_scope=capability_scope,
         )
 
     _connector_node.__name__ = f"connector_{node_id}"

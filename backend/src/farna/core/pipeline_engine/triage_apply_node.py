@@ -32,6 +32,11 @@ from typing import Any, cast
 
 from farna.connectors.base import ConnectorPayload, connector_binding_operation
 from farna.core.pipeline_engine.connector_write_factory import make_connector_write_node_fn
+from farna.core.pipeline_engine.node_credential_lifecycle import (
+    NodeCredentialError,
+    issued_node_connector,
+    node_capability_scope,
+)
 from farna.core.triage import (
     DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD,
     TRIAGE_RECORD_KEY,
@@ -295,14 +300,28 @@ async def _apply_above_threshold(
     )
     if error_artifact is not None:
         return error_artifact, []
-    return await _perform_writes(
-        node_runner,
-        connector,
-        state,
-        node_id=node_id,
-        payloads=payloads,
-        session_factory=session_factory,
-    )
+    try:
+        async with issued_node_connector(
+            connector=connector,
+            node_id=node_id,
+            capability_scope=node_capability_scope(node_def),
+            operation="write",
+            resources=tuple(resource for resource, _data in payloads),
+            filters={},
+            data=payloads[0][1] if payloads else {},
+            state=state,
+            session_factory=session_factory,
+        ) as active_connector:
+            return await _perform_writes(
+                node_runner,
+                active_connector,
+                state,
+                node_id=node_id,
+                payloads=payloads,
+                session_factory=session_factory,
+            )
+    except NodeCredentialError as exc:
+        return _failed(node_id, str(exc)), []
 
 
 async def _run_triage_apply_node(

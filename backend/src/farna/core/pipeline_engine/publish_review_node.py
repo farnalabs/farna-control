@@ -31,10 +31,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, cast
 
 from farna.connectors.base import ConnectorPayload, connector_binding_operation
 from farna.core.pipeline_engine.connector_write_factory import make_connector_write_node_fn
+from farna.core.pipeline_engine.node_credential_lifecycle import (
+    NodeCredentialError,
+    issued_node_connector,
+    node_capability_scope,
+)
 from farna.core.review_publish import (
     PublishRefusedError,
     ReviewPublishInput,
@@ -256,10 +261,39 @@ async def _run_publish_review_node(
         _log.info("publish_review.inputs_refused", extra={"node_id": node_id, "reason": exc.reason})
         return _failed(node_id, exc.reason)
 
-    # FAR-458/FAR-531: a formal review post is a connector WRITE, so it must pass
-    # through the same read-before-write suppression and delivery_done stamp as
-    # any other connector write — otherwise a retried/replayed publish node
-    # double-posts the review.
+    try:
+        async with issued_node_connector(
+            connector=connector,
+            node_id=node_id,
+            capability_scope=node_capability_scope(node_def),
+            operation="write",
+            resources=(plan.resource,),
+            filters={},
+            data=plan.data,
+            state=state,
+            session_factory=session_factory,
+        ) as active_connector:
+            return await _perform_publish(
+                node_runner,
+                active_connector,
+                plan,
+                state=state,
+                node_id=node_id,
+                session_factory=session_factory,
+            )
+    except NodeCredentialError as exc:
+        return _failed(node_id, str(exc))
+
+
+async def _perform_publish(
+    node_runner: Any,
+    connector: Any,
+    plan: Any,
+    *,
+    state: dict[str, Any],
+    node_id: str,
+    session_factory: Any | None,
+) -> dict[str, Any]:
     suppress_envelope, intent_active = await node_runner._connector_write_gate_phase(
         state,
         session_factory,
@@ -270,13 +304,13 @@ async def _run_publish_review_node(
         plan.data,
     )
     if suppress_envelope is not None:
-        return suppress_envelope
+        return cast("dict[str, Any]", suppress_envelope)
 
     try:
         result = await connector.write(ConnectorPayload(resource=plan.resource, data=plan.data))
     except asyncio.CancelledError:
         raise
-    except Exception as exc:  # any connector failure is a refusal to post
+    except Exception as exc:
         await node_runner._connector_write_outcome_for_state(
             session_factory,
             connector,
@@ -305,7 +339,7 @@ async def _run_publish_review_node(
         result,
     )
     if success_block is not None:
-        return success_block
+        return cast("dict[str, Any]", success_block)
 
     try:
         record = record_from_result(plan, result)

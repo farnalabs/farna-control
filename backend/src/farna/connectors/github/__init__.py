@@ -1,5 +1,7 @@
 """GitHubConnector — async GitHub API connector."""
 
+from __future__ import annotations
+
 import asyncio
 import base64
 import binascii
@@ -41,6 +43,21 @@ from farna.connectors.base import (
     health_check_failure,
     validate_code_source_number,
     validate_code_source_ref,
+)
+from farna.connectors.credential_issuance import (
+    AGENT_IDENTITY_HEADER,
+    AGENT_IDENTITY_TRAILER,
+    CREDENTIAL_CLASS_SHORT_LIVED,
+    CREDENTIAL_CLASS_STATIC,
+    AgentIdentity,
+    ConnectorCredentialRequest,
+    ConnectorCredentialScopeError,
+    IssuedConnectorCredential,
+)
+from farna.connectors.github.app_auth import (
+    GitHubAppCredentials,
+    derive_github_installation_scope,
+    parse_installation_token_response,
 )
 from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.connectors.security import CredentialRedactor, redacting
@@ -625,17 +642,25 @@ class GitHubConnector(ConnectorBase):
 
     def __init__(
         self,
-        token: str,
+        token: str | None = None,
         base_url: str = DEFAULT_BASE_URL,
         *,
+        app: GitHubAppCredentials | None = None,
+        agent_identity: AgentIdentity | None = None,
         circuit_failure_threshold: int = _CIRCUIT_FAILURE_THRESHOLD,
         circuit_cooldown_seconds: float = _CIRCUIT_COOLDOWN_SECONDS,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        if token is None and app is None:
+            raise ValueError("GitHubConnector requires a token or GitHub App credentials")
         self._token = token
+        self._app = app
+        self._agent_identity = agent_identity
         self._base_url = base_url
         self._transport = transport
-        self._redactor = CredentialRedactor([token])
+        self.credential_class = CREDENTIAL_CLASS_SHORT_LIVED if app is not None else CREDENTIAL_CLASS_STATIC
+        redacted_values = [value for value in (token, app.private_key if app is not None else None) if value]
+        self._redactor = CredentialRedactor(redacted_values)
         if circuit_failure_threshold < 1:
             raise ValueError("circuit_failure_threshold must be >= 1")
         if circuit_cooldown_seconds <= 0:
@@ -790,7 +815,7 @@ class GitHubConnector(ConnectorBase):
         r = await self._call_api(
             "POST",
             f"/repos/{owner_repo}/git/commits",
-            json={"message": message, "tree": tree_sha, "parents": [parent_sha]},
+            json={"message": self._commit_message(message), "tree": tree_sha, "parents": [parent_sha]},
         )
         commit = self._parse_json_object(r)
         commit_sha = commit.get("sha")
@@ -808,18 +833,48 @@ class GitHubConnector(ConnectorBase):
         )
 
     def _headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self._token}",
+        headers = {
             "X-GitHub-Api-Version": _API_VERSION,
             "Accept": "application/vnd.github+json",
         }
+        if self._token is not None:
+            headers["Authorization"] = f"Bearer {self._token}"
+        if self._agent_identity is not None:
+            headers[AGENT_IDENTITY_HEADER] = self._agent_identity.header_value
+        return headers
 
-    def _client(self) -> httpx.AsyncClient:
+    def _app_auth_headers(self) -> dict[str, str]:
+        if self._app is None:
+            raise GitHubAuthError(
+                "GitHub App credentials are not configured for this connector",
+                error_code="github_app_missing",
+            )
+        headers = {
+            "Authorization": f"Bearer {self._app.app_jwt()}",
+            "X-GitHub-Api-Version": _API_VERSION,
+            "Accept": "application/vnd.github+json",
+        }
+        if self._agent_identity is not None:
+            headers[AGENT_IDENTITY_HEADER] = self._agent_identity.header_value
+        return headers
+
+    def _bearer_headers(self, token: str) -> dict[str, str]:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": _API_VERSION,
+            "Accept": "application/vnd.github+json",
+        }
+        if self._agent_identity is not None:
+            headers[AGENT_IDENTITY_HEADER] = self._agent_identity.header_value
+        return headers
+
+    def _client(self, headers: Mapping[str, str] | None = None) -> httpx.AsyncClient:
+        effective_headers = dict(headers) if headers is not None else self._headers()
         if self._transport is not None:
             return injected_transport_client(
                 self._transport,
                 base_url=self._base_url,
-                headers=self._headers(),
+                headers=effective_headers,
                 timeout=30,
             )
         # PINNED TRANSPORT (FAR-512): validate + resolve the base_url's host and
@@ -831,10 +886,112 @@ class GitHubConnector(ConnectorBase):
         return pinned_async_client_sync(
             self._base_url,
             base_url=self._base_url,
-            headers=self._headers(),
+            headers=effective_headers,
             timeout=30,
             verify=egress_ssl_context(self),
         )
+
+    def _commit_message(self, message: str) -> str:
+        if self._agent_identity is None:
+            return message
+        trailer = f"{AGENT_IDENTITY_TRAILER}: {self._agent_identity.header_value}"
+        if trailer in message:
+            return message
+        return f"{message}\n\n{trailer}"
+
+    def with_agent_identity(self, identity: AgentIdentity) -> GitHubConnector:
+        if identity == self._agent_identity:
+            return self
+        return GitHubConnector(
+            token=self._token,
+            base_url=self._base_url,
+            app=self._app,
+            agent_identity=identity,
+            circuit_failure_threshold=self._circuit_failure_threshold,
+            circuit_cooldown_seconds=self._circuit_cooldown_seconds,
+            transport=self._transport,
+        )
+
+    def with_issued_credential(self, credential: IssuedConnectorCredential) -> GitHubConnector:
+        return GitHubConnector(
+            token=credential.secret,
+            base_url=self._base_url,
+            app=self._app,
+            agent_identity=self._agent_identity,
+            circuit_failure_threshold=self._circuit_failure_threshold,
+            circuit_cooldown_seconds=self._circuit_cooldown_seconds,
+            transport=self._transport,
+        )
+
+    def _mint_error(self, response: httpx.Response) -> GitHubError:
+        detail = self._redactor.redact(response.text)[:300]
+        status_code = response.status_code
+        if status_code in (401, 403):
+            return GitHubAuthError(
+                f"GitHub App installation token request failed (HTTP {status_code}): {detail}",
+                error_code="github_app_auth_failed",
+                status_code=status_code,
+            )
+        return GitHubAPIError(
+            f"GitHub App installation token request failed (HTTP {status_code}): {detail}",
+            error_code="github_app_token_failed",
+            status_code=status_code,
+        )
+
+    async def issue_connector_credential(  # NOSONAR python:S7503 — async connector credential issuance capability contract
+        self,
+        request: ConnectorCredentialRequest,
+    ) -> IssuedConnectorCredential | None:
+        if self._app is None:
+            return None
+        scope = derive_github_installation_scope(
+            capability_scope=request.capability_scope,
+            operation=request.operation,
+            resources=request.resources,
+            filters=request.filters,
+            data=request.data,
+        )
+        headers = self._app_auth_headers()
+        path = f"/app/installations/{self._app.installation_id}/access_tokens"
+        try:
+            async with self._client(headers) as client:
+                response = await client.post(path, json=scope.request_body())
+        except httpx.HTTPError as exc:
+            raise GitHubNetworkError(
+                f"GitHub App installation token request failed: {self._redactor.redact(str(exc))}",
+            ) from exc
+        if response.status_code != 201:
+            raise self._mint_error(response)
+        try:
+            body = response.json()
+            token, expires_at = parse_installation_token_response(body)
+        except ValueError as exc:
+            raise ConnectorCredentialScopeError(
+                "github_token_malformed",
+                self._redactor.redact(str(exc)),
+            ) from exc
+        return IssuedConnectorCredential(
+            issuer="github_app",
+            credential_class=CREDENTIAL_CLASS_SHORT_LIVED,
+            secret=token,
+            expires_at=expires_at,
+            scopes=scope.to_dict(),
+            revocation_supported=True,
+        )
+
+    async def revoke_connector_credential(  # NOSONAR python:S7503 — async connector credential issuance capability contract
+        self,
+        credential: IssuedConnectorCredential,
+    ) -> bool:
+        if not credential.revocation_supported:
+            return False
+        headers = self._bearer_headers(credential.secret)
+        try:
+            async with self._client(headers) as client:
+                response = await client.delete("/installation/token")
+        except httpx.HTTPError:
+            return False
+        return response.status_code in (200, 204)
 
     @staticmethod
     def _jitter(delay: float, *, tight: bool = False) -> float:
@@ -1099,7 +1256,7 @@ class GitHubConnector(ConnectorBase):
         """
         r = await self._call_api("GET", "/user")
 
-        if is_fine_grained_pat(self._token):
+        if is_fine_grained_pat(self._token or ""):
             return self._fine_grained_missing_permissions(r)
 
         token_scopes = self._parse_scopes_from_headers(r)
@@ -1126,6 +1283,8 @@ class GitHubConnector(ConnectorBase):
         probes the API — a healthy probe closes an open circuit, a failing
         probe re-opens it.
         """
+        if self._token is None and self._app is not None:
+            return await self._app_health_check()
         try:
             r = await self._call_api("GET", "/user", _bypass_circuit=True)
         except GitHubAuthError as exc:
@@ -1145,7 +1304,7 @@ class GitHubConnector(ConnectorBase):
             return health_check_failure(self._redactor.redact_exc(exc), self._redacted_detail)
 
         token_scopes = self._parse_scopes_from_headers(r)
-        if is_fine_grained_pat(self._token):
+        if is_fine_grained_pat(self._token or ""):
             missing = self._fine_grained_missing_permissions(r)
             if missing:
                 return self._missing_scopes_result(missing, REQUIRED_FINE_GRAINED_PERMISSIONS)
@@ -1156,6 +1315,27 @@ class GitHubConnector(ConnectorBase):
             return self._missing_scopes_result(missing_classic, REQUIRED_SCOPES)
 
         return HealthResult(ok=True, detail=user_login)
+
+    async def _app_health_check(self) -> HealthResult:
+        try:
+            headers = self._app_auth_headers()
+            async with self._client(headers) as client:
+                response = await client.get("/app")
+        except GitHubAuthError as exc:
+            return HealthResult(ok=False, detail=self._redacted_detail(str(exc)))
+        except httpx.HTTPError as exc:
+            return health_check_failure(exc, self._redacted_detail)
+        if response.status_code != 200:
+            return HealthResult(
+                ok=False,
+                detail=self._redacted_detail(f"GitHub App authentication failed (HTTP {response.status_code})"),
+            )
+        try:
+            payload = self._parse_json_object(response)
+        except ValueError as exc:
+            return health_check_failure(exc, self._redacted_detail)
+        slug = payload.get("slug")
+        return HealthResult(ok=True, detail=str(slug) if slug else "github_app")
 
     @staticmethod
     def _missing_scopes_result(missing: set[str] | frozenset[str], required: frozenset[str]) -> HealthResult:
@@ -1275,7 +1455,7 @@ class GitHubConnector(ConnectorBase):
                 "POST",
                 f"/repos/{validated_repo}/git/commits",
                 json={
-                    "message": f"Initialize {branch_name} for governed ticket-to-PR delivery",
+                    "message": self._commit_message(f"Initialize {branch_name} for governed ticket-to-PR delivery"),
                     "tree": tree_sha,
                     "parents": [base_sha],
                 },
@@ -1842,7 +2022,7 @@ class GitHubConnector(ConnectorBase):
         owner_repo = self._require_write_filter(payload.data, "repo", "file")
         path = _validate_path(self._require_write_filter(payload.data, "path", "file"), "file")
         body: dict[str, Any] = {
-            "message": payload.data.get("message", "Update via Farna Control"),
+            "message": self._commit_message(payload.data.get("message") or "Update via Farna Control"),
             "content": _encode_write_content(payload.data, "file"),
         }
         if "sha" in payload.data:
