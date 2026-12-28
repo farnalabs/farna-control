@@ -306,6 +306,15 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
     expect(wrapper.find('[data-testid="components-declared-stack-tuples"]').exists()).toBe(false)
   })
 
+  it('renders the empty installed components state when no components were recorded', async () => {
+    mockGet.mockResolvedValue(ok(inventory({ components: [] })))
+
+    const wrapper = await mountView()
+
+    expect(wrapper.get('[data-testid="components-list-empty"]').text()).toBe('No installed components are recorded yet.')
+    expect(wrapper.get('[data-testid="components-list"]').find('ul').exists()).toBe(false)
+  })
+
   it('shows an error when the inventory response is not an object', async () => {
     mockGet.mockResolvedValue(ok('not-an-object'))
 
@@ -391,7 +400,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
     expect(note.text()).toContain('not a readiness assessment')
   })
 
-  it('renders every safe licence link including a documented path and refuses an unsafe scheme', async () => {
+  it('renders only absolute https licence links and refuses relative paths and unsafe schemes', async () => {
     mockGet.mockResolvedValue(
       ok(
         inventory({
@@ -403,6 +412,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
               licence_links: [
                 { licence: 'MIT (wrapped gateway)', url: 'https://opensource.org/license/mit' },
                 { licence: 'BUSL-1.1 (wrapper)', url: '/docs/licence' },
+                { licence: 'BUSL-1.1 (wrapper)', url: 'https:///licence' },
               ],
             }),
             component({
@@ -415,13 +425,22 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
               id: 'queue',
               name: 'Queue',
               licence: 'Queue',
-              licence_links: [{ licence: 'Queue', url: '' }],
+              licence_links: [
+                { licence: 'Queue', url: '' },
+                { licence: 'Queue', url: 'https://%' },
+              ],
             }),
             component({
               id: 'worker',
               name: 'Worker',
               licence: 'Worker',
               licence_links: [{ licence: 'Worker', url: null }],
+            }),
+            component({
+              id: 'enforcement_sidecar',
+              name: 'Enforcement sidecar',
+              licence: 'Enforcement sidecar',
+              licence_links: [{ licence: 'Enforcement sidecar', url: 'http://example.com/licence' }],
             }),
             component({
               id: 'runner_service',
@@ -438,16 +457,16 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
 
     const router = wrapper.get('[data-testid="components-item-farna_router"]')
     const links = router.findAll('[data-testid="components-item-licence-link"]')
-    expect(links).toHaveLength(2)
+    expect(links).toHaveLength(1)
     expect(links[0].attributes('href')).toBe('https://opensource.org/license/mit')
-    expect(links[1].attributes('href')).toBe('/docs/licence')
-    expect(router.get('[data-testid="components-item-licence"]').text()).toBe('MIT (wrapped gateway); BUSL-1.1 (wrapper)')
+    expect(router.get('[data-testid="components-item-licence"]').text()).toBe('MIT (wrapped gateway)')
     expect(links.every((link) => link.attributes('rel') === 'noopener noreferrer')).toBe(true)
 
     for (const [id, licence] of [
       ['postgres', 'PostgreSQL'],
       ['queue', 'Queue'],
       ['worker', 'Worker'],
+      ['enforcement_sidecar', 'Enforcement sidecar'],
       ['runner_service', 'Runner service'],
     ] as const) {
       const item = wrapper.get(`[data-testid="components-item-${id}"]`)

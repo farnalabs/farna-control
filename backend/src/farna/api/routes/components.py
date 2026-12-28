@@ -27,7 +27,6 @@ COMPONENTS_READ_PERMISSION = "components.read"
 
 @router.get(
     "/components",
-    response_model=ComponentsInventory,
     responses={500: {"description": "Internal Server Error"}},
 )
 @handle_db_errors("components.get_inventory")

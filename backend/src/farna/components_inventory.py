@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Final, Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -42,7 +41,9 @@ from farna.version_manifest import (
     FarnaRouterComponent,
     StackTuple,
     VersionManifest,
+    VersionManifestError,
     load_manifest,
+    validate_licence_link,
 )
 from farna.version_manifest import CapabilityDelta as ManifestCapabilityDelta
 
@@ -161,14 +162,10 @@ def _require_text(value: str | None, label: str) -> str:
 
 
 def _require_licence_url(value: str | None, label: str) -> str:
-    if value is None or not value.strip():
-        raise ComponentsInventoryError(f"{label} must record a licence or notices link")
-    if value != value.strip() or any(character.isspace() for character in value):
-        raise ComponentsInventoryError(f"{label} licence link must not contain whitespace")
-    parsed = urlsplit(value)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ComponentsInventoryError(f"{label} licence link {value!r} must be an https URL")
-    return value
+    try:
+        return validate_licence_link(label, value)
+    except VersionManifestError as exc:
+        raise ComponentsInventoryError(str(exc)) from exc
 
 
 def _curatorial_health(
@@ -354,8 +351,12 @@ def inventory_path() -> Path:
 
 def write_components_inventory(path: Path, manifest: VersionManifest | None = None) -> None:
     """Write the generated inventory artifact to *path*."""
+    # ``path`` is the packaged inventory artifact or an operator-supplied CLI
+    # path (--inventory on scripts/generate_components_inventory.py), never
+    # user- or model-supplied, so this S8707 taint flow is a false positive: a
+    # caller that can name the path can already write it.
     try:
-        path.write_text(render_components_inventory(manifest), encoding="utf-8")
+        path.write_text(render_components_inventory(manifest), encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         raise ComponentsInventoryError(f"cannot write components inventory {path}: {exc}") from exc
 

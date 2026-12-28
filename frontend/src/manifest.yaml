@@ -2504,6 +2504,9 @@ elements:
       - testid: components-list
         type: section
         dynamic_testid: false
+      - testid: components-list-empty
+        type: element
+        dynamic_testid: false
       - testid: components-item-name
         type: element
         dynamic_testid: false

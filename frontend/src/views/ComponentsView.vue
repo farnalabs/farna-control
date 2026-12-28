@@ -62,13 +62,13 @@
           :title="$t('views.ComponentsView.supported_stack_tuples_title')"
           :description="$t('views.ComponentsView.supported_stack_tuples_help')"
         />
-        <p
+        <EmptyState
           v-if="inventory.supported_stack_tuples.length === 0"
-          class="mt-3 text-sm text-muted-foreground"
           data-testid="components-supported-stack-tuples-empty"
-        >
-          {{ $t('views.ComponentsView.supported_stack_tuples_empty') }}
-        </p>
+          variant="bare"
+          class="mt-3"
+          :title="$t('views.ComponentsView.supported_stack_tuples_empty')"
+        />
         <ul v-else class="mt-4 space-y-3">
           <li
             v-for="tuple in inventory.supported_stack_tuples"
@@ -133,7 +133,14 @@
           :title="$t('views.ComponentsView.components_title')"
           :description="$t('views.ComponentsView.components_help')"
         />
-        <ul class="mt-4 space-y-3">
+        <EmptyState
+          v-if="inventory.components.length === 0"
+          data-testid="components-list-empty"
+          variant="bare"
+          class="mt-3"
+          :title="$t('views.ComponentsView.components_empty')"
+        />
+        <ul v-else class="mt-4 space-y-3">
           <li
             v-for="component in inventory.components"
             :key="component.id"
@@ -219,13 +226,13 @@
           :title="$t('views.ComponentsView.capability_deltas_title')"
           :description="$t('views.ComponentsView.capability_deltas_help')"
         />
-        <p
+        <EmptyState
           v-if="inventory.capability_deltas.length === 0"
-          class="mt-3 text-sm text-muted-foreground"
           data-testid="components-capability-deltas-empty"
-        >
-          {{ $t('views.ComponentsView.capability_deltas_empty') }}
-        </p>
+          variant="bare"
+          class="mt-3"
+          :title="$t('views.ComponentsView.capability_deltas_empty')"
+        />
         <div v-else class="mt-4 space-y-3">
           <CapabilityDeltaRow
             v-for="(delta, idx) in inventory.capability_deltas"
@@ -248,6 +255,7 @@ import { formatApiError } from '../lib/api/formatError'
 import { capabilityDeltaKey } from '@/components/runs/capabilityDeltas'
 import CapabilityDeltaRow from '@/components/runs/CapabilityDeltaRow.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import EmptyState from '../components/shared/EmptyState.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
@@ -328,13 +336,17 @@ function versionText(component: ComponentItem): string {
   return t('views.ComponentsView.not_recorded')
 }
 
-const SAFE_LICENCE_URL = /^https:\/\/[^\s]+$/i
+const SAFE_LICENCE_URL = /^https:\/\/[^\s/?#]/i
 
 function isSafeLicenceUrl(url: string | null | undefined): boolean {
-  const trimmed = (url ?? '').trim()
-  if (trimmed.length === 0) return false
-  if (trimmed.startsWith('/')) return !trimmed.startsWith('//')
-  return SAFE_LICENCE_URL.test(trimmed)
+  const raw = url ?? ''
+  if (raw.length === 0 || raw !== raw.trim() || /\s/.test(raw) || !SAFE_LICENCE_URL.test(raw)) return false
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0
+  } catch {
+    return false
+  }
 }
 
 function safeLicenceLinks(component: ComponentItem): ComponentItem['licence_links'] {

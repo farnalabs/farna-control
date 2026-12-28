@@ -338,7 +338,8 @@ def _validate_digest(label: str, digest: str | None) -> None:
         raise VersionManifestError(f"{label} digest {digest!r} must be a sha256 digest of 64 lowercase hex characters")
 
 
-def _validate_licence_link(label: str, url: str | None) -> None:
+def validate_licence_link(label: str, url: str | None) -> str:
+    """Validate an https licence or notices link and return it unchanged."""
     if url is None or not url.strip():
         raise VersionManifestError(f"{label} must record a licence or notices link")
     if url != url.strip() or any(character.isspace() for character in url):
@@ -346,6 +347,7 @@ def _validate_licence_link(label: str, url: str | None) -> None:
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.netloc:
         raise VersionManifestError(f"{label} licence link {url!r} must be an https URL")
+    return url
 
 
 def _validate_presence(label: str, status: str, version: str | None, digest: str | None, pending_reason: str | None, version_source: str | None = None) -> None:
@@ -362,7 +364,7 @@ def _validate_component(component: Component) -> None:
     _require_text(component.id, "component id must not be blank")
     _require_text(component.name, f"component {component.id!r} must record a name")
     _require_text(component.licence, f"component {component.id!r} must record a licence")
-    _validate_licence_link(f"component {component.id!r}", component.licence_url)
+    validate_licence_link(f"component {component.id!r}", component.licence_url)
     if component.version_source is not None:
         _require_text(component.version_source, f"component {component.id!r} version_source must not be blank")
     _validate_digest(f"component {component.id!r}", component.digest)
@@ -375,8 +377,8 @@ def _validate_router(router: FarnaRouterComponent) -> None:
     _require_text(router.name, "the bundled router must record a name")
     _require_text(router.wrapped_gateway_licence, "the bundled router must record the wrapped gateway licence")
     _require_text(router.wrapper_licence, "the bundled router must record the wrapper licence")
-    _validate_licence_link("the bundled router wrapped gateway", router.wrapped_gateway_licence_url)
-    _validate_licence_link("the bundled router wrapper", router.wrapper_licence_url)
+    validate_licence_link("the bundled router wrapped gateway", router.wrapped_gateway_licence_url)
+    validate_licence_link("the bundled router wrapper", router.wrapper_licence_url)
     _validate_digest("Farna Router", router.digest)
     _validate_presence("Farna Router", router.status, router.version, router.digest, router.pending_reason)
 

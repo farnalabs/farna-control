@@ -5845,6 +5845,7 @@ export default {
       "proof_cell": "Proof record",
       "components_title": "Installed components",
       "components_help": "Each installed component, its version or version source, digest, licence and licence link, pin source and curatorial health.",
+      "components_empty": "No installed components are recorded yet.",
       "status_present": "Present",
       "status_pending": "Pending",
       "field_version": "Version",

@@ -1355,4 +1355,5 @@ router.afterEach((to, _from, failure) => {
 // Vue Router calls a listener as (error, to, from); only the error is ours —
 // passing `to` through as the second argument would land in `assign`.
 router.onError((err) => handleRouteChunkError(err))
+
 export default router
