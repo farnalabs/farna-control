@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 
 import DeterminationScanPanel from '../../components/determination/DeterminationScanPanel.vue'
 import DeterminationProposalPanel from '../../components/determination/DeterminationProposalPanel.vue'
+import DeterminationRerunAttempt from '../../components/determination/DeterminationRerunAttempt.vue'
 import DeterminationReviewPanel from '../../components/determination/DeterminationReviewPanel.vue'
 import {
   confidenceBadgeClass,
@@ -12,6 +13,7 @@ import type {
   DeterminationProposal,
   DeterminationReviewResponse,
   DeterminationScanResponse,
+  RerunAttemptSummary,
 } from '../../composables/useDetermination'
 
 const PROPOSAL_ID = '11111111-1111-4111-8111-111111111111'
@@ -169,6 +171,31 @@ describe('DeterminationProposalPanel', () => {
 
     await wrapper.find('[data-testid="error-alert-retry"]').trigger('click')
     expect(wrapper.emitted('retry')).toHaveLength(1)
+  })
+})
+
+describe('DeterminationRerunAttempt', () => {
+  it('separates the unavailable reason label from its value with a single space', () => {
+    const attempt: RerunAttemptSummary = {
+      attempt_id: ATTEMPT_ID,
+      proposal_id: PROPOSAL_ID,
+      status: 'completed',
+      confidence: 'high',
+      uncertainty: [],
+      provenance: [],
+      unavailable_evidence: [
+        { source_id: 'c-2:issues', requested_resource: 'issues', reason: 'connector query timed out' },
+      ],
+      source_inventory: [],
+    }
+
+    const wrapper = mount(DeterminationRerunAttempt, {
+      props: { heading: 'Prior attempt', attempt },
+    })
+
+    const row = wrapper.find('[data-testid="determination-rerun-attempt-unavailable-row"]')
+    expect(row.exists()).toBe(true)
+    expect(row.text()).toContain('Reason: connector query timed out')
   })
 })
 

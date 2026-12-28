@@ -64,8 +64,7 @@
             {{ $t('views.DeterminationView.unavailable_requested_resource') }}: {{ entry.requested_resource }}
           </p>
           <p>
-            <span class="font-medium">{{ $t('views.DeterminationView.unavailable_reason') }}:</span>
-            <span v-if="reasonFor(entry.reason).withheld" class="italic" data-testid="determination-evidence-withheld">
+            <span class="font-medium">{{ $t('views.DeterminationView.unavailable_reason') }}:</span>{{ ' ' }}<span v-if="reasonFor(entry.reason).withheld" class="italic" data-testid="determination-evidence-withheld">
               {{ $t('views.DeterminationView.evidence_value_withheld') }}
             </span>
             <span v-else>{{ reasonFor(entry.reason).text }}</span>

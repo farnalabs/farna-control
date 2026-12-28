@@ -29,8 +29,7 @@
       <p class="text-sm font-medium">{{ $t('components.onboarding.FirstRunWizard.awaiting_human_title') }}</p>
       <p class="text-sm">{{ $t('components.onboarding.FirstRunWizard.awaiting_human_body') }}</p>
       <p class="text-sm">
-        <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_status_label') }}:</span>
-        <span data-testid="first-run-wizard-live-status">{{ run?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}</span>
+        <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_status_label') }}:</span>{{ ' ' }}<span data-testid="first-run-wizard-live-status">{{ run?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}</span>
       </p>
       <router-link
         v-if="runId"
@@ -53,8 +52,7 @@
       <p class="text-sm font-medium">{{ $t('views.OnboardingWizard.first_run_handoff_title') }}</p>
       <p class="text-sm">{{ $t('views.OnboardingWizard.first_run_handoff_body') }}</p>
       <p class="text-sm">
-        <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_status_label') }}:</span>
-        <span data-testid="first-run-wizard-live-status">{{ run?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}</span>
+        <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_status_label') }}:</span>{{ ' ' }}<span data-testid="first-run-wizard-live-status">{{ run?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}</span>
       </p>
       <router-link
         v-if="runId"

@@ -20,8 +20,7 @@
       </span>
     </div>
     <p class="text-muted-foreground">
-      <span class="font-medium">{{ $t('views.DeterminationView.comparison_uncertainty') }}:</span>
-      <span v-if="uncertainty.length === 0" data-testid="determination-comparison-uncertainty-empty">
+      <span class="font-medium">{{ $t('views.DeterminationView.comparison_uncertainty') }}:</span>{{ ' ' }}<span v-if="uncertainty.length === 0" data-testid="determination-comparison-uncertainty-empty">
         {{ $t('views.DeterminationView.comparison_uncertainty_empty') }}
       </span>
     </p>

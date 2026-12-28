@@ -168,8 +168,7 @@
       >
         <p class="font-medium text-foreground">{{ $t('components.RunAgentProvenance.bootstrap_failure_title') }}</p>
         <p class="mt-1 break-words">
-          <span class="text-muted-foreground">{{ $t('components.RunAgentProvenance.bootstrap_code_label') }}:</span>
-          <code data-testid="run-agent-provenance-bootstrap-code" class="font-mono text-destructive-text">{{ bootstrapFailure.code }}</code>
+          <span class="text-muted-foreground">{{ $t('components.RunAgentProvenance.bootstrap_code_label') }}:</span>{{ ' ' }}<code data-testid="run-agent-provenance-bootstrap-code" class="font-mono text-destructive-text">{{ bootstrapFailure.code }}</code>
         </p>
         <p v-if="bootstrapFailure.stage" class="mt-0.5 break-words" data-testid="run-agent-provenance-bootstrap-stage">
           {{ $t('components.RunAgentProvenance.bootstrap_stage_label') }}: {{ stageLabel(bootstrapFailure.stage) }}

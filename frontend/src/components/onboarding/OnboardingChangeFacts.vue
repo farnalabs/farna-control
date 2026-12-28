@@ -80,8 +80,7 @@
               {{ facts.postedReview.status }}
             </p>
             <p v-if="facts.postedReview.id">
-              <span class="font-medium">{{ $t('components.onboarding.FirstRunWizard.change_review_id') }}:</span>
-              <code class="font-mono">{{ facts.postedReview.id }}</code>
+              <span class="font-medium">{{ $t('components.onboarding.FirstRunWizard.change_review_id') }}:</span>{{ ' ' }}<code class="font-mono">{{ facts.postedReview.id }}</code>
             </p>
             <p v-if="facts.postedReview.url">
               <a

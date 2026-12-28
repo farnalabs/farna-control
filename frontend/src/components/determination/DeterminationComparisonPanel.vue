@@ -189,8 +189,7 @@
                 <span class="font-mono break-all" data-testid="determination-comparison-item-id">{{ change.subject_id }}</span>
               </p>
               <p class="text-xs">
-                <span class="text-muted-foreground">{{ $t('views.DeterminationView.comparison_property') }}:</span>
-                <span class="font-mono">{{ change.property }}</span>
+                <span class="text-muted-foreground">{{ $t('views.DeterminationView.comparison_property') }}:</span>{{ ' ' }}<span class="font-mono">{{ change.property }}</span>
                 <span class="mx-1">·</span>
                 <span class="text-muted-foreground">{{ $t('views.DeterminationView.comparison_current') }}:</span>
                 {{ valueText(change.base_value) }}
