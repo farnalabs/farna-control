@@ -39,8 +39,10 @@ class ErrorCodeSpec:
     the attempts. The capped entries are ``sandbox.no_output_json``, the
     harness infrastructure classes ``harness.executor_failed``,
     ``harness.dispatch_failed``, ``harness.heartbeat_stale`` and
-    ``harness.worker_lost``, and ``agent.stall`` (the stall/zombie watchdog
-    kill class), each capped at two executions.
+    ``harness.worker_lost``, and ``agent.stall`` (the stall failure class
+    written by both the in-execute stalled outcome and the zombie watchdog
+    kill, so its cap applies to in-execute stall re-dispatch through the
+    executor retry-policy path as well), each capped at two executions.
 
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
     non-retryable is never re-enabled by also carrying a cap (``agent.stall``
@@ -53,7 +55,7 @@ class ErrorCodeSpec:
     dispatcher-reconcile re-enqueue backstop and the watchdog retry path
     enforce it through the shared rule ``cron_helpers._spent_class_attempt_cap``.
     The watchdog retry path reads the kill's error code, so it bounds
-    ``agent.stall`` while the other watchdog kill class
+    ``agent.stall`` while the other watchdog kill code
     (``node.deadline_exceeded``) carries no cap. Direct terminalisation writers
     grant no retry, so the cap does not apply to them.
     """
