@@ -1379,3 +1379,75 @@ def test_replay_webhook_snapshot_mismatch_returns_409_and_records_validation_fai
     assert record.await_args.kwargs["validation_result"] == "validation_failed"
     assert record.await_args.kwargs["source_event_id"] == event_id
     assert record.await_args.kwargs["payload_hash"] is None
+
+
+def test_replay_webhook_budget_reservation_persists_event_after_unwind(client: TestClient) -> None:
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+
+    event_id = uuid.uuid4()
+    original_hash = "d" * 64
+    session = _make_mock_session()
+    begin_cm = session.begin.return_value
+
+    fresh_session = AsyncMock()
+    fresh_begin_cm = AsyncMock()
+    fresh_begin_cm.__aenter__ = AsyncMock(return_value=None)
+    fresh_begin_cm.__aexit__ = AsyncMock(return_value=False)
+    fresh_session.begin = MagicMock(return_value=fresh_begin_cm)
+    fresh_session.in_transaction = MagicMock(return_value=True)
+    fresh_session.add = MagicMock()
+    orig_result = MagicMock()
+    orig_result.scalar_one_or_none.return_value = original_hash
+    fresh_session.execute = AsyncMock(return_value=orig_result)
+
+    @asynccontextmanager
+    async def _fresh_factory() -> AsyncGenerator[AsyncMock, None]:
+        yield fresh_session
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    detail = {
+        "error": "budget.reservation_exceeded",
+        "scope": "organisation",
+        "detail": "budget reservation exceeded: scope=organisation limit=2.000000 spent=1.000000 reserved=1.000000 estimate=1.000000 tolerance=0.000000 day=2026-12-28",
+    }
+    app.dependency_overrides[get_db_session] = override_session
+    try:
+        with (
+            patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock) as m,
+            patch("farna.api.trigger_busy.async_sessionmaker", return_value=_fresh_factory),
+            patch("farna.api.trigger_busy.get_or_create_engine", return_value=MagicMock()),
+            patch("farna.api.trigger_busy.get_settings", return_value=_make_settings()),
+            patch("farna.api.trigger_busy.set_rls_org", new_callable=AsyncMock),
+            patch("farna.api.routes.webhooks.set_rls_org"),
+            patch("farna.api.routes.webhooks.ensure_triggers_resumable", new_callable=AsyncMock),
+        ):
+            m.side_effect = BudgetReservationHTTPError(detail)
+            resp = client.post(
+                f"/api/v1/triggers/{_TRIGGER_ID}/webhook/replay/{event_id}",
+                headers=_auth_headers("admin"),
+            )
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
+
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert "scope=organisation" in body["detail"]
+    assert "limit=2.000000" in body["detail"]
+    begin_kinds = [call.args[0] for call in begin_cm.__aexit__.await_args_list]
+    assert sum(1 for kind in begin_kinds if kind is BudgetReservationHTTPError) == 1
+    added = [call.args[0] for call in fresh_session.add.call_args_list]
+    events = [obj for obj in added if isinstance(obj, TriggerEvent)]
+    assert len(events) == 1
+    recorded_event = events[0]
+    assert recorded_event.validation_result == "spend_limit_reached"
+    assert recorded_event.trigger_id == _TRIGGER_ID
+    assert recorded_event.organisation_id == _ORG_ID
+    assert recorded_event.raw_payload_hash == original_hash
+    assert "scope=organisation" in recorded_event.error_detail
+    assert not any(isinstance(obj, WebhookPayload) for obj in added)
+    fresh_aexit = fresh_begin_cm.__aexit__
+    assert fresh_aexit.await_count == 1
+    assert fresh_aexit.await_args.args == (None, None, None)

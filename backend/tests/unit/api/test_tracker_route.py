@@ -475,9 +475,10 @@ async def test_route_rerecords_budget_reservation_refusal() -> None:
 
 def test_budget_refusal_error_detail_falls_back_when_payload_lacks_detail() -> None:
     from farna.core.trigger_engine import BudgetReservationHTTPError
+    from farna.db.crud.daily_run_count import BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL
 
     exc = BudgetReservationHTTPError({"error": "budget.reservation_exceeded"})
 
     detail = webhooks._budget_refusal_error_detail(exc)
 
-    assert detail == webhooks._BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL
+    assert detail == BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL

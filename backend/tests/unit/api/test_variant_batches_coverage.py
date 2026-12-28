@@ -647,3 +647,42 @@ class TestReFireBatchHandler:
         assert http_exc.status_code == 409
         assert error.slot in http_exc.detail
         assert error.requirement in http_exc.detail
+
+    async def test_budget_reservation_refusal_returns_structured_409(self) -> None:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        org_id = uuid.uuid4()
+        principal = make_mock_principal(org_id=org_id)
+        session = make_session_mock()
+        state = MagicMock()
+        state.variant_group_id = uuid.uuid4()
+        state.input_payload = {"prompt": "hi"}
+        group = MagicMock()
+        group.organisation_id = org_id
+        error = BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+        detail_load = AsyncMock()
+        with (
+            _patch_rls()[0],
+            _patch_rls()[1],
+            patch("farna.api.routes.variant_batches.get_batch_state", new_callable=AsyncMock, return_value=state),
+            patch("farna.api.routes.variant_batches.get_variant_group", new_callable=AsyncMock, return_value=group),
+            patch("farna.api.routes.variant_batches.run_variant_batch", new_callable=AsyncMock, side_effect=error),
+            patch("farna.api.routes.variant_batches._load_batch_detail", new=detail_load),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await re_fire_batch(uuid.uuid4(), session, principal)
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["error"] == "budget.reservation_exceeded"
+        assert exc_info.value.detail["scope"] == "organisation"
+        detail_load.assert_not_awaited()

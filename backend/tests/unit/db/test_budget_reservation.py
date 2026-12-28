@@ -552,13 +552,23 @@ class TestHelperEdges:
         assert drc._decimal_or_none(2) == Decimal(2)
         assert drc._decimal_or_none(Decimal("3.0")) == Decimal("3.0")
 
-    def test_dialect_name_defaults_to_postgresql_when_bind_fails(self) -> None:
+    def test_dialect_name_logs_and_defaults_to_postgresql_when_bind_fails(self, caplog: pytest.LogCaptureFixture) -> None:
         from farna.db.crud import daily_run_count as drc
 
         session = AsyncMock()
         session.get_bind = lambda: (_ for _ in ()).throw(RuntimeError("no bind"))
+        with caplog.at_level("WARNING", logger="farna.db.crud.daily_run_count"):
+            assert drc._dialect_name(session) == "postgresql"
+        assert any(record.message == "budget_reservation.dialect_detection_failed" for record in caplog.records)
 
-        assert drc._dialect_name(session) == "postgresql"
+    def test_coerce_decimal_or_none_non_negative_bound(self) -> None:
+        from farna.db.crud.daily_run_count import coerce_decimal_or_none
+
+        assert coerce_decimal_or_none("-1") == Decimal(-1)
+        assert coerce_decimal_or_none("-1", non_negative=True) is None
+        assert coerce_decimal_or_none("1.5", non_negative=True) == Decimal("1.5")
+        assert coerce_decimal_or_none(Decimal(2), non_negative=True) == Decimal(2)
+        assert coerce_decimal_or_none(False, non_negative=True) is None
 
     def test_postgres_bindings_keep_native_types(self) -> None:
         from farna.db.crud import daily_run_count as drc

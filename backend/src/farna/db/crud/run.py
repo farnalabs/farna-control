@@ -37,7 +37,7 @@ from farna.core.exceptions import (
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
-from farna.db.crud.daily_run_count import reserve_run_budget, settle_run_budget
+from farna.db.crud.daily_run_count import coerce_decimal_or_none, reserve_run_budget, settle_run_budget
 from farna.db.crud.notifications import create_notification
 from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
 from farna.db.crud.organisation import get_organisation
@@ -3699,17 +3699,7 @@ async def _write_unclassified_classification(session: AsyncSession, run: Run) ->
 
 
 def _reservation_actual_usd(value: object) -> Decimal | None:
-    if isinstance(value, Decimal):
-        return value if value.is_finite() and value >= 0 else None
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float, str)):
-        try:
-            parsed = Decimal(str(value))
-        except (ArithmeticError, ValueError):
-            return None
-        return parsed if parsed.is_finite() and parsed >= 0 else None
-    return None
+    return coerce_decimal_or_none(value, non_negative=True)
 
 
 async def _settle_reservation_best_effort(

@@ -2401,3 +2401,78 @@ class TestGroupSnapshotPipelineRejection:
             await update_group(uuid.uuid4(), self._request(uuid.uuid4()), self._session_matching(), make_mock_principal())
 
         assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+class TestVariantBudgetReservationRefusal:
+    @staticmethod
+    def _budget_error() -> Exception:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        return BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+
+    async def test_run_variant_returns_structured_409_and_unwinds(self) -> None:
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {}
+        error = self._budget_error()
+        group = MagicMock()
+        group.pipeline_id = uuid.uuid4()
+        group.variants = [{"id": "v1", "snapshot_id": str(uuid.uuid4()), "run_context_overrides": {}}]
+
+        with (
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=group),
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.check_pipeline_run_quota", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.variants.run_variant_weighted", new_callable=AsyncMock, side_effect=error),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await run_variant(group_id, body, mock_session, principal)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["error"] == "budget.reservation_exceeded"
+        assert exc_info.value.detail["scope"] == "organisation"
+        exit_args = mock_session.begin.return_value.__aexit__.await_args.args
+        assert exit_args[0] is type(error)
+        assert exit_args[1] is error
+
+    async def test_run_batch_returns_structured_409_and_unwinds(self) -> None:
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {}
+        error = self._budget_error()
+        group = MagicMock()
+        group.pipeline_id = uuid.uuid4()
+        group.variants = [{"id": "v1", "snapshot_id": str(uuid.uuid4()), "run_context_overrides": {}}]
+
+        with (
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=group),
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.variants.run_variant_batch", new_callable=AsyncMock, side_effect=error),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await run_batch(group_id, body, mock_session, principal)
+
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail["error"] == "budget.reservation_exceeded"
+        assert exc_info.value.detail["scope"] == "organisation"
+        exit_args = mock_session.begin.return_value.__aexit__.await_args.args
+        assert exit_args[0] is type(error)
+        assert exit_args[1] is error

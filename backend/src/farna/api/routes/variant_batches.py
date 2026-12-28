@@ -16,13 +16,14 @@ from sqlalchemy import case, func, select
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
-from farna.api.routes.runs import _serialize_node_token_usage
+from farna.api.routes.runs import _serialize_node_token_usage, budget_reservation_http
 from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.node_output_split import node_return
 from farna.db.crud.check_run import non_guardrail_check_results_clause
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw
 from farna.db.crud.variant_group import (
     get_all_state_batch_ids,
@@ -624,14 +625,17 @@ async def re_fire_batch(
 
         await enforce_run_start_team_gate(_session, _principal, group.pipeline_id)
 
-        results = await run_variant_batch(
-            _session,
-            org_id=org_id,
-            group=group,
-            input_payload=state.input_payload or {},
-            account_id=_principal.account_id,
-            trigger_type="manual",
-        )
+        try:
+            results = await run_variant_batch(
+                _session,
+                org_id=org_id,
+                group=group,
+                input_payload=state.input_payload or {},
+                account_id=_principal.account_id,
+                trigger_type="manual",
+            )
+        except BudgetReservationExceededError as exc:
+            raise budget_reservation_http(exc) from None
 
         if results is None or not results:
             raise HTTPException(

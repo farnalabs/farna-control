@@ -4283,6 +4283,13 @@ def test_trigger_run_budget_reservation_exceeded_returns_structured_409(client: 
     assert resp.status_code == 409
     body = resp.json()
     assert body["code"] == "budget.reservation_exceeded"
+    assert set(body) == {"type", "title", "status", "detail", "code", "request_id"}
+    assert body["request_id"]
+    assert "limit_usd" not in body
+    assert "spent_usd" not in body
+    assert "reserved_usd" not in body
+    assert "estimate_usd" not in body
+    assert "tolerance_usd" not in body
     assert "scope=organisation" in body["detail"]
     assert "limit=2.000000" in body["detail"]
     assert "reserved=1.000000" in body["detail"]

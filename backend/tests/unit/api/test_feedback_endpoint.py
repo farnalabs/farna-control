@@ -1995,3 +1995,56 @@ def test_create_correction_run_unbound_slot_returns_409_naming_slot_and_requirem
     detail = resp.json()["detail"]
     assert error.slot in detail
     assert error.requirement in detail
+
+
+class TestFeedbackBudgetReservationRefusal:
+    @staticmethod
+    def _budget_error() -> Exception:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        return BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+
+    def test_create_correction_run_budget_refusal_returns_structured_409(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
+            patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run") as mock_spawn,
+        ):
+            mock_get.return_value = _make_mock_record(feedback_status="pending")
+            mock_spawn.side_effect = self._budget_error()
+            resp = client.post(
+                f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+                json={"action": "create_correction_run"},
+            )
+
+        assert resp.status_code == 409
+        body = resp.json()
+        assert body["code"] == "budget.reservation_exceeded"
+        assert "scope=organisation" in body["detail"]
+        mock_spawn.assert_called_once_with(_RECORD_ID)
+
+    def test_review_feedback_budget_refusal_returns_structured_409(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback._apply_review_action", new_callable=AsyncMock) as apply_action,
+        ):
+            apply_action.side_effect = self._budget_error()
+            resp = client.post(
+                f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+                json={"action": "mark_reviewed"},
+            )
+
+        assert resp.status_code == 409
+        assert resp.json()["code"] == "budget.reservation_exceeded"
+        apply_action.assert_awaited_once()

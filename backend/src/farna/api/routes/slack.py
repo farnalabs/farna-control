@@ -77,6 +77,10 @@ from farna.core.trigger_engine.slack_app_mention import (
     verify_slack_timestamp,
 )
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
+from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+    BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
+)
 from farna.db.crud.pipeline_snapshot import SNAPSHOT_LOCK_ATTEMPTS, create_snapshot_from_live_graph
 from farna.db.crud.trigger import load_trigger_and_org_global
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -98,8 +102,6 @@ _CODE_SLACK_RECEIVE_EVENT = "slack.receive_event"
 # change. Mirrors the webhook receive path's constants exactly.
 _RATE_LIMIT_REFUSAL_VALIDATION_RESULT = "rate_limited"
 _RATE_LIMIT_REFUSAL_ERROR_DETAIL = "Pipeline rate limit reached — delivery not executed"
-_BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT = "spend_limit_reached"
-_BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceeded — delivery not executed"
 
 
 _log = logging.getLogger(__name__)
@@ -722,8 +724,8 @@ async def receive_slack_event(
             trigger_id=trigger_id,
             org_id=org_id,
             trigger_type="slack_app_mention",
-            validation_result=_BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
-            error_detail=detail if isinstance(detail, str) else _BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+            validation_result=BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
+            error_detail=detail if isinstance(detail, str) else BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
             payload_hash=sha256_hex(raw_body),
             raw_body=raw_body,
             raw_payload=raw_payload,

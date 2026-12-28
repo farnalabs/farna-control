@@ -39,6 +39,8 @@ DEFAULT_BUDGET_OVERSHOOT_TOLERANCE_USD = Decimal("0.000000")
 BUDGET_RESERVATION_REFUSAL_CODE = "budget.reservation_exceeded"
 BUDGET_RESERVATION_SKIP_REASON = "budget_reservation_exceeded"
 BUDGET_RESERVATION_EVENT_RESULT = "spend_limit_reached"
+BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT = "spend_limit_reached"
+BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceeded — delivery not executed"
 
 _MONEY_QUANT = Decimal("0.000001")
 _ABANDONED_RESERVATION_LIMIT = 500
@@ -224,20 +226,29 @@ def _money_text(value: Decimal) -> str:
         return "0.000000"
 
 
-def _decimal_or_none(value: object) -> Decimal | None:
+def coerce_decimal_or_none(value: object, *, non_negative: bool = False) -> Decimal | None:
     if value is None:
         return None
     if isinstance(value, Decimal):
-        return value if value.is_finite() else None
-    if isinstance(value, bool):
+        parsed = value
+    elif isinstance(value, bool):
         return None
-    if isinstance(value, (int, float, str)):
+    elif isinstance(value, (int, float, str)):
         try:
             parsed = Decimal(str(value))
         except (InvalidOperation, ValueError):
             return None
-        return parsed if parsed.is_finite() else None
-    return None
+    else:
+        return None
+    if not parsed.is_finite():
+        return None
+    if non_negative and parsed < 0:
+        return None
+    return parsed
+
+
+def _decimal_or_none(value: object) -> Decimal | None:
+    return coerce_decimal_or_none(value)
 
 
 def _env_decimal(name: str, default: Decimal, *, minimum: Decimal) -> Decimal:
@@ -274,6 +285,7 @@ def _dialect_name(session: Any) -> str:
     try:
         return str(session.get_bind().dialect.name)
     except Exception:
+        _log.warning("budget_reservation.dialect_detection_failed", exc_info=True)
         return "postgresql"
 
 

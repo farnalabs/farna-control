@@ -2182,6 +2182,10 @@ def test_receive_webhook_budget_reservation_refusal_records_event_after_unwind(c
     body = resp.json()
     assert body["code"] == "budget.reservation_exceeded"
     assert "scope=organisation" in body["detail"]
+    assert "limit" not in body["detail"]
+    assert "spent" not in body["detail"]
+    assert "reserved" not in body["detail"]
+    assert "estimate" not in body["detail"]
     aexit = begin_cm.__aexit__
     assert aexit.await_args.args[0] is BudgetReservationHTTPError
     record.assert_awaited_once()

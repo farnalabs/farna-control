@@ -29,7 +29,7 @@ from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, rai
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.checks import _PERMISSION_GATE_CREATE, _require_gate_action_permission
-from farna.api.routes.runs import pipeline_not_runnable_http
+from farna.api.routes.runs import budget_reservation_http, pipeline_not_runnable_http
 from farna.api.run_scope import load_run_in_scope
 from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
@@ -46,6 +46,7 @@ from farna.core.feedback_manager import (
     InvalidTransitionError,
     spawns_correction_run,
 )
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run import get_run
 from farna.db.models.check import Check
 from farna.db.models.feedback_record import FeedbackRecord
@@ -1057,6 +1058,8 @@ async def _spawn_correction_run(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except BudgetReservationExceededError as exc:
+        raise budget_reservation_http(exc) from None
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None
     return str(new_run_id), "correcting"
@@ -1178,6 +1181,8 @@ async def review_feedback(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
+    except BudgetReservationExceededError as exc:
+        raise budget_reservation_http(exc) from None
     except HTTPException:
         raise
     except Exception:
