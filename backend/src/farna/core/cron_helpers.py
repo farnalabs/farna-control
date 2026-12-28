@@ -6015,6 +6015,32 @@ def _nodeless_early_detect_predicate(
     return and_(base, fresh_heartbeat)
 
 
+def _class_attempt_cap(code: str | None) -> int | None:
+    """The registry's per-class execution cap for *code*, legacy aliases resolved."""
+    # Re-exported by executor, which does not list the name in its __all__.
+    from farna.core.pipeline_engine.executor import _failure_class_attempt_cap  # type: ignore[attr-defined]
+
+    return _failure_class_attempt_cap(code)
+
+
+def _spent_class_attempt_cap(code: str | None, execution_attempt_count: int) -> int | None:
+    """The registry execution cap *code* has spent, or ``None`` when within cap.
+
+    The ONE per-class cap rule for the paths that grant a re-execution outside
+    the executor's retry policy: the cap is read from the error-code registry
+    through the shared retry-policy helpers, and ``execution_attempt_count``
+    counts executions STARTED, so a two-attempt cap is spent at two and refuses
+    a third execution.
+    """
+    # Re-exported by executor, which does not list the name in its __all__.
+    from farna.core.pipeline_engine.executor import _attempt_cap_reached  # type: ignore[attr-defined]
+
+    cap = _class_attempt_cap(code)
+    if _attempt_cap_reached(cap, execution_attempt_count):
+        return cap
+    return None
+
+
 def _should_redispatch_nodeless(row: Any) -> bool:
     """Decide whether a nodeless zombie's retry BUDGET allows a re-dispatch.
 
@@ -8482,11 +8508,14 @@ async def _fail_retry_budget_exhausted_run(
     claim_count: int | None,
     node_attempt_count: int | None,
     pipeline_id: uuid.UUID | None,
+    error_class: str | None = None,
 ) -> bool:
     """FAR-2076: terminal-fail a pending run the backstop found beyond budget.
 
     Called from ``_reconcile_one_row`` for a non-terminal ``execute_run`` row
-    whose pipeline retry policy no longer permits another execution. The
+    whose pipeline retry policy no longer permits another execution — or whose
+    recorded ``error_class`` has spent its registry execution cap, in which
+    case ``ceiling`` is that cap and ``error_class`` names the class. The
     alternative — silently skipping — would leave the row pending until the
     ~135-minute age backstop collected it as ``no_progress``, hiding the real
     cause; the alternative the defect consisted of — re-dispatching — executed
@@ -8526,13 +8555,22 @@ async def _fail_retry_budget_exhausted_run(
 
     Returns ``True`` when the row was terminalised by this call.
     """
-    detail = (
-        "Run not re-dispatched: its retry_policy budget is exhausted "
-        f"(execution_attempt_count={execution_attempts} >= ceiling {ceiling}); "
-        "dispatcher_reconcile found it pending with no SAQ job. "
-        f"claim_count={claim_count if claim_count is not None else 'unknown'} "
-        f"node_attempt_count={node_attempt_count if node_attempt_count is not None else 'unknown'}"
-    )
+    if error_class is None:
+        detail = (
+            "Run not re-dispatched: its retry_policy budget is exhausted "
+            f"(execution_attempt_count={execution_attempts} >= ceiling {ceiling}); "
+            "dispatcher_reconcile found it pending with no SAQ job. "
+            f"claim_count={claim_count if claim_count is not None else 'unknown'} "
+            f"node_attempt_count={node_attempt_count if node_attempt_count is not None else 'unknown'}"
+        )
+    else:
+        detail = (
+            "Run not re-dispatched: its error class attempt cap is exhausted "
+            f"(error_class={error_class}, execution_attempt_count={execution_attempts} >= cap {ceiling}); "
+            "dispatcher_reconcile found it pending with no SAQ job. "
+            f"claim_count={claim_count if claim_count is not None else 'unknown'} "
+            f"node_attempt_count={node_attempt_count if node_attempt_count is not None else 'unknown'}"
+        )
     result = await session.execute(
         text("UPDATE runs SET status='failed', error_code=:code, error_detail=:detail, completed_at=now() WHERE id=:rid AND organisation_id=:oid AND status='pending' AND COALESCE(execution_attempt_count, 0) >= :ceiling"),
         {
@@ -8547,7 +8585,7 @@ async def _fail_retry_budget_exhausted_run(
         return False
 
     _log.error(
-        "dispatcher_reconcile.retry_budget_exhausted run=%s org=%s pipeline=%s execution_attempts=%s ceiling=%s claim_count=%s node_attempt_count=%s — pending run beyond its retry_policy budget; terminal-failed instead of re-dispatched",
+        "dispatcher_reconcile.retry_budget_exhausted run=%s org=%s pipeline=%s execution_attempts=%s ceiling=%s claim_count=%s node_attempt_count=%s error_class=%s — pending run beyond its %s; terminal-failed instead of re-dispatched",
         run_id,
         org_id,
         pipeline_id,
@@ -8555,6 +8593,8 @@ async def _fail_retry_budget_exhausted_run(
         ceiling,
         claim_count,
         node_attempt_count,
+        error_class,
+        "error-class attempt cap" if error_class is not None else "retry_policy budget",
     )
     # FAR-1886 B1: a reconcile terminalisation has no in-process attempt marker
     # to project, so persist the synthetic run-level entry (best-effort).
@@ -8579,6 +8619,7 @@ async def _fail_retry_budget_exhausted_run(
             "ceiling": ceiling,
             "claim_count": claim_count,
             "node_attempt_count": node_attempt_count,
+            "error_class": error_class,
         },
     )
     return True
@@ -10394,6 +10435,7 @@ async def _fetch_reconcile_org_rows(
         Run.started_at,
         Run.claim_count,
         Run.execution_attempt_count,
+        Run.error_code,
         Run.node_attempt_count,
         Run.dispatcher,
         Run.dispatch_phase,
@@ -12200,6 +12242,23 @@ def _reconcile_node_started_running_belt(
     return None
 
 
+def _reconcile_refusal_bound(row: Any, policy: Any, consumed: int) -> tuple[int, str | None] | None:
+    """The ceiling refusing a reconcile re-dispatch, and the class for a class cap.
+
+    Returns ``(ceiling, None)`` when the pipeline retry-policy budget is spent,
+    ``(attempt_cap, error_code)`` when the row's recorded error class has spent
+    its registry execution cap, or ``None`` when another execution is allowed.
+    """
+    ceiling = retry_max_executions(policy)
+    if ceiling is not None and retry_budget_exhausted(policy, execution_attempt_count=consumed):
+        return ceiling, None
+    error_code = getattr(row, "error_code", None)
+    attempt_cap = _spent_class_attempt_cap(error_code, consumed)
+    if attempt_cap is not None:
+        return attempt_cap, error_code
+    return None
+
+
 async def _reconcile_retry_budget_gate(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -12209,7 +12268,7 @@ async def _reconcile_retry_budget_gate(
     terminalized_run_ids: list[tuple[uuid.UUID, uuid.UUID]],
     enqueue_failed_redispatched: int,
 ) -> int | None:
-    """FAR-2076 — the retry-budget gate on the re-enqueue backstop.
+    """FAR-2076 — the retry-budget and class-cap gate on the re-enqueue backstop.
 
     Every ``execute_run`` re-dispatch grants one more execution, for ANY
     non-terminal row — not just ``pending``. A ``running`` PRE-NODE row (phase
@@ -12226,11 +12285,14 @@ async def _reconcile_retry_budget_gate(
     (policy / transient retry / watchdog), the FAR-1627 worker-shutdown
     handback and the enqueue-failed leg.
 
-    A row ALREADY beyond budget is terminal-failed with the distinct
-    ``retry_budget_exhausted`` code instead of re-dispatched — and instead of
-    being silently skipped, which would strand it until the age backstop and
-    misreport it as ``no_progress``. A within-budget row keeps the exact
-    recovery behaviour this leg exists for (durability preserved).
+    The gate refuses a re-dispatch on either spent ceiling: the pipeline
+    ``retry_policy`` budget (``1 + max_retries``) or the recorded error class's
+    registry execution cap (:func:`_reconcile_refusal_bound`). A refused row is
+    terminal-failed with the distinct ``retry_budget_exhausted`` code instead
+    of re-dispatched — and instead of being silently skipped, which would
+    strand it until the age backstop and misreport it as ``no_progress``. A row
+    within both ceilings keeps the exact recovery behaviour this leg exists for
+    (durability preserved).
 
     Capacity-marked pending rows are NOT excluded. The old exclusion existed
     only because the previous measure counted a capacity claim as an execution;
@@ -12245,11 +12307,11 @@ async def _reconcile_retry_budget_gate(
     terminal-failed them with budget to spare — the whole-point defect of the
     first attempt at this fix.
 
-    A budget-exhausted ``pending`` row is terminal-failed below. A
-    budget-exhausted ``running`` row is NOT: the guarded UPDATE only matches
-    ``status='pending'`` (deliberately — a running row is owned by the
-    nodeless/age backstop, and the UPDATE must never race a live executor), so
-    it is skipped this tick and left to that backstop.
+    A refused ``pending`` row is terminal-failed below. A refused ``running``
+    row is NOT: the guarded UPDATE only matches ``status='pending'``
+    (deliberately — a running row is owned by the nodeless/age backstop, and
+    the UPDATE must never race a live executor), so it is skipped this tick and
+    left to that backstop.
 
     Returns the (unchanged) enqueue-failed counter when the gate handled the
     row, ``None`` when the caller must continue to the re-dispatch. Extracted
@@ -12273,28 +12335,22 @@ async def _reconcile_retry_budget_gate(
                 org_id,
                 getattr(row, "pipeline_id", None),
             )
-        ceiling = retry_max_executions(policy)
         consumed = retry_executions_consumed(
             execution_attempt_count=getattr(row, "execution_attempt_count", 0),
         )
-        # The authority is the shared predicate — it can never disagree with
-        # the bound the other granting paths enforce. ``ceiling`` is only
-        # needed for the terminal detail, and is non-None whenever the
-        # predicate is True (a policy with no ceiling yields None and keeps
-        # today's behaviour).
-        if ceiling is not None and retry_budget_exhausted(
-            policy,
-            execution_attempt_count=consumed,
-        ):
+        refusal = _reconcile_refusal_bound(row, policy, consumed)
+        if refusal is not None:
+            bound, error_class = refusal
             terminalized = await _fail_retry_budget_exhausted_run(
                 session,
                 row.id,
                 org_id,
-                ceiling=ceiling,
+                ceiling=bound,
                 execution_attempts=consumed,
                 claim_count=getattr(row, "claim_count", None),
                 node_attempt_count=getattr(row, "node_attempt_count", None),
                 pipeline_id=getattr(row, "pipeline_id", None),
+                error_class=error_class,
             )
             if terminalized:
                 summary["retry_budget_exhausted"] = summary.get("retry_budget_exhausted", 0) + 1
