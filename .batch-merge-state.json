@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "63c2317e1b9b263870e61d29b9b1a784cb805ceb",
-  "batch_head_sha": "65b7ab1991a3cacfad87026459b9df0458679c9e",
+  "batch_head_sha": "ea29b752eae2d7f6cad578bd513e6dcd66b729a8",
   "batch_id": "1798484431-07f15e16",
   "branch": "batch/1798484431-07f15e16",
-  "checkpointed_at": "2026-12-28T19:00:57Z",
+  "checkpointed_at": "2026-12-28T19:01:00Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -27,6 +27,13 @@
       "included_count": 3,
       "pending_count": 1,
       "pr_number": 4911
+    },
+    {
+      "checkpointed_at": "2026-12-28T19:01:00Z",
+      "head_sha": "ea29b752eae2d7f6cad578bd513e6dcd66b729a8",
+      "included_count": 4,
+      "pending_count": 0,
+      "pr_number": 4912
     }
   ],
   "created_at": "2026-12-28T19:00:31Z",
@@ -149,13 +156,7 @@
       ],
       "number": 4911,
       "title": "fix(FAR-3688): require proof of account ownership before joining, linking or resetting an existing account"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3699-windows-path",
       "head_sha": "522b993637395dc7ace8a330b6b745a45d73d2dc",
@@ -169,8 +170,13 @@
       "title": "fix(FAR-3699): store connector output paths with forward slashes"
     }
   ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T19:00:57Z",
+  "updated_at": "2026-12-28T19:01:00Z",
   "version": 1
 }
