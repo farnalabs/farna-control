@@ -112,9 +112,10 @@ GET /api/v1/compliance/evidence-index
 - The API response returns one `releases` row per release with its
   `verification_status`, and downloads that release's signed pack at
   `GET /api/v1/compliance/release-evidence/{release_id}/pack` (`audit.manage`
-  plus the `audit_evidence` entitlement). Displaying the index and a pack
-  download action in the operator UI is not part of this deliverable; the UI
-  surface is tracked separately.
+  plus the `audit_evidence` entitlement). The operator UI already renders the
+  compliance evidence index (`/admin/compliance/evidence-index`); rendering the
+  release rows and a pack download action there is not part of this deliverable
+  and is tracked separately.
 
 ### What it contains
 

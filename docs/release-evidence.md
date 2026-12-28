@@ -217,8 +217,10 @@ not the same as tampered). The command exits `0` for `VALID` and `1` for
   API key; the organisation comes from the authenticated principal, so another
   organisation's release id or a refused record reads as 404.
 
-The operator UI does not yet display the index or a pack download action; that
-belongs to a separate UI deliverable.
+The operator UI's compliance evidence index (`/admin/compliance/evidence-index`,
+`frontend/src/views/ComplianceEvidenceIndexView.vue`) renders the artifact rows
+and coverage from this endpoint; it does not yet render the `releases` rows or a
+pack download action. That UI surface is tracked separately.
 
 ## The honest boundary — what is real and what is a gap
 
