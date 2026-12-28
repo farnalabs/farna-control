@@ -53,7 +53,7 @@ routes:
         name: dashboard
         breadcrumb: Dashboard
         parent:
-        product_map: [feat-dashboard, feat-onboarding, feat-core-run-binding-snapshot]
+        product_map: [feat-dashboard, feat-onboarding, feat-core-run-binding-snapshot, feat-core-first-run-wizard]
         sidebar_group:
         sidebar_order: 0
         sidebar_pinned: true
@@ -2104,6 +2104,99 @@ elements:
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-usage
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-wizard
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-wizard-heading
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-wizard-stack
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-wizard-loading
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-wizard-load-error
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-wizard-retry
+        type: button
+        dynamic_testid: false
+      - testid: reference-stack-wizard-steps
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-step
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-step-label
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-step-state
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-step-summary
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-step-remedy
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-step-provenance
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-announcement
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-run-form
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-ticket-ref
+        type: text
+        dynamic_testid: false
+      - testid: reference-stack-repository
+        type: text
+        dynamic_testid: false
+      - testid: reference-stack-base-branch
+        type: text
+        dynamic_testid: false
+      - testid: reference-stack-run
+        type: button
+        dynamic_testid: false
+      - testid: reference-stack-run-blocked
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-run-error
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-run-retry
+        type: button
+        dynamic_testid: false
+      - testid: reference-stack-receipt
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-receipt-outcome
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-receipt-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-receipt-snapshot-run-id
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-receipt-snapshot-minted-at
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-receipt-snapshot-digest
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-receipt-policy-decisions
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-receipt-policy-decision
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-receipt-provenance
         type: element
         dynamic_testid: false
 
@@ -10731,6 +10824,12 @@ features:
             - "[x] Each run records an immutable per-slot binding snapshot at mint (adapter identity, capabilities and deltas, model identity with per-field provenance, frozen binding configuration) and historical reads — the run record API and page, the first-run receipt and the signed evidence-pack run record — render those frozen snapshot values from the immutable rows only, never a live adapter, binding or configuration row (backend/src/farna/binding_snapshot/, backend/src/farna/api/routes/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
             - "[x] The agent runtime slot records, per sandbox agent node, the skills and MCP servers its pinned agent bundle offers: source, revision, provenance class and a content digest derived from the bundle bytes (skills) or an explicit unavailable content digest (MCP server implementations), with the bundled client configuration digest (excluding URL userinfo, query strings, fragments and the values of secret-named arguments and of -u and -p where not clearly non-secret) and the reported tool-definition digest as of agent version publish; MCP URLs, commands, headers and environment values are not recorded, and use, unpinned nodes and image or workspace configuration are recorded as not observed (backend/src/farna/binding_snapshot/agent_components.py, backend/src/farna/binding_snapshot/mint.py, backend/tests/unit/core/binding_snapshot/test_agent_components.py)"
             - "[x] The rendered binding snapshot carries its snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and per-field provenance alongside each slot's model identity provenance; the digest is sealed over the masked rendered bytes and resealed after evidence redaction, the run record and first-run receipt display the identity and provenance, and the signed evidence-pack run record verifies offline with the same snapshot identity and provenance as the run record (backend/src/farna/binding_snapshot_identity.py, backend/src/farna/canonical_json.py, backend/src/farna/core/binding_snapshot_render.py, backend/src/farna/binding_snapshot/historical.py, backend/src/farna/core/evidence_pack/redaction.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
+    feat-core-first-run-wizard:
+        description: First-run wizard over the Beta reference stack showing five guided setup steps and one governed ticket-to-PR run with a provenance-labelled receipt
+        status: covered
+        behaviours:
+            - "[x] WIZ-01: The first-run wizard shows five guided setup steps in buyer-facing language (Connections, Model routing, Workspace rules, Execution environment, Components), each carrying an honest state (ready, needs_setup or unavailable), a remedy when setup is needed and its per-field provenance, computed from the organisation's real connected state over the Beta reference stack tuple python-uv-pytest which is reported as not yet supported with its packaging shape rather than claimed supported (backend/src/farna/core/first_run/reference_stack.py, backend/src/farna/api/routes/onboarding_reference.py, frontend/src/components/onboarding/ReferenceStackWizard.vue, backend/tests/unit/api/test_onboarding_reference.py, frontend/src/__tests__/components/ReferenceStackWizard.spec.ts, backend/tests/architecture/test_first_run_wizard_copy.py)"
+            - "[x] WIZ-02: The first-run wizard starts one governed ticket-to-PR run from a ticket reference, repository and base branch against the real Linear tracker and GitHub source-host connections, refuses with a typed remedy when a required connection or environment setup is missing, is idempotent on repeat submission, records the run's snapshot identity and policy decisions, and renders the receipt with observed, derived, reported and unavailable provenance classes labelled rather than collapsed (backend/src/farna/core/first_run/reference_stack.py, backend/src/farna/api/routes/onboarding_reference.py, frontend/src/components/onboarding/ReferenceStackWizard.vue, backend/tests/unit/api/test_onboarding_reference.py, backend/tests/integration/test_onboarding_reference_e2e.py, frontend/src/__tests__/components/ReferenceStackWizard.spec.ts, backend/tests/architecture/test_first_run_wizard_copy.py)"
     feat-runs:
         description: Run execution, history, detail, and output diffs
         status: covered

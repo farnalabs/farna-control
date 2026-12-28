@@ -1837,6 +1837,33 @@ the immutable snapshot rows only. The copy/architecture check
 (`backend/tests/architecture/test_workspace_rules_copy.py`) fails when a
 prevention claim is attached to projected rules or hook outputs.
 
+### First-run wizard (Beta reference stack)
+
+The first-run wizard (`frontend/src/components/onboarding/ReferenceStackWizard.vue`,
+mounted inside `FirstRunWizardActionScreen.vue`) walks a new organisation
+through five buyer-facing setup steps — Connections, Model routing, Workspace
+rules, Execution environment and Components — and then starts one governed
+ticket-to-PR run over the Beta reference stack tuple `python-uv-pytest`.
+
+`GET /api/v1/onboarding/reference-stack` builds the five steps from the
+organisation's real connected state (`backend/src/farna/core/first_run/reference_stack.py`):
+each step carries an honest state (`ready`, `needs_setup` or `unavailable`), a
+remedy when setup is needed, and per-field provenance whose observed, derived,
+reported and unavailable classes stay distinct. The manifest marks
+`python-uv-pytest` `not_yet_supported`, so the preflight reports that status
+and the packaging shape (`Linux amd64, Docker Engine, Compose v2, one host, one
+runner`) rather than claiming support.
+
+`POST /api/v1/onboarding/reference-stack/run` creates the wizard pipeline and
+its snapshot, starts one governed ticket-to-PR run through the existing
+tracker and source-host connections, and returns a receipt carrying the run's
+snapshot identity, its recorded policy decisions and per-field provenance. A
+missing connection or environment profile is refused with HTTP 409 carrying a
+typed error code and remedy; a repeat submission returns the existing run and
+receipt without starting another run. The copy check
+(`backend/tests/architecture/test_first_run_wizard_copy.py`) fails when any
+buyer-facing wizard copy carries an excluded buyer term.
+
 ### Boundary exceptions
 
 An `ignore_imports` entry is a deliberate transitional seam, not a general escape hatch.

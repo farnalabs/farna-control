@@ -1,0 +1,1010 @@
+"""First-run wizard over the Beta reference stack (WIZ-01, WIZ-02).
+
+The wizard guides one operator through the five buyer-facing setup steps —
+Connections, Model routing, Workspace rules, Execution environment and
+Components — and ends at one governed ticket-to-PR run with a provenance
+labelled receipt. Every copy string is buyer-facing: excluded internal terms
+never appear in labels, summaries, remedies or provenance fields.
+
+Preflight reads the organisation's configured connector rows, active model
+backends, workspace-rules view, runner readiness contract and the pinned
+version manifest. Each step carries one honest state — ``ready``,
+``needs_setup`` or ``unavailable`` — a one-sentence summary, a named remedy or
+null, and per-field provenance records that never collapse a class (observed,
+derived with method, reported with author, unavailable with reason).
+
+The governed run reuses the existing ticket-to-PR loop
+(``execute_governed_ticket_to_pr`` with ``TicketToPrPolicyGate``) so the policy
+decisions and evidence are the same persisted records the run record shows.
+The run's binding snapshot is minted through ``create_run``'s mint seam, and
+the receipt identity comes from ``binding_snapshot_identity``. A repeated run
+request returns the same run and receipt: the ticket-to-PR delivery record is
+the idempotency backstop and no second run or pull request is created.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
+from farna.binding_snapshot_identity import SNAPSHOT_DIGEST_METHOD
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
+from farna.core.capability_manifest import ProvenanceRecord
+from farna.core.capability_manifest.provenance import ProvenanceClass
+from farna.core.first_run.readiness import RunnerReadiness, resolve_runner_readiness
+from farna.core.runtime_provider import configured_runner_providers
+from farna.core.ticket_to_pr.evidence import (
+    DEDUPE_OUTCOME_EVIDENCE_KEY,
+    METHOD_BRANCH_NAME,
+    METHOD_DEDUPE_LOOKUP,
+)
+from farna.core.ticket_to_pr.policy import TicketToPrPolicyGate
+from farna.core.ticket_to_pr.service import execute_governed_ticket_to_pr, read_ticket_to_pr_evidence
+from farna.db.background import background_session
+from farna.db.bundled_runner_template import SEEDED_RUNNER_PROVIDER_TYPES
+from farna.db.crud.pipeline import create_pipeline
+from farna.db.crud.run import create_run
+from farna.db.crud.runner_probe import list_runner_probe_cache
+from farna.db.crud.workspace_rules import load_workspace_rules
+from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.environment_profile import EnvironmentProfile
+from farna.db.models.model_backend import ModelBackend
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
+from farna.db.models.ticket_to_pr import DELIVERY_STATUS_COMPLETED, TicketToPrDelivery
+from farna.ports import BindingRefusedError, UnboundSlotError
+from farna.ports.source_host import SourceHostPort
+from farna.ports.tracker import TrackerPort
+from farna.reference_bindings import SOURCE_HOST_BINDING_IDENTIFIERS, TRACKER_BINDING_IDENTIFIERS
+from farna.version_manifest import VersionManifest, load_manifest
+
+StepState = Literal["ready", "needs_setup", "unavailable"]
+
+WorkspaceRulesViewBuilder = Callable[..., Mapping[str, Any]]
+
+STEP_CONNECTIONS = "connections"
+STEP_MODEL_ROUTING = "model_routing"
+STEP_WORKSPACE_RULES = "workspace_rules"
+STEP_EXECUTION_ENVIRONMENT = "execution_environment"
+STEP_COMPONENTS = "components"
+
+STEP_LABELS: dict[str, str] = {
+    STEP_CONNECTIONS: "Connections",
+    STEP_MODEL_ROUTING: "Model routing",
+    STEP_WORKSPACE_RULES: "Workspace rules",
+    STEP_EXECUTION_ENVIRONMENT: "Execution environment",
+    STEP_COMPONENTS: "Components",
+}
+
+WIZARD_PIPELINE_NAME = "First-run governed ticket to PR"
+
+_CONNECTOR_DISPLAY_LABELS: dict[str, str] = {
+    "linear": "Linear",
+    "jira": "Jira",
+    "github": "GitHub",
+    "gitlab": "GitLab",
+}
+
+_PROFILE_PROVIDER_PREFERENCE: tuple[str, ...] = (
+    "runner_docker",
+    "kubernetes",
+    "e2b",
+    "local_docker",
+    "local",
+)
+
+_DRIFT_REMEDIES: dict[str, str] = {
+    "source_changed": "Open Workspace rules and recompile the artefact after the repository source changed.",
+    "compiled_stale": "Open Workspace rules and recompile the stale rule artefact.",
+    "source_missing": "Open Workspace rules, restore the repository rule source, then recompile.",
+}
+
+
+def _connector_label(connector_type_id: str) -> str:
+    return _CONNECTOR_DISPLAY_LABELS.get(connector_type_id.strip().lower(), connector_type_id)
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionsFacts:
+    """The organisation's active tracker and source-host connector types."""
+
+    tracker_connectors: tuple[str, ...]
+    source_host_connectors: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRoutingFacts:
+    """The organisation's configured model backend names, active and inactive."""
+
+    active_backends: tuple[str, ...]
+    inactive_backends: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceRulesFacts:
+    """The workspace-rules view facts the wizard reports read-only."""
+
+    source_file_count: int
+    drift_state: str | None
+    drift_detail: str | None
+    compiled_digest: str | None
+    author: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionEnvironmentFacts:
+    """The runner readiness answer and the configured environment profile name."""
+
+    profile_name: str | None
+    readiness: RunnerReadiness
+
+
+class ReferenceStackStep(BaseModel):
+    """One guided setup step with its honest state, remedy and provenance."""
+
+    key: str
+    label: str
+    state: StepState
+    summary: str
+    remedy: str | None = None
+    provenance: list[ProvenanceRecord] = Field(default_factory=list)
+
+
+class ReferenceStackPreflight(BaseModel):
+    """The five guided setup steps and whether the governed run can start."""
+
+    stack_tuple: str
+    stack_status: str
+    packaging_shape: str
+    ready_to_run: bool
+    steps: list[ReferenceStackStep]
+
+
+class ReferenceStackSnapshotIdentity(BaseModel):
+    """The minted run snapshot identity carried on the receipt."""
+
+    run_id: str | None = None
+    minted_at: str | None = None
+    snapshot_digest: str
+
+
+class ReferenceStackPolicyDecision(BaseModel):
+    """One persisted control-plane policy decision read for the receipt."""
+
+    decision_id: str
+    action: str
+    outcome: str
+    reason: str
+    policy_bundle_id: str
+    policy_bundle_version: str
+    policy_bundle_digest: str
+
+
+class ReferenceStackReceipt(BaseModel):
+    """The provenance-labelled receipt of the one governed wizard run."""
+
+    outcome: str
+    ticket_ref: str
+    repository: str
+    stack_tuple: str
+    snapshot_identity: ReferenceStackSnapshotIdentity
+    policy_decisions: list[ReferenceStackPolicyDecision] = Field(default_factory=list)
+    per_field_provenance: list[ProvenanceRecord] = Field(default_factory=list)
+
+
+class ReferenceStackRunRefusedError(RuntimeError):
+    """Named fail-closed refusal for the wizard's governed run."""
+
+    def __init__(self, *, code: str, message: str, remedy: str) -> None:
+        self.code = code
+        self.message = message
+        self.remedy = remedy
+        super().__init__(f"{message} {remedy}")
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedConnector:
+    """One chosen active connector for the wizard's governed run."""
+
+    instance_id: uuid.UUID
+    connector_type_id: str
+    allowed_operations: tuple[str, ...]
+    visibility: str
+
+    def surface(self) -> dict[str, Any]:
+        return {
+            "connector_instance_id": str(self.instance_id),
+            "present": True,
+            "status": "active",
+            "connector_type_id": self.connector_type_id,
+            "allowed_operations": list(self.allowed_operations),
+            "visibility": self.visibility,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceStackRunRequirements:
+    """What the wizard's governed run needs from the organisation's configuration."""
+
+    tracker: ResolvedConnector | None
+    source_host: ResolvedConnector | None
+    environment_profile_id: uuid.UUID | None
+
+
+def _step_provenance(records: Sequence[ProvenanceRecord]) -> list[ProvenanceRecord]:
+    return list(records)
+
+
+def _observed_record(field: str, value: str) -> ProvenanceRecord:
+    return ProvenanceRecord(field=field, provenance_class=ProvenanceClass.OBSERVED, value=value)
+
+
+def _derived_record(field: str, value: str, *, method: str) -> ProvenanceRecord:
+    return ProvenanceRecord(field=field, provenance_class=ProvenanceClass.DERIVED, value=value, method=method)
+
+
+def _reported_record(field: str, value: str, *, author: str) -> ProvenanceRecord:
+    return ProvenanceRecord(field=field, provenance_class=ProvenanceClass.REPORTED, value=value, author=author)
+
+
+def _unavailable_record(field: str, *, reason: str) -> ProvenanceRecord:
+    return ProvenanceRecord(field=field, provenance_class=ProvenanceClass.UNAVAILABLE, reason=reason)
+
+
+def _connections_step(facts: ConnectionsFacts) -> ReferenceStackStep:
+    has_tracker = bool(facts.tracker_connectors)
+    has_source_host = bool(facts.source_host_connectors)
+    tracker_label = ", ".join(_connector_label(kind) for kind in facts.tracker_connectors)
+    source_host_label = ", ".join(_connector_label(kind) for kind in facts.source_host_connectors)
+    if has_tracker and has_source_host:
+        state: StepState = "ready"
+        summary = f"A ticket tracker ({tracker_label}) and a source host ({source_host_label}) are connected."
+        remedy = None
+    elif has_tracker:
+        state = "needs_setup"
+        summary = f"A ticket tracker ({tracker_label}) is connected, but no source host is connected yet."
+        remedy = "Open Connections and add a source host connection, then run the wizard again."
+    elif has_source_host:
+        state = "needs_setup"
+        summary = f"A source host ({source_host_label}) is connected, but no ticket tracker is connected yet."
+        remedy = "Open Connections and add a ticket tracker connection, then run the wizard again."
+    else:
+        state = "needs_setup"
+        summary = "No ticket tracker or source host is connected yet."
+        remedy = "Open Connections and add a ticket tracker and a source host connection, then run the wizard again."
+    provenance = [
+        _observed_record("connections.tracker_configured", tracker_label) if has_tracker else _unavailable_record("connections.tracker_configured", reason="No active ticket tracker connection is configured in this organisation."),
+        _observed_record("connections.source_host_configured", source_host_label) if has_source_host else _unavailable_record("connections.source_host_configured", reason="No active source host connection is configured in this organisation."),
+        _derived_record("connections.state", state, method="first_run.reference_stack.connections_state"),
+    ]
+    return ReferenceStackStep(
+        key=STEP_CONNECTIONS,
+        label=STEP_LABELS[STEP_CONNECTIONS],
+        state=state,
+        summary=summary,
+        remedy=remedy,
+        provenance=_step_provenance(provenance),
+    )
+
+
+def _model_routing_step(facts: ModelRoutingFacts) -> ReferenceStackStep:
+    if facts.active_backends:
+        state: StepState = "ready"
+        names = ", ".join(facts.active_backends)
+        summary = f"Active model backends: {names}."
+        remedy = None
+        backend_provenance = _observed_record("model_routing.active_backend_names", names)
+    elif facts.inactive_backends:
+        state = "needs_setup"
+        summary = "A model backend exists, but none is active."
+        remedy = "Open Model routing and activate a model backend, then run the wizard again."
+        backend_provenance = _unavailable_record("model_routing.active_backend_names", reason="No active model backend is configured in this organisation.")
+    else:
+        state = "needs_setup"
+        summary = "No model backend is configured yet."
+        remedy = "Open Model routing and add a model backend, then run the wizard again."
+        backend_provenance = _unavailable_record("model_routing.active_backend_names", reason="No active model backend is configured in this organisation.")
+    provenance = [
+        _observed_record("model_routing.active_backend_count", str(len(facts.active_backends))),
+        backend_provenance,
+        _derived_record("model_routing.state", state, method="first_run.reference_stack.model_routing_state"),
+    ]
+    return ReferenceStackStep(
+        key=STEP_MODEL_ROUTING,
+        label=STEP_LABELS[STEP_MODEL_ROUTING],
+        state=state,
+        summary=summary,
+        remedy=remedy,
+        provenance=_step_provenance(provenance),
+    )
+
+
+def _workspace_rules_step(facts: WorkspaceRulesFacts) -> ReferenceStackStep:
+    if facts.drift_state == "in_sync" and facts.compiled_digest:
+        state: StepState = "ready"
+        summary = "The compiled rule artefact is in sync with the repository source."
+        remedy = None
+    elif facts.compiled_digest is None:
+        state = "needs_setup"
+        summary = "No compiled rule artefact is recorded for this organisation."
+        remedy = "Open Workspace rules and compile the repository rule source into a read-only artefact, then run the wizard again."
+    else:
+        state = "needs_setup"
+        label = (facts.drift_state or "compiled_stale").replace("_", " ")
+        detail = f" ({facts.drift_detail})" if facts.drift_detail else ""
+        summary = f"The compiled rule artefact is not in sync with the repository source: {label}{detail}."
+        remedy = _DRIFT_REMEDIES.get(facts.drift_state or "", "Open Workspace rules and recompile the rule artefact, then run the wizard again.")
+    provenance = [
+        _observed_record("workspace_rules.repository_source_files", str(facts.source_file_count)),
+        _reported_record("workspace_rules.compiled_artefact_digest", facts.compiled_digest, author=facts.author) if facts.compiled_digest else _unavailable_record("workspace_rules.compiled_artefact_digest", reason="No compiled rule artefact is recorded for this organisation."),
+        _derived_record("workspace_rules.drift_state", facts.drift_state or "not_evaluated", method="rules_projection.detect_drift"),
+    ]
+    return ReferenceStackStep(
+        key=STEP_WORKSPACE_RULES,
+        label=STEP_LABELS[STEP_WORKSPACE_RULES],
+        state=state,
+        summary=summary,
+        remedy=remedy,
+        provenance=_step_provenance(provenance),
+    )
+
+
+def _execution_environment_step(facts: ExecutionEnvironmentFacts) -> ReferenceStackStep:
+    readiness = facts.readiness
+    if facts.profile_name is None:
+        state: StepState = "needs_setup"
+        summary = "No runner environment profile is recorded in this organisation."
+        remedy = readiness.fix or "Open Runners and create a runner environment profile, then run the wizard again."
+        profile_provenance = _unavailable_record("execution_environment.profile", reason="No runner environment profile is recorded in this organisation.")
+    elif readiness.state == "ready":
+        state = "ready"
+        summary = f"Runner environment profile {facts.profile_name} is ready."
+        remedy = None
+        profile_provenance = _observed_record("execution_environment.profile", facts.profile_name)
+    elif readiness.state == "not_ready":
+        state = "needs_setup"
+        summary = f"Runner environment profile {facts.profile_name} is not ready: {readiness.reason or 'not configured'}."
+        remedy = readiness.fix
+        profile_provenance = _observed_record("execution_environment.profile", facts.profile_name)
+    else:
+        state = "unavailable"
+        summary = f"Runner environment profile {facts.profile_name} readiness is not verified yet: {readiness.reason or 'no fresh probe'}."
+        remedy = readiness.fix
+        profile_provenance = _observed_record("execution_environment.profile", facts.profile_name)
+    runner_provenance = _observed_record("execution_environment.runner", readiness.runner) if readiness.runner else _unavailable_record("execution_environment.runner", reason=readiness.reason or "Runner readiness did not name a runner.")
+    provenance = [
+        profile_provenance,
+        runner_provenance,
+        _derived_record("execution_environment.readiness_state", readiness.state, method="first_run.resolve_runner_readiness"),
+    ]
+    return ReferenceStackStep(
+        key=STEP_EXECUTION_ENVIRONMENT,
+        label=STEP_LABELS[STEP_EXECUTION_ENVIRONMENT],
+        state=state,
+        summary=summary,
+        remedy=remedy,
+        provenance=_step_provenance(provenance),
+    )
+
+
+def _components_step(manifest: VersionManifest) -> ReferenceStackStep:
+    present = [component.name for component in manifest.components if component.status == "present"]
+    pending = [component.name for component in manifest.components if component.status != "present"]
+    stack = next((entry for entry in manifest.supported_stacks if entry.id == manifest.reference_stack.stack_tuple), None)
+    stack_status = stack.status if stack is not None else "not_yet_supported"
+    router = manifest.farna_router
+    if present and not pending and router.status == "present":
+        state: StepState = "ready"
+    else:
+        state = "needs_setup"
+    pending_names = [*pending]
+    if router.status != "present":
+        pending_names.append(router.name)
+    tuple_name = stack.name if stack is not None else manifest.reference_stack.stack_tuple
+    if pending_names:
+        summary = f"{len(present)} components are present, {len(pending_names)} are pending, and the {tuple_name} stack tuple is recorded as {stack_status.replace('_', ' ')}."
+        remedy = "Review the pending components on the Components page."
+    else:
+        summary = f"All {len(present)} components are present and the {tuple_name} stack tuple is recorded as {stack_status.replace('_', ' ')}."
+        remedy = None
+    router_digest_provenance = _observed_record("components.farna_router_digest", router.digest) if router.digest else _unavailable_record("components.farna_router_digest", reason="The bundled router component is not yet pinned by digest in the pinned version manifest.")
+    provenance = [
+        _observed_record("components.present_count", str(len(present))),
+        _reported_record("components.stack_tuple_status", stack_status, author="version-manifest"),
+        router_digest_provenance,
+        _derived_record("components.state", state, method="first_run.reference_stack.components_state"),
+    ]
+    return ReferenceStackStep(
+        key=STEP_COMPONENTS,
+        label=STEP_LABELS[STEP_COMPONENTS],
+        state=state,
+        summary=summary,
+        remedy=remedy,
+        provenance=_step_provenance(provenance),
+    )
+
+
+def build_reference_stack_preflight(
+    *,
+    connections: ConnectionsFacts,
+    model_routing: ModelRoutingFacts,
+    workspace_rules: WorkspaceRulesFacts,
+    execution_environment: ExecutionEnvironmentFacts,
+    manifest: VersionManifest | None = None,
+) -> ReferenceStackPreflight:
+    """Compose the five guided setup steps from the already-read organisation facts."""
+    resolved_manifest = manifest if manifest is not None else load_manifest()
+    steps = [
+        _connections_step(connections),
+        _model_routing_step(model_routing),
+        _workspace_rules_step(workspace_rules),
+        _execution_environment_step(execution_environment),
+        _components_step(resolved_manifest),
+    ]
+    stack = next((entry for entry in resolved_manifest.supported_stacks if entry.id == resolved_manifest.reference_stack.stack_tuple), None)
+    stack_status = stack.status if stack is not None else "not_yet_supported"
+    ready_to_run = steps[0].state == "ready" and steps[1].state == "ready" and execution_environment.profile_name is not None
+    return ReferenceStackPreflight(
+        stack_tuple=resolved_manifest.reference_stack.stack_tuple,
+        stack_status=stack_status,
+        packaging_shape=resolved_manifest.ci_matrix.base_cell.packaging_shape,
+        ready_to_run=ready_to_run,
+        steps=steps,
+    )
+
+
+async def _connector_rows(session: AsyncSession, organisation_id: uuid.UUID) -> list[ConnectorInstance]:
+    result = await session.execute(
+        select(ConnectorInstance)
+        .where(
+            ConnectorInstance.organisation_id == organisation_id,
+            ConnectorInstance.status == "active",
+            ConnectorInstance.deleted_at.is_(None),
+        )
+        .order_by(ConnectorInstance.created_at.asc(), ConnectorInstance.id.asc())
+    )
+    return list(result.scalars().all())
+
+
+def _connector_types(rows: Sequence[ConnectorInstance], allowed_types: tuple[str, ...]) -> tuple[str, ...]:
+    allowed = {kind.lower() for kind in allowed_types}
+    return tuple(kind for kind in sorted({row.connector_type_id.strip().lower() for row in rows if isinstance(row.connector_type_id, str)}) if kind in allowed)
+
+
+async def _model_backend_rows(session: AsyncSession, organisation_id: uuid.UUID) -> list[ModelBackend]:
+    result = await session.execute(select(ModelBackend).where(ModelBackend.organisation_id == organisation_id).order_by(ModelBackend.name.asc(), ModelBackend.id.asc()))
+    return list(result.scalars().all())
+
+
+async def _active_environment_profiles(session: AsyncSession, organisation_id: uuid.UUID) -> list[EnvironmentProfile]:
+    result = await session.execute(
+        select(EnvironmentProfile)
+        .where(
+            EnvironmentProfile.organisation_id == organisation_id,
+            EnvironmentProfile.deleted_at.is_(None),
+            EnvironmentProfile.status == "active",
+        )
+        .order_by(EnvironmentProfile.name.asc(), EnvironmentProfile.id.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def _workspace_rules_facts(
+    session: AsyncSession,
+    organisation_id: uuid.UUID,
+    *,
+    view_builder: WorkspaceRulesViewBuilder,
+) -> WorkspaceRulesFacts:
+    row = await load_workspace_rules(session, organisation_id=organisation_id)
+    view = view_builder(
+        repository_url=getattr(row, "repository_url", None),
+        repository_ref=getattr(row, "repository_ref", None),
+        source_files=getattr(row, "source_files", None),
+        compiled_artefact=getattr(row, "compiled_artefact", None),
+        compiled_artefact_digest=getattr(row, "compiled_artefact_digest", None),
+        pinned_digest=getattr(row, "pinned_digest", None),
+        compiled_at=getattr(row, "compiled_at", None),
+    )
+    drift = view.get("drift") if isinstance(view, Mapping) else None
+    drift_mapping = drift if isinstance(drift, Mapping) else {}
+    compiled = view.get("compiled_artefact") if isinstance(view, Mapping) else None
+    compiled_mapping = compiled if isinstance(compiled, Mapping) else None
+    provenance = view.get("provenance") if isinstance(view, Mapping) else None
+    author = str(provenance.get("author")) if isinstance(provenance, Mapping) and provenance.get("author") else "rules-projection"
+    source_files = getattr(row, "source_files", None)
+    source_count = len(source_files) if isinstance(source_files, Mapping) else 0
+    return WorkspaceRulesFacts(
+        source_file_count=source_count,
+        drift_state=str(drift_mapping.get("state")) if drift_mapping.get("state") is not None else None,
+        drift_detail=str(drift_mapping.get("detail")) if drift_mapping.get("detail") else None,
+        compiled_digest=str(compiled_mapping.get("digest")) if compiled_mapping is not None and compiled_mapping.get("digest") else None,
+        author=author,
+    )
+
+
+def _preferred_profile(profiles: Sequence[EnvironmentProfile]) -> EnvironmentProfile | None:
+    preference = {provider: index for index, provider in enumerate(_PROFILE_PROVIDER_PREFERENCE)}
+    ordered = sorted(profiles, key=lambda profile: (preference.get(profile.provider_type, len(preference)), profile.name or "", str(profile.id)))
+    return ordered[0] if ordered else None
+
+
+async def load_reference_stack_preflight(
+    session: AsyncSession,
+    *,
+    organisation_id: uuid.UUID,
+    engine_configured: bool,
+    workspace_rules_view_builder: WorkspaceRulesViewBuilder,
+    now: datetime | None = None,
+    manifest: VersionManifest | None = None,
+) -> ReferenceStackPreflight:
+    """Read the organisation facts and build the five-step wizard preflight."""
+    observed_at = now or datetime.now(UTC)
+    resolved_manifest = manifest if manifest is not None else load_manifest()
+    connector_rows = await _connector_rows(session, organisation_id)
+    model_rows = await _model_backend_rows(session, organisation_id)
+    profiles = await _active_environment_profiles(session, organisation_id)
+    runner_profiles = [profile for profile in profiles if profile.provider_type in SEEDED_RUNNER_PROVIDER_TYPES]
+    readiness = resolve_runner_readiness(
+        engine_configured=engine_configured,
+        runner_profiles=runner_profiles,
+        probe_rows=await list_runner_probe_cache(session, org_id=organisation_id),
+        now=observed_at,
+        configured_providers=configured_runner_providers(),
+    )
+    preferred_profile = _preferred_profile(profiles)
+    active_backend_names = tuple(row.name for row in model_rows if row.status == "active")
+    inactive_backend_names = tuple(row.name for row in model_rows if row.status != "active")
+    return build_reference_stack_preflight(
+        connections=ConnectionsFacts(
+            tracker_connectors=_connector_types(connector_rows, TRACKER_BINDING_IDENTIFIERS),
+            source_host_connectors=_connector_types(connector_rows, SOURCE_HOST_BINDING_IDENTIFIERS),
+        ),
+        model_routing=ModelRoutingFacts(
+            active_backends=active_backend_names,
+            inactive_backends=inactive_backend_names,
+        ),
+        workspace_rules=await _workspace_rules_facts(session, organisation_id, view_builder=workspace_rules_view_builder),
+        execution_environment=ExecutionEnvironmentFacts(
+            profile_name=preferred_profile.name if preferred_profile is not None else None,
+            readiness=readiness,
+        ),
+        manifest=resolved_manifest,
+    )
+
+
+def _select_connector(rows: Sequence[ConnectorInstance], allowed_types: tuple[str, ...]) -> ResolvedConnector | None:
+    for allowed in allowed_types:
+        for row in rows:
+            if not isinstance(row.connector_type_id, str):
+                continue
+            if row.connector_type_id.strip().lower() != allowed:
+                continue
+            raw_ops = getattr(row, "allowed_operations", None)
+            operations = tuple(str(item) for item in raw_ops) if isinstance(raw_ops, list | tuple) else ()
+            return ResolvedConnector(
+                instance_id=row.id,
+                connector_type_id=allowed,
+                allowed_operations=operations,
+                visibility=str(getattr(row, "visibility", "org") or "org"),
+            )
+    return None
+
+
+async def resolve_reference_stack_run_requirements(
+    session: AsyncSession,
+    *,
+    organisation_id: uuid.UUID,
+) -> ReferenceStackRunRequirements:
+    """Resolve the configured connectors and environment profile for the wizard's run."""
+    rows = await _connector_rows(session, organisation_id)
+    profiles = await _active_environment_profiles(session, organisation_id)
+    preferred_profile = _preferred_profile(profiles)
+    return ReferenceStackRunRequirements(
+        tracker=_select_connector(rows, TRACKER_BINDING_IDENTIFIERS),
+        source_host=_select_connector(rows, SOURCE_HOST_BINDING_IDENTIFIERS),
+        environment_profile_id=preferred_profile.id if preferred_profile is not None else None,
+    )
+
+
+def check_reference_stack_run_requirements(requirements: ReferenceStackRunRequirements) -> ResolvedConnector:
+    """Fail closed with a named error and remedy when a required input is missing.
+
+    Returns the chosen tracker connector so the caller can name the tracker
+    actor and ticket kind without re-reading the requirements.
+    """
+    if requirements.tracker is None:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.tracker_connection_missing",
+            message="No active ticket tracker connection is configured.",
+            remedy="Open Connections and add a ticket tracker connection, then run the wizard again.",
+        )
+    if requirements.source_host is None:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.source_host_connection_missing",
+            message="No active source host connection is configured.",
+            remedy="Open Connections and add a source host connection, then run the wizard again.",
+        )
+    if requirements.environment_profile_id is None:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.execution_environment_missing",
+            message="No runner environment profile is configured.",
+            remedy="Open Runners and create or enable a runner environment profile, then run the wizard again.",
+        )
+    return requirements.tracker
+
+
+def parse_receipt_provenance(records: Sequence[Mapping[str, Any]]) -> list[ProvenanceRecord]:
+    """Validate receipt provenance records; a collapsed class raises."""
+    return [ProvenanceRecord.model_validate(dict(record)) for record in records]
+
+
+def build_receipt_provenance(
+    *,
+    run_id: uuid.UUID,
+    ticket_ref: str,
+    outcome: str,
+    branch_name: str,
+    pull_request_url: str | None,
+    ticket_title: str | None,
+    tracker_author: str,
+    snapshot_identity: ReferenceStackSnapshotIdentity,
+    policy_decisions: Sequence[ReferenceStackPolicyDecision],
+) -> list[ProvenanceRecord]:
+    """Build the receipt's per-field provenance; every class stays distinct."""
+    records: list[ProvenanceRecord] = [
+        _observed_record("run_id", str(run_id)),
+        _observed_record("ticket_ref", ticket_ref),
+        _observed_record("pull_request_url", pull_request_url) if pull_request_url else _unavailable_record("pull_request_url", reason="The source host did not record a pull request URL for this run."),
+        _derived_record("branch_name", branch_name, method=METHOD_BRANCH_NAME),
+        _derived_record("outcome", outcome, method=METHOD_DEDUPE_LOOKUP),
+        _observed_record("snapshot_identity.run_id", snapshot_identity.run_id) if snapshot_identity.run_id else _unavailable_record("snapshot_identity.run_id", reason="The run snapshot record carries no owning run id."),
+        _observed_record("snapshot_identity.minted_at", snapshot_identity.minted_at) if snapshot_identity.minted_at else _unavailable_record("snapshot_identity.minted_at", reason="The run snapshot record carries no mint timestamp."),
+        _derived_record("snapshot_identity.snapshot_digest", snapshot_identity.snapshot_digest, method=SNAPSHOT_DIGEST_METHOD),
+        _observed_record(
+            "policy_decisions",
+            ", ".join(f"{decision.action}:{decision.outcome}" for decision in policy_decisions),
+        )
+        if policy_decisions
+        else _unavailable_record("policy_decisions", reason="No policy decision was recorded for this run."),
+        _reported_record("ticket_title", ticket_title, author=tracker_author.strip() or "ticket tracker") if ticket_title else _unavailable_record("ticket_title", reason="The ticket tracker returned no ticket title."),
+        _unavailable_record("model_served_identity", reason="This governed ticket-to-PR run makes no model call, so no served model identity is observed."),
+    ]
+    return records
+
+
+async def _load_delivery(
+    session: AsyncSession,
+    *,
+    organisation_id: uuid.UUID,
+    ticket_ref: str,
+    repository: str,
+) -> TicketToPrDelivery | None:
+    result = await session.execute(
+        select(TicketToPrDelivery).where(
+            TicketToPrDelivery.organisation_id == organisation_id,
+            TicketToPrDelivery.ticket_ref == ticket_ref,
+            TicketToPrDelivery.repository == repository,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def _load_receipt(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+    organisation_id: uuid.UUID,
+    tracker_author: str,
+    manifest: VersionManifest,
+) -> ReferenceStackReceipt:
+    delivery_result = await session.execute(
+        select(TicketToPrDelivery).where(
+            TicketToPrDelivery.organisation_id == organisation_id,
+            TicketToPrDelivery.first_run_id == run_id,
+        )
+    )
+    delivery = delivery_result.scalar_one_or_none()
+    if delivery is None:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.receipt_unavailable",
+            message="The governed run has no recorded delivery yet.",
+            remedy="Wait for the run to finish, then run the wizard again to read its receipt.",
+        )
+    snapshots = await load_run_binding_snapshot_in_session(session, org_id=organisation_id, run_id=run_id)
+    if snapshots is None:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.snapshot_missing",
+            message="The governed run has no pinned snapshot record.",
+            remedy="Re-run the wizard to mint a new governed run with its snapshot.",
+        )
+    rendered = render_binding_snapshot_payload(snapshots) or {}
+    raw_identity = rendered.get("snapshot_identity")
+    identity_mapping = raw_identity if isinstance(raw_identity, Mapping) else {}
+    run_id_value = identity_mapping.get("run_id")
+    minted_at_value = identity_mapping.get("minted_at")
+    snapshot_identity = ReferenceStackSnapshotIdentity(
+        run_id=str(run_id_value) if run_id_value else None,
+        minted_at=str(minted_at_value) if minted_at_value else None,
+        snapshot_digest=str(identity_mapping.get("snapshot_digest") or ""),
+    )
+    decision_rows = (
+        (
+            await session.execute(
+                select(PolicyDecisionRecord)
+                .where(
+                    PolicyDecisionRecord.organisation_id == organisation_id,
+                    PolicyDecisionRecord.subject == f"run:{run_id}",
+                )
+                .order_by(PolicyDecisionRecord.created_at.asc(), PolicyDecisionRecord.action.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    policy_decisions = [
+        ReferenceStackPolicyDecision(
+            decision_id=str(row.id),
+            action=row.action,
+            outcome=row.outcome,
+            reason=row.reason,
+            policy_bundle_id=row.policy_bundle_id,
+            policy_bundle_version=row.policy_bundle_version,
+            policy_bundle_digest=row.policy_bundle_digest,
+        )
+        for row in decision_rows
+    ]
+    evidence = await read_ticket_to_pr_evidence(session, organisation_id=organisation_id, run_id=run_id)
+    dedupe_evidence = evidence.get(DEDUPE_OUTCOME_EVIDENCE_KEY)
+    raw_outcome = dedupe_evidence.get("outcome") if isinstance(dedupe_evidence, Mapping) else None
+    outcome = str(raw_outcome) if isinstance(raw_outcome, str) and raw_outcome else delivery.status
+    ticket_title = _ticket_title_from_linkage(delivery.ticket_linkage_evidence)
+    provenance = build_receipt_provenance(
+        run_id=run_id,
+        ticket_ref=delivery.ticket_ref,
+        outcome=outcome,
+        branch_name=delivery.branch_name,
+        pull_request_url=delivery.pull_request_url,
+        ticket_title=ticket_title,
+        tracker_author=tracker_author,
+        snapshot_identity=snapshot_identity,
+        policy_decisions=policy_decisions,
+    )
+    return ReferenceStackReceipt(
+        outcome=outcome,
+        ticket_ref=delivery.ticket_ref,
+        repository=delivery.repository,
+        stack_tuple=manifest.reference_stack.stack_tuple,
+        snapshot_identity=snapshot_identity,
+        policy_decisions=policy_decisions,
+        per_field_provenance=provenance,
+    )
+
+
+def _ticket_title_from_linkage(linkage_evidence: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(linkage_evidence, Mapping):
+        return None
+    raw_records = linkage_evidence.get("provenance")
+    if not isinstance(raw_records, list):
+        return None
+    for record in raw_records:
+        if isinstance(record, Mapping) and record.get("field") == "ticket_title":
+            value = record.get("value")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+async def _get_or_create_wizard_pipeline(
+    session: AsyncSession,
+    *,
+    organisation_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> Pipeline:
+    result = await session.execute(
+        select(Pipeline).where(
+            Pipeline.organisation_id == organisation_id,
+            Pipeline.name == WIZARD_PIPELINE_NAME,
+            Pipeline.deleted_at.is_(None),
+        )
+    )
+    existing = result.scalar_one_or_none()
+    if existing is not None:
+        return existing
+    return await create_pipeline(
+        session,
+        org_id=organisation_id,
+        name=WIZARD_PIPELINE_NAME,
+        account_id=account_id,
+        description="Pipeline that records the first-run wizard's governed ticket-to-PR run.",
+    )
+
+
+async def _create_wizard_snapshot(
+    session: AsyncSession,
+    *,
+    organisation_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    account_id: uuid.UUID,
+    environment_profile_id: uuid.UUID,
+) -> PipelineSnapshot:
+    version_result = await session.execute(
+        select(func.max(PipelineSnapshot.snapshot_version)).where(
+            PipelineSnapshot.organisation_id == organisation_id,
+            PipelineSnapshot.pipeline_id == pipeline_id,
+        )
+    )
+    next_version = int(version_result.scalar_one_or_none() or 0) + 1
+    snapshot = PipelineSnapshot(
+        organisation_id=organisation_id,
+        pipeline_id=pipeline_id,
+        snapshot_version=next_version,
+        account_id=account_id,
+        environment_profile_id=environment_profile_id,
+        graph_json={"nodes": [], "edges": []},
+        connector_bindings_json=[],
+        schema_pins_json=[],
+        prompt_pins_json=[],
+        model_backend_pins_json=[],
+        config_json={},
+        run_context_defaults={},
+        version_kind="run",
+        created_kind="run",
+    )
+    session.add(snapshot)
+    await session.flush()
+    return snapshot
+
+
+async def _create_wizard_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    account_id: uuid.UUID,
+    ticket_ref: str,
+    ticket_kind: str,
+    repository: str,
+    environment_profile_id: uuid.UUID,
+    tracker_binding: Any,
+    source_host_binding: Any,
+) -> uuid.UUID:
+    def _resolver(_connectors: tuple[dict[str, Any], ...]) -> tuple[Any, Any]:
+        return tracker_binding, source_host_binding
+
+    async with background_session(organisation_id, session_factory=session_factory) as session:
+        pipeline = await _get_or_create_wizard_pipeline(session, organisation_id=organisation_id, account_id=account_id)
+        snapshot = await _create_wizard_snapshot(
+            session,
+            organisation_id=organisation_id,
+            pipeline_id=pipeline.id,
+            account_id=account_id,
+            environment_profile_id=environment_profile_id,
+        )
+        try:
+            run = await create_run(
+                session,
+                org_id=organisation_id,
+                pipeline_id=pipeline.id,
+                snapshot_id=snapshot.id,
+                trigger_type="manual",
+                input_payload={"ticket_ref": ticket_ref, "repository": repository, "first_run_wizard": True},
+                account_id=account_id,
+                work_item_refs=[{"kind": ticket_kind, "ref": ticket_ref}],
+                connector_binding_resolver=_resolver,
+            )
+        except (UnboundSlotError, BindingRefusedError) as exc:
+            raise ReferenceStackRunRefusedError(
+                code="first_run.reference_stack.execution_environment_unavailable",
+                message="The configured execution environment cannot accept this run.",
+                remedy="Open Runners and configure a usable execution environment, then run the wizard again.",
+            ) from exc
+        return run.id
+
+
+async def execute_reference_stack_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    account_id: uuid.UUID,
+    ticket_ref: str,
+    ticket_kind: str,
+    repository: str,
+    base_branch: str,
+    tracker: TrackerPort,
+    source_host: SourceHostPort,
+    tracker_author: str,
+    environment_profile_id: uuid.UUID,
+    tracker_binding: Any,
+    source_host_binding: Any,
+    manifest: VersionManifest | None = None,
+) -> ReferenceStackReceipt:
+    """Execute or replay the one governed ticket-to-PR run for the wizard."""
+    resolved_manifest = manifest if manifest is not None else load_manifest()
+    normalised_ticket = ticket_ref.strip()
+    normalised_repository = repository.strip()
+    normalised_base = base_branch.strip() or "main"
+    existing_run_id: uuid.UUID | None = None
+    async with background_session(organisation_id, session_factory=session_factory) as session:
+        existing = await _load_delivery(
+            session,
+            organisation_id=organisation_id,
+            ticket_ref=normalised_ticket,
+            repository=normalised_repository,
+        )
+        if existing is not None:
+            if existing.status != DELIVERY_STATUS_COMPLETED or existing.first_run_id is None:
+                raise ReferenceStackRunRefusedError(
+                    code="first_run.reference_stack.delivery_pending",
+                    message="A governed run for this ticket and repository is already in progress.",
+                    remedy="Wait for the run in progress to finish, then check the receipt again.",
+                )
+            existing_run_id = existing.first_run_id
+    if existing_run_id is None:
+        created_run_id = await _create_wizard_run(
+            session_factory,
+            organisation_id=organisation_id,
+            account_id=account_id,
+            ticket_ref=normalised_ticket,
+            ticket_kind=ticket_kind,
+            repository=normalised_repository,
+            environment_profile_id=environment_profile_id,
+            tracker_binding=tracker_binding,
+            source_host_binding=source_host_binding,
+        )
+        await execute_governed_ticket_to_pr(
+            session_factory,
+            organisation_id=organisation_id,
+            run_id=created_run_id,
+            tracker=tracker,
+            source_host=source_host,
+            repository=normalised_repository,
+            base_branch=normalised_base,
+            policy_gate=TicketToPrPolicyGate.default(),
+        )
+        existing_run_id = created_run_id
+    async with background_session(organisation_id, session_factory=session_factory) as session:
+        return await _load_receipt(
+            session,
+            run_id=existing_run_id,
+            organisation_id=organisation_id,
+            tracker_author=tracker_author,
+            manifest=resolved_manifest,
+        )
+
+
+__all__ = [
+    "STEP_COMPONENTS",
+    "STEP_CONNECTIONS",
+    "STEP_EXECUTION_ENVIRONMENT",
+    "STEP_LABELS",
+    "STEP_MODEL_ROUTING",
+    "STEP_WORKSPACE_RULES",
+    "WIZARD_PIPELINE_NAME",
+    "ConnectionsFacts",
+    "ExecutionEnvironmentFacts",
+    "ModelRoutingFacts",
+    "ReferenceStackPolicyDecision",
+    "ReferenceStackPreflight",
+    "ReferenceStackReceipt",
+    "ReferenceStackRunRefusedError",
+    "ReferenceStackRunRequirements",
+    "ReferenceStackSnapshotIdentity",
+    "ReferenceStackStep",
+    "ResolvedConnector",
+    "WorkspaceRulesFacts",
+    "build_receipt_provenance",
+    "build_reference_stack_preflight",
+    "check_reference_stack_run_requirements",
+    "execute_reference_stack_run",
+    "load_reference_stack_preflight",
+    "parse_receipt_provenance",
+    "resolve_reference_stack_run_requirements",
+]

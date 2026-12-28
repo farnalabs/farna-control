@@ -1,0 +1,196 @@
+import { test, expect, loginAsAdmin } from './setup/fixtures'
+import type { Page, Route } from '@playwright/test'
+
+const FIRST_RUN_URL = '**/api/v1/onboarding/first-run'
+const PRESETS_URL = '**/api/v1/model-backends/presets'
+const MODEL_BACKENDS_URL = /\/api\/v1\/model-backends(?:\?.*)?$/
+const REFERENCE_STACK_URL = /\/api\/v1\/onboarding\/reference-stack(?:\?.*)?$/
+const REFERENCE_STACK_RUN_URL = /\/api\/v1\/onboarding\/reference-stack\/run$/
+
+function fulfilJson(route: Route, body: unknown, status = 200) {
+  return route.fulfill({
+    status,
+    contentType: 'application/json',
+    body: JSON.stringify(body),
+  })
+}
+
+const preflight = {
+  stack_tuple: 'python-uv-pytest',
+  stack_status: 'not_yet_supported',
+  packaging_shape: 'Linux amd64, Docker Engine, Compose v2, one host, one runner',
+  ready_to_run: true,
+  steps: [
+    {
+      key: 'connections',
+      label: 'Connections',
+      state: 'ready',
+      summary: 'A ticket tracker (Linear) and a source host (GitHub) are connected.',
+      remedy: null,
+      provenance: [
+        { field: 'connections.tracker_configured', provenance_class: 'observed', value: 'Linear', method: null, author: null, reason: null },
+        { field: 'connections.source_host_configured', provenance_class: 'observed', value: 'GitHub', method: null, author: null, reason: null },
+        { field: 'connections.state', provenance_class: 'derived', value: 'ready', method: 'first_run.reference_stack.connections_state', author: null, reason: null },
+      ],
+    },
+    {
+      key: 'model_routing',
+      label: 'Model routing',
+      state: 'ready',
+      summary: 'Active model backends: Primary.',
+      remedy: null,
+      provenance: [
+        { field: 'model_routing.active_backend_count', provenance_class: 'observed', value: '1', method: null, author: null, reason: null },
+        { field: 'model_routing.active_backend_names', provenance_class: 'observed', value: 'Primary', method: null, author: null, reason: null },
+        { field: 'model_routing.state', provenance_class: 'derived', value: 'ready', method: 'first_run.reference_stack.model_routing_state', author: null, reason: null },
+      ],
+    },
+    {
+      key: 'workspace_rules',
+      label: 'Workspace rules',
+      state: 'ready',
+      summary: 'The compiled rule artefact is in sync with the repository source.',
+      remedy: null,
+      provenance: [
+        { field: 'workspace_rules.repository_source_files', provenance_class: 'observed', value: '2', method: null, author: null, reason: null },
+        { field: 'workspace_rules.compiled_artefact_digest', provenance_class: 'reported', value: 'sha256:' + 'b'.repeat(64), method: null, author: 'python-workspace-rules', reason: null },
+        { field: 'workspace_rules.drift_state', provenance_class: 'derived', value: 'in_sync', method: 'rules_projection.detect_drift', author: null, reason: null },
+      ],
+    },
+    {
+      key: 'execution_environment',
+      label: 'Execution environment',
+      state: 'ready',
+      summary: 'The Bundled Runner (Docker) environment is ready.',
+      remedy: null,
+      provenance: [
+        { field: 'execution_environment.profile_name', provenance_class: 'observed', value: 'Bundled Runner (Docker)', method: null, author: null, reason: null },
+        { field: 'execution_environment.state', provenance_class: 'derived', value: 'ready', method: 'first_run.reference_stack.execution_environment_state', author: null, reason: null },
+      ],
+    },
+    {
+      key: 'components',
+      label: 'Components',
+      state: 'ready',
+      summary: 'The reference stack components are recorded in the version manifest.',
+      remedy: null,
+      provenance: [
+        { field: 'components.stack_status', provenance_class: 'reported', value: 'not_yet_supported', method: null, author: 'version-manifest', reason: null },
+      ],
+    },
+  ],
+}
+
+const receipt = {
+  outcome: 'created',
+  ticket_ref: 'FAR-123',
+  repository: 'acme/repo',
+  stack_tuple: 'python-uv-pytest',
+  snapshot_identity: {
+    run_id: 'run-1',
+    minted_at: '2026-12-28T10:00:00Z',
+    snapshot_digest: 'sha256:' + 'c'.repeat(64),
+  },
+  policy_decisions: [
+    {
+      decision_id: 'decision-1',
+      action: 'tool.invoke',
+      outcome: 'allow',
+      reason: 'allowed by workspace policy',
+      policy_bundle_id: 'bundle-1',
+      policy_bundle_version: '3',
+      policy_bundle_digest: 'sha256:' + 'e'.repeat(64),
+    },
+  ],
+  per_field_provenance: [
+    { field: 'run_id', provenance_class: 'observed', value: '11111111-1111-1111-1111-111111111111', method: null, author: null, reason: null },
+    { field: 'ticket_ref', provenance_class: 'observed', value: 'FAR-123', method: null, author: null, reason: null },
+    { field: 'branch_name', provenance_class: 'derived', value: 'agent/far-123', method: 'ticket_to_pr.branch_name', author: null, reason: null },
+  ],
+}
+
+async function stubOnboarding(page: Page): Promise<void> {
+  await page.route(FIRST_RUN_URL, (route) =>
+    fulfilJson(route, {
+      model_backend_configured: true,
+      pipeline_exists: false,
+      successful_terminal_run_exists: false,
+      runner_readiness: { state: 'ready', runner: 'bundled-runner', reason: null, fix: null, required_for_first_run: false },
+      actionable_steps: [],
+      dismissed: false,
+      should_show: true,
+    }),
+  )
+  await page.route(PRESETS_URL, (route) => fulfilJson(route, { items: [], base_url_providers: [] }))
+  await page.route(MODEL_BACKENDS_URL, (route) =>
+    fulfilJson(route, { items: [], total: 0, page: 1, page_size: 100 }),
+  )
+  await page.route(REFERENCE_STACK_URL, (route) => fulfilJson(route, preflight))
+}
+
+test.describe('First-run reference stack wizard', { tag: '@regression' }, () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('assistant-panel-state', 'closed')
+    })
+  })
+
+  test('shows the five setup steps and renders the governed run receipt', { tag: '@regression' }, async ({ page, env }) => {
+    let runCalls = 0
+    await loginAsAdmin(page, env)
+    await stubOnboarding(page)
+    await page.route(REFERENCE_STACK_RUN_URL, (route) => {
+      runCalls += 1
+      return fulfilJson(route, receipt)
+    })
+
+    await page.goto('/')
+
+    await expect(page.getByTestId('reference-stack-wizard')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('reference-stack-wizard-stack')).toContainText('python-uv-pytest')
+    await expect(page.getByTestId('reference-stack-wizard-stack')).toContainText('not yet supported')
+    await expect(page.getByTestId('reference-stack-step')).toHaveCount(5)
+    await expect(page.getByTestId('reference-stack-step').nth(1)).toContainText('Model routing')
+
+    await page.getByTestId('reference-stack-ticket-ref').fill('FAR-123')
+    await page.getByTestId('reference-stack-repository').fill('acme/repo')
+    await page.getByTestId('reference-stack-run').click()
+
+    await expect(page.getByTestId('reference-stack-receipt')).toBeVisible()
+    await expect(page.getByTestId('reference-stack-receipt-outcome')).toHaveAttribute('data-outcome', 'created')
+    await expect(page.getByTestId('reference-stack-receipt-snapshot-run-id')).toContainText('run-1')
+    await expect(page.getByTestId('reference-stack-receipt-snapshot-digest')).toContainText('sha256:' + 'c'.repeat(64))
+    await expect(page.getByTestId('reference-stack-receipt-policy-decision')).toHaveCount(1)
+    const provenance = page.getByTestId('reference-stack-receipt-provenance')
+    await expect(provenance.getByTestId('run-field-provenance-row')).toHaveCount(3)
+    await expect(provenance.locator('[data-provenance-class="derived"]')).toHaveCount(1)
+    expect(runCalls).toBe(1)
+  })
+
+  test('shows a refusal with its remedy when a connection is missing', { tag: '@regression' }, async ({ page, env }) => {
+    await loginAsAdmin(page, env)
+    await stubOnboarding(page)
+    await page.route(REFERENCE_STACK_RUN_URL, (route) =>
+      fulfilJson(
+        route,
+        {
+          type: 'urn:problem:modulo:conflict',
+          title: 'Conflict',
+          status: 409,
+          detail: 'No active ticket tracker connection is configured. Open Connections and add a ticket tracker connection, then run the wizard again.',
+          code: 'first_run.reference_stack.tracker_connection_missing',
+        },
+        409,
+      ),
+    )
+
+    await page.goto('/')
+    await expect(page.getByTestId('reference-stack-wizard')).toBeVisible({ timeout: 30_000 })
+    await page.getByTestId('reference-stack-ticket-ref').fill('FAR-123')
+    await page.getByTestId('reference-stack-repository').fill('acme/repo')
+    await page.getByTestId('reference-stack-run').click()
+
+    await expect(page.getByTestId('reference-stack-run-error')).toContainText('add a ticket tracker connection')
+    await expect(page.getByTestId('reference-stack-receipt')).toHaveCount(0)
+  })
+})

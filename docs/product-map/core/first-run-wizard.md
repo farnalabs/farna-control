@@ -1,0 +1,76 @@
+---
+id: feat-core-first-run-wizard
+prd: N/A
+adr: []
+code:
+  - backend/src/farna/core/first_run/reference_stack.py
+  - backend/src/farna/core/first_run/__init__.py
+  - backend/src/farna/api/routes/onboarding_reference.py
+  - backend/src/farna/api/main.py
+  - frontend/src/composables/useReferenceStackWizard.ts
+  - frontend/src/components/onboarding/ReferenceStackWizard.vue
+  - frontend/src/components/onboarding/FirstRunWizardActionScreen.vue
+  - frontend/src/locales/en-US.js
+  - frontend/src/lib/api/schema.ts
+  - frontend/src/manifest.yaml
+unit-tests:
+  - backend/tests/unit/api/test_onboarding_reference.py
+  - backend/tests/integration/test_onboarding_reference_e2e.py
+  - backend/tests/architecture/test_first_run_wizard_copy.py
+  - frontend/src/__tests__/useReferenceStackWizard.spec.ts
+  - frontend/src/__tests__/components/ReferenceStackWizard.spec.ts
+bdd: []
+depends-on:
+  - feat-onboarding
+  - feat-core-workspace-rules
+  - feat-core-run-binding-snapshot
+status: covered
+---
+
+# First-run wizard over the Beta reference stack
+
+The first-run wizard guides a new organisation through five buyer-facing setup
+steps to one governed ticket-to-PR run:
+
+1. Connections
+2. Model routing
+3. Workspace rules
+4. Execution environment
+5. Components
+
+`GET /api/v1/onboarding/reference-stack` reports the five steps from the
+organisation's real connected state together with each step's honest state
+(`ready`, `needs_setup`, `unavailable`), a remedy when setup is needed, and
+per-field provenance whose observed, derived, reported and unavailable classes
+stay distinct. The Beta reference stack tuple is `python-uv-pytest`; the
+manifest marks it `not_yet_supported`, so the preflight reports that status and
+its packaging shape (`Linux amd64, Docker Engine, Compose v2, one host, one
+runner`) rather than claiming support.
+
+`POST /api/v1/onboarding/reference-stack/run` starts one governed
+ticket-to-PR run against the real tracker and source-host connections. A
+missing connection or environment profile is refused with HTTP 409 carrying a
+typed error code and remedy, and a repeat submission returns the existing run
+and receipt without starting another run. The receipt carries the run's
+snapshot identity, its policy decisions and the per-field provenance of the
+recorded facts.
+
+## Behaviors
+
+- [x] WIZ-01: The first-run wizard shows five guided setup steps in buyer-facing language (Connections, Model routing, Workspace rules, Execution environment, Components), each carrying an honest state (ready, needs_setup or unavailable), a remedy when setup is needed and its per-field provenance, computed from the organisation's real connected state over the Beta reference stack tuple python-uv-pytest which is reported as not yet supported with its packaging shape rather than claimed supported
+      <!-- behaviour: first-run-wizard-01 | tests: backend/tests/unit/api/test_onboarding_reference.py::test_preflight_ready_facts_produce_five_ready_steps_and_allow_the_run, backend/tests/unit/api/test_onboarding_reference.py::test_needs_setup_facts_name_a_remedy_for_every_incomplete_step, backend/tests/unit/api/test_onboarding_reference.py::test_route_preflight_returns_the_five_step_contract, backend/tests/architecture/test_first_run_wizard_copy.py::test_first_run_wizard_copy_carries_no_excluded_buyer_term, frontend/src/__tests__/components/ReferenceStackWizard.spec.ts::renders the five buyer-facing setup steps with their state and provenance -->
+- [x] WIZ-02: The first-run wizard starts one governed ticket-to-PR run from a ticket reference, repository and base branch against the real Linear tracker and GitHub source-host connections, refuses with a typed remedy when a required connection or environment setup is missing, is idempotent on repeat submission, records the run's snapshot identity and policy decisions, and renders the receipt with observed, derived, reported and unavailable provenance classes labelled rather than collapsed
+      <!-- behaviour: first-run-wizard-02 | tests: backend/tests/integration/test_onboarding_reference_e2e.py::test_wizard_preflight_and_governed_run_produce_one_receipt_with_provenance, backend/tests/integration/test_onboarding_reference_e2e.py::test_wizard_run_refuses_a_missing_connection_without_creating_a_run, backend/tests/unit/api/test_onboarding_reference.py::test_route_run_round_trips_the_receipt_contract, backend/tests/unit/api/test_onboarding_reference.py::test_route_run_refuses_a_missing_connection_with_a_named_error_and_remedy, frontend/src/__tests__/components/ReferenceStackWizard.spec.ts::submits trimmed run inputs and renders the provenance-labelled receipt -->
+
+## Known Gaps
+
+- The Beta reference stack tuple `python-uv-pytest` is recorded in the version
+  manifest as not yet supported; the wizard reports that status honestly.
+- The Playwright end-to-end spec for this surface is validated in CI, not in a
+  workstation run without a browser.
+
+## QA History
+
+- 2026-12-28: Added the first-run wizard preflight and governed run endpoints,
+  the buyer-facing setup surface with provenance-labelled receipt, the copy
+  architecture check and the product-map entry.

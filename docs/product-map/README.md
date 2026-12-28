@@ -255,6 +255,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-library-collections** - Install, uninstall, and manage library collection installs into runnable org entities; install, uninstall, the install reads and the update preview/upgrade are ungated (a default organisation can consume a shipped collection), while collection authoring is gated behind `library_collection` (see FAR-760 / FAR-762 / FAR-764 / FAR-2839) - routes: `/library/collections/new`, `/library/collections/:id`
 - **feat-runs** - Run execution, history, and detail (Output Diff deferred from the MVP nav – hidden via unreleased; see FAR-542) - routes: `/runs`, `/runs/:id`, `/runs/:id/activity`
 - **feat-core-run-binding-snapshot** - Immutable per-run binding snapshot rendered on the run record, first-run receipt and signed evidence record - routes: `/`, `/runs/:id`
+- **feat-core-first-run-wizard** - First-run wizard over the Beta reference stack showing five guided setup steps and one governed ticket-to-PR run with a provenance-labelled receipt - routes: `/`
 - **feat-lifecycle-maps** - Internal lifecycle maps and stage workflows (dev-mode dogfood only; not Alpha-facing) - routes: `/lifecycle-maps`, `/lifecycle-maps/:id/editor`, `/lifecycle-maps/:id`
 - **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `unreleased`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
 - **feat-governance-stack** - Read-only governance-hierarchy taxonomy readout over existing list APIs - routes: `/governance`
@@ -1563,6 +1564,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-repository-probe](core/repository-probe.md) => PRD 7.2
 - [feat-core-rules-projection](core/rules-projection.md) => PRD N/A
 - [feat-core-workspace-rules](core/workspace-rules.md) => PRD 7.13
+- [feat-core-first-run-wizard](core/first-run-wizard.md) => PRD N/A
 
 ### Environments
 - [feat-environments](environments/environments.md) => PRD N/A

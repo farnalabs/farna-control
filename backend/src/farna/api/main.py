@@ -129,6 +129,7 @@ from farna.api.routes.notifications import router as notifications_router
 from farna.api.routes.oauth_metadata import router as oauth_metadata_router
 from farna.api.routes.observability import router as observability_router
 from farna.api.routes.onboarding import router as onboarding_router
+from farna.api.routes.onboarding_reference import router as onboarding_reference_router
 from farna.api.routes.org_login import router as org_login_router
 from farna.api.routes.org_settings import router as org_settings_router
 from farna.api.routes.parameter_schemas import router as parameter_schemas_router
@@ -1699,6 +1700,7 @@ if _settings.scim_enabled:
     app.include_router(scim_router)
 app.include_router(templates_router)
 app.include_router(onboarding_router)
+app.include_router(onboarding_reference_router)
 app.include_router(environment_profiles_router)
 app.include_router(error_forwarder_config_router)
 app.include_router(error_notification_rules_router)

@@ -11821,6 +11821,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/reference-stack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Reference Stack Preflight
+         * @description Return the five guided setup steps for the Beta reference stack.
+         */
+        get: operations["get_reference_stack_preflight_api_v1_onboarding_reference_stack_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onboarding/reference-stack/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Reference Stack Endpoint
+         * @description Execute or replay the one governed ticket-to-PR run and return its receipt.
+         */
+        post: operations["run_reference_stack_endpoint_api_v1_onboarding_reference_stack_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/environment-profiles": {
         parameters: {
             query?: never;
@@ -23925,6 +23965,109 @@ export interface components {
             role: string;
             /** Redacted Fields */
             redacted_fields?: string[];
+        };
+        /**
+         * ReferenceStackPolicyDecision
+         * @description One persisted control-plane policy decision read for the receipt.
+         */
+        ReferenceStackPolicyDecision: {
+            /** Decision Id */
+            decision_id: string;
+            /** Action */
+            action: string;
+            /** Outcome */
+            outcome: string;
+            /** Reason */
+            reason: string;
+            /** Policy Bundle Id */
+            policy_bundle_id: string;
+            /** Policy Bundle Version */
+            policy_bundle_version: string;
+            /** Policy Bundle Digest */
+            policy_bundle_digest: string;
+        };
+        /**
+         * ReferenceStackPreflight
+         * @description The five guided setup steps and whether the governed run can start.
+         */
+        ReferenceStackPreflight: {
+            /** Stack Tuple */
+            stack_tuple: string;
+            /** Stack Status */
+            stack_status: string;
+            /** Packaging Shape */
+            packaging_shape: string;
+            /** Ready To Run */
+            ready_to_run: boolean;
+            /** Steps */
+            steps: components["schemas"]["ReferenceStackStep"][];
+        };
+        /**
+         * ReferenceStackReceipt
+         * @description The provenance-labelled receipt of the one governed wizard run.
+         */
+        ReferenceStackReceipt: {
+            /** Outcome */
+            outcome: string;
+            /** Ticket Ref */
+            ticket_ref: string;
+            /** Repository */
+            repository: string;
+            /** Stack Tuple */
+            stack_tuple: string;
+            snapshot_identity: components["schemas"]["ReferenceStackSnapshotIdentity"];
+            /** Policy Decisions */
+            policy_decisions?: components["schemas"]["ReferenceStackPolicyDecision"][];
+            /** Per Field Provenance */
+            per_field_provenance?: components["schemas"]["ProvenanceRecord"][];
+        };
+        /**
+         * ReferenceStackRunRequest
+         * @description The ticket and repository the wizard's governed ticket-to-PR run targets.
+         */
+        ReferenceStackRunRequest: {
+            /** Ticket Ref */
+            ticket_ref: string;
+            /** Repository */
+            repository: string;
+            /**
+             * Base Branch
+             * @default main
+             */
+            base_branch: string;
+        };
+        /**
+         * ReferenceStackSnapshotIdentity
+         * @description The minted run snapshot identity carried on the receipt.
+         */
+        ReferenceStackSnapshotIdentity: {
+            /** Run Id */
+            run_id?: string | null;
+            /** Minted At */
+            minted_at?: string | null;
+            /** Snapshot Digest */
+            snapshot_digest: string;
+        };
+        /**
+         * ReferenceStackStep
+         * @description One guided setup step with its honest state, remedy and provenance.
+         */
+        ReferenceStackStep: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "needs_setup" | "unavailable";
+            /** Summary */
+            summary: string;
+            /** Remedy */
+            remedy?: string | null;
+            /** Provenance */
+            provenance?: components["schemas"]["ProvenanceRecord"][];
         };
         /** RegisterPublisherRequest */
         RegisterPublisherRequest: {
@@ -54060,6 +54203,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StarterPipelineResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_reference_stack_preflight_api_v1_onboarding_reference_stack_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceStackPreflight"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    run_reference_stack_endpoint_api_v1_onboarding_reference_stack_run_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReferenceStackRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceStackReceipt"];
                 };
             };
             /** @description Validation Error */
