@@ -6662,10 +6662,11 @@ async def test_verification_key_not_configured_is_a_rendered_problem_detail(
 
 
 # ---------------------------------------------------------------------------
-# Shaped responses: lists, empty 204 bodies and event streams (FAR-2923)
+# Shaped responses: lists, empty 204 bodies, event streams and binary downloads
+# (FAR-2923, FAR-2922)
 # ---------------------------------------------------------------------------
-# The cases above all describe a single JSON object. These three shapes need
-# their own rules:
+# The cases above all describe a single JSON object. These shapes need their
+# own rules:
 #
 # * ``list``: the generated frontend type keeps its array, the response is a
 #   non-empty JSON array (an empty one would check no item at all) and every
@@ -6676,6 +6677,11 @@ async def test_verification_key_not_configured_is_a_rendered_problem_detail(
 #   the live response carries that content type, and every frame is one declared
 #   ``event:`` line plus one ``data:`` JSON object with exactly the declared
 #   keys. The live case never calls a model: ``fake_stream_model`` replaces it.
+# * ``binary``: both contracts declare only the sample's ``media_type`` (for
+#   example ``application/zip``), OpenAPI types it as ``string``/``binary`` and
+#   the generated frontend type maps it to ``string``; the live response carries
+#   that content type and a non-empty body beginning with ``binary_magic_hex``
+#   when declared.
 #
 # A sample declares ``path``, ``method``, ``operation_id`` and
 # ``response_shape``; ``request_path`` and ``request_json`` as above (POST, PUT
@@ -6822,6 +6828,20 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "tag",
     },
+    {
+        # FAR-2922 added the release-scoped signed evidence pack download. The
+        # success body is binary zip bytes rather than a JSON document, so it is
+        # a shaped ``binary`` case. The live case seeds a signed
+        # ``release_evidence_records`` row in the fresh write_org and downloads
+        # that row's stored pack.
+        "path": "/api/v1/compliance/release-evidence/{release_id}/pack",
+        "method": "get",
+        "operation_id": "get_release_evidence_pack_endpoint_api_v1_compliance_release_evidence__release_id__pack_get",
+        "response_shape": "binary",
+        "media_type": "application/zip",
+        "binary_magic_hex": "504b0304",
+        "seed": "release_evidence_pack",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -6904,10 +6924,27 @@ def _stream_contract_mismatches(sample: dict[str, Any], declared: dict[str, Any]
     return problems
 
 
+def _binary_contract_mismatches(sample: dict[str, Any], declared: dict[str, Any], generated: dict[str, str]) -> list[str]:
+    problems: list[str] = []
+    media_type = sample.get("media_type")
+    if not isinstance(media_type, str) or not media_type:
+        return ["binary: the sample must declare its media_type"]
+    if set(declared) != {media_type}:
+        problems.append(f"binary: the OpenAPI success response must declare only {media_type}, it declares {sorted(declared)}")
+    node = declared.get(media_type, {}).get("schema", {})
+    if node.get("type") != "string" or node.get("format") != "binary":
+        problems.append(f"binary: the OpenAPI {media_type} schema must be a binary string (string/binary), it declares {node!r}")
+    if set(generated) != {media_type}:
+        problems.append(f"binary: the generated frontend type must declare only {media_type}, it declares {sorted(generated)}")
+    elif generated.get(media_type) != "string":
+        problems.append(f"binary: the generated frontend type for {media_type} must be string, it is {generated.get(media_type)!r}")
+    return problems
+
+
 def shaped_contract_mismatches(sample: dict[str, Any], app_schema: dict[str, Any], ts_text: str) -> list[str]:
     """Every way a shaped sample disagrees with what the two contracts declare."""
     shape = sample.get("response_shape")
-    if shape not in {"list", "empty", "stream"}:
+    if shape not in {"list", "empty", "stream", "binary"}:
         return [f"unknown response_shape {shape!r}"]
     method = sample["method"]
     operation = app_schema["paths"].get(sample["path"], {}).get(method)
@@ -6934,6 +6971,8 @@ def shaped_contract_mismatches(sample: dict[str, Any], app_schema: dict[str, Any
         problems.extend(_list_contract_mismatches(app_schema, declared, generated))
     elif shape == "stream":
         problems.extend(_stream_contract_mismatches(sample, declared, generated))
+    elif shape == "binary":
+        problems.extend(_binary_contract_mismatches(sample, declared, generated))
     else:
         if declared:
             problems.append(f"empty: the OpenAPI 204 response declares content {sorted(declared)}")
@@ -6982,6 +7021,18 @@ def sse_mismatches(sample: dict[str, Any], body: str) -> list[str]:
     return problems
 
 
+def _binary_response_mismatches(sample: dict[str, Any], response: Any) -> list[str]:
+    problems: list[str] = []
+    if not response.content:
+        problems.append("binary: the body is empty")
+    magic_hex = sample.get("binary_magic_hex")
+    if magic_hex:
+        magic = bytes.fromhex(magic_hex)
+        if not response.content.startswith(magic):
+            problems.append(f"binary: the body does not start with the declared magic {magic_hex}")
+    return problems
+
+
 def shaped_response_mismatches(sample: dict[str, Any], response: Any, app_schema: dict[str, Any], ts_text: str) -> list[str]:
     """Every way an ``httpx.Response`` disagrees with a shaped sample's contract.
 
@@ -6995,11 +7046,18 @@ def shaped_response_mismatches(sample: dict[str, Any], response: Any, app_schema
         return [f"empty: the 204 response carried a body ({response.content!r})"] if response.content else []
 
     media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-    expected_media_type = _EVENT_STREAM if shape == "stream" else _JSON
+    if shape == "binary":
+        expected_media_type = str(sample.get("media_type", ""))
+    elif shape == "stream":
+        expected_media_type = _EVENT_STREAM
+    else:
+        expected_media_type = _JSON
     if media_type != expected_media_type:
         return [f"{shape}: expected content type {expected_media_type}, got {media_type!r}"]
     if shape == "stream":
         return sse_mismatches(sample, response.text)
+    if shape == "binary":
+        return _binary_response_mismatches(sample, response)
 
     try:
         body = response.json()
@@ -7024,6 +7082,9 @@ def _representative_response(sample: dict[str, Any]) -> Any:
         return Response(status_code, json=sample["sample_response"])
     if sample["response_shape"] == "stream":
         return Response(status_code, content=sample["sample_response"].encode(), headers={"content-type": f"{_EVENT_STREAM}; charset=utf-8"})
+    if sample["response_shape"] == "binary":
+        magic = bytes.fromhex(sample.get("binary_magic_hex", ""))
+        return Response(status_code, content=magic + b"contract-roundtrip", headers={"content-type": sample["media_type"]})
     return Response(status_code)
 
 
@@ -7094,10 +7155,30 @@ export interface operations {
             };
         };
     };
+    download_pack: {
+        responses: {
+            /** @description Successful Response */
+            200: {
+                content: {
+                    "application/zip": string;
+                };
+            };
+        };
+    };
 }
 """
 
 _ITEM_REF = {"$ref": "#/components/schemas/Item"}
+_BINARY_MEDIA_TYPE = "application/zip"
+_BINARY_MAGIC_HEX = "504b0304"
+_BINARY_SHAPE: dict[str, Any] = {
+    "path": "/items/pack",
+    "method": "get",
+    "operation_id": "download_pack",
+    "response_shape": "binary",
+    "media_type": _BINARY_MEDIA_TYPE,
+    "binary_magic_hex": _BINARY_MAGIC_HEX,
+}
 
 
 def _shape_app_schema() -> dict[str, Any]:
@@ -7106,6 +7187,7 @@ def _shape_app_schema() -> dict[str, Any]:
             "/items": {"get": {"operationId": "list_items", "responses": {"200": {"content": {_JSON: {"schema": {"type": "array", "items": _ITEM_REF}}}}}}},
             "/items/{item_id}": {"delete": {"operationId": "delete_item", "responses": {"204": {"description": "Successful Response"}}}},
             "/items/stream": {"post": {"operationId": "stream_items", "responses": {"200": {"content": {_EVENT_STREAM: {"schema": {"type": "string"}}}}}}},
+            "/items/pack": {"get": {"operationId": "download_pack", "responses": {"200": {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}}}},
         },
         "components": {"schemas": {"Item": {"type": "object", "required": ["id", "count"], "properties": {"id": {"type": "string"}, "count": {"type": "integer"}}}}},
     }
@@ -7128,7 +7210,7 @@ _STREAM_SHAPE: dict[str, Any] = {
 }
 
 
-@pytest.mark.parametrize("sample", [_LIST_SHAPE, _EMPTY_SHAPE, _STREAM_SHAPE], ids=["list", "empty", "stream"])
+@pytest.mark.parametrize("sample", [_LIST_SHAPE, _EMPTY_SHAPE, _STREAM_SHAPE, _BINARY_SHAPE], ids=["list", "empty", "stream", "binary"])
 def test_shape_rules_accept_a_right_response(sample: dict[str, Any]) -> None:
     schema = _shape_app_schema()
     assert not shaped_contract_mismatches(sample, schema, _SHAPE_TS)
@@ -7194,13 +7276,32 @@ def test_stream_rule_rejects_a_wrong_response(content_type: str, body: str, expe
 
 
 @pytest.mark.parametrize(
+    ("content_type", "body", "expected"),
+    [
+        ("application/json", b"{}", "expected content type application/zip"),
+        (_BINARY_MEDIA_TYPE, b"", "binary: the body is empty"),
+        (_BINARY_MEDIA_TYPE, b"not-a-zip", "does not start with the declared magic"),
+    ],
+    ids=["content-type", "empty-body", "wrong-magic"],
+)
+def test_binary_rule_rejects_a_wrong_response(content_type: str, body: bytes, expected: str) -> None:
+    from httpx import Response
+
+    response = Response(200, content=body, headers={"content-type": content_type})
+    problems = shaped_response_mismatches(_BINARY_SHAPE, response, _shape_app_schema(), _SHAPE_TS)
+    assert any(expected in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
     ("sample", "old", "new", "expected"),
     [
         (_LIST_SHAPE, '["Item"][];', '["Item"];', "not an array of a named schema"),
         (_EMPTY_SHAPE, "content?: never;", 'content: {\n                    "application/json": unknown;\n                };', "frontend type declares content"),
         (_STREAM_SHAPE, '"text/event-stream": string;', '"application/json": unknown;', "frontend type must declare only"),
+        (_BINARY_SHAPE, '"application/zip": string;', '"application/json": unknown;', "frontend type must declare only"),
+        (_BINARY_SHAPE, '"application/zip": string;', '"application/zip": number;', "must be string"),
     ],
-    ids=["list", "empty", "stream"],
+    ids=["list", "empty", "stream", "binary-wrong-media-type", "binary-wrong-type"],
 )
 def test_shape_rules_reject_a_wrong_generated_type(sample: dict[str, Any], old: str, new: str, expected: str) -> None:
     problems = shaped_contract_mismatches(sample, _shape_app_schema(), _SHAPE_TS.replace(old, new))
@@ -7213,8 +7314,10 @@ def test_shape_rules_reject_a_wrong_generated_type(sample: dict[str, Any], old: 
         (_LIST_SHAPE, "200", {_JSON: {"schema": _ITEM_REF}}, "not a JSON array"),
         (_EMPTY_SHAPE, "204", {_JSON: {"schema": _ITEM_REF}}, "204 response declares content"),
         (_STREAM_SHAPE, "200", {_JSON: {"schema": {}}}, "OpenAPI success response must declare only"),
+        (_BINARY_SHAPE, "200", {_JSON: {"schema": _ITEM_REF}}, "OpenAPI success response must declare only"),
+        (_BINARY_SHAPE, "200", {_BINARY_MEDIA_TYPE: {"schema": {"type": "string"}}}, "must be a binary string"),
     ],
-    ids=["list", "empty", "stream"],
+    ids=["list", "empty", "stream", "binary-wrong-media-type", "binary-not-binary-schema"],
 )
 def test_shape_rules_reject_a_wrong_openapi_declaration(sample: dict[str, Any], status_code: str, content: dict[str, Any], expected: str) -> None:
     schema = _shape_app_schema()
@@ -7231,10 +7334,20 @@ def test_shape_rules_read_the_real_generated_contract() -> None:
     ts_text = _frontend_schema_text()
     listing = {"path": "/api/v1/me/assistant/skills", "method": "get", "operation_id": "list_user_skills_api_v1_me_assistant_skills_get", "response_shape": "list"}
     deletion = {"path": "/api/v1/me/assistant/skills/{skill_id}", "method": "delete", "operation_id": "delete_user_skill_api_v1_me_assistant_skills__skill_id__delete", "response_shape": "empty"}
+    pack = {
+        "path": "/api/v1/compliance/release-evidence/{release_id}/pack",
+        "method": "get",
+        "operation_id": "get_release_evidence_pack_endpoint_api_v1_compliance_release_evidence__release_id__pack_get",
+        "response_shape": "binary",
+        "media_type": _BINARY_MEDIA_TYPE,
+        "binary_magic_hex": _BINARY_MAGIC_HEX,
+    }
 
     assert not shaped_contract_mismatches(listing, app_schema, ts_text)
     assert not shaped_contract_mismatches(deletion, app_schema, ts_text)
+    assert not shaped_contract_mismatches(pack, app_schema, ts_text)
     assert _ts_response_content(ts_text, listing["operation_id"], 200) == {_JSON: 'components["schemas"]["SkillResponse"][]'}
+    assert _ts_response_content(ts_text, pack["operation_id"], 200) == {_BINARY_MEDIA_TYPE: "string"}
 
 
 class _FakeStreamModel:
@@ -7257,10 +7370,28 @@ def fake_stream_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(assistant, "_build_backend", lambda *_args, **_kwargs: _FakeStreamModel())
 
 
+async def _seed_release_evidence_pack(db_engine: Any, org_id: uuid.UUID) -> uuid.UUID:
+    """Insert one signed release-evidence record carrying a stored zip pack."""
+    record_id = uuid.uuid4()
+    pack = bytes.fromhex(_BINARY_MAGIC_HEX) + b"contract-roundtrip-release-pack"
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO release_evidence_records (id, organisation_id, from_ref, to_ref, head_sha, outcome, "
+                "detail, policy, signer_identity, commit_shas, tickets, run_count, pack_size, pack_zip) "
+                "VALUES (:id, :oid, 'v0.1.0', 'v0.2.0', :head, 'signed', 'contract round-trip', 'single_admin', "
+                "'integration-test@example.com', '[]'::jsonb, '[]'::jsonb, 0, :size, :pack)",
+            ),
+            {"id": str(record_id), "oid": str(org_id), "head": "a" * 40, "size": len(pack), "pack": pack},
+        )
+    return record_id
+
+
 @pytest.mark.parametrize("sample", SHAPED_SAMPLED_ROUTES, ids=[route["operation_id"] for route in SHAPED_SAMPLED_ROUTES])
 async def test_live_shaped_response_matches_its_contract(
     sample: dict[str, Any],
     integration_client: AsyncClient,
+    db_engine: Any,
     write_org: tuple[uuid.UUID, uuid.UUID],
     fake_stream_model: None,
 ) -> None:
@@ -7398,6 +7529,9 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{tag_id}", seeded.json()["id"])
+    elif sample.get("seed") == "release_evidence_pack":
+        record_id = await _seed_release_evidence_pack(db_engine, org_id)
+        url = url.replace("{release_id}", str(record_id))
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 
