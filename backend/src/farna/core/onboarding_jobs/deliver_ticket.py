@@ -594,7 +594,7 @@ def validate_agent_claims(raw: AgentClaims | Mapping[str, Any] | None) -> AgentC
     if raw is None:
         return AgentClaims.empty()
     if isinstance(raw, AgentClaims):
-        return raw
+        return validate_agent_claims(raw.to_dict())
     if not isinstance(raw, Mapping):
         raise DeliverValidationError("agent claims must be an object")
     summary_raw = raw.get("summary")
@@ -945,7 +945,7 @@ async def execute_deliver_job(
     request = DeliverSandboxRequest(
         provider=deliver_input.provider.value,
         location=location,
-        workspace=deliver_input.workspace,
+        workspace=location if deliver_input.provider is CodeSourceProvider.LOCAL else None,
         ref=deliver_input.ref,
         branch=branch,
         prompt_input=prompt_input,

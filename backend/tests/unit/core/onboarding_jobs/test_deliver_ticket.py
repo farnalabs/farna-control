@@ -403,8 +403,9 @@ def test_validate_agent_claims_accepts_none_instance_and_defaults() -> None:
     empty = validate_agent_claims(None)
     assert empty == AgentClaims.empty()
     assert empty.to_dict() == {"summary": "", "claimed_files": [], "claimed_checks": []}
-    provided = AgentClaims(summary="done", claimed_files=("a.py",))
-    assert validate_agent_claims(provided) is provided
+    provided = AgentClaims(summary=f"done {SECRET_TOKEN}", claimed_files=("a.py",))
+    validated = validate_agent_claims(provided)
+    assert validated == AgentClaims(summary="done [REDACTED]", claimed_files=("a.py",))
     defaults = validate_agent_claims({"summary": "  done  "})
     assert defaults.summary == "done"
     assert not defaults.claimed_files
@@ -678,6 +679,7 @@ async def test_execute_local_job_returns_worktree_without_forge_writes(tmp_path:
     request = sandbox.requests[0]
     assert request.provider == "local"
     assert request.location == canonical_workspace
+    assert request.workspace == canonical_workspace
     assert 'label="task"' in request.prompt_input
     assert "provider=local" in request.prompt_input
     assert not list(_schema_validator().iter_errors(outcome.to_dict()))
