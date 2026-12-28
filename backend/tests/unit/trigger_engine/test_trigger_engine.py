@@ -1897,6 +1897,65 @@ async def test_handle_webhook_event_value_filter_absent_unchanged() -> None:
     assert te.validation_result == "accepted"
 
 
+@pytest.mark.parametrize(
+    "filters_config",
+    [
+        pytest.param([], id="empty-list"),
+        pytest.param("", id="empty-string"),
+        pytest.param(0, id="zero"),
+        pytest.param(False, id="false"),
+    ],
+)
+async def test_handle_webhook_event_value_filter_falsy_malformed_config_rejects(filters_config: Any) -> None:
+    """Falsy malformed event_filters configs still reach the matcher and reject."""
+    trigger = _make_trigger(extra_config={"event_filters": filters_config})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    with (
+        patch("farna.core.trigger_engine.create_run") as mock_create,
+        pytest.raises(EventNotAcceptedError, match="event value filters"),
+    ):
+        await TriggerEngine().handle_webhook(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=b'{"action": "submitted"}',
+            raw_payload={"action": "submitted"},
+            hmac_signature=None,
+            modulo_timestamp=str(_VALID_TS),
+            snapshot_id=_SNAP,
+        )
+
+    mock_create.assert_not_called()
+    assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+
+
+async def test_handle_webhook_event_value_filter_empty_dict_passes() -> None:
+    """An empty event_filters dict constrains nothing and the event is accepted."""
+    trigger = _make_trigger(extra_config={"event_filters": {}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+    raw_payload = {"action": "opened", "review": {"state": "approved"}}
+
+    run_mock = MagicMock(id=uuid.uuid4())
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock),
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        run, te, _ = await TriggerEngine().handle_webhook(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=b'{"action": "opened", "review": {"state": "approved"}}',
+            raw_payload=raw_payload,
+            hmac_signature=None,
+            modulo_timestamp=str(_VALID_TS),
+            snapshot_id=_SNAP,
+        )
+
+    assert run is run_mock
+    assert te.validation_result == "accepted"
+
+
 # TriggerEngine.handle_webhook — event_exclude_filters (FAR-3652)
 
 

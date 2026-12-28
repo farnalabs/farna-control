@@ -2276,7 +2276,7 @@ class TriggerEngine:
                 )
 
         event_filters = cfg.get("event_filters")
-        if event_filters and not _matches_event_filters(delivery.raw_payload, event_filters):
+        if event_filters is not None and not _matches_event_filters(delivery.raw_payload, event_filters):
             _log.info(
                 "%s event value filter not accepted for trigger %s (event_filters=%s, payload_keys=%s)",
                 log_prefix,
