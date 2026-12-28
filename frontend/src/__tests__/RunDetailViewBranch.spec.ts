@@ -19,6 +19,98 @@ import {
   overrideDialogStub,
   postMock,
 } from './helpers/runDetailViewHarness'
+import type { RunPrContext, WorkItemRef } from '../composables/useGithubWorkItems'
+
+interface RevealedPromptEntry {
+  prompt: string
+  messages: { role: string; content: string }[]
+  tokenCount: number
+  promptAlwaysVisible: boolean
+}
+
+interface SelectedPromptState {
+  nodeName: string
+  prompt: string
+  tokenCount: number | null
+}
+
+/** The RunDetailView `<script setup>` bindings this spec exercises directly on
+ *  the mounted instance. The view does not `defineExpose` them, so they are
+ *  read through a runtime predicate rather than an unchecked cast. */
+interface RunDetailSetup {
+  prTitle: (item: WorkItemRef) => string | null
+  revealPrompt: (nodeName: string) => Promise<void>
+  revealedPrompts: Record<string, RevealedPromptEntry | null>
+  selectedPrompt: SelectedPromptState | null
+  prContext: RunPrContext | null
+  error: string | null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isRunPrContext(value: unknown): value is RunPrContext {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.fullName === 'string' &&
+    typeof value.number === 'string' &&
+    (value.title === null || typeof value.title === 'string')
+  )
+}
+
+function isSelectedPrompt(value: unknown): value is SelectedPromptState {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.nodeName === 'string' &&
+    typeof value.prompt === 'string' &&
+    (value.tokenCount === null || typeof value.tokenCount === 'number')
+  )
+}
+
+function isPromptMessage(value: unknown): value is { role: string; content: string } {
+  return isRecord(value) && typeof value.role === 'string' && typeof value.content === 'string'
+}
+
+function isRevealedPromptEntry(value: unknown): value is RevealedPromptEntry {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.prompt === 'string' &&
+    Array.isArray(value.messages) &&
+    value.messages.every(isPromptMessage) &&
+    typeof value.tokenCount === 'number' &&
+    typeof value.promptAlwaysVisible === 'boolean'
+  )
+}
+
+function isRunDetailSetup(vm: object): vm is RunDetailSetup {
+  return (
+    'prTitle' in vm &&
+    typeof vm.prTitle === 'function' &&
+    'revealPrompt' in vm &&
+    typeof vm.revealPrompt === 'function' &&
+    'revealedPrompts' in vm &&
+    isRecord(vm.revealedPrompts) &&
+    Object.values(vm.revealedPrompts).every(
+      (entry) => entry === null || isRevealedPromptEntry(entry),
+    ) &&
+    'selectedPrompt' in vm &&
+    (vm.selectedPrompt === null || isSelectedPrompt(vm.selectedPrompt)) &&
+    'prContext' in vm &&
+    (vm.prContext === null || isRunPrContext(vm.prContext)) &&
+    'error' in vm &&
+    (vm.error === null || typeof vm.error === 'string')
+  )
+}
+
+/** Narrow the mounted component's setup bindings to {@link RunDetailSetup}. */
+function runDetailVm(wrapper: { vm: object }): RunDetailSetup {
+  const vm = wrapper.vm
+  if (!isRunDetailSetup(vm)) {
+    throw new Error('RunDetailView did not expose the setup bindings this spec exercises')
+  }
+  return vm
+}
 
 beforeEach(beforeEachRunDetail)
 
@@ -188,7 +280,7 @@ describe('RunDetailView — branch coverage sweep', () => {
       }),
       { input_payload: { repository: { full_name: 'org/repo' }, pull_request: { number: '1', title: 'PR Title' } } },
     )
-    const vm = wrapper.vm as any
+    const vm = runDetailVm(wrapper)
     // github_issue items should NOT return a PR title even with matching context
     expect(vm.prTitle({ kind: 'github_issue', ref: 'org/repo#1' })).toBeNull()
   })
@@ -270,7 +362,7 @@ describe('RunDetailView — branch coverage sweep', () => {
 
     // First call — fetches from API and caches
     postMock.mockResolvedValueOnce({ data: { prompt: 'test prompt', messages: [], token_count: 10, prompt_always_visible: false }, error: undefined })
-    const vm = wrapper.vm as any
+    const vm = runDetailVm(wrapper)
     await vm.revealPrompt('n1')
     await flushPromises()
     await nextTick()
@@ -303,13 +395,13 @@ describe('RunDetailView — branch coverage sweep', () => {
     await btns[0].trigger('click')
     await flushPromises()
     await nextTick()
-    const vm = wrapper.vm as any
+    const vm = runDetailVm(wrapper)
     expect(vm.error).toContain('reveal_failed')
   })
 
   // -- artifactDownloadUrl: null runId --
   it('returns # for null runId in artifactDownloadUrl', async () => {
-    const wrapper = await mountWith(baseRun({ run_id: null as any }), {
+    const wrapper = await mountWith(baseRun({ run_id: null }), {
       outputs_json: { n1: { output: {} } },
       node_telemetry: { n1: { agent_stdout: 'log' } },
     })
@@ -459,7 +551,7 @@ describe('RunDetailView — payload normalisation branches', () => {
     ['a missing number field', undefined, false, ''],
   ])('normalises a pull_request number that is %s', async (_label, number, present, expected) => {
     const wrapper = await mountWith(baseRun(), ioWithNumber(number, present))
-    const vm = wrapper.vm as unknown as { prContext: { number: string } | null }
+    const vm = runDetailVm(wrapper)
     expect(vm.prContext?.number).toBe(expected)
     wrapper.unmount()
   })
@@ -469,7 +561,7 @@ describe('RunDetailView — payload normalisation branches', () => {
       outputs_json: { n1: { output: {} } },
     })
     postMock.mockResolvedValueOnce({ data: null, error: { detail: { code: 'boom' } } })
-    const vm = wrapper.vm as unknown as { revealPrompt: (name: string) => Promise<void>; error: string }
+    const vm = runDetailVm(wrapper)
     await vm.revealPrompt('n1')
     await flushPromises()
     expect(vm.error).toContain('{"code":"boom"}')
@@ -480,7 +572,7 @@ describe('RunDetailView — payload normalisation branches', () => {
       outputs_json: { n1: { output: {} } },
     })
     postMock.mockResolvedValueOnce({ data: null, error: {} })
-    const vm = wrapper.vm as unknown as { revealPrompt: (name: string) => Promise<void>; error: string }
+    const vm = runDetailVm(wrapper)
     await vm.revealPrompt('n1')
     await flushPromises()
     expect(vm.error).not.toContain('[object Object]')
