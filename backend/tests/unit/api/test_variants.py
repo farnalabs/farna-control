@@ -671,6 +671,45 @@ class TestUpdateGroup:
             result = await update_group(group_id, body, mock_session, principal)
         assert result["name"] == "updated"
 
+    async def test_serializes_response_inside_the_open_transaction(self) -> None:
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        mock_group = MagicMock()
+        mock_group.id = group_id
+        mock_group.pipeline_id = uuid.uuid4()
+        mock_group.variants = []
+        tx_open = [True]
+        begin_ctx = mock_session.begin.return_value
+        begin_ctx.__aexit__ = AsyncMock(side_effect=lambda *args: tx_open.__setitem__(0, False))
+        seen: list[bool] = []
+
+        def _capture(group: Any) -> dict[str, Any]:
+            seen.append(tx_open[0])
+            return {"name": "updated"}
+
+        body = MagicMock()
+        body.pipeline_id = mock_group.pipeline_id
+        body.name = "updated"
+        body.description = None
+        body.variants = []
+        body.selection_strategy = "weighted"
+        body.max_concurrent_runs = 5
+        body.degraded_checks = False
+        body.model_dump.return_value = {}
+
+        with (
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=None),
+            patch("farna.api.routes.variants.update_variant_group", new_callable=AsyncMock, return_value=mock_group),
+            patch("farna.api.routes.variants._variant_to_response", side_effect=_capture),
+        ):
+            result = await update_group(group_id, body, mock_session, principal)
+
+        assert result == {"name": "updated"}
+        assert seen == [True]
+        mock_session.refresh.assert_awaited_once_with(mock_group)
+
     async def test_raises_404_when_not_found(self) -> None:
         principal = make_mock_principal()
         mock_session = make_session_mock()
@@ -1541,6 +1580,33 @@ class TestRestoreGroup:
         ):
             result = await restore_group(group_id, mock_session, principal)
         assert result["name"] == "restored"
+
+    async def test_serializes_response_inside_the_open_transaction(self) -> None:
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        mock_group = MagicMock()
+        mock_group.id = group_id
+        mock_group.pipeline_id = uuid.uuid4()
+        mock_group.variants = []
+        tx_open = [True]
+        begin_ctx = mock_session.begin.return_value
+        begin_ctx.__aexit__ = AsyncMock(side_effect=lambda *args: tx_open.__setitem__(0, False))
+        seen: list[bool] = []
+
+        def _capture(group: Any) -> dict[str, Any]:
+            seen.append(tx_open[0])
+            return {"name": "restored"}
+
+        with (
+            patch("farna.api.routes.variants.restore_variant_group", new_callable=AsyncMock, return_value=mock_group),
+            patch("farna.api.routes.variants._variant_to_response", side_effect=_capture),
+        ):
+            result = await restore_group(group_id, mock_session, principal)
+
+        assert result == {"name": "restored"}
+        assert seen == [True]
+        mock_session.refresh.assert_awaited_once_with(mock_group)
 
     async def test_raises_404_when_not_found(self) -> None:
         principal = make_mock_principal()

@@ -262,6 +262,11 @@ def _variant_to_response(group: Any) -> dict[str, Any]:
     }
 
 
+async def _variant_response_in_tx(session: AsyncSession, group: Any) -> dict[str, Any]:
+    await session.refresh(group)
+    return _variant_to_response(group)
+
+
 @router.post(
     "",
     response_model=VariantGroupResponse,
@@ -433,6 +438,7 @@ async def update_group(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("variant.update"),
 ) -> dict[str, Any]:
+    response: dict[str, Any] | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -462,6 +468,8 @@ async def update_group(
                 max_concurrent_runs=req.max_concurrent_runs,
                 degraded_checks=req.degraded_checks,
             )
+            if group is not None:
+                response = await _variant_response_in_tx(session, group)
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_UPDATE_GROUP)
         raise HTTPException(
@@ -489,9 +497,9 @@ async def update_group(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
-    if group is None:
+    if response is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_VARIANT_GROUP_NOT_FOUND)
-    return _variant_to_response(group)
+    return response
 
 
 @router.delete(
@@ -556,6 +564,7 @@ async def restore_group(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("variant.create"),
 ) -> dict[str, Any]:
+    response: dict[str, Any] | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -567,6 +576,7 @@ async def restore_group(
                     pipeline_id=group.pipeline_id,
                     snapshot_ids=_collect_snapshot_ids(group.variants),
                 )
+                response = await _variant_response_in_tx(session, group)
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_RESTORE_GROUP)
         raise HTTPException(
@@ -594,9 +604,9 @@ async def restore_group(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
-    if group is None:
+    if response is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Variant group not found or not deleted")
-    return _variant_to_response(group)
+    return response
 
 
 @router.post(
