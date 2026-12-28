@@ -21,6 +21,7 @@ from fastapi import FastAPI, Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from farna.api.models.problem import ProblemDetail, ProblemType
+from farna.auth.scim_oauth import InvalidScimTokenError, ScimTokenClaims, decode_access_token
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
 from farna.core.rate_limiter import RateLimiterRegistry, RateLimitRule, TokenBucket
 from farna.core.runtime_config.key_bridge import override_or
@@ -857,6 +858,11 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     caller's traffic exhaust the valid identity provider's budget. The global
     failure ceiling absorbs what the per-IP bucket used to bound.
 
+    A signature-valid, unexpired OAuth access token counts as a
+    valid credential too, and is bucketed by its client id rather than by the
+    token, so minting a fresh token never buys a fresh request budget. The
+    token endpoint itself presents no bearer and is bucketed by source IP.
+
     A request presenting the configured SCIM token bypasses the failed-auth
     lockout (including the global one) so another token's guesses cannot lock
     the valid identity provider out. It still consumes the request ceiling, so
@@ -879,6 +885,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         self._window_s = resolved.scim_rate_limit_window_seconds
         self._bypass_token = resolved.ratelimit_bypass_token
         self._valid_token = resolved.scim_token
+        self._secret_key = resolved.secret_key
         self._registry = registry or _create_registry(resolved)
         if isinstance(self._registry, _NoopRateLimiter):
             # The shared request ceiling needs Redis, exactly like the auth
@@ -900,6 +907,10 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         token_key = _scim_token_key(request)
         presented_token = _bearer_token(request)
         valid_token = self._presented_token_is_valid(presented_token)
+        oauth_claims = self._oauth_claims(presented_token)
+        if oauth_claims is not None:
+            valid_token = True
+            token_key = f"client:{oauth_claims.client_id}"
         ip_key = f"ip:{_request_client_ip(request)}"
         failure_keys = [ip_key] if token_key is None else [ip_key, token_key]
 
@@ -950,6 +961,19 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         if not presented_token or not self._valid_token:
             return False
         return hmac.compare_digest(presented_token.encode("utf-8"), self._valid_token.encode("utf-8"))
+
+    def _oauth_claims(self, presented_token: str | None) -> ScimTokenClaims | None:
+        """The verified claims of a presented OAuth access token, else ``None``.
+
+        Signature and expiry only: revocation is enforced by the route, so a
+        revoked token is refused there and still consumes this request budget.
+        """
+        if not presented_token:
+            return None
+        try:
+            return decode_access_token(presented_token, self._secret_key)
+        except InvalidScimTokenError:
+            return None
 
     def _is_limited_request(self, request: Request) -> bool:
         if not self._enabled or not _is_scim_path(request.url.path):

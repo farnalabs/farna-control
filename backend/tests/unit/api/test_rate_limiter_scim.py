@@ -9,6 +9,7 @@ the failed-auth lockout.
 
 import asyncio
 import hashlib
+import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,6 +27,7 @@ from farna.api.middleware.rate_limiter import (
     _scim_token_key,
     _ScimFailureTracker,
 )
+from farna.auth.scim_oauth import mint_access_token
 from farna.core.rate_limiter import RateLimiterRegistry
 from farna.settings import Settings
 from tests.unit.scim.helpers import assert_scim_error
@@ -645,3 +647,21 @@ class TestScimRequestHelpers:
 
     def test_client_ip_falls_back_to_unknown(self) -> None:
         assert _request_client_ip(self._request(client=None, headers=[])) == "unknown"
+
+
+class TestScimOauthAccessTokens:
+    def test_access_token_is_bucketed_by_client_and_bypasses_the_lockout(self) -> None:
+        token = mint_access_token(client_id="scim_abc", organisation_id=uuid.uuid4(), generation=1, secret_key=_settings().secret_key)
+        registry = _FakeRegistry()
+        tracker = _FakeFailureTracker(locked={"ip:testclient"}, global_locked=True)
+        with TestClient(_make_app(registry=registry, failure_tracker=tracker)) as client:
+            resp = client.get("/scim/v2/Users", headers=_auth(token))
+        assert resp.status_code == 200
+        assert registry.checked == ["scim:client:scim_abc"]
+
+    def test_forged_access_token_is_treated_as_an_unknown_credential(self) -> None:
+        token = mint_access_token(client_id="scim_abc", organisation_id=uuid.uuid4(), generation=1, secret_key="b" * 32)
+        tracker = _FakeFailureTracker(global_locked=True)
+        with TestClient(_make_app(failure_tracker=tracker)) as client:
+            resp = client.get("/scim/v2/Users", headers=_auth(token))
+        assert resp.status_code == 429

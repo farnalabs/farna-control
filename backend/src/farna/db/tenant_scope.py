@@ -267,6 +267,7 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("teams", TenantScope.ORG_GLOBAL, justification="Teams are the separation boundary itself (ADR 070 §6): the roster must be readable within the org for the team predicate and every membership lookup to resolve."),
     TableScope("team_memberships", TenantScope.ORG_GLOBAL, justification="Team membership is the table the team predicate itself joins (ADR 070 §6); scoping it per team would make the policy evaluate against a filtered set."),
     TableScope("org_memberships", TenantScope.ORG_GLOBAL, justification="Organisation membership is read to resolve a principal's role before any team identity exists, and it is the table that grants team membership (ADR 070 §6)."),
+    TableScope("scim_oauth_clients", TenantScope.ORG_GLOBAL, justification="SCIM OAuth client credentials are org-level identity config, like sso_providers: the token endpoint reads them before any principal or team exists, scoped to the configured SCIM organisation."),
     TableScope("scim_rejected_writes", TenantScope.ORG_GLOBAL, justification="Rejected identity-provider writes belong to the organisation SCIM provisions into; only org admins read them, and the row has no team or account owner."),
     TableScope("sso_providers", TenantScope.ORG_GLOBAL, justification="SSO provider configuration is org-level identity config: one identity provider per organisation, read during login before any team is known (ADR 070 §6)."),
     # ── org_global: organisation configuration and shared catalogues ────────

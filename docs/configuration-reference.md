@@ -914,8 +914,12 @@ explicit opt-in for development and validation only. The `scim` feature flag is
 granted by the Team-tier `identity` entitlement; a plan without it answers HTTP
 `402` with the SCIM error envelope.
 
-The surface is self-hosted and single-organisation only: one shared bearer token
-targets one explicitly configured organisation, there is no multi-tenant or
+Identity providers may instead use
+[OAuth 2.0 client credentials](./scim/oauth-client-credentials.md) (not yet
+verified against a real Okta or Entra tenant).
+
+The surface is self-hosted and single-organisation only: the shared bearer token
+or an OAuth client targets one explicitly configured organisation, there is no multi-tenant or
 shared deployment, and per-tenant tokens are not built. See the DRAFT
 [SCIM operator guide](./scim/provisioning.md) and
 [conformance matrix](./scim/conformance-matrix.md) for the operator guide,

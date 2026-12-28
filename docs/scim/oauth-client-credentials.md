@@ -1,0 +1,107 @@
+# SCIM authentication with OAuth 2.0 client credentials
+
+> **Not yet verified against real Okta or Microsoft Entra ID.** Everything below
+> comes from the code, its tests and the vendors' public documentation. No Okta
+> or Entra tenant has driven this flow. SCIM itself is disabled by default and
+> planned for Beta; see [provisioning.md](provisioning.md).
+
+`/scim/v2` accepts either of two bearer credentials. The static
+`FARNA_CONTROL_SCIM_TOKEN` works as before. An OAuth 2.0 client credentials
+client (RFC 6749 section 4.4) is the alternative: the identity provider
+exchanges a client id and secret for a short-lived access token. With OAuth you
+do not need to set `FARNA_CONTROL_SCIM_TOKEN` at all.
+
+## Prerequisites
+
+- `FARNA_CONTROL_SCIM_ENABLED=true`.
+- `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` set to your organisation. SCIM stays
+  single-organisation: only that organisation's admins can create or rotate a
+  client, and only its clients are issued tokens.
+- `FARNA_CONTROL_PUBLIC_URL` set, so the URLs shown in the app are correct.
+- A plan that grants the `scim` feature.
+
+## Create a client
+
+As an organisation admin, open the SSO settings page and use **SCIM provisioning
+clients**. Name the client, create it and copy the client secret: it is shown
+once and only a hash is stored. The card also shows the two URLs you need:
+
+| Value | URL |
+|---|---|
+| SCIM base URL (Tenant URL) | `https://<your-install>/scim/v2` |
+| Token endpoint | `https://<your-install>/scim/oauth/token` |
+
+The same actions are available at `/api/v1/admin/scim/clients`
+(`GET` to list, `POST` with `{"name": "..."}` to create,
+`POST .../{id}/rotate`, `DELETE .../{id}`). Create, rotate and revoke require a
+signed-in admin. The list also accepts an admin `mk_` API key.
+
+## Microsoft Entra ID
+
+Microsoft's
+[SCIM tutorial](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups)
+(read 2026-12-28) describes these fields on a non-gallery app's provisioning
+configuration:
+
+1. **Authentication method**: OAuth2 Client Credentials Grant.
+2. **Tenant URL**: the SCIM base URL.
+3. **OAuth token endpoint**: the token endpoint.
+4. **Client ID** and **Client Secret**.
+5. **How credentials are sent**: Header (HTTP Basic), Body or Both. All three
+   are accepted. With Both, the two copies must be identical or the request is
+   refused.
+6. **OAuth 2.0 scopes**: leave empty. Any value is ignored.
+
+Then run **Test Connection**.
+
+## Okta
+
+Okta's
+[SCIM provisioning help page](https://help.okta.com/en-us/content/topics/apps/apps_app_integration_wizard_scim.htm)
+(read 2026-12-28) says to select OAuth 2.0 authentication, choose the **Client
+Credentials** grant, then provide the access token and authorization endpoints,
+client ID and client secret. It also says SCIM provisioning can be added to
+custom SAML or SWA integrations, and to OIDC integrations created with the
+Okta Integration Wizard.
+
+- **SCIM connector base URL**: the SCIM base URL.
+- **Access token endpoint URI**: the token endpoint.
+- **Client ID** and **Client Secret**: from the client you created.
+- **Authorization endpoint**: Farna Control has none, because this grant does
+  not use one. If Okta insists on a value, we do not yet know what it does with
+  it.
+
+Okta's page does not say how it sends the credentials; both HTTP Basic and the
+request body are accepted.
+
+## The token request
+
+```bash
+curl -s -X POST "https://<your-install>/scim/oauth/token" \
+  -u "$SCIM_CLIENT_ID:$SCIM_CLIENT_SECRET" \
+  -d grant_type=client_credentials
+```
+
+The response is
+`{"access_token": "...", "token_type": "Bearer", "expires_in": 3600, "scope": "scim"}`.
+
+- Errors use the RFC 6749 shape: `invalid_client` (401), `invalid_request`,
+  `unsupported_grant_type` and `unauthorized_client` (400, plan does not grant
+  SCIM).
+- Credentials in the URL are refused.
+- The access token works only on `/scim/v2`.
+
+## Rotation and revocation
+
+Rotating a secret or revoking a client takes effect on the next request: old
+secrets and already-issued tokens stop working at once. There is no overlap
+window, so after a rotation update the identity provider straight away.
+Revocation cannot be undone.
+
+## Limits and audit
+
+The SCIM rate limit and failed-auth lockout cover the token endpoint. Requests
+with an access token are counted per client. Create, rotate, revoke, refused
+token requests and requests using a revoked or rotated token are written to the
+audit log. Secrets and tokens are never logged. Rotating `SECRET_KEY`
+invalidates outstanding access tokens; client secrets keep working.

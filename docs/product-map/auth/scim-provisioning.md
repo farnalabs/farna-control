@@ -68,10 +68,11 @@ IdP conformance run below), not a claim that the feature is available.
 
 API-only SCIM 2.0 provisioning surface (`/scim/v2/*`) that, when enabled, lets an
 Enterprise identity provider (Okta, Microsoft Entra ID, ...) push users and groups
-into Farna Control so team membership syncs automatically from the IdP. There is
-deliberately **no UI**: SCIM is a machine-to-machine protocol driven by the IdP,
-so it is a backend-only plan feature (`scim`, `tier: team`) and the frontend
-`teamFeatureGateParity` suite lists it as a backend-only exception. Auth is a
+into Farna Control so team membership syncs automatically from the IdP. SCIM is a
+machine-to-machine protocol driven by the IdP (`scim`, `tier: team`); its only
+UI manages OAuth 2.0 client credentials clients, which are an alternative to the
+static token (see `docs/scim/oauth-client-credentials.md`; not yet verified
+against Okta or Entra). The static credential is a
 shared-secret bearer token (`FARNA_CONTROL_SCIM_TOKEN`) configured at boot rather
 than a user JWT, checked against a minimum strength at boot; rotation is the
 environment plus a restart (there is no runtime-config override). The target org
