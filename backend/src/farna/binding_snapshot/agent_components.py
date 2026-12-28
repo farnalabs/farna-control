@@ -25,8 +25,14 @@ _MCP_SUFFIX = ".jsonc"
 _SOURCE_AGENT_BUNDLE = "agent_bundle"
 _EXCLUDED = "<excluded>"
 _URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"']+")
-_ASSIGNMENT_RE = re.compile(r"^([^=:\s/]++)(\s*+[=:](?!//)\s*+)(.++)$", re.DOTALL)
+_ASSIGNMENT_RE = re.compile(r"([^=:\s/]++)\s*+[=:](?!//)\s*+(?=.)", re.DOTALL)
+_PACKAGE_VERSION_RE = re.compile(r":(?:latest|\d++(?:\.\d++){2})")
+_JSON_START_RE = re.compile(r"\s*+[\[{]\s*+[\"'\[{]")
+_TOKEN_RE = re.compile(r"[^\s\"']++")
+_USER_PASSWORD_RE = re.compile(r"[^:/@]*+:(?!@)")
 _SECRET_NAME_PARTS = ("auth", "cookie", "pass", "pwd")
+_SECRET_SHORT_FLAGS = frozenset({"-p", "-u"})
+_BOOLEAN_FLAG_PREFIXES = ("--no-", "--disable-", "--skip-")
 
 _REASON_USAGE = "Skill and MCP server use is not observed; the record lists what the pinned agent bundle offers."
 _REASON_UNLISTED = "Skills and MCP servers configured by the sandbox image, the workspace repository or node commands are not observed."
@@ -54,35 +60,84 @@ def _derived(method: str) -> dict[str, str]:
 
 
 def _strip_url(match: re.Match[str]) -> str:
+    scheme, _, rest = match.group(0).partition("://")
+    authority, slash, path = rest.partition("/")
     try:
-        parts = urlsplit(match.group(0))
+        parts = urlsplit(f"{scheme}://{authority.rpartition('@')[2]}{slash}{path}")
+        _ = parts.port
     except ValueError:
         return _EXCLUDED
-    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def _strip_bare_userinfo(match: re.Match[str]) -> str:
+    token = match.group(0)
+    head, at, host = token.rpartition("@")
+    if not at or "://" in token or host.startswith("sha256:") or _PACKAGE_VERSION_RE.fullmatch(f":{host}"):
+        return token
+    flag, equals, value = head.partition("=") if head.startswith("-") else ("", "", head)
+    return f"{flag}{equals}{host}" if _USER_PASSWORD_RE.match(value) else token
 
 
 def _is_secret_name(name: str) -> bool:
+    if name in _SECRET_SHORT_FLAGS:
+        return True
     normalised = name.lstrip("-").lower().replace("-", "_")
-    return is_sensitive_key(normalised) or any(part in normalised for part in _SECRET_NAME_PARTS)
+    if is_sensitive_key(normalised) or "pat" in normalised.split("_"):
+        return True
+    remaining = normalised.replace("bypass", "")
+    return any(part in remaining for part in _SECRET_NAME_PARTS)
+
+
+def _is_package_version(text: str, assignment: re.Match[str]) -> bool:
+    name = assignment.group(1)
+    if name.startswith("-") or "-" not in name or is_sensitive_key(name):
+        return False
+    return _PACKAGE_VERSION_RE.fullmatch(text, assignment.end(1)) is not None
+
+
+def _scrub_json(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _EXCLUDED if _is_secret_name(key) else _scrub_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_json(item) for item in value]
+    return _without_secrets(value) if isinstance(value, str) else value
+
+
+def _without_json_secrets(blob: str) -> str:
+    try:
+        return json.dumps(_scrub_json(json.loads(blob)), sort_keys=True)
+    except (ValueError, RecursionError):
+        return _EXCLUDED
 
 
 def _without_secrets(text: str) -> str:
-    assignment = _ASSIGNMENT_RE.match(text)
-    if assignment and _is_secret_name(assignment.group(1)):
-        return f"{assignment.group(1)}{assignment.group(2)}{_EXCLUDED}"
-    return mask_secret_values_in_text(_URL_RE.sub(_strip_url, text))
+    position = 0
+    while True:
+        if _JSON_START_RE.match(text, position):
+            return text[:position] + _without_json_secrets(text[position:])
+        assignment = _ASSIGNMENT_RE.match(text, position)
+        if assignment is None:
+            break
+        if _is_secret_name(assignment.group(1)) and not _is_package_version(text, assignment):
+            return f"{text[: assignment.end()]}{_EXCLUDED}"
+        position = assignment.end()
+    stripped = _TOKEN_RE.sub(_strip_bare_userinfo, _URL_RE.sub(_strip_url, text))
+    return mask_secret_values_in_text(stripped)
+
+
+def _takes_secret_value(argument: str) -> bool:
+    if not argument.startswith("-") or "=" in argument:
+        return False
+    return not argument.startswith(_BOOLEAN_FLAG_PREFIXES) and _is_secret_name(argument)
 
 
 def _without_secret_arguments(arguments: list[Any]) -> list[str]:
     cleaned: list[str] = []
     exclude_next = False
     for argument in map(str, arguments):
-        if exclude_next and not argument.startswith("-"):
-            cleaned.append(_EXCLUDED)
-            exclude_next = False
-            continue
-        exclude_next = argument.startswith("-") and "=" not in argument and _is_secret_name(argument)
-        cleaned.append(_without_secrets(argument))
+        cleaned.append(_EXCLUDED if exclude_next else _without_secrets(argument))
+        exclude_next = _takes_secret_value(argument)
     return cleaned
 
 

@@ -155,6 +155,82 @@ def test_config_digest_changes_with_host_path_or_argument(first: dict[str, Any],
     assert _config_digest(first) != _config_digest(second)
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_stdio("--header=Authorization: fake-one"), _stdio("--header=Authorization: fake-two")),
+        (_stdio("--header=X-Api-Key: fake-one"), _stdio("--header=X-Api-Key: fake-two")),
+        (_stdio("-u", "fake-one"), _stdio("-u", "fake-two")),
+        (_stdio("-p", "fake-one"), _stdio("-p", "fake-two")),
+        (_stdio("-p=fake-one"), _stdio("-p=fake-two")),
+        (_stdio("--pat", "fake-one"), _stdio("--pat", "fake-two")),
+        (_stdio('{"api_key": "fake-one"}'), _stdio('{"api_key": "fake-two"}')),
+        (_stdio('--config={"a": [{"token": "fake-one"}]}'), _stdio('--config={"a": [{"token": "fake-two"}]}')),
+        (_stdio('{"token": "fake-one",}'), _stdio('{"token": "fake-two",}')),
+        (_stdio("--token", "-fake-one"), _stdio("--token", "-fake-two")),
+        (_stdio("--token", "--password", "fake-one"), _stdio("--token", "--password", "fake-two")),
+        (_stdio("alice:fake-one@db.example:5432"), _stdio("alice:fake-two@db.example:5432")),
+        (_stdio("--db=alice:fake=one@db.example"), _stdio("--db=alice:fake=two@db.example")),
+        (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:two#x@mcp.example/rpc")),
+        (_http("https://alice:one?x@mcp.example/rpc"), _http("https://alice:two?x@mcp.example/rpc")),
+        (_http("https://alice:one/x@mcp.example/rpc"), _http("https://alice:two/x@mcp.example/rpc")),
+    ],
+    ids=[
+        "header-auth",
+        "header-api-key",
+        "short-u",
+        "short-p",
+        "short-p-equals",
+        "pat",
+        "json-blob",
+        "json-config-flag",
+        "invalid-json",
+        "dash-value",
+        "consecutive-flags",
+        "bare-userinfo",
+        "bare-userinfo-flag",
+        "url-hash",
+        "url-question",
+        "url-slash",
+    ],
+)
+def test_config_digest_ignores_further_secret_forms(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) == _config_digest(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_stdio("--no-auth", "package-one"), _stdio("--no-auth", "package-two")),
+        (_stdio("--no-password", "package-one"), _stdio("--no-password", "package-two")),
+        (_stdio("--bypass-cache", "package-one"), _stdio("--bypass-cache", "package-two")),
+        (_stdio("mcp-auth:1.2.0"), _stdio("mcp-auth:1.3.0")),
+        (_stdio('{"mode": "one", "token": "fake"}'), _stdio('{"mode": "two", "token": "fake"}')),
+        (_stdio("{workspace}/one"), _stdio("{workspace}/two")),
+        (_stdio("npm:@scope/one@1.0.0"), _stdio("npm:@scope/two@1.0.0")),
+        (_stdio("npm:package-one@1.0.0"), _stdio("npm:package-two@1.0.0")),
+        (_stdio("registry:5000/one@sha256:abc"), _stdio("registry:5000/two@sha256:abc")),
+        (_stdio("image:1@sha256:abc"), _stdio("other:1@sha256:abc")),
+        (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:one#x@other.example/rpc")),
+    ],
+    ids=[
+        "no-auth",
+        "no-password",
+        "bypass-cache",
+        "package-version",
+        "json-non-secret",
+        "braced-placeholder",
+        "npm-scoped",
+        "npm-unscoped",
+        "image-port",
+        "image-tag",
+        "url-host",
+    ],
+)
+def test_config_digest_keeps_non_secret_parts(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) != _config_digest(second)
+
+
 def test_unparseable_url_is_excluded_from_the_config_digest() -> None:
     assert _config_digest(_http("https://[one/rpc")) == _config_digest(_http("https://[two/rpc"))
 
