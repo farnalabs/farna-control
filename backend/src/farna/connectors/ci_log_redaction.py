@@ -138,6 +138,9 @@ _GENERIC_RULE = CIRedactionRule(
     ),
 )
 
+_PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
+_PRIVATE_KEY_END = re.compile(r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
+
 GENERIC_CI_PROFILE = "generic"
 
 _CREDENTIAL_ASSIGNMENT = re.compile(
@@ -175,6 +178,31 @@ def _redact_tokenized_urls(text: str) -> str:
     return _URL_USERINFO.sub(lambda match: f"{match.group(1)}{REDACTED_VALUE}@", redacted)
 
 
+def _redact_ci_text(
+    connector_id: str | None,
+    text: str,
+    redactor: CredentialRedactor | None,
+) -> str:
+    if not isinstance(text, str) or not text:
+        return text
+    rule = ci_redaction_rule(connector_id)
+    redacted = text
+    for pattern in rule.log_patterns:
+        redacted = pattern.sub(REDACTED_VALUE, redacted)
+    redacted = _redact_credential_assignments(redacted)
+    redacted = _redact_tokenized_urls(redacted)
+    redacted = mask_secret_values_in_text(redacted)
+    if redactor is not None:
+        redacted = redactor.redact(redacted)
+    return redacted
+
+
+def _credential_redactor(credential_values: Sequence[str]) -> CredentialRedactor | None:
+    if not credential_values:
+        return None
+    return CredentialRedactor(tuple(credential_values))
+
+
 def redact_ci_text(
     connector_id: str | None,
     text: str,
@@ -187,18 +215,7 @@ def redact_ci_text(
     the canonical secret-value patterns, and exact replacement of the
     connector's own credential values.
     """
-    if not isinstance(text, str) or not text:
-        return text
-    rule = ci_redaction_rule(connector_id)
-    redacted = text
-    for pattern in rule.log_patterns:
-        redacted = pattern.sub(REDACTED_VALUE, redacted)
-    redacted = _redact_credential_assignments(redacted)
-    redacted = _redact_tokenized_urls(redacted)
-    redacted = mask_secret_values_in_text(redacted)
-    if credential_values:
-        redacted = CredentialRedactor(tuple(credential_values)).redact(redacted)
-    return redacted
+    return _redact_ci_text(connector_id, text, _credential_redactor(credential_values))
 
 
 def redact_ci_log(
@@ -207,7 +224,19 @@ def redact_ci_log(
     credential_values: Sequence[str] = (),
 ) -> CIRunLog:
     """Return *log* with every retrieved log line redacted before persistence."""
-    redacted_lines = [redact_ci_text(connector_id, line, credential_values) for line in log.lines]
+    redactor = _credential_redactor(credential_values)
+    redacted_lines: list[str] = []
+    in_private_key = False
+    for line in log.lines:
+        if in_private_key:
+            redacted_lines.append(REDACTED_VALUE)
+            if _PRIVATE_KEY_END.search(line):
+                in_private_key = False
+            continue
+        redacted = _redact_ci_text(connector_id, line, redactor)
+        if _PRIVATE_KEY_BEGIN.search(line) and not _PRIVATE_KEY_END.search(line):
+            in_private_key = True
+        redacted_lines.append(redacted)
     if redacted_lines == list(log.lines):
         return log
     return replace(log, lines=redacted_lines)
@@ -223,12 +252,13 @@ def redact_ci_run(
     ``id``, ``status`` and ``duration_seconds`` are contract values and are
     never rewritten.
     """
+    redactor = _credential_redactor(credential_values)
     changes: dict[str, str] = {}
     for field in CI_RUN_TEXT_FIELDS:
         value = getattr(run, field, None)
         if not isinstance(value, str) or not value:
             continue
-        redacted = redact_ci_text(connector_id, value, credential_values)
+        redacted = _redact_ci_text(connector_id, value, redactor)
         if redacted != value:
             changes[field] = redacted
     if not changes:

@@ -1,5 +1,3 @@
-"""FAR-1147: per-connector CI log/status redaction at retrieval before persistence."""
-
 from __future__ import annotations
 
 import base64
@@ -38,6 +36,7 @@ from farna.db.crud.run_node_outputs import _sanitise_and_scrub_jsonb
 _CONNECTOR_TOKEN = "ci-seed-connector-token-7f3a9c2e1b8d4a60"
 _ASSIGNMENT_SECRET = "ci-seed-assignment-secret-9d8c7b6a5f4e3d2c"
 _URL_SECRET = "ci-seed-url-password-1122334455667788"
+_PRIVATE_KEY_BODY = "ci-seed-private-key-body-9988776655443322"
 
 _GITHUB_TOKEN_SHAPE = "ghs_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"
 _GITLAB_TOKEN_SHAPE = "glpat-AbCdEfGhIjKlMnOpQrStUvWx1234"
@@ -68,6 +67,9 @@ def _seeded_log_lines(provider_line: str) -> str:
             f"echo connector token {_CONNECTOR_TOKEN}",
             f"MY_API_KEY={_ASSIGNMENT_SECRET}",
             f"clone https://user:{_URL_SECRET}@ci.example.com/repo.git",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            _PRIVATE_KEY_BODY,
+            "-----END OPENSSH PRIVATE KEY-----",
             provider_line,
             "build finished",
         ]
@@ -376,6 +378,7 @@ def _assert_secrets_absent(text: str, case: _Case) -> None:
         "connector-token": _CONNECTOR_TOKEN,
         "assignment-secret": _ASSIGNMENT_SECRET,
         "url-secret": _URL_SECRET,
+        "private-key-body": _PRIVATE_KEY_BODY,
         "provider-shape": case.provider_secret,
     }
     for label, secret in secrets.items():
@@ -440,10 +443,6 @@ async def test_seeded_secret_in_retrieved_status_does_not_reach_persistence(case
     for secret in (_CONNECTOR_TOKEN, _URL_SECRET):
         assert secret not in persisted_text, f"{case.name}: status secret survived persistence: {persisted_text!r}"
 
-
-# ---------------------------------------------------------------------------
-# Per-connector redaction table, shared rules and the hub boundary
-# ---------------------------------------------------------------------------
 
 _SEVEN_ADR042_CONNECTORS = (
     "github_actions_ci",
@@ -543,6 +542,29 @@ def test_provider_specific_pattern_redacts_without_credential_values(connector_i
     assert secret not in redacted
 
 
+def test_multiline_private_key_in_log_is_redacted() -> None:
+    single_line_key = f"-----BEGIN PRIVATE KEY-----{_PRIVATE_KEY_BODY}-----END PRIVATE KEY-----"
+    log = CIRunLog(
+        run_id="r-1",
+        lines=[
+            "before",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            _PRIVATE_KEY_BODY,
+            "-----END OPENSSH PRIVATE KEY-----",
+            single_line_key,
+            "after",
+        ],
+    )
+    redacted = redact_ci_log("github_actions_ci", log)
+    text = "\n".join(redacted.lines)
+    assert _PRIVATE_KEY_BODY not in text
+    assert "BEGIN OPENSSH PRIVATE KEY" not in text
+    assert "END OPENSSH PRIVATE KEY" not in text
+    assert "BEGIN PRIVATE KEY" not in text
+    assert redacted.lines[0] == "before"
+    assert redacted.lines[-1] == "after"
+
+
 def test_redact_ci_log_and_run_preserve_clean_objects() -> None:
     clean_log = CIRunLog(run_id="r-1", lines=["build ok"], next_cursor="1", truncated=True)
     assert redact_ci_log("github_actions_ci", clean_log) is clean_log
@@ -575,8 +597,6 @@ def test_redact_ci_log_and_run_preserve_clean_objects() -> None:
 
 
 class _RawCIConnector(CIRunnerBase):
-    """Returns raw CI payloads without calling the adapter redaction helper."""
-
     ci_redaction_profile = "github_actions_ci"
 
     def __init__(self, token: str) -> None:
