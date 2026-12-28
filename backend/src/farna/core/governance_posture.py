@@ -306,6 +306,17 @@ class _ParsedBindingSnapshot:
     agent_presence: dict[str, bool] | None
 
 
+def _parse_environment_profile(config: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, str | None, str | None, bool]:
+    raw_profile = config.get("environment_profile")
+    if not isinstance(raw_profile, Mapping):
+        return None, None, None, raw_profile is not None
+    provider_type = _str_or_none(raw_profile.get("provider_type"))
+    raw_network_policy = raw_profile.get("network_policy")
+    if isinstance(raw_network_policy, str) and raw_network_policy.strip():
+        return raw_profile, provider_type, raw_network_policy, False
+    return raw_profile, provider_type, None, True
+
+
 def _parse_binding_snapshot(binding_snapshot: Any) -> _ParsedBindingSnapshot:
     snapshot_provided = binding_snapshot is not None
     raw = binding_snapshot if isinstance(binding_snapshot, Mapping) else None
@@ -331,19 +342,7 @@ def _parse_binding_snapshot(binding_snapshot: Any) -> _ParsedBindingSnapshot:
     agents_raw = _raw_surface_entries(config, "conformance_agents", _valid_agent_surface_entry)
     connectors_raw = _raw_surface_entries(config, "conformance_connectors", _valid_connector_surface_entry)
     surfaces = _normalised_surfaces(agents_raw, connectors_raw) if agents_raw is not None and connectors_raw is not None else None
-    raw_profile = config.get("environment_profile")
-    profile: Mapping[str, Any] | None = raw_profile if isinstance(raw_profile, Mapping) else None
-    provider_type = _str_or_none(profile.get("provider_type")) if profile is not None else None
-    egress_profile_malformed = False
-    network_policy: str | None = None
-    if profile is not None:
-        raw_network_policy = profile.get("network_policy")
-        if isinstance(raw_network_policy, str) and raw_network_policy.strip():
-            network_policy = raw_network_policy
-        else:
-            egress_profile_malformed = True
-    elif raw_profile is not None:
-        egress_profile_malformed = True
+    profile, provider_type, network_policy, egress_profile_malformed = _parse_environment_profile(config)
     return _ParsedBindingSnapshot(
         raw=raw,
         snapshot_provided=snapshot_provided,
