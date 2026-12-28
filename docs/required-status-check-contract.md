@@ -1,0 +1,228 @@
+# Required status check contract (all forges)
+
+Farna Control does not merge pull requests. It publishes a delivery verdict to a
+forge as a commit status under one stable context, `farna-control/verdict`, and
+reads branch protection back to report whether that status is actually required.
+A published check that is not marked required blocks nothing, so the value of
+the feature is the pair of operations:
+
+1. publish the verdict as a commit status, and
+2. read branch protection to prove the verdict is a **required** check.
+
+The contract started on GitHub (FAR-2862) and now covers GitHub, Gitea, Forgejo
+and GitLab (FAR-2917). GitHub remains the reference implementation and its
+contract is [`github-required-status-check.md`](./github-required-status-check.md).
+
+## The check context (stable, documented)
+
+```
+farna-control/verdict
+```
+
+The shared constant is `REQUIRED_CHECK_CONTEXT` in
+`backend/src/farna/connectors/required_check.py`; GitHub exposes its own
+`farna.connectors.github.REQUIRED_CHECK_CONTEXT`, and a unit test
+(`backend/tests/unit/connectors/test_gitea_required_check.py`) pins the two
+equal so the vocabulary cannot drift. Treat the context as a contract: a
+repository's branch-protection rule stores this exact string, so renaming it
+silently un-blocks every merge until an operator updates the rule. Do not
+change it without a documented migration.
+
+The context is namespaced under `farna-control/` so it cannot collide with a CI
+job's check name, and `verdict` names exactly what it publishes: Farna
+Control's pass/fail decision, not a build.
+
+## The verdict states
+
+A Farna Control verdict is binary. The write validation accepts exactly
+`success` and `failure` (`VERDICT_STATES` in
+`backend/src/farna/connectors/required_check.py`). `pending` and `error` are not
+verdicts (`pending` is not a decision; `error` is a plumbing or transport
+failure), so every connector rejects them before any network call.
+
+The forge's own status API may spell the states differently; the connector maps
+them at the boundary and reports the Farna vocabulary back in its result.
+
+| Farna state | GitHub, Gitea, Forgejo status | GitLab status | Meaning |
+|---|---|---|---|
+| `success` | `success` | `success` | The delivery passed; the check is satisfied. |
+| `failure` | `failure` | `failed` | The delivery failed; a required check blocks the merge. |
+
+A GitLab write of `failure` posts `state: "failed"` and the returned `check`
+reports `"state": "failure"` again (`_GITLAB_STATUS_STATES` in
+`backend/src/farna/connectors/gitlab/__init__.py`).
+
+## The two operations
+
+Every forge connector implements the same two resource names:
+
+- `write("commit_status")` publishes the verdict for a commit. It validates
+  every input first, then posts the status. When `branch` is supplied it reads
+  that branch's protection **before** publishing and adds the resulting
+  `enforcement` record to the result.
+- `query("branch_protection")` reads one branch's protection for one context
+  and returns a single enforcement record.
+
+### Read-before-publish invariant
+
+When a `commit_status` write supplies `branch`, the connector reads branch
+protection first and publishes the status only if the read succeeds. A token
+that may write statuses but not read branch protection therefore fails on the
+read before any status is posted, so a retry can never duplicate a real side
+effect. The branch to evaluate is the branch the merge would target (usually
+the pull request base branch), not necessarily the branch the commit was
+authored on.
+
+### Validation before any network call
+
+Every input is validated before HTTP. A malformed payload never reaches the
+forge. All four connectors apply these rules:
+
+- `sha` must be a full Git object id: 40 hex characters (SHA-1) or 64 (SHA-256).
+  A short, relative or slash-bearing value is rejected because it is
+  interpolated into the request path.
+- The repository identifier must be safe for the request path. GitHub, Gitea
+  and Forgejo require `owner/name`: exactly two non-empty segments, no
+  `.`/`..` traversal segment, no whitespace, and only safe characters. GitLab
+  takes `project` (or the alias `repo`) as a non-empty string project path or
+  project id, and percent-encodes it as one path segment (`group/sub/project`
+  becomes `group%2Fsub%2Fproject`).
+- `context` is optional and defaults to `farna-control/verdict`; when supplied
+  it must be a non-empty string.
+- `state` must be one of `success` or `failure`.
+- `branch`, when supplied on a write or required on a query, must be a non-empty
+  string and a safe ref (no traversal, whitespace-only or query characters).
+- `description` and `target_url`, when supplied, must be strings.
+
+Invalid input raises a `ValueError` naming the forge and the resource.
+
+## Shared result shape
+
+### The enforcement record
+
+`query("branch_protection")` returns one record, and `write("commit_status")`
+embeds the same record under `enforcement` when `branch` is supplied:
+
+```json
+{
+  "context": "farna-control/verdict",
+  "branch": "main",
+  "protected": true,
+  "status_checks_required": true,
+  "enforced": true,
+  "state": "enforced",
+  "required_contexts": ["farna-control/verdict", "ci/test"],
+  "required_checks": [
+    {"context": "farna-control/verdict", "app_id": null},
+    {"context": "ci/test", "app_id": null}
+  ],
+  "reason": "required"
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `context` | The context evaluated (default `farna-control/verdict`). |
+| `branch` | The branch evaluated. |
+| `protected` | Whether the branch has a protection configuration. |
+| `status_checks_required` | Whether required status checks are turned on. `null` only on an unreadable record. |
+| `enforced` | `true` only when a plain commit status can satisfy this required context, so the check gates merging. |
+| `state` | Display state: `enforced`, `advisory` or `unknown`. |
+| `required_contexts` | Every context the protection configuration requires, order preserved, de-duplicated. |
+| `required_checks` | One entry per required check. GitHub returns `{context, app_id}` as the forge reports it; the other forges return `{context, app_id: null}` because they have no app pin. |
+| `reason` | Why the check is or is not enforced (see the vocabulary below). |
+
+### The published check
+
+`write("commit_status")` returns a `check` object plus, when `branch` was
+supplied, an `enforcement` object:
+
+```json
+{
+  "check": {
+    "context": "farna-control/verdict",
+    "state": "success",
+    "description": "human-readable reason",
+    "sha": "0123456789abcdef0123456789abcdef01234567",
+    "target_url": "https://control.example/runs/1",
+    "status_id": 12345,
+    "url": "https://git.example/owner/repo/statuses/12345"
+  },
+  "enforcement": { "...": "present only when `branch` is supplied" }
+}
+```
+
+The `check` keys are `context`, `state`, `description`, `sha`, `target_url`,
+`status_id` and `url`. `description` is the empty string when omitted,
+`target_url` is `null` when omitted, and `status_id` / `url` come from the
+forge's status response (`null` when the response omits them).
+
+## Enforcement states and reasons
+
+The state vocabulary is shared across forges:
+
+| `state` | Meaning |
+|---|---|
+| `enforced` | `enforced` is `true`: the context is required and a plain commit status satisfies it, so the check gates merging. |
+| `advisory` | `enforced` is `false`: the status is published and visible, but protection does not block the merge on it. The `reason` says why. |
+| `unknown` | The protection configuration could not be read or interpreted. Fail closed on this; never treat it as advisory. |
+
+| `reason` | `state` | Meaning |
+|---|---|---|
+| `required` | `enforced` | The context is in the required set and a plain commit status can satisfy it. |
+| `not_required` | `advisory` | Protection exists and requires status checks, but not this context. |
+| `status_checks_not_required` | `advisory` | The branch or project is configured for protection, but the setting that turns on required status checks is off. |
+| `branch_not_protected` | `advisory` | The branch has no protection rule or configuration at all. |
+| `required_by_app_only` | `advisory` | The context is required only in a form a plain commit status cannot satisfy: on GitHub a `checks` entry pinned to a GitHub App (`app_id` set), on GitLab an External Status Check of that name (answered per merge request). |
+| `protection_unreadable` | `unknown` | A successful protection read whose shape or fields could not be interpreted. `protected` is `true`, `status_checks_required` is `null`, `enforced` is `false`, and `required_contexts` / `required_checks` are empty. |
+
+An unreadable or malformed protection configuration is always
+`state: "unknown"` with `reason: "protection_unreadable"`. It is never
+downgraded to `advisory`: advisory asserts the check is genuinely not enforced,
+whereas an unreadable configuration is unknown. A caller can fail closed on
+`unknown`, and must not read it as a clean advisory answer.
+
+## Which reasons each forge can emit
+
+| `reason` | GitHub | Gitea / Forgejo | GitLab |
+|---|---|---|---|
+| `required` | yes | yes | no |
+| `not_required` | yes | yes | yes |
+| `status_checks_not_required` | yes | yes | yes |
+| `branch_not_protected` | yes | yes | yes |
+| `required_by_app_only` | yes | no | yes |
+| `protection_unreadable` | yes | yes | yes |
+
+- **GitHub** is the reference implementation and emits every reason, including
+  `required_by_app_only` for an app-pinned required check.
+- **Gitea and Forgejo** have no app pinning, so a required context is always
+  satisfiable by a plain status: they can report `enforced` (`required`) and
+  never emit `required_by_app_only`.
+- **GitLab** can never report `enforced` and never emits `required`. GitLab's
+  status-check gate applies to External Status Checks, which are answered per
+  merge request, and a plain commit status cannot satisfy one. When the context
+  matches an applicable required External Status Check the connector reports
+  `advisory` with `required_by_app_only`; otherwise `not_required`. See
+  [`gitlab-required-status-check.md`](./gitlab-required-status-check.md).
+
+## Per-forge matrix
+
+| Forge | Connector type | Publish commit status | Protection read | Plain-status verdict | Contract doc |
+|---|---|---|---|---|---|
+| GitHub | `github` | `POST /repos/{owner}/{repo}/statuses/{sha}` | `GET /repos/{owner}/{repo}/branches/{branch}/protection` | Can report `enforced`; all reasons including `required_by_app_only` | [`github-required-status-check.md`](./github-required-status-check.md) |
+| Gitea | `gitea` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}`, then `GET /api/v1/repos/{owner}/{repo}/branch_protections/{name}` when the branch names an effective rule | Can report `enforced`; never `required_by_app_only` | [`gitea-required-status-check.md`](./gitea-required-status-check.md) |
+| Forgejo | `forgejo` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | Same Gitea-compatible API as Gitea | Can report `enforced`; never `required_by_app_only` | [`forgejo-required-status-check.md`](./forgejo-required-status-check.md) |
+| GitLab | `gitlab` | `POST /projects/{project}/statuses/{sha}` on the API base | Branch, protected-branch, project setting and external-status-check reads | Never `enforced`; advisory (`required_by_app_only` / `not_required` / etc.) or `unknown` | [`gitlab-required-status-check.md`](./gitlab-required-status-check.md) |
+
+The GitHub publish and protection paths use the GitHub API base
+(`https://api.github.com`, or a GHES `base_url`). The Gitea and Forgejo paths
+use the instance `base_url` plus `/api/v1`. The GitLab paths are relative to
+the API base (`base_url`, default `https://gitlab.com/api/v4`).
+
+## Per-forge contracts
+
+- GitHub: [`github-required-status-check.md`](./github-required-status-check.md) (reference implementation)
+- Gitea: [`gitea-required-status-check.md`](./gitea-required-status-check.md)
+- Forgejo: [`forgejo-required-status-check.md`](./forgejo-required-status-check.md)
+- GitLab: [`gitlab-required-status-check.md`](./gitlab-required-status-check.md)
+- Runnable GitHub recipe: [`github-pr-verdict-recipe.md`](./github-pr-verdict-recipe.md)

@@ -16,6 +16,32 @@ It composes two operations the GitHub connector already ships (the contract is
 A published status that is not marked required blocks nothing, so the recipe
 reads enforcement as a first-class step instead of assuming it.
 
+## Supported forges
+
+The recipe in this document targets GitHub. The same two connector resources,
+`query("branch_protection")` and `write("commit_status")`, are also implemented
+for Gitea, Forgejo and GitLab under the shared contract
+([`required-status-check-contract.md`](./required-status-check-contract.md)).
+The differences that matter to an operator adapting the recipe:
+
+- **Gitea and Forgejo** use the same `repo` (`owner/name`), `branch`, `sha` and
+  `state` shapes and publish under the same `farna-control/verdict` context.
+  Their connector types are `gitea` and `forgejo`; see
+  [`gitea-required-status-check.md`](./gitea-required-status-check.md) and
+  [`forgejo-required-status-check.md`](./forgejo-required-status-check.md) for
+  their token permissions, branch-protection fields and the UI step to mark the
+  check required. Neither reports `required_by_app_only`.
+- **GitLab** accepts `project` (or `repo` as an alias) with nested project paths
+  percent-encoded. It publishes a plain commit status named
+  `farna-control/verdict`, mapping `failure` to GitLab's `failed` state. Its
+  enforcement read can only report advisory, never enforced (the reason
+  `required` is never emitted), because GitLab's "Status checks must succeed"
+  setting gates External Status Checks rather than plain commit statuses. See
+  [`gitlab-required-status-check.md`](./gitlab-required-status-check.md).
+- The GitHub branch-protection prerequisites above (an admin token and the
+  required-status-check rule on the merge target branch) have per-forge
+  equivalents in those three docs.
+
 ## What the recipe runs
 
 ```

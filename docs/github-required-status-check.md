@@ -2,8 +2,10 @@
 
 Farna Control does **not** merge pull requests. It produces a delivery verdict and
 publishes it to GitHub as a commit status, so the repository's own branch
-protection enforces it. This document is the contract for that publication
-(FAR-2862, GitHub only).
+protection enforces it. This document is the contract for the GitHub
+implementation (FAR-2862), which remains the reference implementation across
+forges; the shared contract is
+[`required-status-check-contract.md`](./required-status-check-contract.md).
 
 The reason this is more than "post a status": a published check that is **not**
 marked required in branch protection blocks nothing. The value of the feature is
@@ -15,6 +17,26 @@ the pair of operations –
 A caller that publishes without the read cannot tell the operator whether the
 verdict actually gates merging.
 
+## Other forges
+
+Farna Control publishes the same `farna-control/verdict` context and runs the
+same two operations (`write("commit_status")` and `query("branch_protection")`)
+on Gitea, Forgejo and GitLab, under the shared contract in
+[`required-status-check-contract.md`](./required-status-check-contract.md).
+Per-forge contracts:
+
+- [Gitea](./gitea-required-status-check.md)
+- [Forgejo](./forgejo-required-status-check.md)
+- [GitLab](./gitlab-required-status-check.md)
+
+GitHub is the one forge where every reason in the vocabulary applies, including
+`required_by_app_only` for a context pinned to a GitHub App. Gitea and Forgejo
+have no app pinning and never report `required_by_app_only`; GitLab can never
+report `enforced` (or the reason `required`), because a plain GitLab commit
+status cannot satisfy an External Status Check. This document stays the
+reference implementation for the record shape, the reason vocabulary and the
+enforcement semantics the other forges share.
+
 ## The check context (stable, documented)
 
 Farna Control publishes under the commit-status context:
@@ -24,7 +46,9 @@ farna-control/verdict
 ```
 
 It is exposed as `farna.connectors.github.REQUIRED_CHECK_CONTEXT` and is pinned
-by a unit test. Treat it as a contract: a repository's branch-protection rule
+by a unit test. The shared constant for the other forges lives in
+`backend/src/farna/connectors/required_check.py`, and a unit test pins the two
+equal. Treat it as a contract: a repository's branch-protection rule
 stores this exact string, so renaming it silently un-blocks every merge until an
 operator updates the rule. Do not change it without a documented migration.
 
@@ -267,7 +291,10 @@ every reason value by `frontend/src/__tests__/ForgeEnforcement.spec.ts`.
 
 ## Scope
 
-- GitHub only (Gitea/Forgejo and GitLab are out of scope for this slice).
+- This document covers GitHub, the reference implementation. Gitea, Forgejo and
+  GitLab are covered by the shared contract
+  ([`required-status-check-contract.md`](./required-status-check-contract.md))
+  and their per-forge docs.
 - No merge is performed or invoked. The connector's merge resource is untouched.
 - This document is the read/publish contract; the run detail view displays the
   resulting enforcement state (see "Where the state appears" above).
