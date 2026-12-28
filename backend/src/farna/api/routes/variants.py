@@ -567,6 +567,7 @@ async def restore_group(
                     pipeline_id=group.pipeline_id,
                     snapshot_ids=_collect_snapshot_ids(group.variants),
                 )
+                await session.refresh(group)
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_RESTORE_GROUP)
         raise HTTPException(

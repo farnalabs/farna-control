@@ -2403,9 +2403,20 @@ class TestGroupSnapshotPipelineRejection:
         assert exc.value.status_code == 404
 
     def _deleted_group(self, pipeline_id: uuid.UUID, snapshot_id: uuid.UUID) -> MagicMock:
+        from datetime import datetime
+
         group = MagicMock()
+        group.id = uuid.uuid4()
         group.pipeline_id = pipeline_id
+        group.name = "baseline comparison"
+        group.description = None
         group.variants = [{"snapshot_id": str(snapshot_id), "name": "control"}]
+        group.selection_strategy = "weighted"
+        group.run_count = 0
+        group.max_concurrent_runs = 5
+        group.degraded_checks = False
+        group.created_at = datetime.now(UTC)
+        group.updated_at = datetime.now(UTC)
         return group
 
     async def test_restore_rejects_snapshot_of_another_pipeline(self) -> None:
@@ -2426,12 +2437,14 @@ class TestGroupSnapshotPipelineRejection:
 
     async def test_restore_accepts_snapshot_of_the_group_pipeline(self) -> None:
         snapshot_id = uuid.uuid4()
-        group = self._deleted_group(uuid.uuid4(), snapshot_id)
+        pipeline_id = uuid.uuid4()
+        group = self._deleted_group(pipeline_id, snapshot_id)
+        mock_session = self._session_matching(snapshot_id)
 
-        with (
-            patch("farna.api.routes.variants.restore_variant_group", new_callable=AsyncMock, return_value=group),
-            patch("farna.api.routes.variants._variant_to_response", return_value={"name": "restored"}),
-        ):
-            result = await restore_group(uuid.uuid4(), self._session_matching(snapshot_id), make_mock_principal())
+        with patch("farna.api.routes.variants.restore_variant_group", new_callable=AsyncMock, return_value=group):
+            result = await restore_group(uuid.uuid4(), mock_session, make_mock_principal())
 
-        assert result == {"name": "restored"}
+        assert result["name"] == group.name
+        assert result["pipeline_id"] == pipeline_id
+        assert result["updated_at"] == group.updated_at.isoformat()
+        mock_session.refresh.assert_awaited_once_with(group)
