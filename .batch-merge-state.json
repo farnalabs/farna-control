@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "1d67ad6337c544fa0544834d7e9278390a0ded29",
-  "batch_head_sha": "1d67ad6337c544fa0544834d7e9278390a0ded29",
+  "batch_head_sha": "60a2dc91e8dcdafb6cefbfb5904acea88c16b05b",
   "batch_id": "1798466429-919ef248",
   "branch": "batch/1798466429-919ef248",
-  "checkpointed_at": "2026-12-28T14:00:41Z",
+  "checkpointed_at": "2026-12-28T14:00:46Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-28T14:00:46Z",
+      "head_sha": "60a2dc91e8dcdafb6cefbfb5904acea88c16b05b",
+      "included_count": 1,
+      "pending_count": 3,
+      "pr_number": 4823
+    }
+  ],
   "created_at": "2026-12-28T14:00:30Z",
   "dispatched_at": null,
   "excluded": [
@@ -65,12 +73,7 @@
       "title": "fix(FAR-3671): protect system administrator and non-member local accounts from SCIM and org-admin changes"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3624-trigger-snapshot-ownership",
       "head_sha": "213a562382e35d16a0feb6758a36e08966346b4d",
@@ -83,7 +86,13 @@
       ],
       "number": 4823,
       "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3647-archived-view",
       "head_sha": "b7172daa1c3c5054d7a2b1fca7939cc8d9b030e3",
@@ -124,6 +133,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T14:00:41Z",
+  "updated_at": "2026-12-28T14:00:46Z",
   "version": 1
 }
