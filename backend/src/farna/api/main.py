@@ -21,6 +21,7 @@ from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 
 from farna.api import dependencies
+from farna.api.constants import CACHE_CONTROL_HEADER
 from farna.api.dependencies import (
     get_or_create_engine,
     get_or_create_session_factory,
@@ -1804,9 +1805,9 @@ class _SpaCacheHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         response = await call_next(request)
         if request.url.path.startswith(_ASSETS_PREFIX):
-            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            response.headers[CACHE_CONTROL_HEADER] = "public, max-age=31536000, immutable"
         elif response.headers.get("content-type", "").startswith("text/html"):
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            response.headers[CACHE_CONTROL_HEADER] = "no-cache, must-revalidate"
         return response
 
 
@@ -1928,7 +1929,7 @@ def _init_once_mount_spa(app: FastAPI, env: Mapping[str, str] | None = None) -> 
         return Response(
             content=render_runtime_config_js(payload),
             media_type="application/javascript",
-            headers={"Cache-Control": "no-cache, must-revalidate"},
+            headers={CACHE_CONTROL_HEADER: "no-cache, must-revalidate"},
         )
 
     if assets_dir.is_dir():
