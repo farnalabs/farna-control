@@ -31,6 +31,13 @@ The differences that matter to an operator adapting the recipe:
   [`forgejo-required-status-check.md`](./forgejo-required-status-check.md) for
   their token permissions, branch-protection fields and the UI step to mark the
   check required. Neither reports `required_by_app_only`.
+- **Gitea and Forgejo have an administrator-bypass caveat.** Gitea 1.22 has no
+  enforce-admins equivalent, so repository administrators can bypass branch
+  protection with a force merge; on Forgejo repository administrators bypass
+  the rule unless `apply_to_admins` is enabled, and instance administrators can
+  still bypass. See the administrator bypass caveat in
+  [`gitea-required-status-check.md`](./gitea-required-status-check.md) and
+  [`forgejo-required-status-check.md`](./forgejo-required-status-check.md).
 - **GitLab** accepts `project` (or `repo` as an alias) with nested project paths
   percent-encoded. It publishes a plain commit status named
   `farna-control/verdict`, mapping `failure` to GitLab's `failed` state. Its

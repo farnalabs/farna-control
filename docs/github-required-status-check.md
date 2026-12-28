@@ -47,8 +47,10 @@ farna-control/verdict
 
 It is defined once in `backend/src/farna/connectors/required_check.py` as
 `REQUIRED_CHECK_CONTEXT` and re-exported by the GitHub connector as
-`farna.connectors.github.REQUIRED_CHECK_CONTEXT`; a unit test pins the
-re-export and the shared constant to the same object. Treat it as a contract: a
+`farna.connectors.github.REQUIRED_CHECK_CONTEXT`; a unit test asserts the
+re-export equals the shared constant and scans the GitHub connector module's
+source to prove it does not redeclare its own `REQUIRED_CHECK_CONTEXT`
+assignment. Treat it as a contract: a
 repository's branch-protection rule
 stores this exact string, so renaming it silently un-blocks every merge until an
 operator updates the rule. Do not change it without a documented migration.
