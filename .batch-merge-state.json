@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "7359738fdaa32144614c2434931926e0738a8de2",
-  "batch_head_sha": "82fa56f824603c7c60e77940502925e1d08c6b61",
+  "batch_head_sha": "61fd9cde7977fecad3a716adeb6a386f7c7e52ba",
   "batch_id": "1798461025-16e4a46e",
   "branch": "batch/1798461025-16e4a46e",
-  "checkpointed_at": "2026-12-28T12:31:05Z",
+  "checkpointed_at": "2026-12-28T12:31:09Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -48,6 +48,13 @@
       "included_count": 6,
       "pending_count": 6,
       "pr_number": 4874
+    },
+    {
+      "checkpointed_at": "2026-12-28T12:31:09Z",
+      "head_sha": "61fd9cde7977fecad3a716adeb6a386f7c7e52ba",
+      "included_count": 7,
+      "pending_count": 5,
+      "pr_number": 4876
     }
   ],
   "created_at": "2026-12-28T12:30:26Z",
@@ -161,13 +168,7 @@
       ],
       "number": 4874,
       "title": "fix(tests): scope BDD conftest dependency overrides and close team clients [FAR-3660]"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "sonarqube/coverage-1",
       "head_sha": "f5dffd71f4c46050535947e909fb9afbf96bfd90",
@@ -179,7 +180,13 @@
       ],
       "number": 4876,
       "title": "test(FAR-366) [partial]: coverage - add audit_denials unit tests"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "sonarqube/coverage-2",
       "head_sha": "32d2e54d7b28b2088baee2b77b90982524cc5681",
@@ -245,6 +252,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T12:31:05Z",
+  "updated_at": "2026-12-28T12:31:09Z",
   "version": 1
 }
