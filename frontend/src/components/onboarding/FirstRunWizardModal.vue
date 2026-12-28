@@ -55,10 +55,13 @@
         :runner-readiness="runnerReadiness"
         :dismissing="store.dismissing"
         :dismiss-error="store.error"
+        :goal="store.selectedGoal"
+        :source-selection="store.selectedSource"
         @run="handleRun"
         @dismiss="handleDismiss"
         @update:saving="formSaving = $event"
         @update:error="actionError = $event"
+        @source-change="store.setSelectedSource($event)"
       />
       <FirstRunWizardResultScreen
         v-else
@@ -388,6 +391,7 @@ watch(
       started.value = false
       goalChosen.value = false
       store.setSelectedGoal(null)
+      store.setSelectedSource(null)
       modelBackendId.value = null
       modelBackendName.value = null
       formSaving.value = false
@@ -401,6 +405,7 @@ watch(
     started.value = false
     goalChosen.value = false
     store.setSelectedGoal(null)
+    store.setSelectedSource(null)
     modelBackendId.value = null
     modelBackendName.value = null
     formSaving.value = false

@@ -196,4 +196,24 @@ describe('WorkspaceFolderSelector', () => {
     })
     expect(wrapper.find('[data-testid="workspace-folder-unverified-warning"]').exists()).toBe(true)
   })
+
+  it('can omit the no-folder option for a surface that requires a folder', () => {
+    const wrapper = mountSelector({ allowNone: false })
+    const radios = wrapper.findAll('input[type="radio"]')
+    expect(radios.some(radio => radio.attributes('value') === '')).toBe(false)
+    expect(wrapper.find(`input[type="radio"][value="${DEFAULT_FOLDER.id}"]`).exists()).toBe(true)
+  })
+
+  it('honours label, help and empty-description overrides', () => {
+    const wrapper = mountSelector({
+      capability: capability({ folders: [] }),
+      allowNone: false,
+      label: 'Custom label',
+      help: 'Custom help',
+      emptyDescription: 'Custom empty copy',
+    })
+    expect(wrapper.find('legend').text()).toBe('Custom label')
+    expect(wrapper.text()).toContain('Custom help')
+    expect(wrapper.find('[data-testid="workspace-folder-empty"]').text()).toContain('Custom empty copy')
+  })
 })

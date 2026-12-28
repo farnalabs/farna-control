@@ -1,10 +1,10 @@
 <template>
   <fieldset class="space-y-2" data-testid="workspace-folder-selector">
     <legend :id="legendId" class="mb-1 block text-sm font-medium">
-      {{ $t('components.WorkspaceFolderSelector.label') }}
+      {{ label || $t('components.WorkspaceFolderSelector.label') }}
     </legend>
     <p :id="helpId" class="text-xs text-muted-foreground">
-      {{ $t('components.WorkspaceFolderSelector.help') }}
+      {{ help || $t('components.WorkspaceFolderSelector.help') }}
     </p>
 
     <div
@@ -63,7 +63,7 @@
         v-if="folders.length === 0 && !staleSelection"
         variant="bare"
         :title="$t('components.WorkspaceFolderSelector.empty_title')"
-        :description="$t('components.WorkspaceFolderSelector.empty_description')"
+        :description="emptyDescription || $t('components.WorkspaceFolderSelector.empty_description')"
         data-testid="workspace-folder-empty"
       />
 
@@ -115,6 +115,9 @@
  *   `composables/workspaceFolderSelection.ts` and pass `capability`, `loading`,
  *   `loaded` and `error` here.
  * - Pass `modelValue` (the selected folder id or null) and `providerType`.
+ *   Optional `label`, `help`, `emptyDescription` and `allowNone` let a
+ *   non-profile surface (the onboarding source step) supply its own copy and
+ *   require a folder choice without forking the control.
  * - Listen for `update:modelValue` (folder id, or null for no folder) and
  *   `retry` (re-runs the capability load).
  * - `supportsWorkspaceSelection(providerType)` gates whether the control may
@@ -145,10 +148,22 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   loaded?: boolean
   error?: string | null
+  /** Optional label override for surfaces whose context is not a profile form. */
+  label?: string | null
+  /** Optional help copy override for surfaces whose context is not a profile form. */
+  help?: string | null
+  /** Optional empty-state description override. */
+  emptyDescription?: string | null
+  /** Whether the "no host folder" choice is offered (profiles allow it; a local source requires a folder). */
+  allowNone?: boolean
 }>(), {
   loading: false,
   loaded: false,
   error: null,
+  label: null,
+  help: null,
+  emptyDescription: null,
+  allowNone: true,
 })
 
 const emit = defineEmits<{
@@ -183,12 +198,15 @@ const showReadOnlyNote = computed(() => (
 ))
 
 const options = computed<RadioOption<string>[]>(() => {
-  const list: RadioOption<string>[] = [{
-    value: '',
-    label: t('components.WorkspaceFolderSelector.none_label'),
-    description: t('components.WorkspaceFolderSelector.none_description'),
-    testid: 'workspace-folder-option-none',
-  }]
+  const list: RadioOption<string>[] = []
+  if (props.allowNone) {
+    list.push({
+      value: '',
+      label: t('components.WorkspaceFolderSelector.none_label'),
+      description: t('components.WorkspaceFolderSelector.none_description'),
+      testid: 'workspace-folder-option-none',
+    })
+  }
   if (staleSelection.value) {
     list.unshift({
       value: selectedId.value,

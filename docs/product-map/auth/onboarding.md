@@ -214,9 +214,8 @@ panel). The pure derivation helpers live in `onboardingOutcome.ts`.
 
 ## Reusable workspace-folder selector
 
-The environment-profile form is the current production call site of the
-reusable host-workspace selection contract, which the onboarding source step can
-consume unchanged when it offers the local filesystem as a first-class source:
+The environment-profile form and the onboarding Source step (FAR-3566) are the
+production call sites of the reusable host-workspace selection contract:
 
 - `frontend/src/composables/workspaceFolderSelection.ts` exposes
   `useWorkspaceCapability()` (loads and retries
@@ -229,16 +228,77 @@ consume unchanged when it offers the local filesystem as a first-class source:
 - `frontend/src/components/runners/WorkspaceFolderSelector.vue` is the
   presentational control: it renders loading, error-with-retry, empty, stale,
   missing-on-disk, read-only-unsupported and selected-folder states and emits
-  `update:modelValue` (folder id or `null`) and `retry`.
+  `update:modelValue` (folder id or `null`) and `retry`. Optional `label`, `help`,
+  `emptyDescription` and `allowNone` props let a non-profile surface supply its
+  own copy and require a folder choice; the profile form's defaults are unchanged.
 - `EnvironmentProfileForm.vue` uses it for providers that support host workspace
   selection and persists/clears `config_json.workspace_folder_id` while
   preserving the rest of the stored config. Save-time create/update validation
   lives in `backend/src/farna/api/routes/environment_profiles.py` backed by
   `validate_profile_workspace_selection` in
   `backend/src/farna/core/workspace_selection.py`, returning typed path-free
-  refusals. Nothing in the onboarding wizard renders this selector yet; the
-  contract is documented here so the source step can adopt it without a second
-  implementation.
+  refusals.
+- `SourceLocalWorkspace.vue` (FAR-3566) is the onboarding call site: it renders
+  this selector with `providerType="local"`, `allowNone=false` and onboarding
+  copy, and emits the local source selection (folder id, read-only flag, folder
+  name) only when `workspaceSelectionIssue()` is clear.
+
+## Onboarding source step (FAR-3566)
+
+The reusable Source step answers "Where should the change happen?" and emits a
+credential-free captured source selection for the goal flow (FAR-3588):
+
+- `frontend/src/components/onboarding/OnboardingSourceStep.vue` is the reusable
+  step. Props: `goal` (default `find_bug`) and `initialSelection` (a restored
+  flow-state selection). Emits: `update:selection` with an
+  `OnboardingSourceSelection` or `null`, and `update:ready` (true only when the
+  selection is complete for the goal). The selection contract lives in
+  `frontend/src/composables/onboardingSourceSelection.ts`: either a forge
+  selection (`kind: 'forge'`, connector id, provider/connector type,
+  repository/project, owner/workspace/project, branch/ref, optional pull/merge
+  request number) or a local selection (`kind: 'local'`, allowlisted workspace
+  folder id, read-only flag, folder name). No credential ever enters the
+  selection.
+- `frontend/src/components/onboarding/SourceForgeConnection.vue` guides a forge
+  connection for the validated providers only (`github`, `gitlab`, `gitea`,
+  `bitbucket`, `azure_repos`). It shows the selected goal's least-privilege scope
+  list mirroring `allowed_scopes_for` in
+  `backend/src/farna/core/onboarding_jobs/contracts.py`, reuses an existing
+  active org-visible connector with credentials only after an explicit choice
+  (never auto-binding one), discloses that a new connector is saved with
+  `visibility: 'org'`, creates it through `POST /api/v1/connectors`, and runs the
+  credential connection test through `GET /api/v1/connectors/{id}/health`
+  followed by the FAR-3565 code-source descriptor
+  (`GET /api/v1/connectors/{id}/code-source`). A 403 role refusal on connect
+  shows a secret-free ask-admin state and clears the token input; tokens are
+  never emitted, stored in the selection or placed in URLs/logs.
+- `frontend/src/components/onboarding/SourceForgeTargetPicker.vue` lists
+  repositories/projects, branches and open pull/merge requests through the
+  FAR-3565 bounded code-source endpoints. It offers a manual
+  owner/repository/ref fallback for every provider and a manual
+  owner/repository/PR-number fallback for Review a PR, maps upstream failures to
+  typed localized errors (`missing_access`, `missing_scope`, `rate_limited`,
+  `not_found`, `unsupported`, `invalid_credentials`, `unreachable`,
+  `invalid_input`, `provider_error`; a connect 403 is `role_refused`),
+  and uses native terminology per forge (project/merge request/approval for
+  GitLab, approval for Azure Repos; pull request/review elsewhere).
+- `frontend/src/components/onboarding/SourceLocalWorkspace.vue` is the
+  first-class local workspace option: it states the host-machine meaning
+  honestly, renders the shared FAR-3557 selector and capability endpoint
+  (`GET /api/v1/runners/workspaces/capability`), shows the selected folder name,
+  default/read-only flags without host paths, and never uses a coming-soon
+  teaser.
+- Wiring: `FirstRunWizardActionScreen.vue` renders `OnboardingSourceStep` as a
+  live non-gating step alongside `OnboardingModelStep` (the existing Simplest
+  Workflow fast path remains runnable until FAR-3588 wires the full step order
+  and dispatch). `FirstRunWizardModal.vue` passes `store.selectedGoal` and
+  `store.selectedSource` and handles `source-change` by calling
+  `store.setSelectedSource`; the store clears `selectedSource` on close and
+  dismissal (`frontend/src/stores/onboardingFirstRun.ts`).
+- Covered by `frontend/src/__tests__/components/OnboardingSourceStep.spec.ts`,
+  `SourceForgeTargetPicker.spec.ts`, `SourceLocalWorkspace.spec.ts`,
+  `frontend/src/__tests__/composables/onboardingSourceSelection.spec.ts` and
+  `frontend/src/__tests__/runners/WorkspaceFolderSelector.spec.ts`.
 
 ## Known Gaps
 
@@ -247,6 +307,16 @@ consume unchanged when it offers the local filesystem as a first-class source:
 
 ## QA History
 
+- 2026-12-28: **FAR-3566 onboarding source step**: added the reusable
+  `OnboardingSourceStep` with the guided forge connection (validated forges,
+  job least-privilege scopes, explicit reuse/org-visible disclosure, connection
+  test, secret-free ask-admin state), the repository/branch/PR picker with
+  manual fallbacks and typed localized errors, the first-class local workspace
+  option using the FAR-3557 selector/capability contract, the captured-selection
+  contract and `selectedSource` store state, and the live non-gating wiring in
+  `FirstRunWizardActionScreen`/`FirstRunWizardModal`. No backend route was added;
+  the existing connector, FAR-3565 code-source and FAR-3557 capability routes are
+  reused.
 - 2026-12-25: **FAR-3569 outcome-first result and next steps**: added the reusable
   `OnboardingOutcomeResult` and `OnboardingNextSteps` components on the live
   first-run result surface, the pure `onboardingOutcome.ts` derivations, the

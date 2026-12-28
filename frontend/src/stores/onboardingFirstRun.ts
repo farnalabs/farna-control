@@ -5,6 +5,7 @@ import type { components } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import { isDemoSession } from '../lib/api/auth'
 import { useCurrentUser } from '../composables/useCurrentUser'
+import type { OnboardingSourceSelection } from '../composables/onboardingSourceSelection'
 
 type FirstRunReadiness = components['schemas']['FirstRunReadiness']
 type RunnerReadiness = components['schemas']['RunnerReadiness']
@@ -62,6 +63,10 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
   const dismissedLocally = ref(false)
   const open = ref(false)
   const selectedGoal = ref<FirstRunGoal | null>(null)
+  // Captured credential-free source selection. The onboarding flow controller
+  // wires the step order and dispatch from this state; the current first-run
+  // surface captures it without gating the existing fast path.
+  const selectedSource = ref<OnboardingSourceSelection | null>(null)
 
   let loadPromise: Promise<void> | null = null
   let autoOpened = false
@@ -139,6 +144,7 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
       }
       autoOpened = true
       selectedGoal.value = null
+      selectedSource.value = null
       open.value = false
       return true
     } catch (e: unknown) {
@@ -157,9 +163,14 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
     selectedGoal.value = goal
   }
 
+  function setSelectedSource(selection: OnboardingSourceSelection | null): void {
+    selectedSource.value = selection
+  }
+
   function close(): void {
     if (dismissing.value) return
     selectedGoal.value = null
+    selectedSource.value = null
     open.value = false
   }
 
@@ -173,6 +184,7 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
     dismissing,
     open,
     selectedGoal,
+    selectedSource,
     shouldShowWizard,
     suppressesBanner,
     load,
@@ -180,5 +192,6 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
     dismiss,
     close,
     setSelectedGoal,
+    setSelectedSource,
   }
 })
