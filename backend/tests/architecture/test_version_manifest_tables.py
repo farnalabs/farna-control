@@ -65,7 +65,7 @@ def _hand_edit_row(text: str, prefix: str, old: str, new: str) -> str:
 def test_hand_edited_generated_table_fails_the_drift_check(tmp_path: Path) -> None:
     manifest = load_manifest()
     docs_text = _DOCS.read_text(encoding="utf-8")
-    hand_edited = _hand_edit_row(docs_text, "| Control plane |", " | present |", " | edited |")
+    hand_edited = _hand_edit_row(docs_text, "| Farna Control application |", " | present |", " | edited |")
     edited_path = tmp_path / "version-manifest.md"
     edited_path.write_text(hand_edited, encoding="utf-8")
 

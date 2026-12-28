@@ -40,6 +40,7 @@ declare module 'vue-router' {
 const AnalyticsView = () => import('../views/AnalyticsView.vue')
 const DashboardView = () => import('../views/DashboardView.vue')
 const GovernanceStackView = () => import('../views/GovernanceStackView.vue')
+const ComponentsView = () => import('../views/ComponentsView.vue')
 const LibraryView = () => import('../views/LibraryView.vue')
 const LibraryPipelineWizard = () => import('../views/LibraryPipelineWizard.vue')
 const CollectionCreateView = () => import('../views/CollectionCreateView.vue')
@@ -208,6 +209,11 @@ const router = createRouter({
       path: '/governance',
       name: 'governance-stack',
       component: GovernanceStackView,
+    },
+    {
+      path: '/components',
+      name: 'components',
+      component: ComponentsView,
     },
     {
       path: '/workspace-rules',

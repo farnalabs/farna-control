@@ -282,6 +282,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_workspace_rules_api_v1_workspace_rules_get",
     },
     {
+        # COMP-01/02/04: the read-only Components inventory generated from the
+        # pinned version manifest answers 200 with every installed component
+        # field, supported stack tuples, capability deltas and curatorial health.
+        "path": "/api/v1/components",
+        "method": "get",
+        "operation_id": "get_components_inventory_api_v1_components_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
         "method": "post",
@@ -3978,6 +3986,87 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "detection_only": True,
         "label": "detection-only",
         "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
+    "/api/v1/components": {
+        "schema_version": 1,
+        "reference_stack": {
+            "id": "beta-reference-stack",
+            "name": "Beta reference stack",
+            "version": "1.0.0",
+            "stack_tuple": "python-uv-pytest",
+        },
+        "supported_stack_tuples": [
+            {
+                "id": "typescript-pnpm-vitest",
+                "name": "TypeScript with pnpm and vitest",
+                "milestone": "v1",
+                "status": "supported",
+                "versions": {
+                    "language": "6.0.2",
+                    "toolchain": "12.31.0",
+                    "package_manager": "12.31.0",
+                    "test": "5.1.2",
+                    "lint": "10.17.0",
+                },
+                "support_window": "Node 26 with TypeScript 6.0 through 6.x",
+                "repository_probe": "Pass: the pnpm toolchain and commands are discovered with provenance",
+                "declined_outcome": "Decline with a named reason shown in the wizard",
+                "proof_cell": "typescript-pnpm-vitest-base",
+                "pending_reason": None,
+            }
+        ],
+        "declared_stack_tuples": [
+            {
+                "id": "python-uv-pytest",
+                "name": "Python with uv and pytest",
+                "milestone": "Beta",
+                "status": "not_yet_supported",
+                "versions": {
+                    "language": "3.12.4",
+                    "toolchain": "0.11.13",
+                    "package_manager": "0.11.13",
+                    "test": "9.1.1",
+                    "lint": "0.17.8",
+                },
+                "support_window": "Python 3.12 through 3.14",
+                "repository_probe": "Pass: the uv toolchain and commands are discovered with provenance",
+                "declined_outcome": "Decline with a named reason shown in the wizard",
+                "proof_cell": "beta-reference-stack-base",
+                "pending_reason": "A passing base end-to-end proof cell is not recorded yet.",
+            }
+        ],
+        "components": [
+            {
+                "id": "control_plane",
+                "name": "Farna Control application",
+                "status": "present",
+                "version": "0.4.10",
+                "version_source": "backend/pyproject.toml [project].version",
+                "digest": "sha256:" + "a" * 64,
+                "digest_pinned": True,
+                "licence": "BUSL-1.1",
+                "pin_source": "published image ghcr.io/farnalabs/farna-control",
+                "note": None,
+                "pending_reason": None,
+                "curatorial_health": {"state": "complete", "reasons": []},
+            }
+        ],
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "The tracker is addressed by issue reference and does not list work items.",
+                "effect": "The run proceeds without work-item listing; ticket read, link and write remain available.",
+                "reference": "version_manifest.capability_deltas:tracker:linear:work_item.list",
+                "source_identity": "linear tracker",
+            }
+        ],
+        "curatorial_health_signal": "curation_only",
+        "curatorial_health_note": "Curatorial health is a curation signal about the component record, not a readiness assessment.",
     },
     "/api/v1/runs/{run_id}/workspace-rules": {
         "run_id": "00000000-0000-0000-0000-0000000000a1",

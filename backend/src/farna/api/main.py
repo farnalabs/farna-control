@@ -92,6 +92,7 @@ from farna.api.routes.audit import router as audit_router
 from farna.api.routes.auth import router as auth_router
 from farna.api.routes.checks import router as checks_router
 from farna.api.routes.compliance import router as compliance_router
+from farna.api.routes.components import router as components_router
 from farna.api.routes.composite_templates import router as composite_templates_router
 from farna.api.routes.connectors import router as connectors_router
 from farna.api.routes.contributions import router as contributions_router
@@ -1623,6 +1624,7 @@ app.include_router(runs_router)
 app.include_router(agent_activity_router)
 app.include_router(detection_only_router)
 app.include_router(workspace_rules_router)
+app.include_router(components_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)

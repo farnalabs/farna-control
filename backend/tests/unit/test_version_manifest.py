@@ -129,13 +129,13 @@ def _capability(**overrides: Any) -> dict[str, Any]:
 def _hand_edit_component_row(text: str) -> str:
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        if line.startswith("| Control plane |"):
+        if line.startswith("| Farna Control application |"):
             edited = line.replace(" | present |", " | edited |")
-            assert edited != line, "the Control plane row no longer contains its present status cell"
+            assert edited != line, "the Farna Control application row no longer contains its present status cell"
             lines[index] = edited
             suffix = "\n" if text.endswith("\n") else ""
             return "\n".join(lines) + suffix
-    raise AssertionError("generated tables do not contain the Control plane row")
+    raise AssertionError("generated tables do not contain the Farna Control application row")
 
 
 def test_packaged_manifest_loads_named_tuples_without_unproven_supported_rows() -> None:

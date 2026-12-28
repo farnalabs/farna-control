@@ -86,6 +86,19 @@ routes:
         deprecated: false
         exact: true
 
+    /components:
+        name: components
+        breadcrumb: Components
+        parent: /
+        product_map: [feat-components]
+        sidebar_group: controls
+        sidebar_order: 16
+        type: page
+        <<: *community
+        required_permissions: [components.read]
+        deprecated: false
+        exact: true
+
     /analytics:
         name: analytics
         breadcrumb: Analytics
@@ -2440,6 +2453,88 @@ elements:
         type: element
         dynamic_testid: false
       - testid: workspace-rules-detection-only-output-row
+        type: element
+        dynamic_testid: false
+    /components:
+      - testid: components-page
+        type: element
+        dynamic_testid: false
+      - testid: components-intro
+        type: element
+        dynamic_testid: false
+      - testid: components-loading
+        type: element
+        dynamic_testid: false
+      - testid: components-error
+        type: alert
+        dynamic_testid: false
+      - testid: components-retry
+        type: button
+        dynamic_testid: false
+      - testid: components-reference-stack
+        type: section
+        dynamic_testid: false
+      - testid: components-reference-stack-name
+        type: element
+        dynamic_testid: false
+      - testid: components-reference-stack-version
+        type: element
+        dynamic_testid: false
+      - testid: components-stack-tuple
+        type: element
+        dynamic_testid: false
+      - testid: components-supported-stack-tuples
+        type: section
+        dynamic_testid: false
+      - testid: components-supported-stack-tuples-empty
+        type: element
+        dynamic_testid: false
+      - testid: components-stack-tuple-name
+        type: element
+        dynamic_testid: false
+      - testid: components-stack-tuple-status
+        type: element
+        dynamic_testid: false
+      - testid: components-stack-tuple-version
+        type: element
+        dynamic_testid: false
+      - testid: components-declared-stack-tuples
+        type: section
+        dynamic_testid: false
+      - testid: components-list
+        type: section
+        dynamic_testid: false
+      - testid: components-item-name
+        type: element
+        dynamic_testid: false
+      - testid: components-item-status
+        type: element
+        dynamic_testid: false
+      - testid: components-item-version
+        type: element
+        dynamic_testid: false
+      - testid: components-item-digest
+        type: element
+        dynamic_testid: false
+      - testid: components-item-licence
+        type: element
+        dynamic_testid: false
+      - testid: components-item-curatorial-health
+        type: element
+        dynamic_testid: false
+      - testid: components-item-pin-source
+        type: element
+        dynamic_testid: false
+      - testid: components-curatorial-health-note
+        type: element
+        dynamic_testid: false
+      - testid: components-capability-deltas
+        type: section
+        dynamic_testid: false
+      - testid: components-capability-deltas-empty
+        type: element
+        dynamic_testid: false
+      - testid: components-capability-delta-row
         type: element
         dynamic_testid: false
     /library/collections/:id:
@@ -10276,6 +10371,14 @@ features:
             - "[x] Rerun determination (FAR-2474): POST /api/v1/determination/rerun sends the proposal on screen as the prior attempt plus the review panel's current corrections (corrected element edits and removed element ids, carried forward by prior element id) and renders the RerunResult - both attempts' id, proposal id, status, confidence, uncertainty, unavailable evidence and provenance; the per-inference classification as six distinct groups (retained, new, not_reproduced, removed, confidence_changed, evidence_changed) with counts and both sides' confidence and evidence references. Not reproduced is rendered quietly with an explicit statement that the unchanged inputs simply did not reproduce the inference - it is never styled or worded as removed, false or wrong - while removed is the only destructive styling and explains that the sampled inputs changed. Input changes render new sources, missing sources, newly available, newly unavailable and sample-count changes, with an explicit inputs-unchanged state when the set did not change. Carried-forward corrections render matched ids and every unmatched correction id with its reason. An incomplete result (completed_with_gaps, missing sources or a source that became unavailable) is a loud warning banner listing the returned reasons, never presented as authoritative; errors use aria-live=assertive and status uses aria-live=polite. The panel states that a rerun creates a new attempt and changes nothing - no activation, no publish, no mutation of the prior attempt (frontend/src/components/determination/DeterminationRerunPanel.vue, frontend/src/components/determination/DeterminationRerunAttempt.vue, frontend/src/components/determination/DeterminationRerunSourceSummary.vue, frontend/src/components/determination/rerunPresentation.ts, frontend/src/composables/useDetermination.ts)"
         deferrals:
             - "Proposal activation (creating or enabling a pipeline from an approved proposal) is deliberately out of scope: the contract and the review response pin activation_status to not_activated"
+    feat-components:
+        description: Components page listing the installed components generated from the pinned version manifest, with version, digest, licence, supported stack tuple, capability deltas and curatorial health
+        status: covered
+        behaviours:
+            - "[x] COMP-01: The /components page lists every installed component from the pinned version manifest with its version or version source, digest (or not pinned), licence, supported stack tuple, capability deltas and curatorial health; the inventory is served read-only from GET /api/v1/components (backend/src/farna/components_inventory.py, backend/src/farna/api/routes/components.py, frontend/src/views/ComponentsView.vue, backend/tests/unit/api/test_components_endpoint.py, frontend/src/__tests__/ComponentsView.spec.ts)"
+            - "[x] COMP-02: Each absent or degraded optional capability renders as a named capability delta in one plain sentence naming its source identity, capability and effect; a delta field that is not reported renders an explicit named placeholder instead of a silent unknown state (backend/src/farna/components_inventory.py, frontend/src/components/runs/CapabilityDeltaRow.vue, frontend/src/views/ComponentsView.vue, frontend/src/__tests__/ComponentsView.spec.ts)"
+            - "[x] COMP-04: The Components inventory is generated from the pinned version manifest into backend/src/farna/components_inventory.json with no hand-maintained duplicate; the drift check regenerates it from the manifest and fails on divergence (scripts/generate_components_inventory.py, backend/tests/architecture/test_components_inventory.py)"
+            - "[x] Buyer-facing Components copy avoids the excluded buyer terminology, curatorial health is labelled a curation signal and not a readiness check, every user-facing string is i18n-backed, and the route is registered in the manifest, navigation, roles and element inventory (backend/tests/architecture/test_components_page_copy.py, frontend/src/manifest.yaml, frontend/src/config/navigation.ts)"
     feat-governance-stack:
         description: Read-only governance-hierarchy taxonomy readout (/governance)
         status: covered

@@ -70,7 +70,7 @@ supported_stacks:
     proof_cell: typescript-pnpm-vitest-base
 components:
   - id: control_plane
-    name: Control plane
+    name: Farna Control application
     status: present
     version: null
     version_source: "backend/pyproject.toml [project].version"

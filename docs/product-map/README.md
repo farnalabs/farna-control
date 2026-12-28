@@ -257,6 +257,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-core-run-binding-snapshot** - Immutable per-run binding snapshot rendered on the run record, first-run receipt and signed evidence record - routes: `/`, `/runs/:id`
 - **feat-lifecycle-maps** - Internal lifecycle maps and stage workflows (dev-mode dogfood only; not Alpha-facing) - routes: `/lifecycle-maps`, `/lifecycle-maps/:id/editor`, `/lifecycle-maps/:id`
 - **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `unreleased`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
+- **feat-components** - Components page listing the installed components generated from the pinned version manifest, with version, digest, licence, supported stack tuple, capability deltas and curatorial health - routes: `/components`
 - **feat-governance-stack** - Read-only governance-hierarchy taxonomy readout over existing list APIs - routes: `/governance`
 - **feat-core-workspace-rules** - Read-only Workspace rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance - routes: `/workspace-rules`
 - **feat-agents-catalogue** - Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance, add-to-pipeline and version lifecycle declarations - routes: `/agents/catalogue`
@@ -1558,6 +1559,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-detection-only](core/detection-only.md) => PRD 7.6
 - [feat-core-ci-cell-matrix](core/ci-cell-matrix.md) => PRD N/A
 - [feat-core-reference-stack-tuples](core/reference-stack-tuples.md) => PRD N/A
+- [feat-components](core/components.md) => PRD 7.14
 - [feat-core-run-binding-snapshot](core/run-binding-snapshot.md) => PRD N/A
 - [feat-core-tracker-source-host-bindings](core/tracker-source-host-bindings.md) => PRD N/A
 - [feat-core-repository-probe](core/repository-probe.md) => PRD 7.2

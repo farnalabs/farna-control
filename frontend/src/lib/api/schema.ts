@@ -6229,6 +6229,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/components": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Components Inventory
+         * @description Return the read-only Components inventory generated from the version manifest.
+         *
+         *     The inventory is the committed generated artifact; a missing, malformed or
+         *     schema-invalid artifact fails closed with 500 rather than serving an empty
+         *     list that would read as "no components".
+         */
+        get: operations["get_components_inventory_api_v1_components_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runners/status": {
         parameters: {
             query?: never;
@@ -16503,6 +16527,110 @@ export interface components {
              */
             api_key: string;
         };
+        /**
+         * ComponentCapabilityDeltaRecord
+         * @description One named capability delta, in the shared capability-delta record shape.
+         */
+        ComponentCapabilityDeltaRecord: {
+            /** Port */
+            port: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Capability */
+            capability: string;
+            /**
+             * Requirement
+             * @enum {string}
+             */
+            requirement: "required" | "optional";
+            /** Reason */
+            reason: string;
+            /** Effect */
+            effect: string;
+            /** Reference */
+            reference: string;
+            /** Source Identity */
+            source_identity: string;
+        };
+        /**
+         * ComponentRecord
+         * @description One installed component shown on the Components page.
+         */
+        ComponentRecord: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "present" | "pending";
+            /** Version */
+            version?: string | null;
+            /** Version Source */
+            version_source?: string | null;
+            /** Digest */
+            digest?: string | null;
+            /** Digest Pinned */
+            digest_pinned: boolean;
+            /** Licence */
+            licence: string;
+            /** Pin Source */
+            pin_source?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Pending Reason */
+            pending_reason?: string | null;
+            curatorial_health: components["schemas"]["CuratorialHealth"];
+        };
+        /**
+         * ComponentsInventory
+         * @description The generated Components inventory payload.
+         */
+        ComponentsInventory: {
+            /**
+             * Schema Version
+             * @default 1
+             */
+            schema_version: number;
+            reference_stack: components["schemas"]["ReferenceStackRecord"];
+            /**
+             * Supported Stack Tuples
+             * @default []
+             */
+            supported_stack_tuples: components["schemas"]["StackTupleRecord"][];
+            /**
+             * Declared Stack Tuples
+             * @default []
+             */
+            declared_stack_tuples: components["schemas"]["StackTupleRecord"][];
+            /**
+             * Components
+             * @default []
+             */
+            components: components["schemas"]["ComponentRecord"][];
+            /**
+             * Capability Deltas
+             * @default []
+             */
+            capability_deltas: components["schemas"]["ComponentCapabilityDeltaRecord"][];
+            /**
+             * Curatorial Health Signal
+             * @default curation_only
+             * @constant
+             */
+            curatorial_health_signal: "curation_only";
+            /**
+             * Curatorial Health Note
+             * @default Curatorial health is a curation signal about the component record, not a readiness assessment.
+             */
+            curatorial_health_note: string;
+        };
         /** CompositeTemplateCreate */
         CompositeTemplateCreate: {
             /** Name */
@@ -17482,6 +17610,22 @@ export interface components {
         CsrfTokenResponse: {
             /** Csrf Token */
             csrf_token: string;
+        };
+        /**
+         * CuratorialHealth
+         * @description Curation signal for one component record (never a readiness check).
+         */
+        CuratorialHealth: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "complete" | "needs_attention" | "pending";
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: string[];
         };
         /** DashboardNotificationResponse */
         DashboardNotificationResponse: {
@@ -23922,6 +24066,20 @@ export interface components {
             /** Redacted Fields */
             redacted_fields?: string[];
         };
+        /**
+         * ReferenceStackRecord
+         * @description The reference stack name, version and supported stack tuple.
+         */
+        ReferenceStackRecord: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Version */
+            version: string;
+            /** Stack Tuple */
+            stack_tuple: string;
+        };
         /** RegisterPublisherRequest */
         RegisterPublisherRequest: {
             /** Fingerprint Hex */
@@ -26388,6 +26546,40 @@ export interface components {
             oidc: components["schemas"]["OidcProviderInfo"][];
             /** Saml */
             saml: boolean;
+        };
+        /**
+         * StackTupleRecord
+         * @description One declared stack tuple and its versions from the version manifest.
+         */
+        StackTupleRecord: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Milestone
+             * @enum {string}
+             */
+            milestone: "Beta" | "v1" | "Later";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "supported" | "not_yet_supported" | "planned";
+            /** Versions */
+            versions?: {
+                [key: string]: string | null;
+            };
+            /** Support Window */
+            support_window?: string | null;
+            /** Repository Probe */
+            repository_probe?: string | null;
+            /** Declined Outcome */
+            declined_outcome?: string | null;
+            /** Proof Cell */
+            proof_cell?: string | null;
+            /** Pending Reason */
+            pending_reason?: string | null;
         };
         /** StarterPipelineResponse */
         StarterPipelineResponse: {
@@ -42032,6 +42224,44 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ProblemDetail"];
                 };
+            };
+        };
+    };
+    get_components_inventory_api_v1_components_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentsInventory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

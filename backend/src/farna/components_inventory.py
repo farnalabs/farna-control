@@ -1,0 +1,382 @@
+"""Components inventory generated from the pinned version manifest.
+
+The Components page lists the installed components declared in the pinned
+version manifest (``farna.version_manifest``): each component's version or
+version source, digest, licence, pin source, supported stack tuple, capability
+deltas and curatorial health. The inventory is not hand-maintained: it is
+rendered from the version manifest by
+``scripts/generate_components_inventory.py`` into the committed artifact
+``components_inventory.json`` beside this module, and the drift check fails when
+the committed artifact diverges from a fresh render of the manifest.
+
+Curatorial health is a curation signal about the component record (whether the
+record is complete and whether a curator note is open), never a readiness
+assessment of a running installation.
+
+Capability deltas reuse :class:`farna.capability_delta.CapabilityDelta`, so an
+absent or degraded capability carries the same named record shape the run
+snapshot records: port, contract version, adapter identity and version,
+capability, required or optional, reason, effect and reference. The inventory
+adds a plain-language ``source_identity`` derived from the adapter identity and
+port name, and each delta is rendered as one plain sentence naming the source,
+the capability and its effect. Every delta field is validated; a missing or
+blank field raises :class:`ComponentsInventoryError` instead of rendering an
+empty or unknown state.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from farna.capability_delta import CapabilityDelta
+from farna.port_contracts import Port
+from farna.reference_bindings import REFERENCE_ADAPTER_VERSION
+from farna.version_manifest import (
+    TUPLE_VERSION_KEYS,
+    Component,
+    FarnaRouterComponent,
+    StackTuple,
+    VersionManifest,
+    load_manifest,
+)
+
+SCHEMA_VERSION: Final[int] = 1
+INVENTORY_FILENAME: Final[str] = "components_inventory.json"
+CURATORIAL_HEALTH_SIGNAL: Final[str] = "curation_only"
+CURATORIAL_HEALTH_NOTE: Final[str] = "Curatorial health is a curation signal about the component record, not a readiness assessment."
+
+
+class ComponentsInventoryError(ValueError):
+    """The components inventory cannot be built or loaded honestly."""
+
+
+class CuratorialHealth(BaseModel):
+    """Curation signal for one component record (never a readiness check)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    state: Literal["complete", "needs_attention", "pending"]
+    reasons: tuple[str, ...] = ()
+
+
+class ComponentRecord(BaseModel):
+    """One installed component shown on the Components page."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    name: str
+    status: Literal["present", "pending"]
+    version: str | None = None
+    version_source: str | None = None
+    digest: str | None = None
+    digest_pinned: bool
+    licence: str
+    pin_source: str | None = None
+    note: str | None = None
+    pending_reason: str | None = None
+    curatorial_health: CuratorialHealth
+
+
+class StackTupleRecord(BaseModel):
+    """One declared stack tuple and its versions from the version manifest."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    name: str
+    milestone: Literal["Beta", "v1", "Later"]
+    status: Literal["supported", "not_yet_supported", "planned"]
+    versions: dict[str, str | None] = Field(default_factory=dict)
+    support_window: str | None = None
+    repository_probe: str | None = None
+    declined_outcome: str | None = None
+    proof_cell: str | None = None
+    pending_reason: str | None = None
+
+
+class ReferenceStackRecord(BaseModel):
+    """The reference stack name, version and supported stack tuple."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    name: str
+    version: str
+    stack_tuple: str
+
+
+class ComponentCapabilityDeltaRecord(BaseModel):
+    """One named capability delta, in the shared capability-delta record shape."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    port: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    capability: str
+    requirement: Literal["required", "optional"]
+    reason: str
+    effect: str
+    reference: str
+    source_identity: str
+
+
+class ComponentsInventory(BaseModel):
+    """The generated Components inventory payload."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: int = SCHEMA_VERSION
+    reference_stack: ReferenceStackRecord
+    supported_stack_tuples: tuple[StackTupleRecord, ...] = ()
+    declared_stack_tuples: tuple[StackTupleRecord, ...] = ()
+    components: tuple[ComponentRecord, ...] = ()
+    capability_deltas: tuple[ComponentCapabilityDeltaRecord, ...] = ()
+    curatorial_health_signal: Literal["curation_only"] = "curation_only"
+    curatorial_health_note: str = CURATORIAL_HEALTH_NOTE
+
+
+def _require_text(value: str | None, label: str) -> str:
+    if value is None or not value.strip():
+        raise ComponentsInventoryError(f"{label} must record a non-empty value")
+    return value
+
+
+def _curatorial_health(
+    *,
+    status: str,
+    version: str | None,
+    version_source: str | None,
+    digest: str | None,
+    note: str | None,
+    pending_reason: str | None,
+) -> CuratorialHealth:
+    if status == "pending":
+        return CuratorialHealth(state="pending", reasons=(_require_text(pending_reason, "pending component pending_reason"),))
+    reasons: list[str] = []
+    if digest is None:
+        reasons.append("image digest is not pinned")
+    if note is not None and note.strip():
+        reasons.append("curator note recorded")
+    if not (version and version.strip()) and not (version_source and version_source.strip()):
+        reasons.append("version is not recorded")
+    if reasons:
+        return CuratorialHealth(state="needs_attention", reasons=tuple(reasons))
+    return CuratorialHealth(state="complete")
+
+
+def _component_record(component: Component) -> ComponentRecord:
+    label = f"component {component.id!r}"
+    return ComponentRecord(
+        id=_require_text(component.id, f"{label} id"),
+        name=_require_text(component.name, f"{label} name"),
+        status=component.status,
+        version=component.version,
+        version_source=component.version_source,
+        digest=component.digest,
+        digest_pinned=component.digest is not None,
+        licence=_require_text(component.licence, f"{label} licence"),
+        pin_source=component.pin_source,
+        note=component.note,
+        pending_reason=component.pending_reason,
+        curatorial_health=_curatorial_health(
+            status=component.status,
+            version=component.version,
+            version_source=component.version_source,
+            digest=component.digest,
+            note=component.note,
+            pending_reason=component.pending_reason,
+        ),
+    )
+
+
+def _router_record(router: FarnaRouterComponent) -> ComponentRecord:
+    label = f"component {router.id!r}"
+    wrapped = _require_text(router.wrapped_gateway_licence, f"{label} wrapped gateway licence")
+    wrapper = _require_text(router.wrapper_licence, f"{label} wrapper licence")
+    licence = f"{wrapped} (wrapped gateway); {wrapper} (wrapper)"
+    return ComponentRecord(
+        id=_require_text(router.id, f"{label} id"),
+        name=_require_text(router.name, f"{label} name"),
+        status=router.status,
+        version=router.version,
+        version_source=None,
+        digest=router.digest,
+        digest_pinned=router.digest is not None,
+        licence=licence,
+        pin_source=router.pin_source,
+        note=router.note,
+        pending_reason=router.pending_reason,
+        curatorial_health=_curatorial_health(
+            status=router.status,
+            version=router.version,
+            version_source=None,
+            digest=router.digest,
+            note=router.note,
+            pending_reason=router.pending_reason,
+        ),
+    )
+
+
+def _stack_tuple_record(stack: StackTuple) -> StackTupleRecord:
+    return StackTupleRecord(
+        id=stack.id,
+        name=stack.name,
+        milestone=stack.milestone,
+        status=stack.status,
+        versions={key: stack.versions.get(key) for key in TUPLE_VERSION_KEYS},
+        support_window=stack.support_window,
+        repository_probe=stack.repository_probe,
+        declined_outcome=stack.declined_outcome,
+        proof_cell=stack.proof_cell,
+        pending_reason=stack.pending_reason,
+    )
+
+
+def _source_identity(port: str, adapter: str) -> str:
+    return f"{adapter} {port.replace('_', ' ')}"
+
+
+def _capability_delta_record(manifest: VersionManifest, index: int, delta: Any) -> ComponentCapabilityDeltaRecord:
+    label = f"capability delta #{index + 1}"
+    port = _require_text(delta.port, f"{label} port")
+    adapter = _require_text(delta.adapter, f"{label} adapter")
+    capability = _require_text(delta.capability, f"{label} capability")
+    requirement = _require_text(delta.requirement, f"{label} requirement")
+    if requirement not in {"required", "optional"}:
+        raise ComponentsInventoryError(f"{label} requirement {requirement!r} must be 'required' or 'optional'")
+    capability_entry = next(
+        (entry for entry in manifest.capabilities if entry.port == port and entry.adapter == adapter),
+        None,
+    )
+    if capability_entry is None:
+        raise ComponentsInventoryError(f"{label} names capability source {adapter!r} for {port!r} but no capability declaration records it")
+    try:
+        record = CapabilityDelta(
+            port=Port(port),
+            contract_version=_require_text(capability_entry.contract_version, f"{label} contract_version"),
+            adapter_identifier=adapter,
+            adapter_version=REFERENCE_ADAPTER_VERSION,
+            capability=capability,
+            required=requirement == "required",
+            reason=_require_text(delta.reason, f"{label} reason"),
+            effect=_require_text(delta.effect, f"{label} effect"),
+            reference=f"version_manifest.capability_deltas:{port}:{adapter}:{capability}",
+        )
+    except (ValueError, ValidationError) as exc:
+        raise ComponentsInventoryError(f"{label} is not a valid capability delta record: {exc}") from exc
+    row = record.display_row()
+    return ComponentCapabilityDeltaRecord(
+        port=row["port"],
+        contract_version=row["contract_version"],
+        adapter_identifier=row["adapter_identifier"],
+        adapter_version=row["adapter_version"],
+        capability=row["capability"],
+        requirement=row["requirement"],
+        reason=row["reason"],
+        effect=row["effect"],
+        reference=row["reference"],
+        source_identity=_source_identity(row["port"], row["adapter_identifier"]),
+    )
+
+
+def build_components_inventory(manifest: VersionManifest | None = None) -> ComponentsInventory:
+    """Build the Components inventory from *manifest* (default: the packaged manifest)."""
+    resolved = load_manifest() if manifest is None else manifest
+    component_records = [_component_record(component) for component in resolved.components]
+    component_records.append(_router_record(resolved.farna_router))
+    components = tuple(component_records)
+    stack_tuples = tuple(_stack_tuple_record(stack) for stack in resolved.supported_stacks)
+    supported = tuple(stack for stack in stack_tuples if stack.status == "supported")
+    declared = tuple(stack for stack in stack_tuples if stack.status != "supported")
+    deltas = tuple(_capability_delta_record(resolved, index, delta) for index, delta in enumerate(resolved.capability_deltas))
+    return ComponentsInventory(
+        reference_stack=ReferenceStackRecord(
+            id=resolved.reference_stack.id,
+            name=resolved.reference_stack.name,
+            version=resolved.reference_stack.version,
+            stack_tuple=resolved.reference_stack.stack_tuple,
+        ),
+        supported_stack_tuples=supported,
+        declared_stack_tuples=declared,
+        components=components,
+        capability_deltas=deltas,
+    )
+
+
+def render_components_inventory(manifest: VersionManifest | None = None) -> str:
+    """Render the deterministic committed inventory artifact text."""
+    inventory = build_components_inventory(manifest)
+    return json.dumps(inventory.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+
+
+def inventory_path() -> Path:
+    """Return the committed generated inventory artifact path."""
+    return Path(__file__).with_name(INVENTORY_FILENAME)
+
+
+def write_components_inventory(path: Path, manifest: VersionManifest | None = None) -> None:
+    """Write the generated inventory artifact to *path*."""
+    try:
+        path.write_text(render_components_inventory(manifest), encoding="utf-8")
+    except OSError as exc:
+        raise ComponentsInventoryError(f"cannot write components inventory {path}: {exc}") from exc
+
+
+def load_generated_components_inventory(path: Path | None = None) -> ComponentsInventory:
+    """Load and validate the committed generated inventory artifact."""
+    resolved = inventory_path() if path is None else path
+    try:
+        text = resolved.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ComponentsInventoryError(f"cannot read components inventory {resolved}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ComponentsInventoryError(f"components inventory {resolved} is not valid JSON: {exc}") from exc
+    try:
+        return ComponentsInventory.model_validate(data)
+    except ValidationError as exc:
+        raise ComponentsInventoryError(f"components inventory {resolved} does not match the schema: {exc}") from exc
+
+
+def inventory_problems(committed_text: str, manifest: VersionManifest | None = None) -> list[str]:
+    """Return the drift problems for *committed_text* against a fresh render of the manifest."""
+    fresh = render_components_inventory(manifest)
+    if committed_text == fresh:
+        return []
+    committed_lines = committed_text.splitlines()
+    fresh_lines = fresh.splitlines()
+    first_difference = next(
+        (index + 1, committed_lines[index] if index < len(committed_lines) else "<missing>", fresh_lines[index] if index < len(fresh_lines) else "<missing>")
+        for index in range(max(len(committed_lines), len(fresh_lines)))
+        if (committed_lines[index] if index < len(committed_lines) else None) != (fresh_lines[index] if index < len(fresh_lines) else None)
+    )
+    return [f"components inventory diverges from the version manifest at line {first_difference[0]}: committed={first_difference[1]!r}, fresh={first_difference[2]!r}; run scripts/generate_components_inventory.py --write"]
+
+
+__all__ = [
+    "CURATORIAL_HEALTH_NOTE",
+    "CURATORIAL_HEALTH_SIGNAL",
+    "INVENTORY_FILENAME",
+    "SCHEMA_VERSION",
+    "ComponentCapabilityDeltaRecord",
+    "ComponentRecord",
+    "ComponentsInventory",
+    "ComponentsInventoryError",
+    "CuratorialHealth",
+    "ReferenceStackRecord",
+    "StackTupleRecord",
+    "build_components_inventory",
+    "inventory_path",
+    "inventory_problems",
+    "load_generated_components_inventory",
+    "render_components_inventory",
+    "write_components_inventory",
+]
