@@ -250,6 +250,27 @@ _RAW_PAYLOAD: dict[str, Any] = {"action": "opened", "number": 42}
 _VALID_32 = "a" * 32
 
 
+async def _handle_webhook(
+    session: Any,
+    *,
+    trigger: MagicMock,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+    hmac_signature: str | None = None,
+) -> tuple[Any, Any, dict[str, Any]]:
+    """POST a webhook through the engine with the shared org and fresh timestamp."""
+    return await TriggerEngine().handle_webhook(
+        session,
+        trigger_id=trigger.id,
+        org_id=_ORG,
+        raw_body=raw_body,
+        raw_payload=raw_payload,
+        hmac_signature=hmac_signature,
+        modulo_timestamp=str(_VALID_TS),
+        snapshot_id=_SNAP,
+    )
+
+
 @pytest.fixture(autouse=True)
 def _org_not_paused() -> Generator[None, None, None]:
     """Default engine-level org-pause state to not-paused.
@@ -1667,15 +1688,11 @@ async def test_handle_webhook_event_type_accepted_passes() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "opened", "pull_request": {"number": 7}}',
             raw_payload=raw_payload,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -1804,15 +1821,11 @@ async def test_handle_webhook_event_value_filter_rejects() -> None:
         patch("farna.core.trigger_engine.TriggerEngine._try_insert_dedup") as mock_dedup,
         pytest.raises(EventNotAcceptedError, match="event value filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "submitted", "review": {"state": "approved"}}',
             raw_payload={"action": "submitted", "review": {"state": "approved"}},
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     # Rejected before run creation and before dedup.
@@ -1830,15 +1843,11 @@ async def test_handle_webhook_event_value_filter_missing_key_rejects() -> None:
         patch("farna.core.trigger_engine.create_run") as mock_create,
         pytest.raises(EventNotAcceptedError, match="event value filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "submitted"}',
             raw_payload={"action": "submitted"},
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     mock_create.assert_not_called()
@@ -1856,15 +1865,11 @@ async def test_handle_webhook_event_value_filter_matches_passes() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "submitted", "review": {"state": "changes_requested"}}',
             raw_payload=raw_payload,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -1882,15 +1887,11 @@ async def test_handle_webhook_event_value_filter_absent_unchanged() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "opened", "pull_request": {"number": 7}}',
             raw_payload=raw_payload,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -1915,15 +1916,11 @@ async def test_handle_webhook_event_value_filter_falsy_malformed_config_rejects(
         patch("farna.core.trigger_engine.create_run") as mock_create,
         pytest.raises(EventNotAcceptedError, match="event value filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "submitted"}',
             raw_payload={"action": "submitted"},
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     mock_create.assert_not_called()
@@ -1941,15 +1938,11 @@ async def test_handle_webhook_event_value_filter_empty_dict_passes() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "opened", "review": {"state": "approved"}}',
             raw_payload=raw_payload,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -1986,15 +1979,11 @@ async def test_handle_webhook_event_exclude_filter_rejects_excluded_label() -> N
         patch("farna.core.trigger_engine.TriggerEngine._try_insert_dedup") as mock_dedup,
         pytest.raises(EventNotAcceptedError, match="event_exclude_filters") as excinfo,
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
             raw_payload=_PR_LABEL_PAYLOAD,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     mock_create.assert_not_called()
@@ -2015,15 +2004,11 @@ async def test_handle_webhook_event_exclude_filter_label_list_without_excluded_p
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
             raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -2041,15 +2026,11 @@ async def test_handle_webhook_event_exclude_filter_missing_path_passes() -> None
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(raw_payload).encode(),
             raw_payload=raw_payload,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -2065,15 +2046,11 @@ async def test_handle_webhook_event_exclude_filter_scalar_path_rejects() -> None
         patch("farna.core.trigger_engine.create_run") as mock_create,
         pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
             raw_payload=_PR_LABEL_PAYLOAD,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     mock_create.assert_not_called()
@@ -2094,15 +2071,11 @@ async def test_handle_webhook_event_exclude_filter_rejects_when_event_filters_sa
         patch("farna.core.trigger_engine.create_run") as mock_create,
         pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
             raw_payload=_PR_LABEL_PAYLOAD,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     mock_create.assert_not_called()
@@ -2124,15 +2097,11 @@ async def test_handle_webhook_event_exclude_filter_passes_when_both_filters_sati
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
             raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -2148,15 +2117,11 @@ async def test_handle_webhook_event_exclude_filter_malformed_config_rejects() ->
         patch("farna.core.trigger_engine.create_run") as mock_create,
         pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
             raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     mock_create.assert_not_called()
@@ -2181,15 +2146,11 @@ async def test_handle_webhook_event_exclude_filter_falsy_malformed_config_reject
         patch("farna.core.trigger_engine.create_run") as mock_create,
         pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
             raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     mock_create.assert_not_called()
@@ -2206,15 +2167,11 @@ async def test_handle_webhook_event_exclude_filter_empty_dict_passes() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
             raw_payload=_PR_LABEL_PAYLOAD,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
