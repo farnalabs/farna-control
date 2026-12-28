@@ -25,7 +25,7 @@ def test_revision_continues_the_single_linear_head() -> None:
     module = _load_migration()
     assert module.revision == "0402_agent_version_purge_triggers"
     assert module.down_revision == "0401_farna_agent_backfill"
-    assert assert_single_linear_head(script_directory()) == "0408_runs_reconcile_candidate_page_index"
+    assert assert_single_linear_head(script_directory()) == "0409_account_sso_provider_key"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:

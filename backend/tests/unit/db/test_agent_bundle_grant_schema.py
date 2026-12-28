@@ -62,7 +62,7 @@ def test_migration_passes_the_expand_only_gate() -> None:
 
 def test_migration_keeps_a_single_linear_head() -> None:
     head = assert_single_linear_head(script_directory())
-    assert head == "0408_runs_reconcile_candidate_page_index"
+    assert head == "0409_account_sso_provider_key"
 
 
 def test_migration_carries_claims_fks_rls_and_lookup_function() -> None:

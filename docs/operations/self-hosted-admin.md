@@ -191,16 +191,51 @@ organisation. An account that also belongs elsewhere keeps working with the
 identity already linked to it, but cannot be linked to a new one. An account with
 no memberships is only accepted with its already linked identity. Privileged
 accounts (system admin, break-glass) additionally need that identity to be linked
-already. A refused sign-in shows the generic sign-in failure, is recorded as
+already, and single sign-on never reactivates their deactivated membership.
+
+"Already linked" means the same identity from the same provider. The link records
+which provider made it (the provider's database row, or the environment-variable
+provider), so another provider asserting the same identity is not accepted.
+Deleting a provider and creating it again makes a new provider. A refused sign-in shows the generic sign-in failure, is recorded as
 `sso_link_refused` in the provider organisation's audit log, and leaves any
 pending invitation unused. Such a user signs in the way they did before.
+
+**Upgrade note: links made before the provider was recorded.** Existing links do
+not say which provider made them, and the upgrade does not guess.
+
+- A user whose memberships are all in one organisation needs to do nothing: their
+  next single sign-on records the provider.
+- A system admin or break-glass account keeps single sign-on only on an install
+  with exactly one organisation (every organisation row counts, including the
+  demo organisation) and exactly one provider of that protocol (database and
+  environment-variable providers together; an `FARNA_CONTROL_OIDC_PROVIDERS` entry
+  copied into the database at boot counts once). An account that also belongs to
+  a second organisation is in the same position.
+- Anyone else who is refused signs in with their password. If they have none, set
+  one with `farna-control users reset-password <email>` (section 2.5 describes the
+  `--force` and `--data-dir` options; break-glass accounts are refused).
+
+To restore single sign-on for a refused account, first confirm which provider the
+person really uses, then record it with a database owner connection:
+
+```sql
+UPDATE accounts
+   SET sso_provider_key = 'db:' || (SELECT id FROM sso_providers WHERE provider_id = 'your-provider-slug')
+ WHERE email = 'person@example.com';
+```
+
+For an environment-variable provider the value is `'env:saml'` or
+`'env:oidc:your-provider-slug'`. The identity the provider asserts must still
+match the one already stored for the account.
 
 **Upgrade note: accounts already in two or more organisations.** A password
 user in this position cannot move to single sign-on and keeps using the
 password. A single sign-on user stays with the provider linked last before the
-upgrade and can no longer switch to another organisation's provider. There is no
+upgrade and can no longer switch to another organisation's provider (and, per the
+note above, needs the provider recorded by an operator). There is no
 route that unlinks an identity, so if that provider stops asserting the same
-identity (a new subject, provider slug or SAML entity id), a system admin who
+identity (a new subject, provider slug or SAML entity id, or a deleted and
+recreated provider), a system admin who
 belongs to one of the user's organisations has to reset the password so that the
 user can sign in with it.
 
