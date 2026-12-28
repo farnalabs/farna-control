@@ -1,5 +1,126 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T20:06:05Z",
+  "attempt": 0,
+  "base_sha": "f63400f5dea1d24a96c48c7877f088b22ac1cd2b",
+  "batch_head_sha": "f63400f5dea1d24a96c48c7877f088b22ac1cd2b",
+  "batch_id": "1798488508-3a196ebc",
+  "branch": "batch/1798488508-3a196ebc",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T20:08:29Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "04ad66a5d69526dd2c6cf967db74510a347e6f98",
+      "number": 4857,
+      "reason": "not approved",
+      "title": "feat(FAR-3568): onboarding runner preflight and immutable run snapshot"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "fdd9522c11dd926d789a96436774664ac7626fb2",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "4a1262b38afff4de4c1bdc706e59371d33212cb0",
+      "number": 4884,
+      "reason": "not approved",
+      "title": "feat(FAR-3403): run digest-pinned job container with enforcement sidecar"
+    },
+    {
+      "head_sha": "2f0087fa6c1ae4a755ea0d8ce61bf58081122753",
+      "number": 4885,
+      "reason": "not approved",
+      "title": "ci(FAR-3675): trim high-frequency workflow triggers and runner spend"
+    },
+    {
+      "head_sha": "9b9ff666475ebcd1d17c7e1c404e52ad15c61e68",
+      "number": 4890,
+      "reason": "not approved",
+      "title": "feat(FAR-3656) [partial]: show admins which SCIM changes were rejected"
+    },
+    {
+      "head_sha": "2491b3c4be3bc018e7f5274de1c5525f0486eb3b",
+      "number": 4901,
+      "reason": "not approved",
+      "title": "feat(FAR-2922): release-scoped signed evidence pack with sign-off policy and index rows"
+    },
+    {
+      "head_sha": "e0aaab462ad8764a8bef4813ca650c6384ebabf0",
+      "number": 4902,
+      "reason": "not approved",
+      "title": "fix(FAR-3691): handle a missing or invalid trigger snapshot pin"
+    },
+    {
+      "head_sha": "2031743bca973cf9e72c0d68e8188825a04f9f68",
+      "number": 4905,
+      "reason": "not approved",
+      "title": "feat(FAR-3668): add the credential-scope GUC and team-blind org reads"
+    },
+    {
+      "head_sha": "4c7cef300d403a0835a04dc7acc581b1118f2fa8",
+      "number": 4915,
+      "reason": "not approved",
+      "title": "feat(FAR-3613): reserve run budget at admission and reconcile at finalisation"
+    },
+    {
+      "head_sha": "3e2f1dea865c2872df5776a1070f9b6a7d98c326",
+      "number": 4916,
+      "reason": "not approved",
+      "title": "fix(FAR-3702): add space between glued label and value in Vue templates"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3698-restore-check",
+      "head_sha": "38c4dedae6e5f5a74040611880faebdf00773057",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend"
+      ],
+      "number": 4909,
+      "title": "fix(FAR-3698): re-check snapshots when restoring a variant group"
+    },
+    {
+      "head_ref": "deliver/far-3692-digest-secrets",
+      "head_sha": "a0cff6d60e9e60eae1688c35f9a987b300bde157",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4913,
+      "title": "fix(FAR-3692): tighten secret exclusion in the run config digest"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T20:08:29Z",
   "version": 1
 }
