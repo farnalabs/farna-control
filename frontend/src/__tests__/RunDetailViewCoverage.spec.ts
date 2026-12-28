@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
 
 // The doubles live in ./helpers/runDetailViewApi because `vi.mock` factories are
 // hoisted above this file's imports and so cannot close over spec-local state;
@@ -23,6 +24,58 @@ import {
 beforeEach(beforeEachRunDetail)
 
 afterEach(afterEachRunDetail)
+
+type ReviewResponse = components['schemas']['ReviewResponse']
+
+interface RunDetailSetup {
+  fetchRunData: (runId: string) => Promise<void>
+  pendingReviews: ReviewResponse[]
+}
+
+function isFetchRunData(value: unknown): value is RunDetailSetup['fetchRunData'] {
+  return typeof value === 'function'
+}
+
+function isReviewResponse(value: unknown): value is ReviewResponse {
+  if (typeof value !== 'object' || value === null) return false
+  return (
+    'run_id' in value &&
+    typeof value.run_id === 'string' &&
+    'review_id' in value &&
+    typeof value.review_id === 'string' &&
+    'pipeline_id' in value &&
+    typeof value.pipeline_id === 'string' &&
+    'claimed_by_me' in value &&
+    typeof value.claimed_by_me === 'boolean'
+  )
+}
+
+function isReviewResponseList(value: unknown): value is ReviewResponse[] {
+  if (!Array.isArray(value)) return false
+  return value.every(isReviewResponse)
+}
+
+function readSetupBinding(instance: object, key: keyof RunDetailSetup): unknown {
+  const value: unknown = Reflect.get(instance, key)
+  if (value === undefined) throw new Error(`RunDetailView setup binding "${key}" is missing`)
+  return value
+}
+
+function fetchRunDataOf(instance: object): RunDetailSetup['fetchRunData'] {
+  const binding = readSetupBinding(instance, 'fetchRunData')
+  if (!isFetchRunData(binding)) {
+    throw new Error('RunDetailView setup binding "fetchRunData" is not a function')
+  }
+  return binding
+}
+
+function pendingReviewsOf(instance: object): ReviewResponse[] {
+  const binding = readSetupBinding(instance, 'pendingReviews')
+  if (!isReviewResponseList(binding)) {
+    throw new Error('RunDetailView setup binding "pendingReviews" is not a ReviewResponse[]')
+  }
+  return binding
+}
 
 // ═════════════════════════════════════════════════════════════════════
 // 1. Script logic branches — computed getters, handlers, edge cases
@@ -917,7 +970,14 @@ describe('RunDetailView coverage — script logic branches', () => {
 
   // ── fetchRunData → pending HITL review load ────────────────────
   it('fetchRunData loads pending reviews for an awaiting_human run and tolerates a response without reviews', async () => {
-    let pendingPayload: Record<string, unknown> = { reviews: [{ review_id: 'g1', label: 'Review' }] }
+    const pendingReview: ReviewResponse = {
+      run_id: 'test-run-id',
+      review_id: 'g1',
+      pipeline_id: 'test-pipeline',
+      label: 'Review',
+      claimed_by_me: false,
+    }
+    let pendingPayload: Record<string, unknown> = { reviews: [pendingReview] }
     getMock.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'awaiting_human' }), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: { outputs_json: null }, error: undefined })
@@ -927,16 +987,16 @@ describe('RunDetailView coverage — script logic branches', () => {
     const wrapper = mountView()
     await flushPromises()
     await nextTick()
-    const vm = wrapper.vm as any
+    const fetchRunData = fetchRunDataOf(wrapper.vm)
 
     // A response whose payload omits `reviews` must fall back to [].
     pendingPayload = {}
-    await vm.fetchRunData('test-run-id')
-    expect(vm.pendingReviews).toEqual([])
+    await fetchRunData('test-run-id')
+    expect(pendingReviewsOf(wrapper.vm)).toEqual([])
 
     // And a populated payload must populate the list.
-    pendingPayload = { reviews: [{ review_id: 'g1', label: 'Review' }] }
-    await vm.fetchRunData('test-run-id')
-    expect(vm.pendingReviews).toHaveLength(1)
+    pendingPayload = { reviews: [pendingReview] }
+    await fetchRunData('test-run-id')
+    expect(pendingReviewsOf(wrapper.vm)).toHaveLength(1)
   })
 })

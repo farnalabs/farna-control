@@ -174,11 +174,6 @@
       "count": 4
     }
   },
-  "src/__tests__/RunDetailViewCoverage.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/RunsListView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 19
