@@ -224,31 +224,46 @@ class _LocalGitSandbox:
         return CommitObservation(commit_sha=stdout.strip(), branch=self._branch)
 
 
-def build_find_fix_input(*, run_id: str, input_payload: Mapping[str, Any], policy: OnboardingJobPolicy) -> FindFixInput:
-    payload: dict[str, Any] = {key: value for key, value in input_payload.items() if key in _INPUT_SCHEMA_FIELDS and key != "run_id"}
-    payload["run_id"] = str(run_id)
+def _apply_policy_scopes(payload: dict[str, Any], policy: OnboardingJobPolicy) -> None:
     raw_scopes = payload.get("credential_scopes")
     if raw_scopes is None:
         payload["credential_scopes"] = sorted(policy.credential_scopes)
-    elif isinstance(raw_scopes, Sequence) and not isinstance(raw_scopes, str):
+        return
+    if isinstance(raw_scopes, Sequence) and not isinstance(raw_scopes, str):
         excess = {str(scope).strip() for scope in raw_scopes if isinstance(scope, str)} - set(policy.credential_scopes)
         if excess:
             raise FindFixInputError(f"credential_scopes exceed the onboarding policy: {sorted(excess)}")
+
+
+def _apply_policy_open_pr(payload: dict[str, Any], policy: OnboardingJobPolicy) -> None:
     raw_open_pr = payload.get("open_pr")
     if raw_open_pr is True and not policy.open_pr:
         raise FindFixInputError("open_pr is not permitted by the onboarding policy")
     payload.setdefault("open_pr", policy.open_pr)
     payload.setdefault("default_branch", policy.default_branch)
+
+
+def _apply_policy_paths(payload: dict[str, Any], policy: OnboardingJobPolicy) -> None:
     raw_allowed = payload.get("allowed_paths")
     if raw_allowed is None:
         if policy.changed_path_scope:
             payload["allowed_paths"] = list(policy.changed_path_scope)
-    elif policy.changed_path_scope and isinstance(raw_allowed, Sequence) and not isinstance(raw_allowed, str):
-        prefixes = tuple(prefix.rstrip("/") for prefix in policy.changed_path_scope)
-        for item in raw_allowed:
-            normalized = str(item).strip().replace("\\", "/").rstrip("/") if isinstance(item, str) else ""
-            if not normalized or not any(normalized == prefix or normalized.startswith(prefix + "/") for prefix in prefixes):
-                raise FindFixInputError(f"allowed_paths exceed the onboarding policy scope: {item!r}")
+        return
+    if not policy.changed_path_scope or not isinstance(raw_allowed, Sequence) or isinstance(raw_allowed, str):
+        return
+    prefixes = tuple(prefix.rstrip("/") for prefix in policy.changed_path_scope)
+    for item in raw_allowed:
+        normalized = str(item).strip().replace("\\", "/").rstrip("/") if isinstance(item, str) else ""
+        if not normalized or not any(normalized == prefix or normalized.startswith(prefix + "/") for prefix in prefixes):
+            raise FindFixInputError(f"allowed_paths exceed the onboarding policy scope: {item!r}")
+
+
+def build_find_fix_input(*, run_id: str, input_payload: Mapping[str, Any], policy: OnboardingJobPolicy) -> FindFixInput:
+    payload: dict[str, Any] = {key: value for key, value in input_payload.items() if key in _INPUT_SCHEMA_FIELDS and key != "run_id"}
+    payload["run_id"] = str(run_id)
+    _apply_policy_scopes(payload, policy)
+    _apply_policy_open_pr(payload, policy)
+    _apply_policy_paths(payload, policy)
     return parse_find_fix_input(payload)
 
 

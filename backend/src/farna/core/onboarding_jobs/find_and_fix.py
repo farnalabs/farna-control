@@ -544,6 +544,40 @@ def _validate_git_tokens(command: str, label: str, tokens: Sequence[str], start:
                 _reject_forbidden_command(command, label)
 
 
+def _parse_command_tokens(command: str, label: str) -> list[str]:
+    try:
+        return shlex.split(command, posix=True)
+    except ValueError as exc:
+        raise FindFixValidationError(f"{label} is not a parseable command: {exc}") from exc
+
+
+def _executable_token_index(tokens: Sequence[str], command: str, label: str) -> int:
+    index = 0
+    while index < len(tokens) and _ENV_ASSIGNMENT_RE.fullmatch(tokens[index]):
+        index += 1
+    if index >= len(tokens):
+        _reject_forbidden_command(command, label)
+    return index
+
+
+def _executable_name(executable: str, command: str, label: str) -> str:
+    if "/" in executable or "\\" in executable:
+        _reject_forbidden_command(command, label)
+    name = executable.lower()
+    if name in _SHELL_WRAPPERS:
+        _reject_forbidden_command(command, label)
+    return name
+
+
+def _validate_special_command(name: str, args: Sequence[str], command: str, label: str, tokens: Sequence[str], index: int) -> None:
+    if name == "git":
+        _validate_git_tokens(command, label, tokens, index + 1)
+    if name == "gh" and len(args) >= 2 and args[0].lower() == "pr" and args[1].lower() == "merge":
+        _reject_forbidden_command(command, label)
+    if name == "rm" and any(_RM_FLAG_RE.fullmatch(arg) or arg in {"--recursive", "--force"} for arg in args):
+        _reject_forbidden_command(command, label)
+
+
 def _validate_command(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise FindFixValidationError(f"{label} must be a non-empty command string")
@@ -552,28 +586,10 @@ def _validate_command(value: Any, label: str) -> str:
         raise FindFixValidationError(f"{label} must be a single line of at most {MAX_COMMAND_CHARS} characters")
     if any(meta in command for meta in _SHELL_METACHARS):
         _reject_forbidden_command(command, label)
-    try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError as exc:
-        raise FindFixValidationError(f"{label} is not a parseable command: {exc}") from exc
-    index = 0
-    while index < len(tokens) and _ENV_ASSIGNMENT_RE.fullmatch(tokens[index]):
-        index += 1
-    if index >= len(tokens):
-        _reject_forbidden_command(command, label)
-    executable = tokens[index].strip()
-    if "/" in executable or "\\" in executable:
-        _reject_forbidden_command(command, label)
-    name = executable.lower()
-    if name in _SHELL_WRAPPERS:
-        _reject_forbidden_command(command, label)
-    args = tokens[index + 1 :]
-    if name == "git":
-        _validate_git_tokens(command, label, tokens, index + 1)
-    if name == "gh" and len(args) >= 2 and args[0].lower() == "pr" and args[1].lower() == "merge":
-        _reject_forbidden_command(command, label)
-    if name == "rm" and any(_RM_FLAG_RE.fullmatch(arg) or arg in {"--recursive", "--force"} for arg in args):
-        _reject_forbidden_command(command, label)
+    tokens = _parse_command_tokens(command, label)
+    index = _executable_token_index(tokens, command, label)
+    name = _executable_name(tokens[index].strip(), command, label)
+    _validate_special_command(name, tokens[index + 1 :], command, label, tokens, index)
     return command
 
 
