@@ -26,7 +26,9 @@ Farna Control lets each pipeline choose a default **autonomy level** for its HIT
 
 Each pipeline also carries an optional **ceiling** (`max_autonomy_level`). At
 every HITL review, a context-setter's `autonomy_recommendation` may *lower* the
-level freely, but may *raise* it only up to that ceiling. When no ceiling is
+level freely. When the pipeline has an earned level (section 1.1) and
+`autonomy_gating` is on, it may not *raise* it above the gate's base level.
+Otherwise it may *raise* it only up to that ceiling. When no ceiling is
 configured, the effective ceiling is the pipeline's own default level, so a
 recommendation can only lower autonomy, never escalate a `manual_approval`
 pipeline toward `fully_autonomous`. Every clamp is recorded as a

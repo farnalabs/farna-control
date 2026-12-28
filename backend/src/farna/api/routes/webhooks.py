@@ -133,6 +133,9 @@ _CODE_TRACKER_RECEIVE = "webhooks.receive_tracker_event"
 # text is defined once (SonarCloud python:S1192).
 _GUARDRAIL_BLOCKED_DETAIL = "Delivery rejected: payload violates a bound guardrail (run created as check_failed for visibility)"
 
+_FARNA_TIMESTAMP_HEADER = "X-Farna-Control-Timestamp"
+_RETRY_AFTER_HEADER = "Retry-After"
+
 # Body-shape refusal shared by the generic webhook parse and the tracker parse.
 _MSG_BODY_MUST_BE_JSON_OBJECT = "Request body must be a JSON object"
 
@@ -609,7 +612,7 @@ async def _verify_replay_auth(
     # ADR 047: unauthenticated replay requires a valid HMAC signature
     # over the stored payload (same check as receive_webhook).
     hmac_signature = request.headers.get("X-Farna-Control-Webhook-Secret")
-    modulo_timestamp = request.headers.get("X-Farna-Control-Timestamp")
+    modulo_timestamp = request.headers.get(_FARNA_TIMESTAMP_HEADER)
     # FAR-2251: same rule as receive_webhook - GitHub's scheme is used only
     # when NO Farna Control header is present; otherwise that path wins.
     modulo_header_present = hmac_signature is not None or modulo_timestamp is not None
@@ -1336,7 +1339,7 @@ async def _raise_receive_refusal(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Concurrent run limit of {exc.limit} reached",
-            headers={"Retry-After": "5"},
+            headers={_RETRY_AFTER_HEADER: "5"},
         ) from exc
     if isinstance(exc, PipelineBackpressureError):
         # FAR-604: the pipeline's pending queue is over the depth/age
@@ -1422,7 +1425,7 @@ async def _raise_replay_refusal(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Concurrent run limit of {exc.limit} reached",
-            headers={"Retry-After": "5"},
+            headers={_RETRY_AFTER_HEADER: "5"},
         ) from exc
     # FAR-1916: the pipeline's configured rate limit refused the replay. The
     # engine's in-transaction ``rate_limited`` write rolls back with the
@@ -1448,7 +1451,7 @@ async def _raise_replay_refusal(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail=str(exc),
-        headers={"Retry-After": "5"},
+        headers={_RETRY_AFTER_HEADER: "5"},
     ) from exc
 
 
@@ -1491,7 +1494,7 @@ async def _receive_busy_ack(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail="Pipeline busy — delivery not accepted; retry",
-        headers={"Retry-After": "5"},
+        headers={_RETRY_AFTER_HEADER: "5"},
     ) from None
 
 
@@ -1579,7 +1582,7 @@ async def _handle_replay_dispatch_failure(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail="Pipeline busy — delivery not accepted; retry",
-        headers={"Retry-After": "5"},
+        headers={_RETRY_AFTER_HEADER: "5"},
     ) from None
 
 
@@ -1699,11 +1702,11 @@ async def receive_webhook(
     """
     raw_body = await request.body()
     hmac_signature = request.headers.get("X-Farna-Control-Webhook-Secret")
-    modulo_header_present = hmac_signature is not None or request.headers.get("X-Farna-Control-Timestamp") is not None
+    modulo_header_present = hmac_signature is not None or request.headers.get(_FARNA_TIMESTAMP_HEADER) is not None
     # FAR-2241: GitHub's scheme is used only when NO Farna Control header is
     # present; if any is, that path wins and never falls back to the weaker one.
     github_signature = None if modulo_header_present else request.headers.get("X-Hub-Signature-256")
-    modulo_timestamp = request.headers.get("X-Farna-Control-Timestamp") or str(int(time.time()))
+    modulo_timestamp = request.headers.get(_FARNA_TIMESTAMP_HEADER) or str(int(time.time()))
     raw_payload = await _parse_webhook_body(request)
     # FAR-2934: push_mode is a privilege switch, not a formatting option. It is
     # validated as a strict enum here, on the webhook intake path only, and the
@@ -2118,7 +2121,7 @@ async def _run_tracker_intake(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Tracker delivery refused (concurrency, backpressure or rate limit); retry later",
-            headers={"Retry-After": "5"},
+            headers={_RETRY_AFTER_HEADER: "5"},
         ) from exc
     except PipelineNotRunnableError as exc:
         raise pipeline_not_runnable_http(exc) from None
@@ -2140,7 +2143,7 @@ async def _run_tracker_intake(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Pipeline busy - delivery not accepted; retry",
-            headers={"Retry-After": "5"},
+            headers={_RETRY_AFTER_HEADER: "5"},
         ) from exc
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None

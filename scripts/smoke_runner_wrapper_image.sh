@@ -18,15 +18,15 @@ WRAPPER="${FARNA_WRAPPER_BIN:-/usr/local/bin/farna-runner-wrapper}"
 TOKEN="abg_smoke_fixture_token_0123456789"
 WRONG_TOKEN="abg_smoke_wrong_token_0123456789"
 
-[ -x "$WRAPPER" ] || { echo "smoke: wrapper not executable at $WRAPPER" >&2; exit 1; }
+[[ -x "$WRAPPER" ]] || { echo "smoke: wrapper not executable at $WRAPPER" >&2; exit 1; }
 command -v "$BOOTSTRAPPER" >/dev/null 2>&1 || { echo "smoke: bootstrapper missing from PATH" >&2; exit 1; }
-[ -f "$FIXTURE" ] || { echo "smoke: fixture bundle missing at $FIXTURE" >&2; exit 1; }
-[ -f "$FETCH_SCRIPT_SOURCE" ] || { echo "smoke: shipped fetch-script source missing at $FETCH_SCRIPT_SOURCE" >&2; exit 1; }
+[[ -f "$FIXTURE" ]] || { echo "smoke: fixture bundle missing at $FIXTURE" >&2; exit 1; }
+[[ -f "$FETCH_SCRIPT_SOURCE" ]] || { echo "smoke: shipped fetch-script source missing at $FETCH_SCRIPT_SOURCE" >&2; exit 1; }
 
 WORK="$(mktemp -d /tmp/farna-runner-smoke.XXXXXX)"
 SERVER_PID=""
 cleanup() {
-  if [ -n "$SERVER_PID" ]; then
+  if [[ -n "$SERVER_PID" ]]; then
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
@@ -62,7 +62,7 @@ for node in module.body:
 else:
     raise SystemExit("BOOTSTRAP_FETCH_SCRIPT assignment not found in source")
 PY
-[ -s "$WORK/fetch_script.py" ] || fail "could not extract BOOTSTRAP_FETCH_SCRIPT"
+[[ -s "$WORK/fetch_script.py" ]] || fail "could not extract BOOTSTRAP_FETCH_SCRIPT"
 
 DIGEST="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FIXTURE")"
 read -r VERSION_ID PERSONA MODEL HARNESS < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); print(d["agentVersionId"], d["personaId"], d["modelId"], d["harness"])' "$FIXTURE")
@@ -87,17 +87,17 @@ PY
   "$BOOTSTRAPPER" generate --source local --persona "$PERSONA" >"$WORK/local-generate.log" 2>&1
   "$BOOTSTRAPPER" check --source local --persona "$PERSONA" >"$WORK/local-check.log" 2>&1
 )
-[ -f "$WORK/local/opencode.jsonc" ] || fail "local-source generate did not emit opencode.jsonc"
-[ -f "$WORK/local/.farna/lock.json" ] || fail "local-source generate did not emit .farna/lock.json"
+[[ -f "$WORK/local/opencode.jsonc" ]] || fail "local-source generate did not emit opencode.jsonc"
+[[ -f "$WORK/local/.farna/lock.json" ]] || fail "local-source generate did not emit .farna/lock.json"
 
 # 2. remote-source generate against the loopback fixture control server
 python3 "$SMOKE_DIR/smoke_runner_fixture_server.py" --bundle "$FIXTURE" --token "$TOKEN" --port-file "$WORK/port" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 100); do
-  if [ -s "$WORK/port" ]; then break; fi
+  if [[ -s "$WORK/port" ]]; then break; fi
   sleep 0.1
 done
-[ -s "$WORK/port" ] || fail "fixture control server did not report a port"
+[[ -s "$WORK/port" ]] || fail "fixture control server did not report a port"
 PORT="$(cat "$WORK/port")"
 
 mkdir -p "$WORK/remote"
@@ -108,8 +108,8 @@ mkdir -p "$WORK/remote"
     --persona "$PERSONA" --control-url "http://127.0.0.1:${PORT}" --allow-insecure-http \
     >"$WORK/remote-generate.log" 2>&1
 )
-[ -f "$WORK/remote/opencode.jsonc" ] || fail "remote-source generate did not emit opencode.jsonc"
-[ -f "$WORK/remote/.farna/lock.json" ] || fail "remote-source generate did not emit .farna/lock.json"
+[[ -f "$WORK/remote/opencode.jsonc" ]] || fail "remote-source generate did not emit opencode.jsonc"
+[[ -f "$WORK/remote/.farna/lock.json" ]] || fail "remote-source generate did not emit .farna/lock.json"
 grep -q '"kind": "farna-control"' "$WORK/remote/.farna/lock.json" || fail "remote lockfile did not record farna-control source"
 
 # 3. raw-byte digest tamper fails closed before parse/write (exit 6, F016)
@@ -124,9 +124,9 @@ set +e
 )
 TAMPER_RC=$?
 set -e
-[ "$TAMPER_RC" -eq 6 ] || fail "digest tamper expected exit 6, got $TAMPER_RC"
+[[ "$TAMPER_RC" -eq 6 ]] || fail "digest tamper expected exit 6, got $TAMPER_RC"
 grep -q "F016_SOURCE_DIGEST_MISMATCH" "$WORK/tamper.log" || fail "digest tamper did not report F016_SOURCE_DIGEST_MISMATCH"
-[ ! -e "$WORK/tamper/opencode.jsonc" ] || fail "digest tamper still generated opencode.jsonc"
+[[ ! -e "$WORK/tamper/opencode.jsonc" ]] || fail "digest tamper still generated opencode.jsonc"
 
 # 4. auth refusal fails closed with F014 and never echoes either token
 mkdir -p "$WORK/authfail"
@@ -140,9 +140,9 @@ set +e
 )
 AUTH_RC=$?
 set -e
-[ "$AUTH_RC" -eq 6 ] || fail "auth refusal expected exit 6, got $AUTH_RC"
+[[ "$AUTH_RC" -eq 6 ]] || fail "auth refusal expected exit 6, got $AUTH_RC"
 grep -q "F014_SOURCE_AUTH_FAILED" "$WORK/authfail.log" || fail "auth refusal did not report F014_SOURCE_AUTH_FAILED"
-[ ! -e "$WORK/authfail/opencode.jsonc" ] || fail "auth refusal still generated opencode.jsonc"
+[[ ! -e "$WORK/authfail/opencode.jsonc" ]] || fail "auth refusal still generated opencode.jsonc"
 
 # 4b. shipped fetch script wrong-token auth failure: 78, auth_failed, no bundle
 mkdir -p "$WORK/fetch-authfail"
@@ -156,11 +156,11 @@ FARNA_BOOTSTRAP_ERROR_PATH="$WORK/fetch-authfail/bootstrap-error.json" \
   python3 "$WORK/fetch_script.py" >"$WORK/fetch-authfail.log" 2>&1
 FETCH_AUTH_RC=$?
 set -e
-[ "$FETCH_AUTH_RC" -eq 78 ] || fail "fetch-script auth refusal expected exit 78, got $FETCH_AUTH_RC"
+[[ "$FETCH_AUTH_RC" -eq 78 ]] || fail "fetch-script auth refusal expected exit 78, got $FETCH_AUTH_RC"
 grep -q '"error_code": "agent_bundle.auth_failed"' "$WORK/fetch-authfail/bootstrap-error.json" || fail "fetch-script auth refusal envelope missing agent_bundle.auth_failed"
 grep -q '"detail": "401"' "$WORK/fetch-authfail/bootstrap-error.json" || fail "fetch-script auth refusal envelope missing 401 detail"
 grep -q "http_status" "$WORK/fetch-authfail.log" || fail "fetch-script auth refusal did not log http_status"
-[ ! -e "$WORK/fetch-authfail/agent-bundle.json" ] || fail "fetch-script auth refusal wrote a bundle file"
+[[ ! -e "$WORK/fetch-authfail/agent-bundle.json" ]] || fail "fetch-script auth refusal wrote a bundle file"
 if grep -q "$WRONG_TOKEN" "$WORK/fetch-authfail.log" "$WORK/fetch-authfail/bootstrap-error.json"; then
   fail "fetch-script auth refusal leaked the wrong token"
 fi
@@ -203,9 +203,9 @@ FARNA_BOOTSTRAP_ERROR_PATH="$WORK/wrapper/bootstrap-error.json" \
   "$WRAPPER" --manifest "$WORK/wrapper/manifest.json" --command-file "$WORK/wrapper/command.sh" \
   >"$WORK/wrapper-run.log" 2>&1
 grep -q "wrapper-harness-ok" "$WORK/wrapper-run.log" || fail "wrapper did not run the harness command"
-[ -f "$WORK/wrapper/profile/opencode.jsonc" ] || fail "wrapper profile did not contain generated opencode.jsonc"
-[ -f "$WORK/wrapper/profile/bootstrap-provenance.json" ] || fail "wrapper did not write provenance"
-[ ! -e "$WORK/wrapper/bootstrap-error.json" ] || fail "wrapper wrote an error envelope on success"
+[[ -f "$WORK/wrapper/profile/opencode.jsonc" ]] || fail "wrapper profile did not contain generated opencode.jsonc"
+[[ -f "$WORK/wrapper/profile/bootstrap-provenance.json" ]] || fail "wrapper did not write provenance"
+[[ ! -e "$WORK/wrapper/bootstrap-error.json" ]] || fail "wrapper wrote an error envelope on success"
 if grep -q "FARNA_CONTROL_AGENT_BUNDLE_TOKEN" "$WORK/wrapper/harness-env.txt"; then fail "wrapper leaked the bundle token to harness env"; fi
 if grep -q "FARNA_CONTROL_URL" "$WORK/wrapper/harness-env.txt"; then fail "wrapper leaked the control URL to harness env"; fi
 grep -q "OPENCODE_CONFIG=$WORK/wrapper/profile/opencode.jsonc" "$WORK/wrapper/harness-env.txt" || fail "wrapper did not point harness OPENCODE_CONFIG at generated profile"
@@ -225,10 +225,10 @@ FARNA_BOOTSTRAP_ERROR_PATH="$WORK/wrapper-tamper/error.json" \
   >"$WORK/wrapper-tamper.log" 2>&1
 WRAPPER_TAMPER_RC=$?
 set -e
-[ "$WRAPPER_TAMPER_RC" -eq 78 ] || fail "wrapper tamper expected exit 78, got $WRAPPER_TAMPER_RC"
+[[ "$WRAPPER_TAMPER_RC" -eq 78 ]] || fail "wrapper tamper expected exit 78, got $WRAPPER_TAMPER_RC"
 grep -q '"error_code": "bootstrap.digest_mismatch"' "$WORK/wrapper-tamper/error.json" || fail "wrapper tamper envelope missing bootstrap.digest_mismatch"
-[ ! -e "$WORK/wrapper-tamper/harness-ran" ] || fail "wrapper ran harness after digest tamper"
-[ ! -e "$WORK/wrapper-tamper/profile/opencode.jsonc" ] || fail "wrapper generated profile after digest tamper"
+[[ ! -e "$WORK/wrapper-tamper/harness-ran" ]] || fail "wrapper ran harness after digest tamper"
+[[ ! -e "$WORK/wrapper-tamper/profile/opencode.jsonc" ]] || fail "wrapper generated profile after digest tamper"
 
 # 7. missing bootstrapper runtime fails closed with bootstrap.runtime_missing
 mkdir -p "$WORK/wrapper-missing"
@@ -243,7 +243,7 @@ env -i PATH=/usr/bin:/bin HOME="${HOME:-/home/user}" \
   >"$WORK/wrapper-missing.log" 2>&1
 MISSING_RC=$?
 set -e
-[ "$MISSING_RC" -eq 78 ] || fail "missing runtime expected exit 78, got $MISSING_RC"
+[[ "$MISSING_RC" -eq 78 ]] || fail "missing runtime expected exit 78, got $MISSING_RC"
 grep -q '"error_code": "bootstrap.runtime_missing"' "$WORK/wrapper-missing/error.json" || fail "missing runtime envelope missing bootstrap.runtime_missing"
 
 # 8. preflight diagnostics report wrapper/bootstrapper/supported targets

@@ -1,9 +1,10 @@
-"""Tests for the local Sonar-mirror semgrep rules (FAR-3617).
+"""Tests for the local Sonar-mirror checks (FAR-3617).
 
-Covers the rule YAML patterns against the real patterns from PR 4677
-(agentEditorForm.ts slugify) and PR 4676 (run_check_migration_heads.py repeated
-git flags), the clean-code non-firing cases, and the changed-files wrapper that
-wires the rules into the pre-push stage.
+Covers the super-linear semgrep rule against the real patterns from PR 4677
+(agentEditorForm.ts slugify) and its clean fixture, the AST-based duplicate
+string-literal checker against the PR 4676 fixture (run_check_migration_heads.py
+repeated git flags), its thresholds and Sonar S1192 exemptions, and the
+changed-files wrapper that wires the checks into the pre-push stage.
 """
 
 from __future__ import annotations
@@ -59,7 +60,6 @@ def _literal_source(count: int, literal: str) -> str:
 
 def test_rule_files_pass_shape_validation() -> None:
     assert validator.check_file(RULE_DIR / "super-linear-regex.yml") is None
-    assert validator.check_file(RULE_DIR / "duplicate-string-literal.yml") is None
 
 
 def test_super_linear_rule_fires_on_pr4677_slugify_patterns() -> None:
@@ -96,52 +96,101 @@ def test_super_linear_rule_anchored_vs_unanchored(snippet: str, expected: bool) 
     assert bool(re.search(pattern, snippet)) is expected
 
 
-def test_duplicate_literal_rule_fires_on_pr4676_fixture() -> None:
-    pattern = _rule_pattern("duplicate-string-literal.yml", "python-duplicate-string-literal")
-    fixture = _fixture("duplicate-string-literal-pr4676.py")
+def test_duplicate_literal_checker_fires_on_pr4676_fixture() -> None:
+    findings = wrapper.find_duplicate_string_literals(
+        _fixture("duplicate-string-literal-pr4676.py"),
+        "scripts/run_check_migration_heads.py",
+    )
 
-    assert re.search(pattern, fixture) is not None
+    assert len(findings) == 1
+    assert "scripts/run_check_migration_heads.py" in findings[0]
+    assert "'--name-only'" in findings[0]
+    assert "3 times" in findings[0]
+    assert "MERGE_HEAD" not in findings[0]
 
 
-def test_duplicate_literal_rule_does_not_fire_on_clean_fixture() -> None:
-    pattern = _rule_pattern("duplicate-string-literal.yml", "python-duplicate-string-literal")
+def test_duplicate_literal_checker_does_not_fire_on_clean_fixture() -> None:
     fixture = _fixture("duplicate-string-literal-clean.py")
 
     assert "DIFF_FILTER_ACMR" in fixture
-    assert re.search(pattern, fixture) is None
+    assert not wrapper.find_duplicate_string_literals(fixture, "scripts/clean.py")
 
 
-def test_duplicate_literal_rule_requires_three_occurrences_and_min_length() -> None:
-    pattern = _rule_pattern("duplicate-string-literal.yml", "python-duplicate-string-literal")
+def test_duplicate_literal_checker_requires_three_occurrences_and_min_length() -> None:
+    assert not wrapper.find_duplicate_string_literals(_literal_source(2, "repeat-me"), "x.py")
+    three = wrapper.find_duplicate_string_literals(_literal_source(3, "repeat-me"), "x.py")
+    assert len(three) == 1
+    assert not wrapper.find_duplicate_string_literals(_literal_source(3, "a-b-c"), "x.py")
+    at_threshold = wrapper.find_duplicate_string_literals(_literal_source(3, "ab-cde"), "x.py")
+    assert len(at_threshold) == 1
 
-    assert re.search(pattern, _literal_source(2, "repeated_value")) is None
-    assert re.search(pattern, _literal_source(3, "repeated_value")) is not None
-    assert re.search(pattern, _literal_source(3, "abcde")) is None
+
+@pytest.mark.parametrize("literal", ["repeated_value", "degraded", "Runner123"])
+def test_duplicate_literal_checker_ignores_word_only_literal(literal: str) -> None:
+    assert not wrapper.find_duplicate_string_literals(_literal_source(4, literal), "x.py")
 
 
-def test_duplicate_literal_rule_ignores_adjacent_string_boundaries() -> None:
-    pattern = _rule_pattern("duplicate-string-literal.yml", "python-duplicate-string-literal")
+def test_duplicate_literal_checker_merges_single_and_double_quotes() -> None:
+    source = 'a = "--flag"\nb = \'--flag\'\nc = "--flag"\n'
+
+    findings = wrapper.find_duplicate_string_literals(source, "x.py")
+
+    assert len(findings) == 1
+    assert "'--flag'" in findings[0]
+    assert "3 times" in findings[0]
+
+
+def test_duplicate_literal_checker_ignores_docstrings_comments_and_decorators() -> None:
+    source = '"""repeat-me"""\n\n# repeat-me\n# repeat-me\n# repeat-me\n@decorate("repeat-me")\ndef first() -> None:\n    """repeat-me"""\n\n@decorate("repeat-me")\ndef second() -> None:\n    """repeat-me"""\n\n@decorate("repeat-me")\nclass Third:\n    """repeat-me"""\n'
+
+    assert not wrapper.find_duplicate_string_literals(source, "x.py")
+
+
+def test_duplicate_literal_checker_ignores_adjacent_string_boundaries() -> None:
     snippet = 'a = "".join(f"one {index}" for index in range(3))\nb = "".join(f"two {index}" for index in range(3))\nc = "".join(f"three {index}" for index in range(3))\n'
 
-    assert re.search(pattern, snippet) is None
+    assert not wrapper.find_duplicate_string_literals(snippet, "x.py")
 
 
-def test_rules_declare_expected_scope_and_messages() -> None:
+def test_duplicate_literal_checker_ignores_fstring_fragments() -> None:
+    source = 'a = f"ticket-to-PR delivery {index} failed"\nb = f"ticket-to-PR delivery {index} cancelled"\nc = f"ticket-to-PR delivery {index} ok"\n'
+
+    assert not wrapper.find_duplicate_string_literals(source, "x.py")
+
+
+def test_duplicate_literal_checker_ignores_newline_literals() -> None:
+    source = 'a = "line1\\nline2"\nb = "line1\\nline2"\nc = "line1\\nline2"\n'
+
+    assert not wrapper.find_duplicate_string_literals(source, "x.py")
+
+
+def test_duplicate_literal_checker_fails_closed_on_parse_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+
+    rc = wrapper.check_duplicate_literals(tmp_path, ["broken.py"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "FAILED" in captured.err
+    assert "broken.py" in captured.err
+
+
+def test_duplicate_literal_checker_fails_closed_on_missing_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = wrapper.check_duplicate_literals(tmp_path, ["missing.py"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "FAILED" in captured.err
+    assert "missing.py" in captured.err
+
+
+def test_super_linear_rule_declares_expected_scope_and_message() -> None:
     super_doc = yaml.safe_load((RULE_DIR / "super-linear-regex.yml").read_text(encoding="utf-8"))
-    dup_doc = yaml.safe_load((RULE_DIR / "duplicate-string-literal.yml").read_text(encoding="utf-8"))
 
     super_rule = super_doc["rules"][0]
-    dup_rule = dup_doc["rules"][0]
     assert super_rule["id"] == "super-linear-regex-suffix-quantifier"
     assert "S8786" in super_rule["message"]
     assert any("frontend/src" in pattern for pattern in super_rule["paths"]["include"])
-    assert dup_rule["id"] == "python-duplicate-string-literal"
-    assert "S1192" in dup_rule["message"]
-    assert set(dup_rule["paths"]["include"]) == {
-        "backend/src/**/*.py",
-        "scripts/**/*.py",
-        ".github/scripts/**/*.py",
-    }
 
 
 def test_select_files_partitions_frontend_and_python_sources() -> None:
@@ -174,7 +223,7 @@ def test_wrapper_noop_when_no_changed_files(monkeypatch: pytest.MonkeyPatch, cap
 def test_wrapper_noop_when_only_unrelated_files_changed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     calls: list[tuple[Path, str, list[str]]] = []
     monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["README.md"])
-    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files, baseline=None: calls.append((repo_root, rule, files)) or 0)
+    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files: calls.append((repo_root, rule, files)) or 0)
 
     rc = wrapper.main([])
 
@@ -185,21 +234,58 @@ def test_wrapper_noop_when_only_unrelated_files_changed(monkeypatch: pytest.Monk
 
 
 def test_wrapper_runs_each_rule_on_its_changed_family(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, list[str]]] = []
+    rule_calls: list[tuple[str, list[str]]] = []
+    duplicate_calls: list[list[str]] = []
     monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["frontend/src/a.ts", "scripts/x.py"])
-    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files, baseline=None: calls.append((rule, files)) or 0)
+    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files: rule_calls.append((rule, files)) or 0)
+    monkeypatch.setattr(wrapper, "check_duplicate_literals", lambda repo_root, files: duplicate_calls.append(files) or 0)
 
     rc = wrapper.main([])
 
     assert rc == 0
-    assert len(calls) == 2
-    assert calls[0] == (wrapper.SUPER_LINEAR_RULE, ["frontend/src/a.ts"])
-    assert calls[1] == (wrapper.DUPLICATE_LITERAL_RULE, ["scripts/x.py"])
+    assert rule_calls == [(wrapper.SUPER_LINEAR_RULE, ["frontend/src/a.ts"])]
+    assert duplicate_calls == [["scripts/x.py"]]
+
+
+def test_wrapper_reports_duplicate_literal_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    target = tmp_path / "scripts" / "dup.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(_literal_source(3, "repeat-me"), encoding="utf-8")
+    monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["scripts/dup.py"])
+
+    rc = wrapper.main(["--repo-root", str(tmp_path)])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "repeat-me" in captured.err
+    assert "FAILED" in captured.err
+
+
+def test_wrapper_passes_clean_duplicate_literals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "scripts" / "clean.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("VALUE = 'only-once-value'\n", encoding="utf-8")
+    monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["scripts/clean.py"])
+
+    rc = wrapper.main(["--repo-root", str(tmp_path)])
+
+    assert rc == 0
 
 
 def test_wrapper_propagates_rule_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["frontend/src/a.ts"])
-    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files, baseline=None: 1)
+    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files: 1)
+
+    rc = wrapper.main([])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "FAILED" in captured.err
+
+
+def test_wrapper_propagates_duplicate_literal_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["scripts/x.py"])
+    monkeypatch.setattr(wrapper, "check_duplicate_literals", lambda repo_root, files: 1)
 
     rc = wrapper.main([])
 
@@ -236,23 +322,6 @@ def test_run_rule_command_uses_frozen_uv_and_rule_config(monkeypatch: pytest.Mon
     assert "--frozen" in captured[0]
     assert f"--config={wrapper.SUPER_LINEAR_RULE}" in captured[0]
     assert "frontend/src/a.ts" in captured[0]
-    assert "--baseline-commit" not in captured[0]
-
-
-def test_run_rule_passes_baseline_when_supplied(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: list[list[str]] = []
-
-    def _run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        captured.append(cmd)
-        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", _run)
-
-    rc = wrapper._run_rule(Path(), wrapper.DUPLICATE_LITERAL_RULE, ["backend/src/a.py"], "origin/main")
-
-    assert rc == 0
-    baseline_index = captured[0].index("--baseline-commit")
-    assert captured[0][baseline_index + 1] == "origin/main"
 
 
 def test_run_rule_times_out_and_fails_closed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

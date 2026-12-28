@@ -148,6 +148,20 @@ async function fetchAllParentVersions(targetAgentId: string): Promise<AgentVersi
   return items
 }
 
+async function findParentCandidate(
+  candidate: ParentCandidate,
+  parentId: string,
+): Promise<{ versions: AgentVersionResponse[]; parentVersion: AgentVersionResponse } | null> {
+  let versions: AgentVersionResponse[]
+  try {
+    versions = await fetchAllParentVersions(candidate.id)
+  } catch {
+    return null
+  }
+  const parentVersion = versions.find((version) => version.id === parentId)
+  return parentVersion ? { versions, parentVersion } : null
+}
+
 export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
   const { t } = useI18n()
 
@@ -334,20 +348,6 @@ export function useAgentEditorPreview(ctx: AgentEditorPreviewContext) {
     } else if (!parentNewerVersion.value) {
       parentCheckMessage.value = t('views.AgentEditorView.no_newer_parent')
     }
-  }
-
-  async function findParentCandidate(
-    candidate: ParentCandidate,
-    parentId: string,
-  ): Promise<{ versions: AgentVersionResponse[]; parentVersion: AgentVersionResponse } | null> {
-    let versions: AgentVersionResponse[]
-    try {
-      versions = await fetchAllParentVersions(candidate.id)
-    } catch {
-      return null
-    }
-    const parentVersion = versions.find((version) => version.id === parentId)
-    return parentVersion ? { versions, parentVersion } : null
   }
 
   function acceptParentCandidate(

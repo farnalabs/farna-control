@@ -13,13 +13,6 @@ The autonomy recommendation can be set at pipeline level
 (default_autonomy_level) and may be overridden at runtime by a
 context-setter agent (via autonomy_recommendation in run_context).
 
-Escalation ceiling (FAR-1163 S0): a recommendation may LOWER autonomy freely,
-but may RAISE it only up to the pipeline's ``max_autonomy_level`` ceiling —
-pinned into the run snapshot as the reserved ``_pipeline_max_autonomy``
-run_context key. When no ceiling is pinned, the effective ceiling is the
-pipeline's default, so a recommendation can only lower autonomy. Every clamp
-is recorded by ``emit_autonomy_clamp_telemetry``.
-
 Earned autonomy (FAR-1175 / ADR 062 S1): behind the ``autonomy_gating`` feature
 flag (default OFF), the ``base`` level is the pipeline's runtime
 ``earned_autonomy_level`` (falling back to the pinned default when never set),
@@ -119,17 +112,13 @@ class AutonomyResolution:
     requested:
         The raw ``autonomy_recommendation`` the context-setter asked for, or
         ``None`` when no recommendation was present.
-    ceiling:
-        The effective ceiling the recommendation was clamped against.
-    clamped:
-        True when a recommendation above the base was reduced to the ceiling
-        (drives the ``run.autonomy_recommendation_clamped`` audit event).
     """
 
     effective: AutonomyLevel
     requested: AutonomyLevel | None
     ceiling: AutonomyLevel
     clamped: bool
+    capped_at_earned: bool = False
 
 
 def _try_autonomy(value: str | None, label: str) -> AutonomyLevel | None:
@@ -185,16 +174,6 @@ def resolve_autonomy(
 ) -> AutonomyResolution:
     """Resolve the autonomy level for a run, clamped to the pipeline ceiling.
 
-    Pseudocode (ADR 062 §2)::
-
-        ceiling = run_context[_pipeline_max_autonomy] or pipeline_default or manual_approval
-        base    = min(earned_if_gating else pinned_default, ceiling)
-        rec     = run_context.autonomy_recommendation
-        if rec is None:     effective = base
-        elif rec <= base:   effective = rec            # lowering always allowed
-        else:               effective = min(rec, ceiling)  # raising capped; clamp audited
-        clamped = rec is not None and effective != rec
-
     ``earned_live`` / ``gating_enabled`` (FAR-1175): when gating is on, ``base``
     is the earned level read from the run_context's pinned-at-start value
     (``_pipeline_earned_at_start``) combined with ``earned_live`` — the level
@@ -204,11 +183,6 @@ def resolve_autonomy(
     still holds. When only one of the two is present it is used directly; when
     neither is, ``base`` falls back to the pinned default. With
     ``gating_enabled=False`` the behaviour is byte-identical to S0.
-
-    With the default ceiling (== the pipeline default) a recommendation can
-    ONLY lower autonomy; a ceiling above the default re-opens raising up to
-    that ceiling. With no ceiling pinned at all, the effective ceiling is the
-    default — the S0 fix for the context-setter escalation hole.
     """
     ceiling_raw: str | None = None
     rec_raw: str | None = None
@@ -238,19 +212,29 @@ def resolve_autonomy(
     if state_unavailable:
         return AutonomyResolution(effective=AutonomyLevel.MANUAL_APPROVAL, requested=rec, ceiling=ceiling, clamped=False)
 
+    live_level = _try_autonomy(earned_live, "live earned_autonomy_level") if gating_enabled else None
+    capped_at_earned = False
     if rec is None:
         effective = base
     elif autonomy_level_rank(rec) <= autonomy_level_rank(base):
         # Lowering is always allowed.
         effective = rec
+    elif live_level is not None:
+        effective = base
+        capped_at_earned = live_level == base and autonomy_level_rank(base) < autonomy_level_rank(_min_level(rec, ceiling))
     else:
-        # Raising is capped at the ceiling; the clamp is audited by the caller.
         effective = _min_level(rec, ceiling)
 
     # ``effective != rec`` already implies rec > base (the lowering/equal
     # branch sets effective = rec), so only these two terms are needed.
     clamped = rec is not None and effective != rec
-    return AutonomyResolution(effective=effective, requested=rec, ceiling=ceiling, clamped=clamped)
+    return AutonomyResolution(
+        effective=effective,
+        requested=rec,
+        ceiling=ceiling,
+        clamped=clamped,
+        capped_at_earned=capped_at_earned,
+    )
 
 
 def effective_autonomy_level(

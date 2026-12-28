@@ -519,7 +519,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # FAR-900: node-level schema translation profile (API PipelineGraphNode twin).
     # Absent/None = verbatim. Declared here so the CLI does not reject a saved
     # graph that sets it; value rules are enforced by the real API node model.
-    schema_profile: Literal["verbatim", "provider-strict", "runtime-sdk"] | None = None
+    schema_profile: SchemaProfile | None = None
     description: str | None = Field(default=None, max_length=2000)
     stall_timeout_seconds: int | None = Field(default=None, ge=60, le=604800)
     enable_heartbeat: bool = True
@@ -1280,6 +1280,7 @@ from farna.core.secret_patterns import is_sensitive_env_key  # noqa: E402
 SNIPPET_KIND_VALUES = ("role", "guidance")
 AGENT_KIND_VALUES = ("inline_llm", "harness")
 HARNESS_TARGET_VALUES = ("claudecode", "opencode", "opencodev1")
+SchemaProfile = Literal["verbatim", "provider-strict", "runtime-sdk"]
 SCHEMA_PROFILE_VALUES = ("verbatim", "provider-strict", "runtime-sdk")
 
 
@@ -1597,7 +1598,7 @@ class AgentVersionEntity(BaseModel):
     input_schema_version: str | None = Field(default=None, max_length=50)
     output_schema_id: uuid.UUID | None = None
     output_schema_version: str | None = Field(default=None, max_length=50)
-    schema_profile: Literal["verbatim", "provider-strict", "runtime-sdk"] | None = None
+    schema_profile: SchemaProfile | None = None
     required_environment_capabilities: list[str] = Field(default_factory=list)
     permissions: dict[str, str] = Field(default_factory=dict)
     snippets: list[ApplyAgentSnippetRef] = Field(default_factory=list)
@@ -1689,7 +1690,7 @@ class AgentEntity(BaseModel):
     token_budget: int | None = Field(default=None, ge=1)
     max_input_length: int | None = Field(default=None, ge=1)
     parameter_schema_id: uuid.UUID | None = None
-    schema_profile: Literal["verbatim", "provider-strict", "runtime-sdk"] | None = None
+    schema_profile: SchemaProfile | None = None
     required_environment_capabilities: list[str] = Field(default_factory=list)
     prompt_always_visible: bool = False
     versions: list[AgentVersionEntity] = Field(min_length=1)
