@@ -990,18 +990,26 @@ class LocalRuntimeProvider(RuntimeProvider):
         selected host-folder subdirectories before the control-root mapping
         applies, and ``FARNA_CONTROL_WORKSPACE_DIR`` is injected when absent so
         the run environment carries the workspace root like the Docker runner.
+        String values are normalised before the logical-prefix check, so
+        backslash-separated and dot-segment forms match their canonical
+        forward-slash spellings.
         """
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
         input_roots = dict(self._registered_input_roots(provider_ref)) if control_dir is not None else {}
         mapped: dict[str, str] = {}
         for key, value in env.items():
-            if isinstance(value, str) and _is_logical_path_value(value, host_backed=control_dir is not None):
+            if isinstance(value, str):
                 normalized_value = _normalise_logical_path(value)
-                input_mapped = _map_registered_input_value(normalized_value, workspace_dir, input_roots)
-                mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, normalized_value, control_dir=control_dir)
-            else:
-                mapped[key] = value
+                logical_candidate = _is_logical_path_value(normalized_value, host_backed=control_dir is not None) or _is_logical_path_value(value.replace("\\", "/"), host_backed=control_dir is not None)
+                if logical_candidate:
+                    input_mapped = _map_registered_input_value(normalized_value, workspace_dir, input_roots)
+                    mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, normalized_value, control_dir=control_dir)
+                    continue
+                if normalized_value != value and _is_logical_path_value(normalized_value, host_backed=True):
+                    mapped[key] = normalized_value
+                    continue
+            mapped[key] = value
         if control_dir is not None:
             mapped.setdefault(WORKSPACE_DIR_ENV, str(Path(workspace_dir).resolve()))
         return mapped
