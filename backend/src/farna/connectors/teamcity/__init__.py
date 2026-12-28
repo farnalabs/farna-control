@@ -51,6 +51,8 @@ class TeamCityConnector(ConnectorBase):
     ``docs/configuration-reference.md`` → "Outbound Egress Guard (SSRF)".
     """
 
+    ci_redaction_profile = "teamcity"
+
     def __init__(self, token: str, base_url: str = "http://localhost:8111") -> None:
         self._token = token
         self._base_url = base_url.rstrip("/")
@@ -147,12 +149,14 @@ class TeamCityConnector(ConnectorBase):
             raw_build_id = data.get("id")
             build_id = str(raw_build_id) if raw_build_id is not None else ""
             href = data.get("href", "")
-            return CIRun(
-                id=build_id,
-                pipeline_id=pipeline_id,
-                status=CIRunStatus.QUEUED,
-                url=f"{self._base_url}{href}" if href else "",
-                branch=branch,
+            return self._redact_retrieved_run(
+                CIRun(
+                    id=build_id,
+                    pipeline_id=pipeline_id,
+                    status=CIRunStatus.QUEUED,
+                    url=f"{self._base_url}{href}" if href else "",
+                    branch=branch,
+                ),
             )
 
     async def get_run_status(self, run_id: str) -> CIRun:
@@ -160,7 +164,7 @@ class TeamCityConnector(ConnectorBase):
             r = await client.get(f"/app/rest/builds/id:{run_id}")
             r.raise_for_status()
             data = r.json()
-        return self._run_from_build(data, fallback_run_id=run_id)
+        return self._redact_retrieved_run(self._run_from_build(data, fallback_run_id=run_id))
 
     async def get_run_logs(self, run_id: str, cursor: str | None = None) -> CIRunLog:
         async with self._client() as client:
@@ -169,10 +173,12 @@ class TeamCityConnector(ConnectorBase):
             text = r.text
             lines = text.splitlines()
             start = int(cursor) if cursor and cursor.isdigit() else 0
-            return CIRunLog(
-                run_id=run_id,
-                lines=lines[start:],
-                next_cursor=str(len(lines)) if start < len(lines) else None,
+            return self._redact_retrieved_log(
+                CIRunLog(
+                    run_id=run_id,
+                    lines=lines[start:],
+                    next_cursor=str(len(lines)) if start < len(lines) else None,
+                ),
             )
 
     async def list_runs(
@@ -194,7 +200,7 @@ class TeamCityConnector(ConnectorBase):
             runs = [self._run_from_build(b) for b in builds]
             if status:
                 runs = [r for r in runs if r.status == status]
-            return runs
+            return self._redact_retrieved_runs(runs)
 
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         match q.resource:

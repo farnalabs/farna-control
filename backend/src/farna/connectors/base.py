@@ -8,6 +8,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from farna.connectors.ci_log_redaction import (
+    redact_ci_log,
+    redact_ci_run,
+    redact_ci_runs,
+)
 from farna.connectors.security import CredentialRedactor
 
 logger = logging.getLogger(__name__)
@@ -1114,6 +1119,13 @@ class CIRunLog:
 class ConnectorBase(ABC):
     """Abstract base for all external tool connectors."""
 
+    #: FAR-1147 / ADR 042 open item 1: the per-connector CI redaction-table
+    #: profile this connector's retrieved logs/status payloads must pass
+    #: through. Set on every shipped CI-runner adapter; ``None`` falls back to
+    #: the fail-closed generic rule when a non-CI or future adapter calls the
+    #: retrieval redaction helpers.
+    ci_redaction_profile: str | None = None
+
     # FAR-1650: the TLS context for this connector's egress clients, built at
     # most once per instance by ``farna.connectors._egress.egress_ssl_context``
     # (the ``None`` class default means an instance that never makes an outbound
@@ -1152,6 +1164,18 @@ class ConnectorBase(ABC):
         ``tests/unit/connectors/test_health_detail_credential_redaction.py``.
         """
         return CredentialRedactor(self._credential_values()).redact(text)
+
+    def _redact_retrieved_run(self, run: CIRun) -> CIRun:
+        """Redact secrets from a CIRun returned at retrieval time."""
+        return redact_ci_run(self.ci_redaction_profile, run, self._credential_values())
+
+    def _redact_retrieved_runs(self, runs: Sequence[CIRun]) -> list[CIRun]:
+        """Redact secrets from a CIRun list returned at retrieval time."""
+        return redact_ci_runs(self.ci_redaction_profile, runs, self._credential_values())
+
+    def _redact_retrieved_log(self, log: CIRunLog) -> CIRunLog:
+        """Redact secrets from a CIRunLog returned at retrieval time."""
+        return redact_ci_log(self.ci_redaction_profile, log, self._credential_values())
 
     @abstractmethod
     async def health_check(self) -> HealthResult:  # NOSONAR python:S7503 — async connector capability contract

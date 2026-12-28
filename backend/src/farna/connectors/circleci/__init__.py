@@ -47,6 +47,8 @@ class CircleCIConnector(CIRunnerBase):
     Requires a CircleCI personal API token.
     """
 
+    ci_redaction_profile = "circleci"
+
     def __init__(self, token: str) -> None:
         self._token = token
 
@@ -119,21 +121,23 @@ class CircleCIConnector(CIRunnerBase):
             r = await client.post(f"/project/{project_slug}/pipeline", json=body)
             r.raise_for_status()
             data: dict[str, Any] = r.json()
-            return self._parse_run(data)
+            return self._redact_retrieved_run(self._parse_run(data))
 
     async def get_run_status(self, run_id: str) -> CIRun:
         async with self._client() as client:
             r = await client.get(f"/pipeline/{run_id}")
             r.raise_for_status()
-            return self._parse_run(r.json())
+            return self._redact_retrieved_run(self._parse_run(r.json()))
 
     async def get_run_logs(self, run_id: str, cursor: str | None = None) -> CIRunLog:
         async with self._client() as client:
             all_lines = await self._collect_log_lines(client, run_id)
-            return CIRunLog(
-                run_id=run_id,
-                lines=all_lines,
-                next_cursor=str(len(all_lines)) if cursor else None,
+            return self._redact_retrieved_log(
+                CIRunLog(
+                    run_id=run_id,
+                    lines=all_lines,
+                    next_cursor=str(len(all_lines)) if cursor else None,
+                ),
             )
 
     async def _collect_log_lines(
@@ -216,7 +220,7 @@ class CircleCIConnector(CIRunnerBase):
             r = await client.get(f"/project/{project_slug}/pipeline", params=params)
             r.raise_for_status()
             data: list[dict[str, Any]] = _safe_records(r.json(), "items")
-            return [self._parse_run(item) for item in data[:limit]]
+            return self._redact_retrieved_runs([self._parse_run(item) for item in data[:limit]])
 
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         match q.resource:

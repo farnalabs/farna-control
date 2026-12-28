@@ -51,6 +51,8 @@ class AzurePipelinesConnector(ConnectorBase):
     Azure DevOps project that contains the pipelines.
     """
 
+    ci_redaction_profile = "azure_pipelines"
+
     def __init__(self, token: str, organization: str, project: str = "") -> None:
         self._token = token
         self._organization = organization
@@ -178,7 +180,7 @@ class AzurePipelinesConnector(ConnectorBase):
                 raise ValueError(
                     f"Azure Pipelines accepted the run request for {pipeline_id!r} but the response did not yield a consumable run id — refusing to return an unusable run id",
                 ) from exc
-            return run
+            return self._redact_retrieved_run(run)
 
     async def get_run_status(self, run_id: str) -> CIRun:
         pipeline_id, run_identifier = self._split_run_id(run_id)
@@ -188,7 +190,7 @@ class AzurePipelinesConnector(ConnectorBase):
                 params={"api-version": "7.0"},
             )
             r.raise_for_status()
-            return self._parse_run(r.json(), pipeline_ref=pipeline_id)
+            return self._redact_retrieved_run(self._parse_run(r.json(), pipeline_ref=pipeline_id))
 
     @staticmethod
     def _split_run_id(run_id: str) -> tuple[str, str]:
@@ -222,10 +224,12 @@ class AzurePipelinesConnector(ConnectorBase):
 
             all_lines = await self._collect_log_lines(client, logs_data)
 
-            return CIRunLog(
-                run_id=run_id,
-                lines=all_lines,
-                next_cursor=str(len(all_lines)) if cursor else None,
+            return self._redact_retrieved_log(
+                CIRunLog(
+                    run_id=run_id,
+                    lines=all_lines,
+                    next_cursor=str(len(all_lines)) if cursor else None,
+                ),
             )
 
     async def _collect_log_lines(self, client: httpx.AsyncClient, logs_data: Any) -> list[str]:
@@ -271,7 +275,7 @@ class AzurePipelinesConnector(ConnectorBase):
             runs = [self._parse_run(run, pipeline_ref=pipeline_id) for run in raw_runs]
             if status:
                 runs = [r for r in runs if r.status == status]
-            return runs[:limit]
+            return self._redact_retrieved_runs(runs[:limit])
 
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         async with self._client() as client:
