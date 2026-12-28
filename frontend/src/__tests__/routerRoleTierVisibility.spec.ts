@@ -20,6 +20,7 @@
  *   - plan knowledge (loaded / unknown, entitlement granted / refused, devMode)
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RouteLocationNormalized, RouteMeta } from 'vue-router'
 
 const { decodeJwtPayload, usePlanStore } = vi.hoisted(() => ({
   decodeJwtPayload: vi.fn(),
@@ -29,20 +30,28 @@ const { decodeJwtPayload, usePlanStore } = vi.hoisted(() => ({
 vi.mock('../lib/jwt', () => ({ decodeJwtPayload }))
 vi.mock('../stores/planStore', () => ({ usePlanStore }))
 
-import { enforceRoleTierVisibility } from '../router'
+import { enforceRoleTierVisibility, type LockedRouteTarget } from '../router'
 import { setDemoSession } from '../lib/api/auth'
-
-type Meta = Record<string, unknown>
 
 const ROUTE_PATH = '/probe-route'
 
 /** A navigation target shaped like the ones the guard receives. */
-function routeOf(meta: Meta = {}, name = 'probe-route'): any {
-  return { name, path: ROUTE_PATH, fullPath: ROUTE_PATH, matched: [], meta }
+function routeOf(meta: RouteMeta = {}, name = 'probe-route'): RouteLocationNormalized {
+  return {
+    name,
+    path: ROUTE_PATH,
+    fullPath: ROUTE_PATH,
+    query: {},
+    hash: '',
+    params: {},
+    redirectedFrom: undefined,
+    matched: [],
+    meta,
+  }
 }
 
 /** The locked-page target for this probe route, carrying the given query. */
-function lockedWith(query: Record<string, string>): any {
+function lockedWith(query: Record<string, string>): LockedRouteTarget {
   return { path: '/locked', query: { from: ROUTE_PATH, ...query } }
 }
 
