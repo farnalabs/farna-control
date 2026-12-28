@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "594f2b8b37b583496446307957d648759fcbc74b",
   "batch_head_sha": "9d5fa5eb3effd3788ac26618eaa7374cb6c41a7a",
   "batch_id": "1798430665-3366d657",
@@ -35,7 +35,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-28T04:05:01Z",
+  "dispatched_at": "2026-12-28T04:38:46Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -56,87 +56,6 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
-  "failed_at": "2026-12-28T04:27:56Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161488439540,
-      "name": "Validation: integration shard 3/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161488439575,
-      "name": "Validation: integration shard 1/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161488439580,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161488439605,
-      "name": "Validation: backend unit (shard 5/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161488439631,
-      "name": "Validation: integration shard 2/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161488439668,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161497078172,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161488439540,
-        "name": "Validation: integration shard 3/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161488439575,
-        "name": "Validation: integration shard 1/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161488439580,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161488439605,
-        "name": "Validation: backend unit (shard 5/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161488439631,
-        "name": "Validation: integration shard 2/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161488439668,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161497078172,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52221480678
-  },
   "included": [
     {
       "head_ref": "deliver/far-59-observability-alert-trigger",
@@ -172,8 +91,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52221480678
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -232,70 +153,8 @@
     }
   ],
   "repair_commit": "9d5fa5eb3effd3788ac26618eaa7374cb6c41a7a",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 5/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 5/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 1/4"
-        ],
-        "key": "job:Validation: integration shard 1/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 2/4"
-        ],
-        "key": "job:Validation: integration shard 2/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "job:Validation: integration shard 3/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: backend unit (shard 5/6)",
-      "job:Validation: integration shard 1/4",
-      "job:Validation: integration shard 2/4",
-      "job:Validation: integration shard 3/4"
-    ],
-    "run_id": 52221480678
-  },
-  "run_id": 52221480678,
-  "updated_at": "2026-12-28T04:38:43Z",
-  "validation_conclusion": "failure",
+  "run_id": 52225661085,
+  "updated_at": "2026-12-28T04:39:17Z",
   "validation_pr_number": 4852,
   "version": 1
 }
