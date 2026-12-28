@@ -332,9 +332,9 @@ def _register_woodpecker_logs() -> None:
             },
         ),
     )
-    log_data = base64.b64encode(_seeded_log_lines(f"Authorization: Bearer {_CONNECTOR_TOKEN}").encode()).decode()
+    log_entries = [{"line": index, "data": base64.b64encode(line.encode()).decode(), "type": 0} for index, line in enumerate(_seeded_log_lines(f"Authorization: Bearer {_CONNECTOR_TOKEN}").splitlines(), start=1)]
     respx.get("https://ci.example.com/api/repos/7/logs/42/11").mock(
-        return_value=httpx.Response(200, json=[{"line": 1, "data": log_data, "type": 0}]),
+        return_value=httpx.Response(200, json=log_entries),
     )
 
 
@@ -407,6 +407,22 @@ async def test_seeded_secret_in_retrieved_log_does_not_reach_persistence(case: _
     persisted, _illegal_changed, _credential_changed = _sanitise_and_scrub_jsonb(dispatch_state)
     persisted_text = json.dumps(persisted, sort_keys=True)
     _assert_secrets_absent(persisted_text, case)
+
+
+@pytest.mark.parametrize(
+    ("case", "cursor"),
+    [(_CASES[4], "5"), (_CASES[5], "5"), (_CASES[7], "6")],
+    ids=["jenkins", "teamcity", "woodpecker"],
+)
+@respx.mock
+async def test_cursor_starting_inside_private_key_block_stays_redacted(case: _Case, cursor: str) -> None:
+    case.register_logs()
+
+    logs = await case.connector.get_run_logs(case.run_id, cursor=cursor)
+    text = "\n".join(logs.lines)
+    assert logs.lines
+    assert _PRIVATE_KEY_BODY not in text
+    assert "OPENSSH PRIVATE KEY" not in text
 
 
 @pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)

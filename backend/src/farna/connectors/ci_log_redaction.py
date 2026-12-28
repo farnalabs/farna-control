@@ -218,16 +218,16 @@ def redact_ci_text(
     return _redact_ci_text(connector_id, text, _credential_redactor(credential_values))
 
 
-def redact_ci_log(
+def redact_ci_lines(
     connector_id: str | None,
-    log: CIRunLog,
+    lines: Sequence[str],
     credential_values: Sequence[str] = (),
-) -> CIRunLog:
-    """Return *log* with every retrieved log line redacted before persistence."""
+) -> list[str]:
+    """Redact every line of a retrieved CI log before any cursor slicing."""
     redactor = _credential_redactor(credential_values)
     redacted_lines: list[str] = []
     in_private_key = False
-    for line in log.lines:
+    for line in lines:
         if in_private_key:
             redacted_lines.append(REDACTED_VALUE)
             if _PRIVATE_KEY_END.search(line):
@@ -237,6 +237,16 @@ def redact_ci_log(
         if _PRIVATE_KEY_BEGIN.search(line) and not _PRIVATE_KEY_END.search(line):
             in_private_key = True
         redacted_lines.append(redacted)
+    return redacted_lines
+
+
+def redact_ci_log(
+    connector_id: str | None,
+    log: CIRunLog,
+    credential_values: Sequence[str] = (),
+) -> CIRunLog:
+    """Return *log* with every retrieved log line redacted before persistence."""
+    redacted_lines = redact_ci_lines(connector_id, log.lines, credential_values)
     if redacted_lines == list(log.lines):
         return log
     return replace(log, lines=redacted_lines)
@@ -290,6 +300,7 @@ __all__ = [
     "GENERIC_CI_PROFILE",
     "CIRedactionRule",
     "ci_redaction_rule",
+    "redact_ci_lines",
     "redact_ci_log",
     "redact_ci_run",
     "redact_ci_runs",

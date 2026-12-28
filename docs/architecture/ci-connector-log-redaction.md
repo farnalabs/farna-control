@@ -26,6 +26,9 @@ run state or persistence. Redaction is not deferred to render time:
   them still cannot pass raw secrets into the dispatch node state.
 - The run `id` is deliberately not redacted: it is the run-id contract key that
   `get_run_status` / `get_run_logs` consume for polling.
+- Every adapter redacts the complete retrieved log before applying cursor slicing
+  (GitHub Actions, Jenkins, TeamCity and Woodpecker), so a cursor page that starts
+  inside a multi-line private-key block cannot expose the key body.
 - An unknown or missing `ci_redaction_profile` fails closed to the generic rule
   (every known provider token shape, canonical secret patterns, structural credential
   assignments, tokenised URLs and the connector's exact credential values still apply).

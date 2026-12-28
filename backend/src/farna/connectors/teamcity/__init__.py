@@ -172,13 +172,12 @@ class TeamCityConnector(ConnectorBase):
             r.raise_for_status()
             text = r.text
             lines = text.splitlines()
+            redacted_lines = self._redact_retrieved_lines(lines)
             start = int(cursor) if cursor and cursor.isdigit() else 0
-            return self._redact_retrieved_log(
-                CIRunLog(
-                    run_id=run_id,
-                    lines=lines[start:],
-                    next_cursor=str(len(lines)) if start < len(lines) else None,
-                ),
+            return CIRunLog(
+                run_id=run_id,
+                lines=redacted_lines[start:],
+                next_cursor=str(len(lines)) if start < len(lines) else None,
             )
 
     async def list_runs(

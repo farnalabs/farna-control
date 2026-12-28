@@ -533,15 +533,14 @@ class WoodpeckerCIRunner(CIRunnerBase):
                     all_lines.extend(_log_lines(entries))
                     all_lines.append("")
 
-                page = all_lines[start:]
+                redacted_lines = self._redact_retrieved_lines(all_lines)
+                page = redacted_lines[start:]
                 next_cursor = str(start + len(page)) if cursor is not None and page else None
-                return self._redact_retrieved_log(
-                    CIRunLog(
-                        run_id=run_id,
-                        lines=page,
-                        next_cursor=next_cursor,
-                        truncated=unreadable_steps > 0,
-                    ),
+                return CIRunLog(
+                    run_id=run_id,
+                    lines=page,
+                    next_cursor=next_cursor,
+                    truncated=unreadable_steps > 0,
                 )
         except httpx.HTTPStatusError as exc:
             raise ValueError(

@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import Any
 
 from farna.connectors.ci_log_redaction import (
+    redact_ci_lines,
     redact_ci_log,
     redact_ci_run,
     redact_ci_runs,
@@ -1165,6 +1166,9 @@ class ConnectorBase(ABC):
 
     def _redact_retrieved_runs(self, runs: Sequence[CIRun]) -> list[CIRun]:
         return redact_ci_runs(self.ci_redaction_profile, runs, self._credential_values())
+
+    def _redact_retrieved_lines(self, lines: Sequence[str]) -> list[str]:
+        return redact_ci_lines(self.ci_redaction_profile, lines, self._credential_values())
 
     def _redact_retrieved_log(self, log: CIRunLog) -> CIRunLog:
         return redact_ci_log(self.ci_redaction_profile, log, self._credential_values())

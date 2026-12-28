@@ -315,8 +315,6 @@ class GitHubActionsCIRunner(CIRunnerBase):
         try:
             async with self._client() as client:
                 url = f"/repos/{owner_repo}/actions/runs/{run_id_str}/logs"
-                if cursor:
-                    url = f"{url}?start_line={cursor}"
                 r = await client.get(url)
                 redirects = 0
                 while r.status_code == 202 and redirects < 5:
@@ -335,13 +333,13 @@ class GitHubActionsCIRunner(CIRunnerBase):
                 r.raise_for_status()
                 text = r.text
                 lines = text.splitlines()
+                redacted_lines = self._redact_retrieved_lines(lines)
                 start_line = int(cursor) if cursor and cursor.isdigit() else 0
-                return self._redact_retrieved_log(
-                    CIRunLog(
-                        run_id=run_id,
-                        lines=lines,
-                        next_cursor=str(start_line + len(lines)) if cursor is not None else None,
-                    ),
+                page = redacted_lines[start_line:]
+                return CIRunLog(
+                    run_id=run_id,
+                    lines=page,
+                    next_cursor=str(start_line + len(page)) if cursor is not None else None,
                 )
         except httpx.HTTPStatusError as exc:
             raise ValueError(self._redacted_detail(f"GitHub API error ({exc.response.status_code}): {exc.response.text}")[:200]) from exc
