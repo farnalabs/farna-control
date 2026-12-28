@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import get_db_session, require_permission
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import TenantPrincipal
 from farna.compliance.evidence_index import (
     EvidenceIndex,
@@ -54,6 +55,7 @@ from farna.compliance.evidence_index import (
 # transaction-local statement_timeout SQL fragment; the value has no shared
 # home yet and the duplicate-logic baseline is shrink-only (FAR-2055).
 from farna.core.analytics.guardrails import _SQL_SET_STATEMENT_TIMEOUT
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.sqlstates import is_statement_timeout
 
@@ -154,13 +156,22 @@ async def get_evidence_index_endpoint(
         async with session.begin():
             await set_rls_org(session, organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            await _bound_statement_timeout(session)
-            return await build_evidence_index(
-                session,
-                organisation_id,
-                period_from=period_from,
-                period_to=period_to,
-            )
+            await apply_principal_credential_scope(session, principal)
+            # ADR 070 Phase 1B: the evidence index reads the
+            # organisation's evidence set WHOLE (runs, snapshots, check results,
+            # HITL decisions, audit chain). Widening the team clause inside the
+            # org keeps a future non-admin holder of this permission from
+            # getting an index silently narrowed by their team GUC; the org
+            # gate is re-asserted by the helper and every query still filters
+            # on organisation_id explicitly.
+            async with team_blind_org_scope(session, organisation_id):
+                await _bound_statement_timeout(session)
+                return await build_evidence_index(
+                    session,
+                    organisation_id,
+                    period_from=period_from,
+                    period_to=period_to,
+                )
     except DBAPIError as exc:
         if is_statement_timeout(exc):
             # Operationally visible, not just a client-facing 503: an instance

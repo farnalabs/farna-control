@@ -57,7 +57,7 @@ from farna.api.team_scope import (
     resolve_check_suite_team_scope,
     validate_owner_team_for_create,
 )
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import PermissionDenied, assert_grant, assert_org_role, resolve_required
 from farna.auth.team_rbac import org_role_level
@@ -684,6 +684,7 @@ async def create_policy_gate(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Load the check to verify it exists and belongs to this org
             check_row = await _load_check_or_404(session, check_id, principal)
@@ -968,6 +969,7 @@ async def update_policy_gate(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             # FAR-1750: serialise the whole load-and-mutate against a
             # concurrent POST/PATCH on the same check (the lock releases on
             # commit/rollback).
@@ -1073,6 +1075,7 @@ async def delete_policy_gate(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Load the check and the existing live gate (404 when either is missing)
             await _load_check_or_404(session, check_id, principal)
@@ -1202,6 +1205,7 @@ async def toggle_policy_gate(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Load check (404 when missing); the gate load happens under the
             # advisory lock below so it serialises against a concurrent
@@ -1340,6 +1344,7 @@ async def get_policy_gate(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Load the check and the live gate (404 when either is missing)
             await _load_check_or_404(session, check_id, principal)
@@ -1420,6 +1425,7 @@ async def create_check_definition(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             pipeline = (
                 await session.execute(
@@ -1534,6 +1540,7 @@ async def list_check_definitions(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             total_q = select(sa_func.count(Check.id)).where(*conditions)
             total = (await session.execute(total_q)).scalar() or 0
@@ -1605,6 +1612,7 @@ async def check_coverage(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             pipeline = (
                 await session.execute(
@@ -1745,6 +1753,7 @@ async def check_leaderboard(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             statement, params = build_check_leaderboard_query(
                 org_id=principal.organisation_id,
@@ -1827,6 +1836,7 @@ async def check_timeseries(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # FAR-1729: the exists/name lookup must read ``checks`` — checking
             # the frozen ``check_definitions`` snapshot 404s every post-cutover
@@ -1956,6 +1966,7 @@ async def check_coverage_gap(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             summary = await compute_coverage_gap(
                 session,
                 org_id=principal.organisation_id,
@@ -2040,6 +2051,7 @@ async def update_suite_alerting(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             suite = (
                 await session.execute(
                     select(CheckSuite).where(
@@ -2170,6 +2182,7 @@ async def create_check_dataset(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
             dataset = CheckDataset(
                 organisation_id=principal.organisation_id,
@@ -2212,6 +2225,7 @@ async def list_check_datasets(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             from sqlalchemy import func as sa_func
 
@@ -2260,6 +2274,7 @@ async def get_check_dataset(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 select(CheckDataset).where(
                     CheckDataset.id == dataset_id,
@@ -2302,6 +2317,7 @@ async def update_check_dataset(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 select(CheckDataset).where(
                     CheckDataset.id == dataset_id,
@@ -2362,6 +2378,7 @@ async def delete_check_dataset(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 select(CheckDataset).where(
                     CheckDataset.id == dataset_id,
@@ -2468,6 +2485,7 @@ async def create_check_suite(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
             suite = CheckSuite(
                 organisation_id=principal.organisation_id,
@@ -2511,6 +2529,7 @@ async def list_check_suites(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             from sqlalchemy import func as sa_func
 
@@ -2549,6 +2568,7 @@ async def get_check_suite(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 select(CheckSuite).where(
                     CheckSuite.id == suite_id,
@@ -2590,6 +2610,7 @@ async def update_check_suite(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 select(CheckSuite).where(
                     CheckSuite.id == suite_id,
@@ -2649,6 +2670,7 @@ async def delete_check_suite(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 select(CheckSuite).where(
                     CheckSuite.id == suite_id,
@@ -2692,6 +2714,7 @@ async def get_check_definition(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 include_soft_deleted(
                     select(Check).where(
@@ -2760,6 +2783,7 @@ async def update_check_definition(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 include_soft_deleted(
                     select(Check).where(
@@ -2924,6 +2948,7 @@ async def _delete_check_definition_in_tx(
     """The delete/purge itself, inside the org-scoped transaction."""
     await set_rls_org(session, principal.organisation_id)
     await set_rls_user_context(session, principal.account_id, principal.org_role)
+    await apply_principal_credential_scope(session, principal)
     result = await session.execute(
         include_soft_deleted(
             select(Check).where(
@@ -3090,6 +3115,7 @@ async def list_run_checks(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             run_result = await session.execute(
                 select(Run).where(
@@ -3361,6 +3387,7 @@ async def get_finding(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
 
         check_res = (
             await session.execute(
@@ -3444,6 +3471,7 @@ async def resolve_finding(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             finding, check_id = await _resolve_finding_record(session, finding_id, req, principal)
             finding_source, trigger_event_id_val = _finding_source_fields(finding)
             await append_audit_event(
@@ -3519,6 +3547,7 @@ async def get_acceptance_rate(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
 
         # Verify the check definition exists
         check_def = await session.get(Check, check_id)
@@ -3572,6 +3601,7 @@ async def get_mute_policy(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
 
         # Verify the check definition exists
         check_def = await session.get(Check, check_id)
@@ -3633,6 +3663,7 @@ async def update_mute_policy(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
 
         check_def = await session.get(Check, check_id)
         if check_def is None or check_def.organisation_id != principal.organisation_id:
@@ -3726,6 +3757,7 @@ async def unmute_definition_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
 
         check_def = await session.get(Check, check_id)
         if check_def is None or check_def.organisation_id != principal.organisation_id:
@@ -3846,6 +3878,7 @@ async def _fetch_compare_checks(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             run_a = (
                 await session.execute(
@@ -3947,6 +3980,7 @@ async def _fetch_check_definitions(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             # FAR-1729: names come from the live ``checks`` table — reading the
             # frozen snapshot silently labels every post-cutover result
             # ``check_name: "unknown"`` in the compare payload.
@@ -4095,6 +4129,7 @@ async def _check_from_run_source(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             run = await _load_check_source_run(session, principal, req.run_id)
             await _load_check_source_pipeline(session, principal, run.pipeline_id)
             sample_output = await _load_node_sample_output(session, principal, req.run_id, req.node_id)
@@ -4182,6 +4217,7 @@ async def _insert_check_definition(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             if req.node_id is not None:
                 _require_gate_action_permission(principal, permission=_PERMISSION_GATE_CREATE)
 

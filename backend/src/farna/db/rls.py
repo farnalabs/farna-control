@@ -47,12 +47,28 @@ _RLS_CONFIG_NAMES: tuple[str, ...] = (
     "app.org_role",
     "app.execution_context",
     "app.bootstrap_context",
+    # ADR 070 §5: the org-scoped-credential arm. Transaction-local, but listed
+    # here so a session-level value can never survive a pool checkout.
+    "app.credential_scope",
 )
 
 #: The GUC that carries the explicit pre-auth bootstrap grant. The policy arm is
 #: ``current_setting('app.bootstrap_context', true) = 'true'`` — a NULL (unset)
 #: or empty-string (post-checkout reset) value fails closed.
 BOOTSTRAP_CONTEXT_GUC = "app.bootstrap_context"
+
+#: The GUC that carries the ADR 070 §5 org-scoped-credential arm. Text,
+#: nullable, transaction-local; the only value this module writes is
+#: :data:`CREDENTIAL_SCOPE_ORG` (the policy arm is
+#: ``current_setting('app.credential_scope', true) = 'org'`` — NULL or '' fails
+#: closed). Written ONLY by :func:`set_rls_credential_scope`, and called ONLY
+#: from the server-side principal binding (``auth.dependencies``).
+CREDENTIAL_SCOPE_GUC = "app.credential_scope"
+
+#: The closed vocabulary of the credential-scope GUC. An org-scoped API key
+#: with no team gets the team-blind-within-org arm; every other principal has
+#: no value (the GUC stays unset).
+CREDENTIAL_SCOPE_ORG = "org"
 
 _TENANT_KEY_BOOTSTRAP = "bootstrap_context"
 
@@ -356,6 +372,38 @@ async def set_rls_user_context(session: AsyncSession, user_id: uuid.UUID, org_ro
         )
     _record_context_marker(session, "user_id", user_id)
     _record_context_marker(session, "org_role", org_role)
+
+
+async def set_rls_credential_scope(session: AsyncSession, scope: str) -> None:
+    """Grant the ADR 070 §5 org-scoped-credential arm for this transaction.
+
+    An org-scoped API key has no team memberships, so a membership-bound policy
+    would show it nothing. That credential gets a named arm instead of borrowing
+    the admin or execution-context escape: ``app.credential_scope = 'org'``.
+
+    Text, nullable, transaction-local: set with ``set_config(..., true)`` so it
+    dies at COMMIT/ROLLBACK by construction, and cleared by the pool-checkout
+    reset (it is in ``_RLS_CONFIG_NAMES``). Must be called inside an active
+    transaction alongside :func:`set_rls_org`; raises ``RuntimeError`` otherwise.
+
+    The vocabulary is CLOSED to :data:`CREDENTIAL_SCOPE_ORG`: any other value is
+    refused with ``ValueError`` before any statement is issued, so a
+    client-supplied string can never be written through this setter. The value
+    is derived from the resolved principal by
+    ``auth.dependencies.apply_principal_credential_scope`` — never from request
+    data. On generic (SQLite test-only) backends there is no GUC; the value is
+    recorded on ``session.info`` as in-process bookkeeping only.
+    """
+    if scope != CREDENTIAL_SCOPE_ORG:
+        raise ValueError(f"Unknown credential scope: {scope!r} — must be {CREDENTIAL_SCOPE_ORG!r}")
+    dialect = await _ensure_active_transaction(session)
+
+    if dialect == "postgresql":
+        await session.execute(
+            text("SELECT set_config('app.credential_scope', :scope, true)"),
+            {"scope": scope},
+        )
+    _record_context_marker(session, "credential_scope", scope)
 
 
 async def set_rls_execution_context(session: AsyncSession) -> None:

@@ -37,6 +37,7 @@ from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.team_scope import TeamGateDenial, TeamScopeProvider, evaluate_team_gate
 from farna.auth.dependencies import (
+    apply_principal_credential_scope,
     bind_principal_context,
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
@@ -646,6 +647,7 @@ def require_target_org_role(
                     # read; ``_verify_identity`` binds the same setting before
                     # its identical query.
                     await set_rls_org(session, org_id)
+                    await apply_principal_credential_scope(session, current_user)
                     role = await _resolve_live_org_role(session, current_user.account_id, org_id)
                     enforce = await resolve_authz_enforce(session, org_id)
                 token = set_authz_enforce(enforce)
@@ -832,6 +834,7 @@ def _team_membership_or_admin_dep(
             async with session.begin():
                 await set_rls_org(session, principal.organisation_id)
                 await set_rls_user_context(session, principal.account_id, principal.org_role)
+                await apply_principal_credential_scope(session, principal)
                 row = await resource_team_id_provider(request, session)
                 # FAR-1513: the matrix itself is single-sourced in
                 # evaluate_team_gate — the MCP per-row trigger guards evaluate

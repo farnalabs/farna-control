@@ -24,6 +24,7 @@ from farna.core.sanitize_log import sanitise_log_value
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.crud.run import get_dialect_name
 from farna.db.crud.run_node_outputs import dialect_insert
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -763,70 +764,78 @@ async def list_audit_events(
     Returns dict with items, next_cursor, total. Previous-page cursor
     is not provided — this is a forward-only cursor pattern. Callers
     should reset cursor to None to go back to the first page.
+
+    The read runs inside :func:`team_blind_org_scope`: ``audit_events`` is
+    org-scoped by ADR 070 §6 (a per-team filter would leak the hash chain
+    through gaps), so the org's audit read must never be narrowed by a team
+    GUC — the caller's ``app.execution_context`` is widened for the duration of
+    the read and restored afterwards. The organisation gate stays first and is
+    re-asserted by the helper before widening.
     """
     resolved_limit = max(LIST_MIN_LIMIT, min(limit, LIST_MAX_LIMIT))
 
-    query = _apply_filters(
-        select(AuditEvent),
-        org_id,
-        event_type=event_type,
-        actor_user_id=actor_user_id,
-        resource_type=resource_type,
-        from_date=from_date,
-        to_date=to_date,
-        principal_kind=principal_kind,
-    )
+    async with team_blind_org_scope(session, org_id):
+        query = _apply_filters(
+            select(AuditEvent),
+            org_id,
+            event_type=event_type,
+            actor_user_id=actor_user_id,
+            resource_type=resource_type,
+            from_date=from_date,
+            to_date=to_date,
+            principal_kind=principal_kind,
+        )
 
-    # Total count (before pagination)
-    count_query = select(func.count()).select_from(query.subquery())
-    total_result = await session.execute(count_query)
-    total = total_result.scalar() or 0
+        # Total count (before pagination)
+        count_query = select(func.count()).select_from(query.subquery())
+        total_result = await session.execute(count_query)
+        total = total_result.scalar() or 0
 
-    # Composite cursor: decode created_at + id from JSON
-    if cursor:
-        try:
-            cursor_data = json.loads(cursor)
-            cursor_ts = datetime.fromisoformat(cursor_data["c"])
-            cursor_id = uuid.UUID(cursor_data["i"])
-            query = query.where((AuditEvent.created_at < cursor_ts) | ((AuditEvent.created_at == cursor_ts) & (AuditEvent.id < cursor_id)))
-        except (ValueError, KeyError, TypeError):
-            _log.warning(
-                "list_audit_events: failed to decode cursor %r — falling back to first page",
-                sanitise_log_value(cursor),
-                exc_info=True,
-            )
+        # Composite cursor: decode created_at + id from JSON
+        if cursor:
+            try:
+                cursor_data = json.loads(cursor)
+                cursor_ts = datetime.fromisoformat(cursor_data["c"])
+                cursor_id = uuid.UUID(cursor_data["i"])
+                query = query.where((AuditEvent.created_at < cursor_ts) | ((AuditEvent.created_at == cursor_ts) & (AuditEvent.id < cursor_id)))
+            except (ValueError, KeyError, TypeError):
+                _log.warning(
+                    "list_audit_events: failed to decode cursor %r — falling back to first page",
+                    sanitise_log_value(cursor),
+                    exc_info=True,
+                )
 
-    query = query.order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(resolved_limit + 1)
+        query = query.order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(resolved_limit + 1)
 
-    result = await session.execute(query)
-    events: list[Any] = list(result.scalars())
+        result = await session.execute(query)
+        events: list[Any] = list(result.scalars())
 
-    has_more = len(events) > resolved_limit
-    if has_more:
-        events = events[:resolved_limit]
+        has_more = len(events) > resolved_limit
+        if has_more:
+            events = events[:resolved_limit]
 
-    items = [_audit_event_to_dict(e) for e in events]
+        items = [_audit_event_to_dict(e) for e in events]
 
-    last_event = events[-1] if events else None
-    next_cursor = None
-    if last_event and has_more:
-        if last_event.created_at is not None:
-            next_cursor = json.dumps(
-                {"c": last_event.created_at.isoformat(), "i": str(last_event.id)},
-                separators=(",", ":"),
-            )
-        else:
-            _log.warning(
-                "list_audit_events: last event %s has null created_at — cannot produce next cursor",
-                last_event.id,
-            )
+        last_event = events[-1] if events else None
+        next_cursor = None
+        if last_event and has_more:
+            if last_event.created_at is not None:
+                next_cursor = json.dumps(
+                    {"c": last_event.created_at.isoformat(), "i": str(last_event.id)},
+                    separators=(",", ":"),
+                )
+            else:
+                _log.warning(
+                    "list_audit_events: last event %s has null created_at — cannot produce next cursor",
+                    last_event.id,
+                )
 
-    return {
-        "items": items,
-        "total": total,
-        "next_cursor": next_cursor,
-        "limit": resolved_limit,
-    }
+        return {
+            "items": items,
+            "total": total,
+            "next_cursor": next_cursor,
+            "limit": resolved_limit,
+        }
 
 
 async def get_audit_events_batch(

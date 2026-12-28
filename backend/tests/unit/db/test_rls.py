@@ -15,6 +15,8 @@ from farna.db.rls import (
     _RLS_CONFIG_NAMES,
     _TENANT_KEY_BOOTSTRAP,
     BOOTSTRAP_CONTEXT_GUC,
+    CREDENTIAL_SCOPE_GUC,
+    CREDENTIAL_SCOPE_ORG,
     _read_guc_org,
     _set_config_statement,
     _target_is_connection,
@@ -22,6 +24,7 @@ from farna.db.rls import (
     read_rls_org,
     register_rls_reset_hook,
     set_rls_bootstrap_context,
+    set_rls_credential_scope,
     set_rls_org,
     set_rls_user_context,
 )
@@ -261,7 +264,7 @@ class TestCheckoutResetListener:
 
         self._listener()(connection, MagicMock(), MagicMock())
 
-        assert cursor.execute.call_count == 5
+        assert cursor.execute.call_count == 6
         executed_sql = [str(call) for call in cursor.execute.call_args_list]
         for config_name in (
             "app.organisation_id",
@@ -272,6 +275,10 @@ class TestCheckoutResetListener:
             # survive a pool checkout, or a later request sharing the connection
             # would inherit a four-table widening.
             "app.bootstrap_context",
+            # ADR 070 §5: the org-scoped-credential arm must never survive a
+            # pool checkout either, or a later request would inherit a
+            # team-blind-within-org read grant.
+            "app.credential_scope",
         ):
             assert any(f"set_config('{config_name}'" in sql for sql in executed_sql)
         cursor.close.assert_called_once()
@@ -483,6 +490,67 @@ class TestSetRlsBootstrapContext:
         await set_rls_bootstrap_context(session)
 
         assert session.info[_TENANT_KEY_BOOTSTRAP] is True
+
+
+class TestSetRlsCredentialScope:
+    """ADR 070 §5: the org-scoped-credential arm is a closed-vocabulary GUC.
+
+    Text, nullable, transaction-local; only ``'org'`` is ever written, and the
+    pool-checkout reset clears it. No other value can be written through the
+    setter, so a client-supplied string cannot become an RLS grant.
+    """
+
+    def test_guc_is_in_the_checkout_reset_list(self) -> None:
+        assert CREDENTIAL_SCOPE_GUC == "app.credential_scope"
+        assert CREDENTIAL_SCOPE_GUC in _RLS_CONFIG_NAMES
+
+    async def test_postgres_sets_the_transaction_local_guc(self) -> None:
+        session = _make_session(dialect="postgresql")
+
+        await set_rls_credential_scope(session, CREDENTIAL_SCOPE_ORG)
+
+        session.execute.assert_awaited_once()
+        call_args = session.execute.await_args
+        assert call_args is not None
+        assert str(call_args[0][0]) == "SELECT set_config('app.credential_scope', :scope, true)"
+        assert call_args[0][1] == {"scope": CREDENTIAL_SCOPE_ORG}
+
+    async def test_generic_backend_records_the_session_info_marker(self) -> None:
+        session = _make_session(dialect="sqlite")
+        session.info = {}
+
+        await set_rls_credential_scope(session, CREDENTIAL_SCOPE_ORG)
+
+        assert session.info["credential_scope"] == CREDENTIAL_SCOPE_ORG
+        session.execute.assert_not_awaited()
+
+    async def test_rejects_any_value_outside_the_closed_vocabulary(self) -> None:
+        session = _make_session(dialect="postgresql")
+
+        with pytest.raises(ValueError, match="Unknown credential scope"):
+            await set_rls_credential_scope(session, "team:00000000-0000-0000-0000-00000000000a")
+
+        session.execute.assert_not_awaited()
+
+    async def test_raises_without_an_active_transaction(self) -> None:
+        session = _make_session(in_tx=False, dialect="postgresql")
+
+        with pytest.raises(RuntimeError, match="requires an active transaction"):
+            await set_rls_credential_scope(session, CREDENTIAL_SCOPE_ORG)
+
+        session.execute.assert_not_awaited()
+
+    async def test_bootstrap_clear_never_touches_credential_scope(self) -> None:
+        """The interactive-bootstrap clear path resets ONLY app.bootstrap_context."""
+        session = _make_session(dialect="postgresql")
+
+        await clear_rls_bootstrap_context(session)
+
+        session.execute.assert_awaited_once()
+        call_args = session.execute.await_args
+        assert call_args is not None
+        assert call_args[0][1] == {"name": BOOTSTRAP_CONTEXT_GUC}
+        assert CREDENTIAL_SCOPE_GUC not in str(call_args[0][0])
 
 
 class TestClearRlsBootstrapContext:

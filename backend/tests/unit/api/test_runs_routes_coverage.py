@@ -874,7 +874,8 @@ async def test_do_get_run_returns_run_and_raises_run_not_found() -> None:
 
 async def test_do_get_otel_endpoint_degrades_to_empty_on_failure() -> None:
     session = _make_session(begin_exc=SQLAlchemyError("boom"))
-    endpoint = await runs_module._do_get_otel_endpoint(_factory_for(session), _ORG_ID)
+    principal = TenantPrincipal(username="t", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
+    endpoint = await runs_module._do_get_otel_endpoint(_factory_for(session), principal)
     assert endpoint == ""
 
 
