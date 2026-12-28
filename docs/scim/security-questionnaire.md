@@ -2,9 +2,9 @@
 
 > **Status: DRAFT. Not validated against a live identity provider.** These
 > answers describe the SCIM 2.0 surface built on this branch and point to the
-> code, matrix and acceptance contract that support each statement. No live
-> Okta or Microsoft Entra conformance run has been recorded yet (the FAR-3239
-> runs are pending), so do not present SCIM as validated or available and do not
+> code, matrix and acceptance contract that support each statement. Only
+> partial Okta and Microsoft Entra recordings exist and no criterion has passed
+> (FAR-3239), so do not present SCIM as validated or available and do not
 > claim completed IdP validation. SCIM is disabled by default and planned for
 > Beta.
 
@@ -287,10 +287,10 @@ Evidence: `docs/scim/conformance-matrix.yaml` (`non_goals`, `known_gaps`);
 
 **Q: Has SCIM been validated against Okta and Microsoft Entra?**
 
-A: Not yet. The acceptance contract and the record/replay harness are
-delivered, but no live Okta or Microsoft Entra capture has been performed. No
-criterion in the baseline is passed; all are **blocked** pending the FAR-3239
-conformance runs. Do not claim completed IdP validation, and do not advertise
+A: Not yet. Parts of the user lifecycle have been recorded from live Okta and
+Microsoft Entra tenants, and Okta group create. Okta group membership updates
+failed in that run and the fix has not been re-run live; Entra groups are
+untested. No criterion in the baseline is passed; all are **blocked**. Do not claim completed IdP validation, and do not advertise
 SCIM as available: it is disabled by default and planned for Beta.
 
 Evidence: `docs/scim/baseline.md`;

@@ -465,9 +465,10 @@ conformance runs pass.
 
 ## Conformance status
 
-No live Okta or Microsoft Entra conformance run has been performed yet; every
-criterion in [baseline.md](baseline.md) is recorded as **blocked**. The IdP
-setup guides ([okta-setup.md](okta-setup.md) and
-[entra-setup.md](entra-setup.md)) are drafts pending the FAR-3239 runs. Do not
+Partial live recordings of Okta and Microsoft Entra traffic exist under
+[evidence/](evidence/), but no conformance run has passed: every criterion in
+[baseline.md](baseline.md) is still **blocked**. The IdP setup guides
+([okta-setup.md](okta-setup.md) and [entra-setup.md](entra-setup.md)) remain
+drafts. Do not
 present SCIM as validated or available until those runs pass and the external
 claim flip is approved.
