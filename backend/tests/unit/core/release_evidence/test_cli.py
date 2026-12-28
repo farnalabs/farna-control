@@ -133,7 +133,7 @@ class TestBuildCommand:
         with closing(sqlite3.connect(session_factory)) as connection:
             assert connection.execute("select outcome, reason_code from release_evidence_records").fetchall() == [("refused", reason)]
 
-    def test_a_second_approver_is_passed_through(self, instance: Path) -> None:
+    def test_a_second_approver_under_the_default_policy_still_refuses_an_author(self, instance: Path) -> None:
         result = CliRunner().invoke(
             release_evidence_cli,
             [*_BUILD, "--signer-email", "dev@example.com", "--second-approver", "Rae", "--second-approver-email", "rae@example.com", "--output", str(instance / "r.zip")],

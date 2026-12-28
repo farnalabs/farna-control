@@ -116,8 +116,9 @@ def parse_co_author_emails(message: str) -> tuple[str, ...]:
     """The addresses named by ``Co-authored-by`` trailers, lower-cased and sorted."""
     found: set[str] = set()
     for line in _CO_AUTHOR_LINE_RE.findall(message):
-        addresses = _BRACKETED_EMAIL_RE.findall(line) or _BARE_EMAIL_RE.findall(line)
-        found.update(address.lower() for address in addresses)
+        found.update(address.lower() for address in _BRACKETED_EMAIL_RE.findall(line))
+        without_bracketed = _BRACKETED_EMAIL_RE.sub(" ", line)
+        found.update(address.lower() for address in _BARE_EMAIL_RE.findall(without_bracketed))
     return tuple(sorted(found))
 
 

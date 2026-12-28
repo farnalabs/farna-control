@@ -7842,7 +7842,9 @@ export interface paths {
          *
          *     The response lists one entry per artefact TYPE THE INSTANCE PRODUCES - the
          *     audit chain, run snapshots, HITL decisions, check results, autonomy changes,
-         *     the release SBOM and the build identity. It does not list every artefact the
+         *     release evidence, the release SBOM and the build identity. The top-level
+         *     ``releases`` list carries one row per signed release with its verification
+         *     status and pack path. It does not list every artefact the
          *     pack maps: a row resting on ``customer_records`` (policies, risk assessments,
          *     internal-audit reports, incident and restore-test records) is the customer's
          *     own evidence, produced outside Farna Control, and the index produces no entry for
