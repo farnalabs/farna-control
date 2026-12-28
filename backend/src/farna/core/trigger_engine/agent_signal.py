@@ -319,11 +319,8 @@ async def _process_trigger(
     if create_skip is not None:
         return [create_skip]
     if child_run is None:
-        # Invariant: _create_child_run_in_savepoint returns (None, skip) together.
-        # Raising instead of asserting keeps the guard live under `python -O`.
         raise RuntimeError(f"agent_signal trigger {trigger.id}: child run creation failed with no skip result")
 
-    # Log TriggerEvent.
     await _log_signal_event(
         session,
         trigger,
