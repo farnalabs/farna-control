@@ -95,6 +95,34 @@ A full write cycle therefore replays against a fresh install (the create returns
 a new id) or the capture install (the original resource was deleted during
 cleanup).
 
+## Recordings from a logging relay
+
+Real IdP traffic can also be recorded by a relay placed in front of an install,
+as JSON Lines with one `{recorded_at, name, request, response}` object per line.
+Turn it into an anonymised fixture, one file per deployed build:
+
+```bash
+python3 scripts/scim_conformance import-relay \
+  --input /path/outside/the/repo/okta.jsonl \
+  --out docs/scim/evidence/2026-12-27-okta/okta-users-groups.json \
+  --scenario okta-users-groups --tenant okta-dev --build-sha <sha> \
+  --since 2026-12-27T18:00:00+00:00 --until 2026-12-27T20:00:00+00:00
+```
+
+Never commit the raw recording: this repository is public. The importer keeps
+only the headers in `relay_import.py`'s allow-lists, replaces email domains, URL
+origins and ids with stable placeholders, and refuses to write if it still finds
+something identifying. It does not recognise people's names, so
+`backend/tests/unit/scripts/test_scim_relay_import.py` fails on a name that is
+not a known test name: check it before allowing it.
+
+When a later fix changes what a recorded request should answer, keep the
+recording and pass `--current-expectation "NAME=STATUS=REASON"`.
+
+`backend/tests/unit/scim/test_scim_recorded_idp_replay.py` replays every
+`docs/scim/evidence/*-okta/*.json` and `*-entra/*.json` fixture in recorded
+order, so a new fixture needs no test change.
+
 ## Fixture format (`scim-conformance/fixture/v1`)
 
 ```json
@@ -127,6 +155,9 @@ cleanup).
   ]
 }
 ```
+
+An imported recording also carries `recorded_at` on each transaction, and may
+carry `current_expectation` (`status`, `reason`).
 
 A transaction whose dependent step could not run carries
 `{"name": "...", "request": null, "response": null, "skipped": "<reason>"}` so
