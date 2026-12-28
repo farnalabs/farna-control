@@ -581,21 +581,28 @@ class DockerRuntimeProvider(RuntimeProvider):
                     container_name=container_name,
                 )
             except asyncio.CancelledError:
-                try:
-                    await self._remove_container(client, container, container.id)
-                except Exception:
-                    _log.warning("Failed to remove job container %s after sidecar cancellation", container.id, exc_info=True)
-                self._workspaces.pop(ref, None)
-                self._sidecars.pop(ref, None)
+                await self._cleanup_job_container_after_sidecar_failure(client, container, ref)
                 raise
-            except EnforcementSidecarError:
-                await self._remove_container(client, container, container.id)
-                self._workspaces.pop(ref, None)
+            except Exception:
+                await self._cleanup_job_container_after_sidecar_failure(client, container, ref)
                 raise
             self._sidecars[ref] = sidecar_id
         if spec.host_workspace_path:
             self._host_workspaces.add(ref)
         return ref
+
+    async def _cleanup_job_container_after_sidecar_failure(
+        self,
+        client: aiodocker.Docker,
+        container: Any,
+        ref: str,
+    ) -> None:
+        try:
+            await self._remove_container(client, container, container.id)
+        except Exception:
+            _log.warning("Failed to remove job container %s after sidecar setup failure", container.id, exc_info=True)
+        self._workspaces.pop(ref, None)
+        self._sidecars.pop(ref, None)
 
     async def _create_enforcement_sidecar(
         self,
@@ -607,23 +614,23 @@ class DockerRuntimeProvider(RuntimeProvider):
         memory_mb: int,
         container_name: str,
     ) -> str:
-        sidecar_config = build_enforcement_sidecar_config(
-            image_ref=image,
-            job_container_id=job_container_id,
-            labels=labels,
-            memory_mb=memory_mb,
-            nano_cpus=int(_DEFAULT_HARDENING_CPU * 1_000_000_000),
-            user=_RUNNER_USER,
-            cap_drop=_CAP_DROP,
-            security_opt=_SECURITY_OPT,
-            tmpfs={
-                _TMPFS_WORKDIR: _TMPFS_WORKDIR_PRIVATE_SIZE,
-                _TMPFS_TMP: _TMPFS_TMP_SIZE,
-            },
-        )
         sidecar_name = sidecar_container_name(container_name)
         sidecar: Any = None
         try:
+            sidecar_config = build_enforcement_sidecar_config(
+                image_ref=image,
+                job_container_id=job_container_id,
+                labels=labels,
+                memory_mb=memory_mb,
+                nano_cpus=int(_DEFAULT_HARDENING_CPU * 1_000_000_000),
+                user=_RUNNER_USER,
+                cap_drop=_CAP_DROP,
+                security_opt=_SECURITY_OPT,
+                tmpfs={
+                    _TMPFS_WORKDIR: _TMPFS_WORKDIR_PRIVATE_SIZE,
+                    _TMPFS_TMP: _TMPFS_TMP_SIZE,
+                },
+            )
             sidecar = await asyncio.wait_for(
                 client.containers.create(config=sidecar_config, name=sidecar_name),
                 timeout=self._create_timeout,
@@ -634,6 +641,8 @@ class DockerRuntimeProvider(RuntimeProvider):
             raise
         except Exception as exc:
             await self._cleanup_failed_sidecar(sidecar)
+            if isinstance(exc, EnforcementSidecarError):
+                raise
             raise EnforcementSidecarError(f"Failed to start enforcement sidecar for workspace container {job_container_id}: {exc}") from exc
         return str(sidecar.id)
 

@@ -24,6 +24,7 @@ match a pod that outlives its dispatch.
 """
 
 import logging
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,6 +43,11 @@ from farna.core.bundled_runner.runner_reconciler import (
     reconcile_runner_workspaces,
 )
 from farna.core.runtime_provider import WorkspaceListEntry
+from farna.core.runtime_provider.enforcement_sidecar import (
+    ENFORCEMENT_SIDECAR_ROLE,
+    ENFORCEMENT_SIDECAR_ROLE_LABEL,
+    sidecar_container_name,
+)
 from farna.core.runtime_provider.k8s import WorkspacePodRef
 
 
@@ -423,6 +429,198 @@ async def test_docker_source_skips_a_container_without_a_run_id(monkeypatch: pyt
     entries = await source.list_labelled_workspaces()
 
     assert entries == []
+
+
+def _listed_container(
+    container_id: str,
+    *,
+    run_id: str | None = "run-1",
+    name: str | None = None,
+    created_at: str | None = "1",
+    sidecar: bool = False,
+) -> SimpleNamespace:
+    labels = {runner_reconciler._MACHINE_LABEL: "deployment-a"}
+    if run_id is not None:
+        labels[runner_reconciler._RUN_ID_LABEL] = run_id
+    if created_at is not None:
+        labels[runner_reconciler._CREATED_AT_LABEL] = created_at
+    if sidecar:
+        labels[ENFORCEMENT_SIDECAR_ROLE_LABEL] = ENFORCEMENT_SIDECAR_ROLE
+    payload: dict[str, object] = {"Labels": labels}
+    if name is not None:
+        payload["Names"] = [f"/{name}"]
+    return SimpleNamespace(Id=container_id, _container=payload, delete=AsyncMock())
+
+
+def _docker_source_with_job_and_sidecar(
+    *,
+    created_at: str = "1",
+) -> tuple[runner_reconciler._DockerWorkspaceSource, MagicMock, list[str]]:
+    order: list[str] = []
+    job = _listed_container("job-1", name="modulo-ws-job1", created_at=created_at)
+    sidecar = _listed_container("sidecar-1", name="modulo-ws-job1-enforcement", sidecar=True, created_at=created_at)
+    job.delete = AsyncMock(side_effect=lambda *a, **k: order.append("job"))
+    sidecar.delete = AsyncMock(side_effect=lambda *a, **k: order.append("sidecar"))
+    client = MagicMock()
+    client.close = AsyncMock()
+    client.containers.list = AsyncMock(return_value=[job, sidecar])
+
+    async def _get(ref: str) -> SimpleNamespace:
+        if ref == "job-1":
+            return job
+        if ref == sidecar_container_name("modulo-ws-job1"):
+            return sidecar
+        raise AssertionError(f"unexpected container lookup {ref!r}")
+
+    client.containers.get = AsyncMock(side_effect=_get)
+    source = runner_reconciler._DockerWorkspaceSource("tcp://docker-socket-proxy:2375")
+    source._client = client
+    return source, client, order
+
+
+async def test_docker_source_reports_a_job_and_its_enforcement_sidecar_as_one_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sidecar copies the workspace labels but is part of the job
+    workspace: the listing returns the job entry only, never the sidecar."""
+    monkeypatch.setenv("FARNA_CONTROL_RUNNER_MACHINE_ID", "deployment-a")
+    source, _client, _order = _docker_source_with_job_and_sidecar()
+
+    entries = await source.list_labelled_workspaces()
+
+    assert [entry.id for entry in entries] == ["job-1"]
+    sidecar = SimpleNamespace(
+        Id="sidecar-1",
+        _container={
+            "Labels": {
+                runner_reconciler._RUN_ID_LABEL: "run-1",
+                ENFORCEMENT_SIDECAR_ROLE_LABEL: ENFORCEMENT_SIDECAR_ROLE,
+            }
+        },
+    )
+    assert runner_reconciler._DockerWorkspaceSource._parse_container(sidecar, 100.0) is None
+
+
+async def test_docker_source_lists_unpaired_enforcement_sidecars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sidecar whose job is not listed (and one with no resolvable name)
+    is still returned so it can be reclaimed instead of leaking."""
+    monkeypatch.setenv("FARNA_CONTROL_RUNNER_MACHINE_ID", "deployment-a")
+    named = _listed_container("sidecar-1", name="modulo-ws-gone-enforcement", sidecar=True, created_at=None)
+    unnamed = _listed_container("sidecar-2", sidecar=True)
+    client = MagicMock()
+    client.containers.list = AsyncMock(return_value=[named, unnamed])
+    source = runner_reconciler._DockerWorkspaceSource("tcp://docker-socket-proxy:2375")
+    source._client = client
+
+    entries = await source.list_labelled_workspaces()
+
+    assert [entry.id for entry in entries] == ["sidecar-1", "sidecar-2"]
+    assert entries[0].created_age_s == 0.0
+
+
+async def test_docker_source_destroys_the_sidecar_before_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sidecar shares the job's network namespace; destroy removes the
+    sidecar first, then the job container."""
+    monkeypatch.setenv("FARNA_CONTROL_RUNNER_MACHINE_ID", "deployment-a")
+    source, _client, order = _docker_source_with_job_and_sidecar()
+
+    await source.destroy_by_container_id("job-1")
+
+    assert order == ["sidecar", "job"]
+
+
+async def test_docker_source_destroy_tolerates_an_already_gone_sidecar() -> None:
+    """A job with no sidecar left (404 on lookup) is still deleted; the
+    inspect-shaped container name resolves the sidecar name."""
+    job = SimpleNamespace(Id="job-1", _container={"Name": "/modulo-ws-solo"}, delete=AsyncMock())
+
+    class _NotFoundError(RuntimeError):
+        status = 404
+
+    async def _get(ref: str) -> SimpleNamespace:
+        if ref == "job-1":
+            return job
+        raise _NotFoundError(ref)
+
+    client = MagicMock()
+    client.containers.get = AsyncMock(side_effect=_get)
+    source = runner_reconciler._DockerWorkspaceSource("tcp://docker-socket-proxy:2375")
+    source._client = client
+
+    await source.destroy_by_container_id("job-1")
+
+    job.delete.assert_awaited_once_with(force=True)
+
+
+async def test_docker_source_destroy_without_a_container_name_deletes_the_job_only() -> None:
+    """A container with no resolvable name cannot own a sidecar; delete it
+    directly."""
+    job = SimpleNamespace(Id="job-1", _container={"Labels": {}}, delete=AsyncMock())
+    client = MagicMock()
+    client.containers.get = AsyncMock(return_value=job)
+    source = runner_reconciler._DockerWorkspaceSource("tcp://docker-socket-proxy:2375")
+    source._client = client
+
+    await source.destroy_by_container_id("job-1")
+
+    job.delete.assert_awaited_once_with(force=True)
+    assert client.containers.get.await_count == 1
+
+
+async def test_docker_source_destroy_propagates_a_sidecar_resolve_failure() -> None:
+    """A non-404 sidecar lookup failure surfaces instead of claiming the
+    workspace was destroyed."""
+    job = SimpleNamespace(Id="job-1", _container={"Name": "/modulo-ws-job1"}, delete=AsyncMock())
+
+    async def _get(ref: str) -> SimpleNamespace:
+        if ref == "job-1":
+            return job
+        raise RuntimeError("daemon blip")
+
+    client = MagicMock()
+    client.containers.get = AsyncMock(side_effect=_get)
+    source = runner_reconciler._DockerWorkspaceSource("tcp://docker-socket-proxy:2375")
+    source._client = client
+
+    with pytest.raises(RuntimeError, match="daemon blip"):
+        await source.destroy_by_container_id("job-1")
+
+    job.delete.assert_not_awaited()
+
+
+async def test_destroy_workspaces_for_run_counts_a_job_sidecar_pair_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run teardown evidence counts the job+sidecar pair as ONE workspace and
+    removes the sidecar before the job."""
+    source, _client, order = _docker_source_with_job_and_sidecar()
+    monkeypatch.setattr(runner_reconciler, "_DockerWorkspaceSource", lambda host: source)
+    _docker_only(monkeypatch)
+
+    result = await destroy_workspaces_for_run("run-1")
+
+    assert result == {"scanned": 1, "destroyed": 1, "errors": 0}
+    assert order == ["sidecar", "job"]
+
+
+async def test_reconciler_log_only_soak_logs_one_orphan_for_a_job_sidecar_pair(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Log-only soak reports the job+sidecar pair as a single orphan, never
+    two."""
+    source, _client, _order = _docker_source_with_job_and_sidecar(created_at=str(time.time() - 1000))
+    monkeypatch.setattr(runner_reconciler, "_DockerWorkspaceSource", lambda host: source)
+    monkeypatch.setattr("farna.settings.get_settings", lambda: _settings(False))
+    _docker_only(monkeypatch)
+
+    with caplog.at_level(logging.INFO):
+        result = await reconcile_runner_workspaces(_engine_with_active_runs([]))
+
+    assert result == {"scanned": 1, "orphans_destroyed": 0}
+    assert caplog.text.count("orphan_detected") == 1
 
 
 def test_docker_source_rejects_remote_endpoint_without_tls(monkeypatch: pytest.MonkeyPatch) -> None:

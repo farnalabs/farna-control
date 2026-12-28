@@ -64,11 +64,18 @@ import os
 import socket
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from farna.core.bundled_runner.engine_boundary import DockerEngineBoundary, resolve_docker_host
+from farna.core.runtime_provider.enforcement_sidecar import (
+    ENFORCEMENT_SIDECAR_NAME_SUFFIX,
+    ENFORCEMENT_SIDECAR_ROLE,
+    ENFORCEMENT_SIDECAR_ROLE_LABEL,
+    sidecar_container_name,
+)
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, RUN_ID, preferred
 
 _log = logging.getLogger(__name__)
@@ -122,31 +129,62 @@ class _DockerWorkspaceSource(DockerEngineBoundary):
     _validate_endpoint = True
 
     @staticmethod
-    def _parse_container(container: Any, now: float) -> _LabelledContainer | None:
-        """Map one listed Docker container onto the carrier, or skip it.
-
-        Real aiodocker ``DockerContainer`` objects carry the inspect payload in
-        ``_container`` (no public ``Labels`` attribute); test doubles set
-        ``Labels`` (or ``_Labels``) directly. A container with no run id in
-        either the current or legacy spelling is skipped: without a run id
-        there is no cross-reference to fail-safe on.
-        """
+    def _labels(container: Any) -> dict[str, str]:
         raw = getattr(container, "_container", None)
         labels: dict[str, str] = {}
         if isinstance(raw, dict):
             labels = raw.get("Labels") or {}
         if not labels:
             labels = getattr(container, "Labels", None) or getattr(container, "_Labels", None) or {}
+        return labels
+
+    @staticmethod
+    def _container_id(container: Any) -> str:
+        return str(getattr(container, "Id", "") or getattr(container, "id", "") or "")
+
+    @staticmethod
+    def _container_name(container: Any) -> str:
+        raw = getattr(container, "_container", None)
+        name: Any = None
+        if isinstance(raw, dict):
+            name = raw.get("Name") or raw.get("Names")
+        if isinstance(name, list):
+            name = next(iter(name), None)
+        if not name:
+            name = getattr(container, "Name", None) or getattr(container, "name", None)
+        return str(name or "").lstrip("/")
+
+    @staticmethod
+    def _is_enforcement_sidecar(labels: Mapping[str, str]) -> bool:
+        return labels.get(ENFORCEMENT_SIDECAR_ROLE_LABEL) == ENFORCEMENT_SIDECAR_ROLE
+
+    @classmethod
+    def _parse_labels(cls, container: Any, labels: Mapping[str, str], now: float) -> _LabelledContainer | None:
         run_id = preferred(labels, _RUN_ID_LABEL, _LEGACY_CONTAINER_RUN_ID_LABEL)
         if not run_id:
             return None
-        container_id = getattr(container, "Id", "") or getattr(container, "id", "")
         created = float(preferred(labels, _CREATED_AT_LABEL, _LEGACY_CONTAINER_CREATED_AT_LABEL, "0") or 0)
         return _LabelledContainer(
-            id=container_id,
+            id=cls._container_id(container),
             run_id=run_id,
             created_age_s=(now - created) if created else 0.0,
         )
+
+    @classmethod
+    def _parse_container(cls, container: Any, now: float) -> _LabelledContainer | None:
+        """Map one listed Docker container onto the carrier, or skip it.
+
+        Real aiodocker ``DockerContainer`` objects carry the inspect payload in
+        ``_container`` (no public ``Labels`` attribute); test doubles set
+        ``Labels`` (or ``_Labels``) directly. A container with no run id in
+        either the current or legacy spelling is skipped: without a run id
+        there is no cross-reference to fail-safe on. An enforcement sidecar
+        (role-labelled) is NOT an independent workspace and is skipped too.
+        """
+        labels = cls._labels(container)
+        if cls._is_enforcement_sidecar(labels):
+            return None
+        return cls._parse_labels(container, labels, now)
 
     async def list_labelled_workspaces(self) -> list[_LabelledContainer]:
         """List this deployment's labelled workspace containers + their ages.
@@ -156,26 +194,67 @@ class _DockerWorkspaceSource(DockerEngineBoundary):
         a container created before the rename — carrying only the legacy
         label — is still found and reaped. Containers without a run id (either
         spelling) are skipped in code.
+
+        An enforcement sidecar copies the workspace labels but is part of the
+        job workspace, not a second one: a sidecar paired with a listed job is
+        represented by that job entry (whose destroy deletes the sidecar
+        first), while an unpaired sidecar is returned so it is still reclaimed.
         """
         client = self._get_client()
         identity = deployment_identity()
         now = time.time()
-        entries: list[_LabelledContainer] = []
+        jobs: list[tuple[Any, _LabelledContainer]] = []
+        sidecars: list[tuple[Any, _LabelledContainer]] = []
         seen: set[str] = set()
         for machine_label in (_MACHINE_LABEL, _LEGACY_CONTAINER_MACHINE_LABEL):
             results = await client.containers.list(filters={"label": [f"{machine_label}={identity}"]})
             for container in results:
-                entry = self._parse_container(container, now)
-                if entry is None or entry.id in seen:
+                container_id = self._container_id(container)
+                if container_id in seen:
                     continue
-                seen.add(entry.id)
-                entries.append(entry)
+                seen.add(container_id)
+                labels = self._labels(container)
+                is_sidecar = self._is_enforcement_sidecar(labels)
+                entry = self._parse_labels(container, labels, now) if is_sidecar else self._parse_container(container, now)
+                if entry is None:
+                    continue
+                if is_sidecar:
+                    sidecars.append((container, entry))
+                else:
+                    jobs.append((container, entry))
+        job_names = {self._container_name(container) for container, _ in jobs}
+        entries = [entry for _, entry in jobs]
+        for container, entry in sidecars:
+            owner_name = self._container_name(container).removesuffix(ENFORCEMENT_SIDECAR_NAME_SUFFIX)
+            if owner_name and owner_name in job_names:
+                continue
+            entries.append(entry)
         return entries
 
     async def destroy_by_container_id(self, container_id: str) -> None:
         client = self._get_client()
         container = await client.containers.get(container_id)
+        job_name = self._container_name(container)
+        if job_name:
+            await self._destroy_sidecar_first(client, sidecar_container_name(job_name))
         await container.delete(force=True)
+
+    @staticmethod
+    async def _destroy_sidecar_first(client: Any, sidecar_name: str) -> None:
+        """Delete the job's enforcement sidecar before the job container.
+
+        The sidecar shares the job's network namespace
+        (``NetworkMode=container:<job_id>``), so deleting the sidecar first
+        keeps the pair's removal order deterministic and the job delete
+        unblocked.
+        """
+        try:
+            sidecar = await client.containers.get(sidecar_name)
+        except Exception as exc:
+            if getattr(exc, "status", None) == 404:
+                return
+            raise
+        await sidecar.delete(force=True)
 
 
 class _WorkspaceSource(Protocol):

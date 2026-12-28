@@ -789,6 +789,40 @@ async def test_create_workspace_sidecar_cancellation_swallows_job_removal_failur
     assert not provider._sidecars
 
 
+async def test_create_workspace_sidecar_config_build_failure_removes_job_container() -> None:
+    provider, _client, job, sidecar = _provider_fixture()
+    with patch("farna.core.runtime_provider.docker.build_enforcement_sidecar_config", side_effect=RuntimeError("config boom")), pytest.raises(EnforcementSidecarError) as excinfo:
+        await provider.create_workspace(_sidecar_spec())
+
+    assert "config boom" in str(excinfo.value)
+    job.delete.assert_awaited_once_with(force=True)
+    sidecar.delete.assert_not_awaited()
+    assert not provider._workspaces
+    assert not provider._sidecars
+
+
+async def test_create_workspace_sidecar_config_build_sidecar_error_propagates() -> None:
+    provider, _client, job, _sidecar = _provider_fixture()
+    with patch("farna.core.runtime_provider.docker.build_enforcement_sidecar_config", side_effect=ImageDigestPinRequiredError("bad pin")), pytest.raises(ImageDigestPinRequiredError, match="bad pin"):
+        await provider.create_workspace(_sidecar_spec())
+
+    job.delete.assert_awaited_once_with(force=True)
+    assert not provider._workspaces
+    assert not provider._sidecars
+
+
+async def test_create_workspace_unexpected_sidecar_setup_exception_cleans_up_job() -> None:
+    provider, _client, job, _sidecar = _provider_fixture()
+    provider._create_enforcement_sidecar = AsyncMock(side_effect=RuntimeError("unexpected boom"))
+
+    with pytest.raises(RuntimeError, match="unexpected boom"):
+        await provider.create_workspace(_sidecar_spec())
+
+    job.delete.assert_awaited_once_with(force=True)
+    assert not provider._workspaces
+    assert not provider._sidecars
+
+
 async def test_destroy_workspace_removes_enforcement_sidecar_and_job() -> None:
     provider, _client, job, sidecar = _provider_fixture()
     ref = await provider.create_workspace(_sidecar_spec())
