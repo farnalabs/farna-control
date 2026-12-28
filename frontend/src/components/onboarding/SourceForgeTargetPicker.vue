@@ -414,22 +414,23 @@ const prOptions = computed(() => pullRequests.value
     label: `#${String(item.number)} ${item.title ?? ''}`.trim(),
   })))
 
-const target = computed<SourceForgeTarget | null>(() => {
-  if (mode.value === 'manual') {
-    const owner = ownerRequired.value ? manualOwner.value.trim() : ''
-    const repository = manualRepository.value.trim()
-    const ref = manualRef.value.trim()
-    const number = usesPullRequest.value ? manualPrNumber.value.trim() : ''
-    if (!repository || !ref) return null
-    if (ownerRequired.value && !owner) return null
-    if (usesPullRequest.value && !number) return null
-    return {
-      owner: owner || null,
-      repository,
-      ref,
-      pullRequestNumber: usesPullRequest.value ? number : null,
-    }
+function manualTarget(): SourceForgeTarget | null {
+  const owner = ownerRequired.value ? manualOwner.value.trim() : ''
+  const repository = manualRepository.value.trim()
+  const ref = manualRef.value.trim()
+  const number = usesPullRequest.value ? manualPrNumber.value.trim() : ''
+  if (!repository || !ref) return null
+  if (ownerRequired.value && !owner) return null
+  if (usesPullRequest.value && !number) return null
+  return {
+    owner: owner || null,
+    repository,
+    ref,
+    pullRequestNumber: usesPullRequest.value ? number : null,
   }
+}
+
+function pickedTarget(): SourceForgeTarget | null {
   const selected = selectedRepository.value
   if (!selected) return null
   const ref = branchManual.value ? manualSelectedRef.value.trim() : selectedRef.value.trim()
@@ -443,7 +444,11 @@ const target = computed<SourceForgeTarget | null>(() => {
     ref,
     pullRequestNumber: usesPullRequest.value ? number : null,
   }
-})
+}
+
+const target = computed<SourceForgeTarget | null>(() => (
+  mode.value === 'manual' ? manualTarget() : pickedTarget()
+))
 
 watch(target, next => emit('update:value', next), { immediate: true })
 
