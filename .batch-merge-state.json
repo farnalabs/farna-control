@@ -1,5 +1,66 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T06:30:28Z",
+  "attempt": 0,
+  "base_sha": "d2344c0fabc8f4de24396e20612dadba71de1561",
+  "batch_head_sha": "d2344c0fabc8f4de24396e20612dadba71de1561",
+  "batch_id": "1798441226-93b9d12d",
+  "branch": "batch/1798441226-93b9d12d",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T07:00:26Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "c2c9a254f56514299d7d46d2e04238aae69a3e44",
+      "number": 4823,
+      "reason": "not approved",
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "b29c9e8c0dde89b1d78aa457056bd4319b8d4c89",
+      "number": 4853,
+      "reason": "not approved",
+      "title": "fix(FAR-3645): Library Create Pipeline wizard chooses the companion-agent model backend and opens the editor"
+    },
+    {
+      "head_sha": "7bff4a1ba28eea015d2cab60690c4ebbdd82cedc",
+      "number": 4855,
+      "reason": "not approved",
+      "title": "test(FAR-3239) [partial]: replay anonymised Okta and Entra SCIM recordings"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "sonarqube/code-smells-8",
+      "head_sha": "c17ba5fbec34fa16c50baf36b8695eee60f9e0f0",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "sonarqube"
+      ],
+      "number": 4854,
+      "title": "fix(FAR-366) [partial]: code_smells - replace bootstrapper version regex with linear scanner"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T07:00:26Z",
   "version": 1
 }
