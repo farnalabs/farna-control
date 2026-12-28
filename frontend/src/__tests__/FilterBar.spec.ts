@@ -1,21 +1,32 @@
 import { describe, it, expect } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { defineComponent } from 'vue'
+import { defineComponent, type PropType } from 'vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
+
+interface SelectOption {
+  value: string | number
+  label: string
+}
 
 const selectStub = defineComponent({
   inheritAttrs: false,
   props: {
-    modelValue: { type: [String, Number], default: undefined },
-    options: { type: Array, default: () => [] },
+    modelValue: {
+      type: [String, Number] as PropType<string | number | undefined>,
+      default: undefined,
+    },
+    options: {
+      type: Array as PropType<SelectOption[]>,
+      default: () => [],
+    },
     placeholder: { type: String, default: '' },
   },
   emits: ['update:model-value'],
   computed: {
     displayValue(): string {
-      const current = (this.options as any[])?.find((o: any) => o.value === this.modelValue)
-      return current ? String((current as any).label) : String(this.placeholder ?? '')
+      const current = this.options.find((option) => option.value === this.modelValue)
+      return current ? current.label : this.placeholder
     },
   },
   template: `
@@ -150,11 +161,22 @@ describe('FilterBar', () => {
   // FAR-312 option spacing + reset divider are applied through PrimeVue's
   // passthrough (pt.option) rather than slot markup — assert the pt contract
   // directly, then exercise the real rendered overlay below.
-  function filterSelectPt(wrapper: ReturnType<typeof mountFilterBar>) {
-    const vm = wrapper.findComponent(AppSelect).vm as unknown as {
-      $attrs: { pt?: { option?: (opts: unknown) => { style?: Record<string, string> } } }
-    }
-    return vm.$attrs.pt?.option
+  type OptionPt = (opts: unknown) => { style?: Record<string, string> }
+
+  function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null
+  }
+
+  function optionPtFromAttrs(attrs: Record<string, unknown>): OptionPt | undefined {
+    const pt = attrs.pt
+    if (!isRecord(pt)) return undefined
+    const option = pt.option
+    return typeof option === 'function' ? (option as OptionPt) : undefined
+  }
+
+  function filterSelectPt(wrapper: ReturnType<typeof mountFilterBar>): OptionPt | undefined {
+    const vm = wrapper.findComponent(AppSelect).vm
+    return optionPtFromAttrs(vm.$attrs)
   }
 
   const ptParams = (index: number, optionValues: string[]) => ({
