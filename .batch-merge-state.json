@@ -63,6 +63,37 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
+  "failed_at": "2026-12-28T00:54:33Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161413570810,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161413718926,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 4,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161413570810,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161413718926,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52194708404
+  },
   "included": [
     {
       "head_ref": "dist/far-3411-capability-delta",
@@ -95,7 +126,7 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52177980046,
     52182308481,
@@ -187,7 +218,8 @@
   ],
   "repair_commit": "c98c91ac7c899ec83000676d8b14450e5b8f4314",
   "run_id": 52194708404,
-  "updated_at": "2026-12-28T00:25:32Z",
+  "updated_at": "2026-12-28T00:54:33Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4833,
   "version": 1
 }
