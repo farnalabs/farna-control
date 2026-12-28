@@ -1898,7 +1898,7 @@ dropped capabilities and the same seccomp/AppArmor confinement as the job
 container, carries the pinned policy bundle identity (`FARNA_POLICY_BUNDLE_ID`,
 `FARNA_POLICY_BUNDLE_VERSION`, `FARNA_POLICY_BUNDLE_DIGEST`) in its environment
 and mounts no host path. A dispatch whose profile resolves to the local Docker
-provider (`runner_docker` or `docker`) sets `WorkspaceSpec.enforcement_sidecar`;
+provider (`runner_docker`) sets `WorkspaceSpec.enforcement_sidecar`;
 the provider refuses a non-digest-pinned image ref before creating any container
 (`ImageDigestPinRequiredError`), starts the sidecar after the job container,
 removes the job container if the sidecar cannot start and removes the sidecar on
@@ -1910,8 +1910,10 @@ pinned image ref and digest and share one image id), `read_only_policy` (sidecar
 read-only rootfs plus the pinned policy bundle identity env, and a denied write
 to the read-only policy bundle in the job workspace), `non_root_execution`
 (non-root uid in both container configs and both live probes),
-`no_ambient_provider_credentials` (the egress-broker container and probe
-credential inspection on both containers), `mediated_egress` (the sidecar
+`no_ambient_provider_credentials`
+(`inspect_container_snapshot_for_provider_credentials` over both container
+snapshots and `assert_no_provider_credentials_in_container` over both probe
+environments and mount tables), `mediated_egress` (the sidecar
 shares the job container's network namespace, is attached to no network of its
 own, and the job's network mode is `none` or a named workspace network, never
 `host`, `default` or `bridge`), and `restricted_mounts` (no host bind mount

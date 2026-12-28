@@ -227,10 +227,9 @@ def test_workspace_spec_defaults_to_no_host_workspace() -> None:
     assert spec.host_workspace_read_only is False
 
 
-@pytest.mark.parametrize("provider_type", ["runner_docker", "docker"])
-def test_workspace_spec_enables_enforcement_sidecar_for_local_docker(provider_type: str) -> None:
+def test_workspace_spec_enables_enforcement_sidecar_for_local_docker() -> None:
     profile = _profile({})
-    profile.provider_type = provider_type
+    profile.provider_type = "runner_docker"
     spec = _workspace_spec_for_dispatch(
         profile,
         org_id=_ORG,

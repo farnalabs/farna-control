@@ -1,11 +1,3 @@
-"""Live base-cell runtime inspection for the EXEC-04 enforcement sidecar.
-
-Starts a real local Docker job container plus its enforcement sidecar from a
-digest-pinned image and asserts the pair satisfies the six-name enforcement
-floor from live runtime data (container inspect snapshots and in-container
-probes), never from mocks.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -44,7 +36,6 @@ _PROVIDER_SECRET = "sk-live-enforcement-sidecar-provider-secret"
 
 
 async def _pinned_image_ref() -> str:
-    """Derive a digest-pinned ref for the locally available base-cell image."""
     async with aiodocker.Docker() as docker:
         try:
             info = await docker.images.inspect(_IMAGE)
@@ -66,8 +57,6 @@ async def _exec_in_container(
     *,
     bound_seconds: float = 30.0,
 ) -> tuple[int, str, str]:
-    """Run one bounded command in an arbitrary container via aiodocker."""
-
     async def _run() -> tuple[int, str, str]:
         async with aiodocker.Docker() as docker:
             container = await docker.containers.get(container_id)
@@ -108,7 +97,6 @@ async def _assert_container_gone(container_id: str) -> None:
 
 
 async def test_live_base_cell_job_container_with_enforcement_sidecar_satisfies_floor() -> None:
-    """Inspect live job + sidecar containers and every floor property."""
     pinned = await _pinned_image_ref()
     provider = DockerRuntimeProvider()
     captured: list[str] = []
@@ -142,6 +130,8 @@ async def test_live_base_cell_job_container_with_enforcement_sidecar_satisfies_f
             assert job_snapshot["Image"] == sidecar_snapshot["Image"]
             job_image_info = await docker.images.inspect(pinned)
             sidecar_image_info = await docker.images.inspect(pinned)
+            assert job_image_info["Id"] == job_snapshot["Image"]
+            assert job_image_info["Id"] == sidecar_snapshot["Image"]
             job_repo_digests = [str(digest) for digest in (job_image_info.get("RepoDigests") or [])]
             sidecar_repo_digests = [str(digest) for digest in (sidecar_image_info.get("RepoDigests") or [])]
             assert pinned in job_repo_digests
@@ -223,7 +213,6 @@ async def test_live_base_cell_job_container_with_enforcement_sidecar_satisfies_f
 
 
 async def test_live_workspace_without_enforcement_sidecar_reports_missing_floor() -> None:
-    """Negative control: a default workspace has no sidecar and misses the floor."""
     pinned = await _pinned_image_ref()
     provider = DockerRuntimeProvider()
     captured: list[str] = []
@@ -281,7 +270,6 @@ async def test_live_workspace_without_enforcement_sidecar_reports_missing_floor(
 
 
 async def test_live_tag_only_image_ref_refused_before_creating_containers() -> None:
-    """Negative control: a tag-only ref fails closed before any container exists."""
     provider = DockerRuntimeProvider()
     try:
         spec = WorkspaceSpec(

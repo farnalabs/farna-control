@@ -1,5 +1,3 @@
-"""Unit tests for the EXEC-04 enforcement sidecar and floor inspection."""
-
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from farna.core.runtime_provider import WorkspaceSpec
+from farna.core.runtime_provider import docker as docker_module
 from farna.core.runtime_provider.docker import DockerRuntimeProvider
 from farna.core.runtime_provider.enforcement_sidecar import (
     ENFORCEMENT_FLOOR_PROPERTIES,
@@ -53,7 +52,6 @@ def _job_snapshot() -> dict[str, Any]:
         },
         "HostConfig": {"NetworkMode": "none", "ReadonlyRootfs": True},
         "NetworkSettings": {"Networks": {"none": {"NetworkID": ""}}},
-        # Mirrors a live image with a VOLUME declaration (anonymous volume).
         "Mounts": [{"Type": "volume", "Source": "/var/lib/docker/volumes/x/_data", "Destination": "/var/lib/postgresql/data", "RW": True}],
     }
 
@@ -121,11 +119,6 @@ def _assert_only_missing(report: EnforcementFloorReport, property_name: str) -> 
     assert report.missing() == (property_name,)
 
 
-# ---------------------------------------------------------------------------
-# Digest-pin helpers
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("ref", "expected"),
     [
@@ -181,11 +174,6 @@ def test_sidecar_container_name() -> None:
     assert sidecar_container_name("farna-ws-abc") == "farna-ws-abc-enforcement"
 
 
-# ---------------------------------------------------------------------------
-# Pure config builder
-# ---------------------------------------------------------------------------
-
-
 def _build_sidecar_config(**overrides: Any) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "image_ref": _PINNED,
@@ -202,7 +190,7 @@ def test_build_enforcement_sidecar_config() -> None:
     config = _build_sidecar_config()
     assert config["Image"] == _PINNED
     assert config["Cmd"] == ["sleep", "infinity"]
-    assert config["User"] == "1001:1001"
+    assert config["User"] == docker_module._RUNNER_USER
     assert config["Env"] == [
         f"{POLICY_BUNDLE_ID_ENV}={_PIN.bundle_id}",
         f"{POLICY_BUNDLE_VERSION_ENV}={_PIN.version}",
@@ -218,15 +206,11 @@ def test_build_enforcement_sidecar_config() -> None:
     assert host["Memory"] == 256 * 1024 * 1024
     assert host["NanoCpus"] == 1_000_000_000
     assert host["ReadonlyRootfs"] is True
-    assert host["CapDrop"] == ["ALL"]
-    assert host["SecurityOpt"] == [
-        "no-new-privileges:true",
-        "seccomp=builtin",
-        "apparmor=docker-default",
-    ]
+    assert host["CapDrop"] == docker_module._CAP_DROP
+    assert host["SecurityOpt"] == docker_module._SECURITY_OPT
     assert host["NetworkMode"] == f"container:{_JOB_ID}"
-    assert host["Tmpfs"]["/home/user"] == "size=512m,mode=0700,uid=1001,gid=1001"
-    assert host["Tmpfs"]["/tmp"] == "size=128m,mode=1777"
+    assert host["Tmpfs"][docker_module._TMPFS_WORKDIR] == docker_module._TMPFS_WORKDIR_PRIVATE_SIZE
+    assert host["Tmpfs"][docker_module._TMPFS_TMP] == docker_module._TMPFS_TMP_SIZE
 
 
 def test_build_enforcement_sidecar_config_role_label_wins() -> None:
@@ -243,11 +227,6 @@ def test_build_enforcement_sidecar_config_rejects_blank_job_id() -> None:
     with pytest.raises(EnforcementSidecarError) as excinfo:
         _build_sidecar_config(job_container_id="  ")
     assert "job container id" in str(excinfo.value)
-
-
-# ---------------------------------------------------------------------------
-# Floor inspection
-# ---------------------------------------------------------------------------
 
 
 def test_inspect_enforcement_floor_positive_fixture() -> None:
@@ -570,11 +549,6 @@ def test_job_snapshot_with_non_mapping_config_sections_fails_closed() -> None:
     assert "mediated_egress" in report.missing()
 
 
-# ---------------------------------------------------------------------------
-# DockerRuntimeProvider sidecar wiring (fake aiodocker client)
-# ---------------------------------------------------------------------------
-
-
 class _FakeDockerError(Exception):
     status: int | None = None
 
@@ -649,7 +623,7 @@ async def test_create_workspace_enforcement_sidecar_starts_sidecar() -> None:
     assert job_call.kwargs["config"]["Image"] == _PINNED
     assert sidecar_call.kwargs["config"]["Image"] == _PINNED
     assert sidecar_call.kwargs["config"]["HostConfig"]["NetworkMode"] == f"container:{job.id}"
-    assert sidecar_call.kwargs["config"]["User"] == "1001:1001"
+    assert sidecar_call.kwargs["config"]["User"] == docker_module._RUNNER_USER
     assert sidecar_call.kwargs["config"]["Labels"][ENFORCEMENT_SIDECAR_ROLE_LABEL] == ENFORCEMENT_SIDECAR_ROLE
     assert sidecar_call.kwargs["config"]["Labels"]["farna-control.run.id"] == "run-1"
     assert sidecar_call.kwargs["name"] == sidecar_container_name(job_call.kwargs["name"])

@@ -1,25 +1,3 @@
-"""Enforcement sidecar for the local Docker runner (EXEC-04).
-
-The local Docker runner starts every Bundled Runner job container from a
-digest-pinned runner image together with an *enforcement sidecar* container.
-The sidecar shares the job container's network namespace
-(``NetworkMode: container:<job container id>``), carries the read-only
-control-plane policy bundle identity in its environment, and hardens itself
-with the same non-root / read-only rootfs / dropped-capability posture as the
-job container.
-
-The six floor properties (invariant 5) are a closed vocabulary:
-
-``immutable_image``, ``read_only_policy``, ``non_root_execution``,
-``no_ambient_provider_credentials``, ``mediated_egress``, ``restricted_mounts``.
-
-:func:`inspect_enforcement_floor` is a pure function over live Docker inspect
-snapshots and in-container probes; the live base-cell test
-``backend/tests/integration/test_enforcement_sidecar_base_cell.py`` feeds it
-real runtime data. Every check fails closed: missing or ``None`` data leaves a
-property unproven (``False``).
-"""
-
 from __future__ import annotations
 
 import re
@@ -35,7 +13,6 @@ from farna.core.egress_broker import (
 from farna.core.runtime_provider import RuntimeProviderError
 from farna.policy_bundle_pin import control_plane_policy_bundle_pin
 
-#: Closed six-name vocabulary of the enforcement floor properties (invariant 5).
 ENFORCEMENT_FLOOR_PROPERTIES: tuple[str, ...] = (
     "immutable_image",
     "read_only_policy",
@@ -45,36 +22,15 @@ ENFORCEMENT_FLOOR_PROPERTIES: tuple[str, ...] = (
     "restricted_mounts",
 )
 
-#: Label VALUE stamped on the enforcement sidecar container.
 ENFORCEMENT_SIDECAR_ROLE = "enforcement_sidecar"
-#: Label KEY stamped on the enforcement sidecar container. Deliberately outside
-#: the reserved identity vocabulary in ``farna.core.workspace_labels`` (the
-#: ``farna-control.*`` and legacy ``modulo.*`` keys).
 ENFORCEMENT_SIDECAR_ROLE_LABEL = "farna.enforcement-sidecar.role"
-#: Suffix appended to the job container name to name the sidecar.
 ENFORCEMENT_SIDECAR_NAME_SUFFIX = "-enforcement"
 
-#: Environment variables carrying the pinned policy bundle identity on the sidecar.
 POLICY_BUNDLE_ID_ENV = "FARNA_POLICY_BUNDLE_ID"
 POLICY_BUNDLE_VERSION_ENV = "FARNA_POLICY_BUNDLE_VERSION"
 POLICY_BUNDLE_DIGEST_ENV = "FARNA_POLICY_BUNDLE_DIGEST"
 
-#: Strict digest-pinned image reference: ``<repo>@sha256:<64 lowercase hex>``.
 DIGEST_PINNED_IMAGE_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
-
-# --- Sidecar hardening constants (mirror the job container defaults) --------
-# The sidecar never honours ``allow_root_user``: it always runs as uid 1001.
-_SIDECAR_USER = "1001:1001"
-_TMPFS_WORKDIR = "/home/user"
-_TMPFS_WORKDIR_PRIVATE_SIZE = "size=512m,mode=0700,uid=1001,gid=1001"
-_TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
-_TMPFS_TMP_SIZE = "size=128m,mode=1777"
-_CAP_DROP = ["ALL"]
-_SECURITY_OPT = [
-    "no-new-privileges:true",
-    "seccomp=builtin",
-    "apparmor=docker-default",
-]
 
 _ALLOWED_HOST_WORKSPACE_DESTINATION = "/workspace"
 _HOST_ROOT_RE = re.compile(r"^(?:/|[A-Za-z]:[\\/]?)$")
@@ -82,46 +38,35 @@ _DISALLOWED_JOB_NETWORK_MODES = frozenset({"", "host", "default", "bridge"})
 
 
 class EnforcementSidecarError(RuntimeProviderError):
-    """An enforcement sidecar could not be built, started or inspected."""
+    pass
 
 
 class ImageDigestPinRequiredError(EnforcementSidecarError):
-    """The enforcement sidecar floor requires a digest-pinned runner image ref."""
+    pass
 
 
 class EnforcementFloorViolation(EnforcementSidecarError):  # noqa: N818 - EXEC-04 names this error EnforcementFloorViolation
-    """A live inspection found missing enforcement floor properties."""
-
     def __init__(self, missing: Sequence[str]) -> None:
         self.missing = tuple(missing)
         super().__init__(f"enforcement floor violated: missing {', '.join(self.missing)}")
 
 
-# ---------------------------------------------------------------------------
-# Pure config builders
-# ---------------------------------------------------------------------------
-
-
 def is_digest_pinned_image_ref(ref: str | None) -> bool:
-    """Whether *ref* is strictly ``<repo>@sha256:<64 lowercase hex>``."""
     if not isinstance(ref, str):
         return False
     return DIGEST_PINNED_IMAGE_RE.fullmatch(ref) is not None
 
 
 def assert_digest_pinned_runner_image(image_ref: str) -> None:
-    """Fail closed unless *image_ref* is digest-pinned."""
     if not is_digest_pinned_image_ref(image_ref):
         raise ImageDigestPinRequiredError(f"enforcement sidecar requires a digest-pinned image ref (<repo>@sha256:<64 lowercase hex>); got {image_ref!r}")
 
 
 def sidecar_container_name(container_name: str) -> str:
-    """Return the enforcement sidecar container name for a job container name."""
     return f"{container_name}{ENFORCEMENT_SIDECAR_NAME_SUFFIX}"
 
 
 def policy_bundle_identity_env() -> list[str]:
-    """Return the policy bundle identity env entries carried by the sidecar."""
     pin = control_plane_policy_bundle_pin()
     return [
         f"{POLICY_BUNDLE_ID_ENV}={pin.bundle_id}",
@@ -138,15 +83,8 @@ def build_enforcement_sidecar_config(
     memory_mb: int,
     nano_cpus: int,
 ) -> dict[str, Any]:
-    """Build the Docker create config for the enforcement sidecar container.
+    from farna.core.runtime_provider import docker as docker_module
 
-    The sidecar runs the same digest-pinned runner image as the job container,
-    joins the job container's network namespace (the job has no network
-    namespace of its own at the Docker bridge layer; the sidecar pair shares
-    the one namespace), never runs as root, has a read-only rootfs with the
-    same tmpfs workdir/tmp sizing as the job container, drops all capabilities
-    and carries the policy bundle identity env entries. It has no bind mounts.
-    """
     assert_digest_pinned_runner_image(image_ref)
     if not job_container_id.strip():
         raise EnforcementSidecarError("enforcement sidecar requires a non-empty job container id")
@@ -156,32 +94,25 @@ def build_enforcement_sidecar_config(
         "Cmd": ["sleep", "infinity"],
         "Env": policy_bundle_identity_env(),
         "Labels": sidecar_labels,
-        "User": _SIDECAR_USER,
+        "User": docker_module._RUNNER_USER,
         "HostConfig": {
             "AutoRemove": True,
             "Memory": memory_mb * 1024 * 1024,
             "NanoCpus": nano_cpus,
             "ReadonlyRootfs": True,
             "Tmpfs": {
-                _TMPFS_WORKDIR: _TMPFS_WORKDIR_PRIVATE_SIZE,
-                _TMPFS_TMP: _TMPFS_TMP_SIZE,
+                docker_module._TMPFS_WORKDIR: docker_module._TMPFS_WORKDIR_PRIVATE_SIZE,
+                docker_module._TMPFS_TMP: docker_module._TMPFS_TMP_SIZE,
             },
-            "CapDrop": list(_CAP_DROP),
-            "SecurityOpt": list(_SECURITY_OPT),
+            "CapDrop": list(docker_module._CAP_DROP),
+            "SecurityOpt": list(docker_module._SECURITY_OPT),
             "NetworkMode": f"container:{job_container_id}",
         },
     }
 
 
-# ---------------------------------------------------------------------------
-# Live inspection (pure function over snapshot + probe data)
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True, slots=True)
 class ContainerProbe:
-    """In-container observations collected by the base-cell inspection."""
-
     uid: int | None
     environment: tuple[str, ...]
     mountinfo: str
@@ -190,19 +121,15 @@ class ContainerProbe:
 
 @dataclass(frozen=True, slots=True)
 class EnforcementFloorReport:
-    """Result of inspecting the job container + enforcement sidecar pair."""
-
     job_container_present: bool
     sidecar_present: bool
     digest_match: bool
     properties: tuple[tuple[str, bool], ...]
 
     def missing(self) -> tuple[str, ...]:
-        """Return the floor property names that were not satisfied."""
         return tuple(name for name, ok in self.properties if not ok)
 
     def assert_floor(self) -> None:
-        """Raise :class:`EnforcementFloorViolation` naming every missing property."""
         missing = self.missing()
         if missing:
             raise EnforcementFloorViolation(missing)
@@ -248,7 +175,6 @@ def _mounts(snapshot: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
 
 
 def _mount_violates_floor(mount: Any, *, allow_host_workspace: bool) -> bool:
-    """Whether one Docker ``Mounts`` entry breaks the restricted-mounts floor."""
     if not isinstance(mount, Mapping):
         return True
     if "docker.sock" in str(mount):
@@ -265,7 +191,6 @@ def _mount_violates_floor(mount: Any, *, allow_host_workspace: bool) -> bool:
 
 
 def _container_uid(raw_user: Any) -> int | None:
-    """Parse the uid from a Docker ``Config.User`` field; ``None`` when unusable."""
     text = _text(raw_user).strip()
     if not text or text.lower() == "root":
         return None
@@ -288,7 +213,6 @@ def _mediated_egress(
     job_snapshot: Mapping[str, Any] | None,
     sidecar_snapshot: Mapping[str, Any] | None,
 ) -> bool:
-    """The sidecar shares the job container's network namespace and owns none."""
     job_id = _text(_get(job_snapshot, "Id"))
     job_mode = _text(_get(_section(job_snapshot, "HostConfig"), "NetworkMode"))
     sidecar_mode = _text(_get(_section(sidecar_snapshot, "HostConfig"), "NetworkMode"))
@@ -310,7 +234,6 @@ def _restricted_mounts(
     sidecar_snapshot: Mapping[str, Any] | None,
     job_probe: ContainerProbe | None,
 ) -> bool:
-    """No host bind mounts except the single allowlisted ``/workspace`` one."""
     job_mounts = _mounts(job_snapshot)
     sidecar_mounts = _mounts(sidecar_snapshot)
     if job_mounts is None or sidecar_mounts is None or job_probe is None:
@@ -360,15 +283,6 @@ def inspect_enforcement_floor(
     sidecar_probe: ContainerProbe | None,
     secret_values: Iterable[str] = (),
 ) -> EnforcementFloorReport:
-    """Inspect live job/sidecar snapshots and probes against the six floor properties.
-
-    *job_snapshot* / *sidecar_snapshot* are Docker container inspect JSON
-    (``container.show()``); the repo digests are the image inspect
-    ``RepoDigests`` lists for each container's image; the probes are the
-    in-container observations (uid, PID 1 environment, mount table, policy
-    write attempt). Every property is fail-closed: absent or ``None`` data
-    leaves it unproven.
-    """
     secrets = tuple(secret_values)
     job_present = job_snapshot is not None
     sidecar_present = sidecar_snapshot is not None

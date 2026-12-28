@@ -240,7 +240,6 @@ class DockerRuntimeProvider(RuntimeProvider):
         self._client: aiodocker.Docker | None = None
         self._client_lock = asyncio.Lock()
         self._workspaces: dict[str, str] = {}
-        # EXEC-04: enforcement sidecar container ids keyed by workspace ref.
         self._sidecars: dict[str, str] = {}
         self._host_workspaces: set[str] = set()
         self._workspace_input_roots: dict[str, dict[str, str]] = {}
@@ -520,20 +519,10 @@ class DockerRuntimeProvider(RuntimeProvider):
         dedicated workspace bridge network (``none`` opt-in per profile),
         structured labels from ``spec.workspace_metadata`` + the machine
         deployment-identity label.
-
-        EXEC-04: when ``spec.enforcement_sidecar`` is set the image ref must be
-        digest-pinned (fail closed before any container is created) and a
-        second hardened enforcement sidecar container is created + started
-        after the job container, sharing the job container's network namespace
-        (``NetworkMode: container:<job container id>``). A sidecar failure
-        removes the job container best-effort and raises
-        :class:`EnforcementSidecarError`; no orphan sidecar is left behind.
         """
         client = await self._get_client()
         image = spec.image_ref.strip() if spec.image_ref else self._default_image
         if spec.enforcement_sidecar:
-            # Fail closed before any side effect when the runner image is not
-            # digest-pinned.
             assert_digest_pinned_runner_image(image)
         ref = uuid.uuid4().hex[:_UUID_TRUNC_LEN]
         memory_mb = self._resolve_memory_mb(spec.resource_limits.get("memory_mb", _DEFAULT_HARDENING_MEMORY_MB))
@@ -592,9 +581,6 @@ class DockerRuntimeProvider(RuntimeProvider):
                     container_name=container_name,
                 )
             except EnforcementSidecarError:
-                # Do not leave a running job container behind when its
-                # enforcement sidecar could not start; force-delete removes a
-                # running container and confirms removal.
                 await self._remove_container(client, container, container.id)
                 self._workspaces.pop(ref, None)
                 raise
@@ -613,14 +599,6 @@ class DockerRuntimeProvider(RuntimeProvider):
         memory_mb: int,
         container_name: str,
     ) -> str:
-        """Create + start the EXEC-04 enforcement sidecar for a job container.
-
-        The sidecar shares the job container's network namespace (the job
-        container already exists and is running at this point). A failure
-        removes any partially-created sidecar best-effort and raises
-        :class:`EnforcementSidecarError` so the caller can remove the job
-        container and fail the dispatch closed.
-        """
         sidecar_config = build_enforcement_sidecar_config(
             image_ref=image,
             job_container_id=job_container_id,
@@ -645,7 +623,6 @@ class DockerRuntimeProvider(RuntimeProvider):
         return str(sidecar.id)
 
     async def _cleanup_failed_sidecar(self, sidecar: Any) -> None:
-        """Force-delete a partially-created sidecar best-effort (never leaks)."""
         if sidecar is None:
             return
         try:
@@ -654,7 +631,6 @@ class DockerRuntimeProvider(RuntimeProvider):
             _log.warning("Failed to remove partially-created enforcement sidecar", exc_info=True)
 
     def enforcement_sidecar_id(self, provider_ref: str) -> str | None:
-        """Return the tracked enforcement sidecar container id for *provider_ref*, if any."""
         return self._sidecars.get(provider_ref)
 
     @staticmethod
@@ -977,12 +953,6 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         Best-effort: if the container is already gone (e.g. due to
         ``AutoRemove``) the error is logged and swallowed.
-
-        EXEC-04: when the workspace owns an enforcement sidecar it is
-        stopped and force-deleted too (Docker keeps a sidecar sharing the job
-        container's network namespace running after the job container is
-        removed, so it must be removed explicitly), then the job container is
-        removed as before.
         """
         self._host_workspaces.discard(provider_ref)
         self._workspace_input_roots.pop(provider_ref, None)
@@ -1021,12 +991,6 @@ class DockerRuntimeProvider(RuntimeProvider):
         await self._remove_container(client, container, container_id)
 
     async def _destroy_sidecar_container(self, sidecar_id: str) -> None:
-        """Stop and force-delete one tracked enforcement sidecar (best-effort).
-
-        Mirrors the job-container teardown style: an already-removed sidecar
-        (404) is logged and swallowed, and an unexpected error never blocks
-        the job-container destroy that follows.
-        """
         try:
             client = await self._get_client()
             sidecar = await client.containers.get(sidecar_id)
