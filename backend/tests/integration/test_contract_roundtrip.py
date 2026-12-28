@@ -2370,6 +2370,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+        "execution_attempt_count": 0,
     },
     "/api/v1/pipelines/{pipeline_id}/triggers": {
         "id": "00000000-0000-0000-0000-000000000010",
@@ -2444,6 +2445,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+        "execution_attempt_count": 0,
         "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report": {
