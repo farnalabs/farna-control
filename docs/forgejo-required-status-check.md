@@ -7,12 +7,13 @@ status is actually required. This document is the Forgejo contract (FAR-2917).
 The shared contract for all forges is
 [`required-status-check-contract.md`](./required-status-check-contract.md).
 
-`ForgejoConnector` is a thin subclass of the Gitea connector: Forgejo exposes
-the same Gitea-compatible `/api/v1` API (the connector documents compatibility
-with the Gitea 1.22 API), so it inherits every query and write resource,
-including `query("branch_protection")` and `write("commit_status")`. Resource
-names, request paths, fields, validation, record shape and enforcement
-semantics are identical to Gitea. The full behaviour reference is
+`ForgejoConnector` is a thin subclass of the Gitea connector, so it inherits
+every query and write resource, including `query("branch_protection")` and
+`write("commit_status")`. The Forgejo connector targets the same Gitea-compatible
+`/api/v1` API as Gitea 1.22 (the Forgejo connector's docstring states this
+compatibility), and the required-check read uses the Gitea 1.22 Branch object
+fields directly. Resource names, request paths, fields, validation, record shape
+and enforcement semantics are identical to Gitea. The full behaviour reference is
 [`gitea-required-status-check.md`](./gitea-required-status-check.md); this page
 records the Forgejo-specific setup and points to the shared detail.
 
@@ -60,9 +61,12 @@ POST /api/v1/repos/{owner}/{repo}/statuses/{sha}
 
 JSON body: `state`, `context`, and optionally `description` and `target_url`.
 The result carries `check` (`context`, `state`, `description`, `sha`,
-`target_url`, `status_id`, `url`). When `branch` is supplied, the write reads
-protection first and adds `enforcement` to the result; a read failure leaves no
-status published.
+`target_url`, `status_id`, `url`; `status_id` and `url` are `null` when the
+response omits them or is not a JSON object). When `branch` is supplied, the
+write reads protection first and adds `enforcement` to the result. A protection
+read that raises an HTTP error propagates and leaves no status published; a
+protection response that cannot be interpreted does not raise, and the status is
+still published with that `unknown` record under `enforcement`.
 
 ### Reading enforcement
 
@@ -71,22 +75,27 @@ status published.
 2. `protected` must be a boolean; an unreadable body reports `unknown` /
    `protection_unreadable`.
 3. `protected: false` reports `advisory` / `branch_not_protected`.
-4. When protected, read `enable_status_check` and `status_check_contexts` from
-   the branch object, or from
-   `GET /api/v1/repos/{owner}/{repo}/branch_protections/{name}` when the
-   branch's `effective_branch_protection_name` names a rule (the name
-   percent-encoded). A missing rule after the branch said protected, a
-   non-object/invalid JSON body, or missing/wrongly typed fields reports
-   `unknown` / `protection_unreadable`.
+4. When protected, read `enable_status_check` and `status_check_contexts`
+   directly from the branch object (no separate branch-protection rule fetch).
+   Missing fields, wrong types or a non-string context entry report `unknown` /
+   `protection_unreadable`.
 5. `enable_status_check: false` reports `advisory` /
    `status_checks_not_required`. `enable_status_check: true` reports `enforced`
    / `required` when `context` is in `status_check_contexts`, otherwise
    `advisory` / `not_required`.
 
-The record keys are `context`, `branch`, `protected`, `status_checks_required`,
-`enforced`, `state`, `required_contexts`, `required_checks` and `reason`.
-`required_checks` is one `{"context": name, "app_id": null}` entry per required
-context.
+The read is built against the Gitea 1.22-compatible Branch object Forgejo
+exposes. On a version whose branch response omits `enable_status_check` /
+`status_check_contexts`, or returns them in an unexpected shape, the record is
+`state: "unknown"` with `reason: "protection_unreadable"`; it is never
+downgraded to advisory. The full error table is in
+[`gitea-required-status-check.md`](./gitea-required-status-check.md).
+
+The record keys are `context`, `branch`, `connector_type` (`"forgejo"` for this
+connector; present on the unreadable record too), `protected`,
+`status_checks_required`, `enforced`, `state`, `required_contexts`,
+`required_checks` and `reason`. `required_checks` is one
+`{"context": name, "app_id": null}` entry per required context.
 
 Forgejo has no app-pinned required checks, so the read never reports
 `required_by_app_only`. It can report `enforced` (`required`), `advisory`
@@ -100,6 +109,7 @@ Example record:
 {
   "context": "farna-control/verdict",
   "branch": "main",
+  "connector_type": "forgejo",
   "protected": true,
   "status_checks_required": true,
   "enforced": true,

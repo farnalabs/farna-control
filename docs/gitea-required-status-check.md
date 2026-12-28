@@ -36,9 +36,12 @@ The connector's `REQUIRED_SCOPES` are `read:user`, `read:repository` and
 | Read branch protection (`query("branch_protection")`, and the `enforcement` block) | `read:repository` |
 | Connector health check | `read:user` |
 
-When a commit-status write supplies `branch`, it reads branch protection
-**before** publishing, so a token with `write:repository` but not
-`read:repository` fails on the read before any status is posted.
+The branch-protection read uses the branch endpoint
+(`GET /api/v1/repos/{owner}/{repo}/branches/{branch}`), so `read:repository`
+covers it. When a commit-status write supplies `branch`, it reads branch
+protection **before** publishing, so a token with `write:repository` but not
+`read:repository` fails on the read (an HTTP error that propagates) before any
+status is posted.
 
 ## Publishing the verdict - `write("commit_status")`
 
@@ -93,8 +96,8 @@ only when supplied. The result is:
 ```
 
 `status_id` and `url` are read from the status API response (`null` when the
-response omits them). `description` is the empty string when omitted and
-`target_url` is `null` when omitted.
+response omits them or is not a JSON object). `description` is the empty string
+when omitted and `target_url` is `null` when omitted.
 
 When `branch` is supplied, the write reads that branch's protection **first**
 (see the next section) and adds the resulting record under `enforcement`:
@@ -105,6 +108,7 @@ When `branch` is supplied, the write reads that branch's protection **first**
   "enforcement": {
     "context": "farna-control/verdict",
     "branch": "main",
+    "connector_type": "gitea",
     "protected": true,
     "status_checks_required": true,
     "enforced": true,
@@ -116,8 +120,10 @@ When `branch` is supplied, the write reads that branch's protection **first**
 }
 ```
 
-A protection-read failure (an HTTP error, a malformed response, or a missing
-rule) propagates and leaves no status published.
+A protection read that raises an HTTP error propagates and leaves no status
+published. A protection response that cannot be interpreted does not raise: the
+read returns an `unknown` / `protection_unreadable` record and the connector
+still publishes the status, returning that record under `enforcement`.
 
 ## Reading enforcement - `query("branch_protection")`
 
@@ -135,6 +141,12 @@ ConnectorQuery(
 `repo` and `branch` are required; `context` defaults to `farna-control/verdict`.
 It returns one enforcement record.
 
+The read is built against the Gitea 1.22 Branch object, which carries the
+effective protection and status-check fields directly. On an older instance whose
+branch response omits `enable_status_check` / `status_check_contexts`, or returns
+them in an unexpected shape, the record is `state: "unknown"` with
+`reason: "protection_unreadable"`; it is never downgraded to advisory.
+
 The read sequence is:
 
 1. `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (the branch name is
@@ -146,24 +158,17 @@ The read sequence is:
    `state: "unknown"`, `reason: "protection_unreadable"`.
 3. If `protected` is `false`, the record is `protected: false`, `enforced: false`,
    `state: "advisory"`, `reason: "branch_not_protected"`.
-4. If `protected` is `true`, the connector reads the effective protection rule:
-   - When the branch object's `effective_branch_protection_name` is absent,
-     empty, or whitespace only, the status-check fields are read from the
-     branch object itself.
-   - When it names a rule, the connector fetches
-     `GET /api/v1/repos/{owner}/{repo}/branch_protections/{name}` with the name
-     percent-encoded. A `404` on that fetch, or a non-object/invalid JSON body,
-     reports `protection_unreadable`. A non-string rule name is also
-     `protection_unreadable`. Any other HTTP error propagates.
-5. The protection object must carry a boolean `enable_status_check` and a
-   `status_check_contexts` array of strings. Missing fields, wrong types or a
-   non-string entry report `state: "unknown"`,
+4. If `protected` is `true`, the connector reads `enable_status_check` and
+   `status_check_contexts` directly from the branch object (no separate
+   branch-protection rule fetch). The branch object must carry a boolean
+   `enable_status_check` and a `status_check_contexts` array of strings. Missing
+   fields, wrong types or a non-string entry report `state: "unknown"`,
    `reason: "protection_unreadable"`.
-6. If `enable_status_check` is `false`, the record is `protected: true`,
+5. If `enable_status_check` is `false`, the record is `protected: true`,
    `status_checks_required: false`, `enforced: false`, `state: "advisory"`,
    `reason: "status_checks_not_required"`, with empty `required_contexts` and
    `required_checks`.
-7. If `enable_status_check` is `true`, `status_check_contexts` is
+6. If `enable_status_check` is `true`, `status_check_contexts` is
    de-duplicated. When it contains `context`, the record is
    `enforced: true`, `state: "enforced"`, `reason: "required"`; when it does
    not, the record is `enforced: false`, `state: "advisory"`,
@@ -171,9 +176,19 @@ The read sequence is:
    list, and `required_checks` is one `{"context": name, "app_id": null}` entry
    per context.
 
+Every enforcement record carries `context`, `branch`, `connector_type`
+(`"gitea"` for this connector), `protected`, `status_checks_required`,
+`enforced`, `state`, `required_contexts`, `required_checks` and `reason`. The
+`connector_type` key is present on the unreadable record too.
+
 Gitea has no app-pinned required checks, so a required context is always
 satisfiable by a plain commit status and the read never reports
 `required_by_app_only`.
+
+The enforcement read is a point-in-time read of the protection rule for the
+named `branch`. A published status is attached to the `sha` in the write; if the
+branch moves to a new head commit the earlier status belongs to the old commit,
+so publish a new verdict for the new SHA.
 
 Example enforced record:
 
@@ -181,6 +196,7 @@ Example enforced record:
 {
   "context": "farna-control/verdict",
   "branch": "main",
+  "connector_type": "gitea",
   "protected": true,
   "status_checks_required": true,
   "enforced": true,
@@ -231,7 +247,7 @@ The branch to protect and evaluate is the branch the merge would target
 | `context` | no | Defaults to `farna-control/verdict`; must be a non-empty string. |
 | `description` | no | Must be a string. |
 | `target_url` | no | Must be a string. |
-| `branch` | no | Non-empty safe ref; when supplied, reads protection before publishing and returns `enforcement`. |
+| `branch` | no | Non-empty safe ref; whitespace is trimmed. When supplied, reads protection before publishing and returns `enforcement`. |
 
 Every invalid input raises a `ValueError` naming Gitea and the resource before
 any network call.
@@ -243,10 +259,10 @@ any network call.
 | Branch exists but is not protected | `protected: false`, `state: "advisory"`, `reason: "branch_not_protected"`; not an error. |
 | Repository or branch missing | The HTTP status error propagates; never reported as advisory. |
 | Branch response is not a JSON object, or `protected` is missing/non-boolean | `state: "unknown"`, `reason: "protection_unreadable"`. |
-| Protected branch names a rule that cannot be fetched (404) or read (non-object/invalid JSON) | `state: "unknown"`, `reason: "protection_unreadable"`. |
+| Branch object's `enable_status_check` or `status_check_contexts` is missing, wrongly typed, or has a non-string entry (including an older instance that does not return those fields) | `state: "unknown"`, `reason: "protection_unreadable"`. |
 | Other HTTP error on a protection read (4xx/5xx) | Propagates as the underlying error. |
-| Protection object's `enable_status_check` or `status_check_contexts` is missing, wrongly typed, or has a non-string entry | `state: "unknown"`, `reason: "protection_unreadable"`. |
-| Commit-status write with `branch` and a protection read that fails | The read fails first and no status is published. |
+| Commit-status write with `branch` and a protection read that raises an HTTP error | The read fails first and no status is published. |
+| Commit-status write with `branch` and a protection response that cannot be interpreted | The read returns `state: "unknown"`, `reason: "protection_unreadable"` without raising; the status is still published and the `unknown` record is returned under `enforcement`. |
 | Invalid write or query input | `ValueError` before any request. |
 
 Treat `unknown` as not enforced and fix the read; it is deliberately distinct

@@ -45,10 +45,11 @@ Farna Control publishes under the commit-status context:
 farna-control/verdict
 ```
 
-It is exposed as `farna.connectors.github.REQUIRED_CHECK_CONTEXT` and is pinned
-by a unit test. The shared constant for the other forges lives in
-`backend/src/farna/connectors/required_check.py`, and a unit test pins the two
-equal. Treat it as a contract: a repository's branch-protection rule
+It is defined once in `backend/src/farna/connectors/required_check.py` as
+`REQUIRED_CHECK_CONTEXT` and re-exported by the GitHub connector as
+`farna.connectors.github.REQUIRED_CHECK_CONTEXT`; a unit test pins the
+re-export and the shared constant to the same object. Treat it as a contract: a
+repository's branch-protection rule
 stores this exact string, so renaming it silently un-blocks every merge until an
 operator updates the rule. Do not change it without a documented migration.
 
@@ -139,6 +140,7 @@ URL-encoded, so `release/1.0` becomes `release%2F1.0`) and returns one record:
 {
   "context": "farna-control/verdict",
   "branch": "main",
+  "connector_type": "github",
   "protected": true,
   "status_checks_required": true,
   "enforced": true,
@@ -236,7 +238,10 @@ In that case the record reports `state: "unknown"`, `reason:
 "protection_unreadable"`, `enforced: false`, `protected: true`, and
 `status_checks_required: null` (we cannot claim it is either on or off). Advisory
 would assert the check is genuinely not enforced; an unreadable configuration is
-unknown, so a caller must be able to fail closed on this state.
+unknown, so a caller must be able to fail closed on this state. The read does
+not raise for an unreadable body, so a commit-status write that supplied
+`branch` still publishes the status and returns this `unknown` record under
+`enforcement`.
 
 ## Error semantics
 
@@ -247,7 +252,7 @@ not actually read the configuration:
 |---|---|
 | Branch exists but is not protected | GitHub returns `404 {"message": "Branch not protected"}`; the connector reports `protected: false`, `enforced: false` – a legitimate advisory answer, not an error. |
 | Repository or branch genuinely missing | Any other `404` propagates as `GitHubNotFoundError` – never silently reported as advisory. |
-| Protection response is unreadable | A `200` whose body or `required_status_checks` shape cannot be interpreted reports `state: "unknown"`, `reason: "protection_unreadable"` (never advisory). |
+| Protection response is unreadable | A `200` whose body or `required_status_checks` shape cannot be interpreted reports `state: "unknown"`, `reason: "protection_unreadable"` (never advisory). The read does not raise, so a commit-status write with `branch` still publishes the status and returns the `unknown` record under `enforcement`. |
 | Token lacks permissions (status write or branch-protection read) | `403` propagates as `GitHubAuthError` (`error_code="insufficient_scope"`). When `branch` is supplied the read runs first, so this fails before any status is published. |
 | Rate limited / transient upstream failure | The connector's existing retry + circuit-breaker machinery applies; a terminal failure surfaces a structured `GitHubError`. |
 
@@ -273,6 +278,11 @@ reads the `enforcement` block out of the run's node outputs — the
 `branch_protection` query node, or a publish result that supplied `branch` — and
 shows it above the execution trace (`frontend/src/components/runs/ForgeEnforcementNotice.vue`).
 
+The notice is forge-aware: it selects its copy from the record's
+`connector_type` (`frontend/src/composables/useForgeEnforcement.ts`). A record
+whose `connector_type` is absent (a record stored before FAR-2917) or
+unrecognised keeps the GitHub copy described here.
+
 - **Enforced** — a green "Required forge check enforced" notice names the merge
   target branch the check is required on.
 - **Advisory** — a warning names the reason in plain words (`not_required`,
@@ -286,8 +296,14 @@ shows it above the execution trace (`frontend/src/components/runs/ForgeEnforceme
   flattened into advisory: the branch protection could not be interpreted until
   the token can read it.
 
-The mapping from each connector `reason` to the displayed state is pinned for
-every reason value by `frontend/src/__tests__/ForgeEnforcement.spec.ts`.
+For the other forges the states and reasons are the same with forge-specific
+remediation: Gitea and Forgejo records name their own forge's branch-protection
+step (they have no app pin, so `required_by_app_only` does not arise); GitLab
+records render advisory and `required_by_app_only` copy that states a plain
+commit status cannot gate merges on GitLab and explains the External Status
+Check gap. The mapping from each connector `reason` to the displayed state is
+pinned for every reason value by
+`frontend/src/__tests__/ForgeEnforcement.spec.ts`.
 
 ## Scope
 

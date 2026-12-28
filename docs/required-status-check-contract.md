@@ -20,11 +20,12 @@ farna-control/verdict
 ```
 
 The shared constant is `REQUIRED_CHECK_CONTEXT` in
-`backend/src/farna/connectors/required_check.py`; GitHub exposes its own
+`backend/src/farna/connectors/required_check.py`. GitHub re-exports it as
 `farna.connectors.github.REQUIRED_CHECK_CONTEXT`, and a unit test
-(`backend/tests/unit/connectors/test_gitea_required_check.py`) pins the two
-equal so the vocabulary cannot drift. Treat the context as a contract: a
-repository's branch-protection rule stores this exact string, so renaming it
+(`backend/tests/unit/connectors/test_gitea_required_check.py::test_shared_vocabulary_matches_github_constants`)
+asserts the two names are the same object so the vocabulary cannot drift. Treat
+the context as a contract: a repository's branch-protection rule stores this
+exact string, so renaming it
 silently un-blocks every merge until an operator updates the rule. Do not
 change it without a documented migration.
 
@@ -38,7 +39,7 @@ A Farna Control verdict is binary. The write validation accepts exactly
 `success` and `failure` (`VERDICT_STATES` in
 `backend/src/farna/connectors/required_check.py`). `pending` and `error` are not
 verdicts (`pending` is not a decision; `error` is a plumbing or transport
-failure), so every connector rejects them before any network call.
+failure), so every connector rejects them before publishing anything.
 
 The forge's own status API may spell the states differently; the connector maps
 them at the boundary and reports the Farna vocabulary back in its result.
@@ -57,26 +58,37 @@ reports `"state": "failure"` again (`_GITLAB_STATUS_STATES` in
 Every forge connector implements the same two resource names:
 
 - `write("commit_status")` publishes the verdict for a commit. It validates
-  every input first, then posts the status. When `branch` is supplied it reads
-  that branch's protection **before** publishing and adds the resulting
-  `enforcement` record to the result.
+  every input before any request that publishes or changes state, then posts
+  the status. When `branch` is supplied it reads that branch's protection
+  **before** publishing and adds the resulting `enforcement` record to the
+  result.
 - `query("branch_protection")` reads one branch's protection for one context
   and returns a single enforcement record.
 
 ### Read-before-publish invariant
 
-When a `commit_status` write supplies `branch`, the connector reads branch
-protection first and publishes the status only if the read succeeds. A token
-that may write statuses but not read branch protection therefore fails on the
-read before any status is posted, so a retry can never duplicate a real side
-effect. The branch to evaluate is the branch the merge would target (usually
-the pull request base branch), not necessarily the branch the commit was
-authored on.
+When a `commit_status` write supplies `branch`, the protection read runs before
+the status POST. A read that raises, for example an HTTP error from a token
+that may write statuses but not read branch protection, propagates before any
+status is posted, so a retry can never duplicate a real side effect. A
+protection response that cannot be interpreted does not raise: the read returns
+an `unknown` / `protection_unreadable` enforcement record and the connector
+still publishes the status, returning that record under `enforcement`. Fail
+closed on `unknown`. The branch to evaluate is the branch the merge would
+target (usually the pull request base branch), not necessarily the branch the
+commit was authored on.
 
-### Validation before any network call
+### Validation before any publish or mutation
 
-Every input is validated before HTTP. A malformed payload never reaches the
-forge. All four connectors apply these rules:
+Every input is validated before the connector sends any request that publishes
+or changes state. A malformed payload never reaches the forge's write API and
+never publishes a status. Validation runs before any HTTP request at all in the
+GitHub, Gitea and Forgejo connectors. The GitLab connector probes the token's
+declared scopes at `/oauth/token/info` before dispatching a write (a best-effort
+read, cached per instance for 300 seconds), so on a cold scope cache that probe
+can happen before payload validation; validation still runs before any request
+to the project API and before any status is published. All four connectors
+apply these rules:
 
 - `sha` must be a full Git object id: 40 hex characters (SHA-1) or 64 (SHA-256).
   A short, relative or slash-bearing value is rejected because it is
@@ -107,6 +119,7 @@ embeds the same record under `enforcement` when `branch` is supplied:
 {
   "context": "farna-control/verdict",
   "branch": "main",
+  "connector_type": "github",
   "protected": true,
   "status_checks_required": true,
   "enforced": true,
@@ -124,6 +137,7 @@ embeds the same record under `enforcement` when `branch` is supplied:
 |---|---|
 | `context` | The context evaluated (default `farna-control/verdict`). |
 | `branch` | The branch evaluated. |
+| `connector_type` | The connector type id that produced the record: `github`, `gitea`, `forgejo` or `gitlab`. Every record carries it, including the `unknown` / `protection_unreadable` record. A record stored before FAR-2917 may omit it. |
 | `protected` | Whether the branch has a protection configuration. |
 | `status_checks_required` | Whether required status checks are turned on. `null` only on an unreadable record. |
 | `enforced` | `true` only when a plain commit status can satisfy this required context, so the check gates merging. |
@@ -131,6 +145,20 @@ embeds the same record under `enforcement` when `branch` is supplied:
 | `required_contexts` | Every context the protection configuration requires, order preserved, de-duplicated. |
 | `required_checks` | One entry per required check. GitHub returns `{context, app_id}` as the forge reports it; the other forges return `{context, app_id: null}` because they have no app pin. |
 | `reason` | Why the check is or is not enforced (see the vocabulary below). |
+
+### How the run surface uses `connector_type`
+
+The run detail view reads the enforcement block out of the run's node outputs and
+selects its copy from `connector_type`
+(`frontend/src/composables/useForgeEnforcement.ts`). `github` uses the GitHub
+remediation; `gitea` and `forgejo` name their own forge's branch-protection
+step; `gitlab` renders advisory and `required_by_app_only` copy that states a
+plain commit status cannot gate merges on GitLab and explains the External
+Status Check gap. A record whose `connector_type` is absent (a record stored
+before FAR-2917) or unrecognised keeps the legacy GitHub copy. Only `required`
+renders as enforced; `required_by_app_only` and `protection_unreadable` render
+as their own states; every other reason renders as advisory. The mapping is
+pinned by `frontend/src/__tests__/ForgeEnforcement.spec.ts`.
 
 ### The published check
 
@@ -155,7 +183,9 @@ supplied, an `enforcement` object:
 The `check` keys are `context`, `state`, `description`, `sha`, `target_url`,
 `status_id` and `url`. `description` is the empty string when omitted,
 `target_url` is `null` when omitted, and `status_id` / `url` come from the
-forge's status response (`null` when the response omits them).
+forge's status response (`null` when the response omits them or is not a JSON
+object). A GitLab commit-status response carries no `web_url` or `url` field,
+so `url` is normally `null` there.
 
 ## Enforcement states and reasons
 
@@ -180,7 +210,10 @@ An unreadable or malformed protection configuration is always
 `state: "unknown"` with `reason: "protection_unreadable"`. It is never
 downgraded to `advisory`: advisory asserts the check is genuinely not enforced,
 whereas an unreadable configuration is unknown. A caller can fail closed on
-`unknown`, and must not read it as a clean advisory answer.
+`unknown`, and must not read it as a clean advisory answer. When a
+`commit_status` write supplies `branch`, an unreadable protection response does
+not raise: the write still publishes the status and returns the `unknown` record
+under `enforcement` (see the read-before-publish invariant above).
 
 ## Which reasons each forge can emit
 
@@ -200,9 +233,11 @@ whereas an unreadable configuration is unknown. A caller can fail closed on
   never emit `required_by_app_only`.
 - **GitLab** can never report `enforced` and never emits `required`. GitLab's
   status-check gate applies to External Status Checks, which are answered per
-  merge request, and a plain commit status cannot satisfy one. When the context
-  matches an applicable required External Status Check the connector reports
-  `advisory` with `required_by_app_only`; otherwise `not_required`. See
+  merge request, and a plain commit status cannot satisfy one. It matches a
+  branch against its protected-branch rules by exact name or wildcard
+  (`release/*` protects `release/1.0`). When the context matches an applicable
+  required External Status Check the connector reports `advisory` with
+  `required_by_app_only`; otherwise `not_required`. See
   [`gitlab-required-status-check.md`](./gitlab-required-status-check.md).
 
 ## Per-forge matrix
@@ -210,9 +245,9 @@ whereas an unreadable configuration is unknown. A caller can fail closed on
 | Forge | Connector type | Publish commit status | Protection read | Plain-status verdict | Contract doc |
 |---|---|---|---|---|---|
 | GitHub | `github` | `POST /repos/{owner}/{repo}/statuses/{sha}` | `GET /repos/{owner}/{repo}/branches/{branch}/protection` | Can report `enforced`; all reasons including `required_by_app_only` | [`github-required-status-check.md`](./github-required-status-check.md) |
-| Gitea | `gitea` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}`, then `GET /api/v1/repos/{owner}/{repo}/branch_protections/{name}` when the branch names an effective rule | Can report `enforced`; never `required_by_app_only` | [`gitea-required-status-check.md`](./gitea-required-status-check.md) |
-| Forgejo | `forgejo` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | Same Gitea-compatible API as Gitea | Can report `enforced`; never `required_by_app_only` | [`forgejo-required-status-check.md`](./forgejo-required-status-check.md) |
-| GitLab | `gitlab` | `POST /projects/{project}/statuses/{sha}` on the API base | Branch, protected-branch, project setting and external-status-check reads | Never `enforced`; advisory (`required_by_app_only` / `not_required` / etc.) or `unknown` | [`gitlab-required-status-check.md`](./gitlab-required-status-check.md) |
+| Gitea | `gitea` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (status-check fields on the Gitea 1.22 Branch object) | Can report `enforced`; never `required_by_app_only` | [`gitea-required-status-check.md`](./gitea-required-status-check.md) |
+| Forgejo | `forgejo` | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GET /api/v1/repos/{owner}/{repo}/branches/{branch}` (same Gitea-compatible API as Gitea) | Can report `enforced`; never `required_by_app_only` | [`forgejo-required-status-check.md`](./forgejo-required-status-check.md) |
+| GitLab | `gitlab` | `POST /projects/{project}/statuses/{sha}` on the API base | Branch existence, protected-branch list (exact or wildcard match), project setting and external-status-check reads | Never `enforced`; advisory (`required_by_app_only` / `not_required` / etc.) or `unknown` | [`gitlab-required-status-check.md`](./gitlab-required-status-check.md) |
 
 The GitHub publish and protection paths use the GitHub API base
 (`https://api.github.com`, or a GHES `base_url`). The Gitea and Forgejo paths

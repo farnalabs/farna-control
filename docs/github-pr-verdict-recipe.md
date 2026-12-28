@@ -558,7 +558,10 @@ the exact remediation: mark the `farna-control/verdict` status check as required
 on the merge target branch, and enable `enforce_admins` so repository owners
 cannot bypass it. `required_by_app_only` and `protection_unreadable` render as
 their own states (an App pin and an unreadable configuration), never as an
-unexplained advisory. The mapping is pinned for every reason value by
+unexplained advisory. The notice is forge-aware: it selects its copy from the
+record's `connector_type`, and a record whose `connector_type` is absent or
+unrecognised keeps this GitHub copy (Gitea, Forgejo and GitLab records render
+forge-specific remediation). The mapping is pinned for every reason value by
 `frontend/src/__tests__/ForgeEnforcement.spec.ts`.
 
 ## Failure behaviour
