@@ -142,7 +142,7 @@ Supported core User attributes:
 - `displayName`.
 - `emails` (`value`, `type`, `primary`).
 - `active` (effective active: global account flag AND live membership).
-- `externalId` (the Entra object identifier; persisted per organisation).
+- `externalId` (whatever Entra maps to it; persisted per organisation).
 
 Supported enterprise user extension attributes
 (`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`):

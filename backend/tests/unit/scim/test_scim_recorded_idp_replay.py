@@ -43,7 +43,6 @@ def _expected_status(transaction: dict[str, Any]) -> int:
 
 
 def _not_break_glass(_mapper: object, _connection: object, account: Account) -> None:
-    """SQLite stores the ``"false"`` server default as a truthy string; Postgres does not."""
     if account.is_break_glass is None:
         account.is_break_glass = False
 

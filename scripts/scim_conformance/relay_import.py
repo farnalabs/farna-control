@@ -101,10 +101,10 @@ def convert_exchange(exchange: Mapping[str, Any], line_number: int) -> dict[str,
         raise FixtureError(f"relay line {line_number} is missing or malformed: {exc!r}") from exc
 
 
-def _parse_instant(value: str) -> dt.datetime:
+def _parse_instant(value: Any) -> dt.datetime:
     try:
         parsed = dt.datetime.fromisoformat(value)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         raise FixtureError(f"not an ISO 8601 timestamp: {value!r}") from exc
     if parsed.tzinfo is None:
         raise FixtureError(f"timestamp has no timezone: {value!r}")

@@ -110,7 +110,7 @@ def test_find_forbidden_reports_what_the_text_rules_do_not_rewrite(raw: str) -> 
     assert find_forbidden(raw)
 
 
-def _exchange(at: str, *, status: int = 200, body: Any = "", query: str = "") -> dict[str, Any]:
+def _exchange(at: Any, *, status: int = 200, body: Any = "", query: str = "") -> dict[str, Any]:
     return {
         "recorded_at": at,
         "name": "okta.get.Users",
@@ -202,6 +202,18 @@ def test_import_relay_refuses_data_it_cannot_anonymise(tmp_path: Path) -> None:
         (json.dumps(_exchange("2026-01-01T00:00:00+00:00")), ["--current-expectation", "missing#9=200=reason"]),
         (json.dumps(_exchange("2026-01-01T00:00:00+00:00")), ["--current-expectation", "okta.get.Users#0=ok=reason"]),
         (json.dumps(_exchange("2026-01-01T00:00:00+00:00")), ["--current-expectation", "okta.get.Users#0=200"]),
+        (json.dumps(_exchange(1700000000)), []),
+    ],
+    ids=[
+        "not-json",
+        "missing-request",
+        "unparseable-time",
+        "time-without-zone",
+        "empty-window",
+        "unknown-exchange-name",
+        "non-numeric-status",
+        "missing-reason",
+        "non-string-time",
     ],
 )
 def test_import_relay_fails_loudly_on_bad_input(tmp_path: Path, line: str, extra: list[str]) -> None:
