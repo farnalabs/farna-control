@@ -1871,21 +1871,23 @@ def _engine_probe_main(payload: dict[str, Any]) -> int:
     return 0
 
 
-_SUBCOMMANDS = ("orphan-inject", "orphan-observe", "peer-observe", "engine-probe", "crash-begin", "crash-terminalize", "crash-observe")
+_PEER_OBSERVE_SUBCOMMAND = "peer-observe"
+_ENGINE_PROBE_SUBCOMMAND = "engine-probe"
+_SUBCOMMANDS = ("orphan-inject", "orphan-observe", _PEER_OBSERVE_SUBCOMMAND, _ENGINE_PROBE_SUBCOMMAND, "crash-begin", "crash-terminalize", "crash-observe")
 _SUBCOMMAND_HANDLERS = {
     "orphan-inject": _orphan_inject_main,
     "orphan-observe": _orphan_observe_main,
-    "peer-observe": _peer_observe_main,
-    "engine-probe": _engine_probe_main,
+    _PEER_OBSERVE_SUBCOMMAND: _peer_observe_main,
+    _ENGINE_PROBE_SUBCOMMAND: _engine_probe_main,
 }
 
 
 def _subcommand_evidence_prefix(subcommand: str) -> str:
     if subcommand.startswith("crash-"):
         return CRASH_EVIDENCE_PREFIX
-    if subcommand == "peer-observe":
+    if subcommand == _PEER_OBSERVE_SUBCOMMAND:
         return PEER_ORPHAN_EVIDENCE_PREFIX
-    if subcommand == "engine-probe":
+    if subcommand == _ENGINE_PROBE_SUBCOMMAND:
         return ENGINE_PROBE_EVIDENCE_PREFIX
     return ORPHAN_EVIDENCE_PREFIX
 
