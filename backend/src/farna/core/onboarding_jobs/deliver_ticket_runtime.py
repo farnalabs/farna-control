@@ -6,10 +6,12 @@ import json
 import os
 import re
 import shlex
+import sys
 import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -47,6 +49,7 @@ from farna.core.onboarding_jobs.deliver_ticket import (
 )
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.onboarding_jobs.untrusted import data_boundary, redact_secrets
+from farna.core.team_visibility import connector_team_mismatch
 from farna.core.workspace_paths import (
     SelectedWorkspaceFolder,
     WorkspacePathValidationError,
@@ -59,11 +62,19 @@ from farna.db.rls import set_rls_org
 
 _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_COMMAND_OUTPUT_BYTES = 4096
+_MAX_CHECK_COMMANDS = 20
+_MAX_CHECK_COMMAND_LENGTH = 500
 _MAX_CONTEXT_FILES = 50
 _MAX_CONTEXT_FILE_BYTES = 65536
 _MAX_CONTEXT_TOTAL_BYTES = 200_000
-_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _BINARY_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".jar", ".class", ".so", ".dll", ".exe", ".bin"})
+_SENSITIVE_CONTEXT_NAMES = frozenset({".env", ".env.local", ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519", "credentials", "secrets.json", "secrets.yaml", "secrets.yml"})
+_SENSITIVE_CONTEXT_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".secret")
+_SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
+_ALLOWED_CHECK_PROGRAMS = frozenset({"pytest", "python", "python3", "npm", "pnpm", "yarn", "go", "cargo", "make", "tox", "nox", "ruff", "mypy"})
+_PYTHON_CHECK_MODULES = frozenset({"pytest", "unittest", "mypy", "ruff", "compileall"})
+_PACKAGE_SCRIPT_RE = re.compile(r"^[A-Za-z0-9:_-]+$")
+_SHELL_METACHARACTERS = (";", "|", "&", "`", "$(", ">", "<", "\n", "\r", "\x00")
 
 _DELIVER_RUNTIME_PROMPT = (
     "You are the implementation agent for the Deliver a Ticket onboarding job.\n\n"
@@ -155,6 +166,8 @@ async def _resolve_selected_workspace(
         folders = await list_runner_workspace_folders(session, org_id)
     for folder in folders:
         if folder.path == str(candidate):
+            if folder.read_only:
+                raise DeliverRepositoryContextError("the selected local workspace folder is read-only", reason="workspace_read_only")
             return SelectedWorkspaceFolder(
                 id=folder.id,
                 name=folder.name,
@@ -165,12 +178,17 @@ async def _resolve_selected_workspace(
     raise DeliverRepositoryContextError("local workspace is not in the organization runner workspace allowlist", reason="workspace_not_allowlisted")
 
 
+def _visible_connector_rows(rows: Sequence[Any], *, pipeline_owner_team_id: uuid.UUID | None) -> list[Any]:
+    return [row for row in rows if not connector_team_mismatch(getattr(row, "visibility", None), getattr(row, "owner_team_id", None), pipeline_owner_team_id)]
+
+
 async def resolve_code_source_adapter(
     deliver_input: DeliverInput,
     *,
     org_id: uuid.UUID,
     session_factory: Callable[[], Any],
     connector_hub: Any | None,
+    pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> CodeSourceAdapter:
     if deliver_input.provider is CodeSourceProvider.LOCAL:
         return _LocalCodeSourceAdapter()
@@ -191,7 +209,8 @@ async def resolve_code_source_adapter(
             .scalars()
             .all()
         )
-    for row in rows:
+    visible_rows = _visible_connector_rows(rows, pipeline_owner_team_id=pipeline_owner_team_id)
+    for row in visible_rows:
         try:
             connector = connector_hub.get(row.id)
         except ConnectorNotFoundError:
@@ -202,7 +221,72 @@ async def resolve_code_source_adapter(
             owner=deliver_input.owner,
             repository=deliver_input.repository,
         )
+    if rows and not visible_rows:
+        raise DeliverJobError("no active connector is visible to the pipeline owner team", error_code="connector_team_mismatch")
     raise DeliverJobError(f"no active {deliver_input.provider.value} connector is available", error_code="deliver_connector_unavailable")
+
+
+async def resolve_tracker_ticket(
+    deliver_input: DeliverInput,
+    *,
+    org_id: uuid.UUID,
+    session_factory: Callable[[], Any],
+    connector_hub: Any | None,
+    pipeline_owner_team_id: uuid.UUID | None = None,
+) -> str | None:
+    if deliver_input.tracker_provider is None or deliver_input.tracker_issue is None:
+        return None
+    if connector_hub is None:
+        raise DeliverJobError("no connector hub is available for the selected tracker", error_code="deliver_tracker_unavailable")
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        rows = (
+            (
+                await session.execute(
+                    select(ConnectorInstance).where(
+                        ConnectorInstance.organisation_id == org_id,
+                        ConnectorInstance.status == "active",
+                        ConnectorInstance.connector_type_id == deliver_input.tracker_provider,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    visible_rows = _visible_connector_rows(rows, pipeline_owner_team_id=pipeline_owner_team_id)
+    for row in visible_rows:
+        try:
+            connector = connector_hub.get(row.id)
+        except ConnectorNotFoundError:
+            continue
+        try:
+            ticket = await _read_tracker_ticket(connector, deliver_input.tracker_provider, deliver_input.tracker_issue)
+        except DeliverJobError:
+            raise
+        except Exception as exc:
+            raise DeliverJobError(f"could not read tracker ticket: {redact_secrets(str(exc))}", error_code="deliver_tracker_read_failed") from exc
+        return json.dumps(ticket, sort_keys=True, default=str)
+    if rows and not visible_rows:
+        raise DeliverJobError("no active tracker connector is visible to the pipeline owner team", error_code="connector_team_mismatch")
+    raise DeliverJobError(f"no active {deliver_input.tracker_provider} tracker connector is available", error_code="deliver_tracker_unavailable")
+
+
+async def _read_tracker_ticket(connector: Any, provider: str, issue_ref: str) -> dict[str, Any]:
+    if provider == "linear":
+        resolver = getattr(connector, "resolve", None)
+        if not callable(resolver):
+            raise DeliverJobError("linear connector does not support ticket resolution", error_code="deliver_tracker_read_failed")
+        ticket = await resolver(issue_ref)
+        if not isinstance(ticket, Mapping):
+            raise DeliverJobError("tracker ticket response must be an object", error_code="deliver_tracker_read_failed")
+        return {str(key): value for key, value in ticket.items()}
+    from farna.connectors.base import ConnectorQuery
+
+    result = await connector.query(ConnectorQuery(resource="issue", filters={"issue_key": issue_ref}))
+    records = list(result.records)
+    if not records or not isinstance(records[0], Mapping):
+        raise DeliverJobError("tracker ticket query returned no record", error_code="deliver_tracker_read_failed")
+    return {str(key): value for key, value in records[0].items()}
 
 
 async def _resolve_backend_id(*, org_id: uuid.UUID, session_factory: Callable[[], Any], graph_json: Mapping[str, Any]) -> uuid.UUID:
@@ -249,6 +333,79 @@ async def resolve_deliver_agent(
     return _invoke
 
 
+def _now() -> float:
+    return time.monotonic()
+
+
+def _sensitive_context_file(relative: str) -> bool:
+    name = relative.rsplit("/", 1)[-1].lower()
+    if name in _SENSITIVE_CONTEXT_NAMES or name.startswith(".env."):
+        return True
+    return name.endswith(_SENSITIVE_CONTEXT_SUFFIXES)
+
+
+def _parse_check_command(command: str) -> list[str]:
+    if not isinstance(command, str):
+        raise DeliverValidationError("check command must be a string")
+    stripped = command.strip()
+    if not stripped or len(stripped) > _MAX_CHECK_COMMAND_LENGTH:
+        raise DeliverValidationError("check command must be a short non-empty string")
+    if any(token in stripped for token in _SHELL_METACHARACTERS):
+        raise DeliverValidationError("check command contains a disallowed shell control character")
+    try:
+        tokens = shlex.split(stripped)
+    except ValueError as exc:
+        raise DeliverValidationError(f"check command could not be parsed: {exc}") from exc
+    if not tokens:
+        raise DeliverValidationError("check command must not be empty")
+    program = tokens[0]
+    if "/" in program or "\\" in program or program not in _ALLOWED_CHECK_PROGRAMS:
+        raise DeliverValidationError(f"check command program is not allowed: {program!r}")
+    args = tokens[1:]
+    if program in {"python", "python3"}:
+        if len(args) < 2 or args[0] != "-m" or args[1] not in _PYTHON_CHECK_MODULES:
+            raise DeliverValidationError("python check commands may only run an allowed -m module")
+        if args[1] == "ruff" and (len(args) < 3 or args[2] != "check"):
+            raise DeliverValidationError("python -m ruff check is the only allowed ruff invocation")
+    elif program == "ruff":
+        if not args or args[0] != "check":
+            raise DeliverValidationError("ruff check is the only allowed ruff invocation")
+    elif program in {"npm", "pnpm", "yarn"}:
+        if not args or args[0] not in {"test", "run", "lint", "typecheck"}:
+            raise DeliverValidationError("package-manager checks may only run test, lint or typecheck scripts")
+        if args[0] == "run" and (len(args) < 2 or not _PACKAGE_SCRIPT_RE.fullmatch(args[1])):
+            raise DeliverValidationError("package-manager run requires a plain script name")
+    elif program == "go":
+        if not args or args[0] not in {"test", "vet"}:
+            raise DeliverValidationError("go checks may only run test or vet")
+    elif program == "cargo":
+        if not args or args[0] not in {"test", "check"}:
+            raise DeliverValidationError("cargo checks may only run test or check")
+    elif program == "make" and (not args or args[0] not in {"test", "check", "lint"}):
+        raise DeliverValidationError("make checks may only run test, check or lint")
+    return tokens
+
+
+async def _emit_audit_events(*, session_factory: Callable[[], Any], org_id: uuid.UUID, run_id: str, outcome: DeliverJobOutcome) -> None:
+    from farna.core.audit_logger.background import append_background_audit_event
+
+    try:
+        resource_id: uuid.UUID | None = uuid.UUID(run_id)
+    except (ValueError, AttributeError):
+        resource_id = None
+    for event in outcome.audit_events:
+        await append_background_audit_event(
+            cast("Any", session_factory),
+            org_id=org_id,
+            event_type=f"onboarding_job.{event.event_type.value}",
+            resource_type="run",
+            resource_id=resource_id,
+            actor_source="onboarding_job",
+            payload_json={"job": event.job.value, "details": dict(event.details)},
+            log_key="onboarding_job.audit_append_failed",
+        )
+
+
 def _repo_relative(path: str) -> bool:
     parts = path.split("/")
     return bool(path) and "\\" not in path and not path.startswith("/") and ":" not in path and ".." not in parts and "." not in parts and "" not in parts
@@ -290,7 +447,7 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
         if path.is_symlink() or not path.is_file():
             continue
         relative = path.relative_to(root).as_posix()
-        if ".git" in relative.split("/"):
+        if ".git" in relative.split("/") or _sensitive_context_file(relative):
             continue
         if path.stat().st_size > _MAX_CONTEXT_FILE_BYTES:
             continue
@@ -352,13 +509,36 @@ class _WorkspaceDeliverSandbox:
         self._root = root.resolve()
         self._local = local
         self._invoke = invoke
-        self._check_commands: list[str] = []
+        self._check_commands: list[tuple[str, list[str]]] = []
+        self._started_at: float | None = None
+
+    def _safe_env(self) -> dict[str, str]:
+        env: dict[str, str] = {}
+        for key in _SAFE_ENV_KEYS:
+            value = os.environ.get(key)
+            if value:
+                env[key] = value
+        python_dir = str(Path(sys.executable).parent)
+        env["PATH"] = python_dir + os.pathsep + env.get("PATH", "")
+        env["HOME"] = str(self._root)
+        env["TMPDIR"] = str(self._root)
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        return env
+
+    def _elapsed(self) -> float:
+        started = self._started_at if self._started_at is not None else _now()
+        return max(0.0, _now() - started)
+
+    def _remaining(self, request: DeliverSandboxRequest) -> float:
+        return max(0.0, float(request.max_runtime_seconds) - self._elapsed())
 
     async def _git(self, *args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
         process = await asyncio.create_subprocess_exec(
             "git",
             *args,
             cwd=str(self._root),
+            env=self._safe_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -371,6 +551,7 @@ class _WorkspaceDeliverSandbox:
         return process.returncode or 0, stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace")
 
     async def prepare_workspace(self, request: DeliverSandboxRequest) -> DeliverWorkspacePreparation:
+        self._started_at = _now()
         if not self._local:
             return DeliverWorkspacePreparation(clean=True, worktree_path=None)
         code, stdout, _stderr = await self._git("rev-parse", "--is-inside-work-tree")
@@ -417,20 +598,30 @@ class _WorkspaceDeliverSandbox:
             raise DeliverJobError(f"could not commit changed files: {stderr.strip()}", error_code="deliver_commit_failed")
 
     async def implement(self, request: DeliverSandboxRequest) -> DeliverImplementation:
+        if self._started_at is None:
+            self._started_at = _now()
+        remaining = self._remaining(request)
+        if remaining <= 0:
+            raise DeliverJobError("the deliver-a-ticket job exceeded its time budget before implementation", error_code="budget_exceeded")
         files = _collect_workspace_files(self._root)
-        response = await self._invoke(_render_agent_prompt(request, files))
+        try:
+            response = await asyncio.wait_for(self._invoke(_render_agent_prompt(request, files)), timeout=remaining)
+        except TimeoutError:
+            raise DeliverJobError("the implementation call exceeded its time budget", error_code="budget_exceeded") from None
         if not isinstance(response, Mapping):
             raise DeliverValidationError("agent response must be a JSON object")
         raw_changes = response.get("changes")
         if not isinstance(raw_changes, list):
             raise DeliverValidationError("agent response must contain a changes list")
         raw_checks = response.get("checks", [])
-        if not isinstance(raw_checks, list):
-            raise DeliverValidationError("agent response checks must be a list of command strings")
+        if not isinstance(raw_checks, list) or len(raw_checks) > _MAX_CHECK_COMMANDS:
+            raise DeliverValidationError("agent response checks must be a bounded list of command strings")
+        parsed_checks: list[tuple[str, list[str]]] = []
         for item in raw_checks:
             if not isinstance(item, str) or not item.strip():
                 raise DeliverValidationError("agent response checks must be a list of command strings")
-        self._check_commands = [str(item) for item in raw_checks]
+            parsed_checks.append((str(item), _parse_check_command(str(item))))
+        self._check_commands = parsed_checks
         changes: dict[str, str] = {}
         originals: dict[str, str] = {}
         for entry in raw_changes:
@@ -461,22 +652,11 @@ class _WorkspaceDeliverSandbox:
             agent_claims=response.get("agent_claims"),
         )
 
-    async def _run_command(self, command: str, *, timeout_seconds: float) -> tuple[int, str]:
-        tokens = shlex.split(command)
-        if not tokens:
-            raise DeliverValidationError("check command must not be empty")
-        env = os.environ.copy()
-        index = 0
-        while index < len(tokens) and _ENV_ASSIGNMENT_RE.fullmatch(tokens[index]):
-            key, value = tokens[index].split("=", 1)
-            env[key] = value
-            index += 1
-        if index >= len(tokens):
-            raise DeliverValidationError("check command has no executable")
+    async def _run_command(self, argv: Sequence[str], *, timeout_seconds: float) -> tuple[int, str]:
         process = await asyncio.create_subprocess_exec(
-            *tokens[index:],
+            *argv,
             cwd=str(self._root),
-            env=env,
+            env=self._safe_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -492,24 +672,37 @@ class _WorkspaceDeliverSandbox:
         return exit_code, output[-_MAX_COMMAND_OUTPUT_BYTES:]
 
     async def run_checks(self, request: DeliverSandboxRequest) -> DeliverChecks:
-        started = time.monotonic()
+        if self._started_at is None:
+            self._started_at = _now()
         results: list[dict[str, Any]] = []
         if not self._check_commands:
             results.append({"command": "", "exit_code": 1, "passed": False, "output_excerpt": "no check commands were provided by the agent"})
         passed = bool(self._check_commands)
-        for command in self._check_commands:
-            exit_code, output = await self._run_command(command, timeout_seconds=request.max_runtime_seconds)
+        budget_exceeded = False
+        for command, argv in self._check_commands:
+            remaining = self._remaining(request)
+            if remaining <= 0:
+                budget_exceeded = True
+                results.append({"command": command, "exit_code": 124, "passed": False, "output_excerpt": "the job time budget was exhausted before this check ran"})
+                passed = False
+                break
+            exit_code, output = await self._run_command(argv, timeout_seconds=remaining)
             ok = exit_code == 0
             results.append({"command": command, "exit_code": exit_code, "passed": ok, "output_excerpt": output})
             if not ok:
                 passed = False
-        duration = time.monotonic() - started
+            if self._elapsed() >= float(request.max_runtime_seconds):
+                budget_exceeded = True
+                break
+        duration = self._elapsed()
+        if duration > float(request.max_runtime_seconds):
+            budget_exceeded = True
         return DeliverChecks(
-            passed=passed,
+            passed=passed and not budget_exceeded,
             checks=tuple(results),
             duration_seconds=duration,
             cost_usd=0.0,
-            budget_exceeded=duration > request.max_runtime_seconds,
+            budget_exceeded=budget_exceeded,
         )
 
 
@@ -524,12 +717,28 @@ async def run_deliver_ticket_onboarding_job(
     model_backend_hub: Any | None,
     graph_json: Mapping[str, Any],
     records: Sequence[Any] = (),
+    pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> DeliverJobOutcome:
     payload = _apply_policy_payload(input_payload, policy)
     deliver_input = validate_deliver_input(payload)
     credential_scopes = _validate_policy_scopes(policy, deliver_input.provider, deliver_input.open_pr)
     selected_workspace = await _resolve_selected_workspace(deliver_input, org_id=org_id, session_factory=session_factory)
-    adapter = await resolve_code_source_adapter(deliver_input, org_id=org_id, session_factory=session_factory, connector_hub=connector_hub)
+    adapter = await resolve_code_source_adapter(
+        deliver_input,
+        org_id=org_id,
+        session_factory=session_factory,
+        connector_hub=connector_hub,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+    )
+    tracker_ticket = await resolve_tracker_ticket(
+        deliver_input,
+        org_id=org_id,
+        session_factory=session_factory,
+        connector_hub=connector_hub,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+    )
+    if tracker_ticket is not None:
+        deliver_input = replace(deliver_input, tracker_ticket=tracker_ticket)
     invoke = await resolve_deliver_agent(org_id=org_id, session_factory=session_factory, model_backend_hub=model_backend_hub, graph_json=graph_json)
     local = deliver_input.provider is CodeSourceProvider.LOCAL
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -544,18 +753,20 @@ async def run_deliver_ticket_onboarding_job(
             await _materialize_forge_workspace(adapter, deliver_input.ref, root)
         sandbox = _WorkspaceDeliverSandbox(root, local=local, invoke=invoke)
         connector_type = LOCAL_CONNECTOR_TYPE if local else deliver_input.provider.value
-        return await execute_deliver_job(
+        outcome = await execute_deliver_job(
             adapter,
             sandbox,
             connector_type=connector_type,
             run_id=str(run_id),
-            payload=payload,
+            payload=deliver_input,
             credential_scopes=credential_scopes,
             records=records,
             changed_path_scope=policy.changed_path_scope,
             credential_identity="onboarding-job",
             selected_workspace=selected_workspace,
         )
+        await _emit_audit_events(session_factory=session_factory, org_id=org_id, run_id=str(run_id), outcome=outcome)
+        return outcome
     finally:
         if temp_dir is not None:
             temp_dir.cleanup()
@@ -564,5 +775,6 @@ async def run_deliver_ticket_onboarding_job(
 __all__ = [
     "resolve_code_source_adapter",
     "resolve_deliver_agent",
+    "resolve_tracker_ticket",
     "run_deliver_ticket_onboarding_job",
 ]

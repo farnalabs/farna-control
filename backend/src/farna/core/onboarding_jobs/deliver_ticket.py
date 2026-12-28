@@ -1,20 +1,3 @@
-"""Deliver-a-ticket onboarding job: branch, implement, check, publish or stay local.
-
-The job is the deterministic runtime half of the onboarding "Deliver a ticket"
-starter. It accepts a freeform task description (plus optional tracker
-reference text), resolves a single selected code source, and coordinates a
-sandbox runner and the provider-neutral code-source contract to create a
-dedicated branch, implement the change, run checks, and either open a pull
-request/merge request or leave a local branch/worktree path.
-
-The agent model is a claim source, never the authority: every outcome carries
-``observed`` facts collected by this job separately from the agent's
-``agent_claims``. Credentials are validated against the job scope allowlist,
-the branch name is derived deterministically, retries detect an existing pull
-request before doing any work, and a failed check or failed publish preserves
-the branch and diff while naming the last successful step.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -70,10 +53,12 @@ JOB = JobKind.DELIVER_A_TICKET
 SUPPORTED_FORGE_PROVIDERS: tuple[str, ...] = ("github", "gitlab", "gitea", "bitbucket", "azure_repos")
 LOCAL_PROVIDER = "local"
 SUPPORTED_CODE_SOURCE_PROVIDERS: tuple[str, ...] = (*SUPPORTED_FORGE_PROVIDERS, LOCAL_PROVIDER)
+SUPPORTED_TRACKER_PROVIDERS: tuple[str, ...] = ("linear", "jira")
 
 TASK_MIN_LENGTH = 1
 TASK_MAX_LENGTH = 20000
 TRACKER_REFERENCE_MAX_LENGTH = 500
+TRACKER_ISSUE_MAX_LENGTH = 200
 MIN_MAX_RUNTIME_SECONDS = 60
 DEFAULT_MAX_RUNTIME_SECONDS = 1800
 MAX_RUNTIME_SECONDS = 3300
@@ -135,6 +120,8 @@ _DELIVER_INPUT_FIELDS = frozenset(
         "workspace",
         "ref",
         "tracker_reference",
+        "tracker_provider",
+        "tracker_issue",
         "open_pr",
         "max_runtime_seconds",
         "max_cost_usd",
@@ -160,11 +147,25 @@ DELIVER_INPUT_SCHEMA: dict[str, Any] = {
         "tracker_reference": {
             "type": "string",
             "maxLength": TRACKER_REFERENCE_MAX_LENGTH,
-            "description": "Optional tracker reference text. Untrusted data; no tracker integration is performed.",
+            "description": "Optional freeform tracker reference text. Untrusted data; never treated as instructions.",
+        },
+        "tracker_provider": {
+            "type": "string",
+            "enum": list(SUPPORTED_TRACKER_PROVIDERS),
+            "description": "Optional supported tracker connector selection for reading one referenced ticket.",
+        },
+        "tracker_issue": {
+            "type": "string",
+            "maxLength": TRACKER_ISSUE_MAX_LENGTH,
+            "description": "Optional ticket reference for the selected tracker connector. Untrusted data.",
         },
         "open_pr": {"type": "boolean", "description": "Open a pull/merge request; defaults to true for forges and false for local."},
         "max_runtime_seconds": {"type": "integer", "minimum": MIN_MAX_RUNTIME_SECONDS, "maximum": MAX_RUNTIME_SECONDS},
         "max_cost_usd": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COST_USD},
+    },
+    "dependentRequired": {
+        "tracker_provider": ["tracker_issue"],
+        "tracker_issue": ["tracker_provider"],
     },
 }
 
@@ -289,6 +290,9 @@ class DeliverInput:
     max_runtime_seconds: int
     max_cost_usd: float
     code_source: CodeSource
+    tracker_provider: str | None = None
+    tracker_issue: str | None = None
+    tracker_ticket: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,6 +489,26 @@ def _parse_tracker_reference(payload: Mapping[str, Any]) -> str | None:
     return value
 
 
+def _parse_tracker_selection(payload: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    provider_raw = payload.get("tracker_provider")
+    issue_raw = payload.get("tracker_issue")
+    if provider_raw is None and issue_raw is None:
+        return None, None
+    if provider_raw is None or issue_raw is None:
+        raise DeliverInputError("tracker_provider and tracker_issue must be provided together")
+    if not isinstance(provider_raw, str) or provider_raw.strip().lower() not in SUPPORTED_TRACKER_PROVIDERS:
+        raise DeliverInputError(f"unsupported tracker provider: {provider_raw!r}")
+    provider = provider_raw.strip().lower()
+    if not isinstance(issue_raw, str):
+        raise DeliverInputError("tracker_issue must be a string")
+    issue = issue_raw.strip()
+    if not issue:
+        raise DeliverInputError("tracker_issue must not be empty")
+    if len(issue) > TRACKER_ISSUE_MAX_LENGTH:
+        raise DeliverInputError(f"tracker_issue must be at most {TRACKER_ISSUE_MAX_LENGTH} characters")
+    return provider, issue
+
+
 def _optional_string(payload: Mapping[str, Any], key: str) -> str | None:
     raw = payload.get(key)
     if raw is None:
@@ -575,6 +599,7 @@ def validate_deliver_input(payload: Mapping[str, Any]) -> DeliverInput:
     open_pr = _parse_open_pr(payload, provider)
     ref = _parse_ref(payload)
     tracker_reference = _parse_tracker_reference(payload)
+    tracker_provider, tracker_issue = _parse_tracker_selection(payload)
     max_runtime_seconds = _parse_runtime_budget(payload)
     max_cost_usd = _parse_cost_budget(payload)
     code_source = CodeSource(
@@ -597,6 +622,8 @@ def validate_deliver_input(payload: Mapping[str, Any]) -> DeliverInput:
         max_runtime_seconds=max_runtime_seconds,
         max_cost_usd=max_cost_usd,
         code_source=code_source,
+        tracker_provider=tracker_provider,
+        tracker_issue=tracker_issue,
     )
 
 
@@ -656,7 +683,12 @@ def build_prompt_input(deliver_input: DeliverInput, branch: str) -> str:
         f"Dedicated branch: {branch}",
     ]
     if deliver_input.tracker_reference is not None:
-        sections.append("Optional tracker reference (untrusted data; no tracker integration is performed):\n" + data_boundary(redact_secrets(deliver_input.tracker_reference), label="tracker_reference"))
+        sections.append("Optional tracker reference (untrusted data):\n" + data_boundary(redact_secrets(deliver_input.tracker_reference), label="tracker_reference"))
+    if deliver_input.tracker_provider is not None and deliver_input.tracker_issue is not None:
+        selection = f"provider={deliver_input.tracker_provider} issue={deliver_input.tracker_issue}"
+        sections.append("Selected tracker (untrusted reference):\n" + data_boundary(redact_secrets(selection), label="tracker_selection"))
+    if deliver_input.tracker_ticket is not None:
+        sections.append("Tracker ticket (untrusted data):\n" + data_boundary(redact_secrets(deliver_input.tracker_ticket), label="tracker_ticket"))
     return "\n\n".join(sections)
 
 
@@ -849,17 +881,18 @@ def _outcome(
 
 
 async def _list_all_items(fetch: Callable[..., Awaitable[Any]]) -> list[Mapping[str, Any]]:
-    """Page through a code-source listing until the cursor is exhausted."""
     items: list[Mapping[str, Any]] = []
     cursor: str | None = None
+    seen: set[str] = set()
     while True:
         page = await fetch(limit=100, cursor=cursor)
         raw_items = getattr(page, "items", None)
         if isinstance(raw_items, list):
             items.extend(item for item in raw_items if isinstance(item, Mapping))
         next_cursor = getattr(page, "next_cursor", None)
-        if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor or next_cursor in seen:
             return items
+        seen.add(next_cursor)
         cursor = next_cursor
 
 
@@ -893,7 +926,6 @@ async def _branch_exists(
     adapter: CodeSourceAdapter,
     facts: _RunFacts,
 ) -> bool:
-    """Return whether the generated branch already exists on the forge."""
     deliver_input = facts.deliver_input
 
     async def _fetch(*, limit: int, cursor: str | None) -> Any:
@@ -980,6 +1012,8 @@ def _build_audit_prefix(deliver_input: DeliverInput, scopes: frozenset[str], cre
             "workspace": deliver_input.workspace,
             "ref": deliver_input.ref,
             "tracker_reference": deliver_input.tracker_reference,
+            "tracker_provider": deliver_input.tracker_provider,
+            "tracker_issue": deliver_input.tracker_issue,
             "open_pr": deliver_input.open_pr,
             "max_runtime_seconds": deliver_input.max_runtime_seconds,
             "max_cost_usd": deliver_input.max_cost_usd,
@@ -1157,7 +1191,6 @@ async def _publish_branch(
     duration_seconds: float,
     cost_usd: float,
 ) -> DeliverJobOutcome:
-    """Publish a forge branch without opening a pull request."""
     push_failure = await _push_changed_files(adapter, facts, implementation)
     if push_failure is not None:
         return _publish_failed_outcome(
@@ -1424,8 +1457,10 @@ __all__ = [
     "PR_MARKER_PREFIX",
     "SUPPORTED_CODE_SOURCE_PROVIDERS",
     "SUPPORTED_FORGE_PROVIDERS",
+    "SUPPORTED_TRACKER_PROVIDERS",
     "TASK_MAX_LENGTH",
     "TASK_MIN_LENGTH",
+    "TRACKER_ISSUE_MAX_LENGTH",
     "TRACKER_REFERENCE_MAX_LENGTH",
     "AgentClaims",
     "DeliverChangedFile",

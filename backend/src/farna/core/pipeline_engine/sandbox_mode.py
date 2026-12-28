@@ -363,7 +363,6 @@ def _validate_sandbox_mode_config(node_def: dict[str, Any]) -> tuple[str, str, d
 
 
 def _render_untrusted_data(value: Any) -> str:
-    """Wrap template input in an inert untrusted-data boundary."""
     import json
 
     from farna.core.onboarding_jobs.untrusted import data_boundary, redact_secrets

@@ -116,7 +116,12 @@ def test_bundle_declares_freeform_task_first_and_optional_tracker_reference_only
     tracker = content["optional_tracker_reference"]
     assert tracker["field"] == "tracker_reference"
     assert tracker["required"] is False
-    assert "none" in tracker["integration"].lower()
+    assert "untracked" in tracker["integration"].lower() or "untrusted" in tracker["integration"].lower()
+    selection = content["optional_tracker_selection"]
+    assert selection["fields"] == ["tracker_provider", "tracker_issue"]
+    assert selection["required"] is False
+    assert selection["providers"] == ["linear", "jira"]
+    assert "untrusted" in selection["description"].lower()
     validator = Draft202012Validator(input_schema)
     assert validator.is_valid({"task": "Fix the bug", "provider": "github"})
     assert not validator.is_valid({"provider": "github"})

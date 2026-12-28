@@ -119,8 +119,10 @@ Gitea, Bitbucket, Azure Repos or an allowlisted local host workspace), a model
 backend and a sandbox runner, and pins a result schema
 (`onboarding-deliver-ticket-result`) and a pipeline template
 (`onboarding-deliver-ticket-pipeline`). The task text is untrusted data; an
-optional tracker reference is accepted as reference text only with no tracker
-integration. The job creates a dedicated branch, implements the change, runs
+optional tracker reference is accepted as untrusted text, and an optional
+supported tracker connector selection (`tracker_provider` with `tracker_issue`)
+lets the runtime read the referenced ticket as untrusted data without creating
+issues or changing tracker state. The job creates a dedicated branch, implements the change, runs
 checks and opens a pull request or merge request, pushes a branch without a
 pull request, or (for a local workspace) leaves a local branch and worktree
 path; it never merges, tags, releases, force-pushes, changes workflow/CI

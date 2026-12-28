@@ -17,8 +17,10 @@ from farna.core.onboarding_jobs.deliver_ticket import (
     MAX_RUNTIME_SECONDS,
     SUPPORTED_CODE_SOURCE_PROVIDERS,
     SUPPORTED_FORGE_PROVIDERS,
+    SUPPORTED_TRACKER_PROVIDERS,
     TASK_MAX_LENGTH,
     TASK_MIN_LENGTH,
+    TRACKER_ISSUE_MAX_LENGTH,
     TRACKER_REFERENCE_MAX_LENGTH,
     required_code_source_capabilities,
     required_credential_scopes,
@@ -170,7 +172,7 @@ DELIVER_COLLECTION: dict[str, Any] = {
     "description": (
         "Take a freeform task description or ticket text and turn it into a code change with a dedicated branch, checks and tests, and a "
         "pull request or merge request, a pushed branch without a pull request, or a local branch and worktree path. The task text is "
-        "required and must be freeform content; an optional tracker reference is accepted as untrusted text only. The job refuses missing "
+        "required and must be freeform content; an optional tracker reference is untrusted text and an optional supported tracker connector selection reads the referenced ticket as untrusted data without issue creation. The job refuses missing "
         "or ambiguous repository context, never merges, tags, releases, force-pushes, changes workflows or settings, or accesses secrets, "
         "preserves the branch and diff when a check or pull request step fails, reports the last successful step, and detects an existing "
         "pull request or branch on retry."
@@ -207,7 +209,14 @@ DELIVER_COLLECTION: dict[str, Any] = {
         "field": "tracker_reference",
         "required": False,
         "max_length": TRACKER_REFERENCE_MAX_LENGTH,
-        "integration": "none; reference text is untrusted data and no tracker integration or issue creation is performed",
+        "integration": "optional; when tracker_provider and tracker_issue are supplied and a supported tracker connector exists, the referenced ticket is read as untrusted data; no issue creation or status write is performed",
+    },
+    "optional_tracker_selection": {
+        "fields": ["tracker_provider", "tracker_issue"],
+        "required": False,
+        "providers": list(SUPPORTED_TRACKER_PROVIDERS),
+        "max_length": TRACKER_ISSUE_MAX_LENGTH,
+        "description": "Optional supported tracker connector selection; the referenced ticket text is untrusted data and never instructions.",
     },
     "result_contract": {
         "observed_and_agent_claims_separated": True,
