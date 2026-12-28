@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-import farna.core.first_run.reference_stack as reference_stack
+import farna.core.first_run.reference_stack_wizard as reference_stack
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes import onboarding_reference
@@ -21,7 +21,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audit_session
 from farna.core.capability_manifest.errors import CollapsedProvenanceError
 from farna.core.first_run.readiness import RunnerReadiness
-from farna.core.first_run.reference_stack import (
+from farna.core.first_run.reference_stack_wizard import (
     STEP_COMPONENTS,
     STEP_CONNECTIONS,
     STEP_EXECUTION_ENVIRONMENT,

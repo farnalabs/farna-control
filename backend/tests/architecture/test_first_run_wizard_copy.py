@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from farna.core.first_run.readiness import RunnerReadiness
-from farna.core.first_run.reference_stack import (
+from farna.core.first_run.reference_stack_wizard import (
     STEP_LABELS,
     ConnectionsFacts,
     ExecutionEnvironmentFacts,

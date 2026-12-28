@@ -3,8 +3,7 @@ id: feat-core-first-run-wizard
 prd: N/A
 adr: []
 code:
-  - backend/src/farna/core/first_run/reference_stack.py
-  - backend/src/farna/core/first_run/__init__.py
+  - backend/src/farna/core/first_run/reference_stack_wizard.py
   - backend/src/farna/api/routes/onboarding_reference.py
   - backend/src/farna/api/main.py
   - frontend/src/composables/useReferenceStackWizard.ts

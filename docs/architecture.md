@@ -1846,7 +1846,7 @@ rules, Execution environment and Components — and then starts one governed
 ticket-to-PR run over the Beta reference stack tuple `python-uv-pytest`.
 
 `GET /api/v1/onboarding/reference-stack` builds the five steps from the
-organisation's real connected state (`backend/src/farna/core/first_run/reference_stack.py`):
+organisation's real connected state (`backend/src/farna/core/first_run/reference_stack_wizard.py`):
 each step carries an honest state (`ready`, `needs_setup` or `unavailable`), a
 remedy when setup is needed, and per-field provenance whose observed, derived,
 reported and unavailable classes stay distinct. The manifest marks

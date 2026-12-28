@@ -40,7 +40,7 @@ from farna.composition_root.workspace_rules import build_workspace_rules_view
 from farna.core.audit_coverage import audited
 from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.connector_hub import ConnectorHub
-from farna.core.first_run.reference_stack import (
+from farna.core.first_run.reference_stack_wizard import (
     ReferenceStackPreflight,
     ReferenceStackReceipt,
     ReferenceStackRunRefusedError,
