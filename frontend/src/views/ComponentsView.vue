@@ -62,13 +62,9 @@
           :title="$t('views.ComponentsView.supported_stack_tuples_title')"
           :description="$t('views.ComponentsView.supported_stack_tuples_help')"
         />
-        <EmptyState
-          v-if="inventory.supported_stack_tuples.length === 0"
-          data-testid="components-supported-stack-tuples-empty"
-          variant="bare"
-          class="mt-3"
-          :title="$t('views.ComponentsView.supported_stack_tuples_empty')"
-        />
+        <EmptyState v-if="inventory.supported_stack_tuples.length === 0"
+          data-testid="components-supported-stack-tuples-empty" variant="bare" class="mt-3"
+          :title="$t('views.ComponentsView.supported_stack_tuples_empty')" />
         <ul v-else class="mt-4 space-y-3">
           <li
             v-for="tuple in inventory.supported_stack_tuples"
@@ -133,13 +129,9 @@
           :title="$t('views.ComponentsView.components_title')"
           :description="$t('views.ComponentsView.components_help')"
         />
-        <EmptyState
-          v-if="inventory.components.length === 0"
-          data-testid="components-list-empty"
-          variant="bare"
-          class="mt-3"
-          :title="$t('views.ComponentsView.components_empty')"
-        />
+        <EmptyState v-if="inventory.components.length === 0"
+          data-testid="components-list-empty" variant="bare" class="mt-3"
+          :title="$t('views.ComponentsView.components_empty')" />
         <ul v-else class="mt-4 space-y-3">
           <li
             v-for="component in inventory.components"
@@ -226,13 +218,9 @@
           :title="$t('views.ComponentsView.capability_deltas_title')"
           :description="$t('views.ComponentsView.capability_deltas_help')"
         />
-        <EmptyState
-          v-if="inventory.capability_deltas.length === 0"
-          data-testid="components-capability-deltas-empty"
-          variant="bare"
-          class="mt-3"
-          :title="$t('views.ComponentsView.capability_deltas_empty')"
-        />
+        <EmptyState v-if="inventory.capability_deltas.length === 0"
+          data-testid="components-capability-deltas-empty" variant="bare" class="mt-3"
+          :title="$t('views.ComponentsView.capability_deltas_empty')" />
         <div v-else class="mt-4 space-y-3">
           <CapabilityDeltaRow
             v-for="(delta, idx) in inventory.capability_deltas"
