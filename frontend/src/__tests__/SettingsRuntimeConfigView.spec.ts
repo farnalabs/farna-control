@@ -1,36 +1,67 @@
-import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
+
+type ProblemDetail = components['schemas']['ProblemDetail']
+
+interface RuntimeConfigEntryFixture {
+  key: string
+  current_value: string | null
+  default_value: string | null
+  env_value: string | null
+  override_value: string | null
+  provenance: string
+  hot_reloadable: boolean
+}
+
+interface RuntimeConfigResponseFixture {
+  items: RuntimeConfigEntryFixture[]
+  has_drift: boolean
+}
+
+interface RuntimeConfigRequestInit {
+  body?: {
+    overrides?: Record<string, string>
+    clear?: string[]
+  }
+}
+
+interface RuntimeConfigApiResult {
+  data?: RuntimeConfigResponseFixture | null
+  error?: Partial<ProblemDetail> | string | null
+}
+
+const { getMock, postMock, putMock, getAccessTokenMock } = vi.hoisted(() => ({
+  getMock: vi.fn<(url: string) => Promise<RuntimeConfigApiResult>>().mockResolvedValue({
+    data: { items: [], has_drift: false },
+    error: undefined,
+  }),
+  postMock: vi.fn<(url: string, init?: RuntimeConfigRequestInit) => Promise<RuntimeConfigApiResult>>()
+    .mockResolvedValue({ data: null, error: undefined }),
+  putMock: vi.fn<(url: string, init?: RuntimeConfigRequestInit) => Promise<RuntimeConfigApiResult>>()
+    .mockResolvedValue({ data: null, error: undefined }),
+  getAccessTokenMock: vi.fn<() => string>().mockReturnValue('mock-token'),
+}))
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn().mockResolvedValue({
-      data: { items: [], has_drift: false },
-      error: undefined,
-    }),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
+    GET: getMock,
+    POST: postMock,
+    PUT: putMock,
   },
-  getAccessToken: vi.fn().mockReturnValue('mock-token'),
+  getAccessToken: getAccessTokenMock,
 }))
 
-import { api } from '../lib/api/client'
 import SettingsRuntimeConfigView from '../views/SettingsRuntimeConfigView.vue'
 
-const getMock = api.GET as unknown as Mock
-const postMock = api.POST as unknown as Mock
-const putMock = api.PUT as unknown as Mock
 const gateStub = { template: '<div><slot /></div>' }
 const errorAlertStub = {
   template: '<div data-testid="error-alert">{{ message }}</div>',
   props: ['message', 'onRetry'],
 }
 
-function makeEntry(overrides: Partial<{
-  key: string; current_value: string | null; default_value: string | null;
-  env_value: string | null; override_value: string | null; provenance: string;
-  hot_reloadable: boolean;
-}> = {}) {
+function makeEntry(overrides: Partial<RuntimeConfigEntryFixture> = {}): RuntimeConfigEntryFixture {
   return {
     key: 'TEST',
     current_value: 'current',
@@ -43,7 +74,7 @@ function makeEntry(overrides: Partial<{
   }
 }
 
-function mountView(itemsFn: () => any[] = () => [], hasDrift = false) {
+function mountView(itemsFn: () => RuntimeConfigEntryFixture[] = () => [], hasDrift = false) {
   getMock.mockResolvedValueOnce({
     data: { items: itemsFn(), has_drift: hasDrift },
     error: undefined,
@@ -56,7 +87,7 @@ function mountView(itemsFn: () => any[] = () => [], hasDrift = false) {
 }
 
 /** Wait until items are loaded (table row appears) or the empty state renders */
-async function waitForLoaded(wrapper: ReturnType<typeof mount>) {
+async function waitForLoaded(wrapper: VueWrapper) {
   await vi.waitFor(() => {
     const text = wrapper.text()
     expect(text.includes('Actions') || text.includes('No configuration entries found')).toBe(true)
@@ -276,8 +307,8 @@ describe('SettingsRuntimeConfigView', () => {
       makeEntry({ key: 'HOT', current_value: 'hot_val', hot_reloadable: true }),
     ])
     await waitForLoaded(wrapper)
-    const input = wrapper.find('[data-testid="settings-runtime-config-value"]')
-    expect((input.element as HTMLInputElement).value).toBe('hot_val')
+    const input = wrapper.find<HTMLInputElement>('[data-testid="settings-runtime-config-value"]')
+    expect(input.element.value).toBe('hot_val')
   })
 
   // ─── Editing + apply override ──────────────────────────────────────────
@@ -288,7 +319,7 @@ describe('SettingsRuntimeConfigView', () => {
     ])
     await waitForLoaded(wrapper)
     expect(wrapper.find('[data-testid="settings-runtime-config-apply"]').exists()).toBe(false)
-    const input = wrapper.find('[data-testid="settings-runtime-config-value"]')
+    const input = wrapper.find<HTMLInputElement>('[data-testid="settings-runtime-config-value"]')
     await input.setValue('new_value')
     await nextTick()
     expect(wrapper.find('[data-testid="settings-runtime-config-apply"]').exists()).toBe(true)
@@ -306,7 +337,7 @@ describe('SettingsRuntimeConfigView', () => {
       makeEntry({ key: 'EDIT', current_value: 'old_value', hot_reloadable: true }),
     ])
     await waitForLoaded(wrapper)
-    const input = wrapper.find('[data-testid="settings-runtime-config-value"]')
+    const input = wrapper.find<HTMLInputElement>('[data-testid="settings-runtime-config-value"]')
     await input.setValue('new_value')
     await nextTick()
     await wrapper.find('[data-testid="settings-runtime-config-apply"]').trigger('click')
@@ -327,7 +358,7 @@ describe('SettingsRuntimeConfigView', () => {
       makeEntry({ key: 'DONE', hot_reloadable: true }),
     ])
     await waitForLoaded(wrapper)
-    const input = wrapper.find('[data-testid="settings-runtime-config-value"]')
+    const input = wrapper.find<HTMLInputElement>('[data-testid="settings-runtime-config-value"]')
     await input.setValue('applied')
     await nextTick()
     await wrapper.find('[data-testid="settings-runtime-config-apply"]').trigger('click')
@@ -346,7 +377,7 @@ describe('SettingsRuntimeConfigView', () => {
       makeEntry({ key: 'FAIL', hot_reloadable: true }),
     ])
     await waitForLoaded(wrapper)
-    const input = wrapper.find('[data-testid="settings-runtime-config-value"]')
+    const input = wrapper.find<HTMLInputElement>('[data-testid="settings-runtime-config-value"]')
     await input.setValue('x')
     await nextTick()
     await wrapper.find('[data-testid="settings-runtime-config-apply"]').trigger('click')
@@ -360,7 +391,7 @@ describe('SettingsRuntimeConfigView', () => {
       makeEntry({ key: 'ERR', hot_reloadable: true }),
     ])
     await waitForLoaded(wrapper)
-    const input = wrapper.find('[data-testid="settings-runtime-config-value"]')
+    const input = wrapper.find<HTMLInputElement>('[data-testid="settings-runtime-config-value"]')
     await input.setValue('x')
     await nextTick()
     await wrapper.find('[data-testid="settings-runtime-config-apply"]').trigger('click')
@@ -501,7 +532,7 @@ describe('SettingsRuntimeConfigView', () => {
   // ─── Loading state ────────────────────────────────────────────────────
 
   it('shows the shared table skeleton while fetching', async () => {
-    getMock.mockReturnValueOnce(new Promise(() => {}))
+    getMock.mockReturnValueOnce(new Promise<RuntimeConfigApiResult>(() => {}))
     const wrapper = mount(SettingsRuntimeConfigView, {
       global: { stubs: { FeatureGate: gateStub } },
     })
@@ -548,7 +579,7 @@ describe('SettingsRuntimeConfigView', () => {
       makeEntry({ key: 'BORD', hot_reloadable: true }),
     ])
     await waitForLoaded(wrapper)
-    const input = wrapper.find('[data-testid="settings-runtime-config-value"]')
+    const input = wrapper.find<HTMLInputElement>('[data-testid="settings-runtime-config-value"]')
     expect(input.classes()).toContain('border-input')
     await input.setValue('changed')
     await nextTick()
@@ -558,30 +589,30 @@ describe('SettingsRuntimeConfigView', () => {
   // ─── Saving state (disabled buttons) ──────────────────────────────────
 
   it('disables apply button while saving', async () => {
-    putMock.mockReturnValueOnce(new Promise(() => {}))
+    putMock.mockReturnValueOnce(new Promise<RuntimeConfigApiResult>(() => {}))
     const wrapper = mountView(() => [
       makeEntry({ key: 'SAVE', hot_reloadable: true }),
     ])
     await waitForLoaded(wrapper)
-    const input = wrapper.find('[data-testid="settings-runtime-config-value"]')
+    const input = wrapper.find<HTMLInputElement>('[data-testid="settings-runtime-config-value"]')
     await input.setValue('x')
     await nextTick()
-    const applyBtn = wrapper.find('[data-testid="settings-runtime-config-apply"]')
+    const applyBtn = wrapper.find<HTMLButtonElement>('[data-testid="settings-runtime-config-apply"]')
     await applyBtn.trigger('click')
     await nextTick()
-    expect((applyBtn.element as HTMLButtonElement).disabled).toBe(true)
+    expect(applyBtn.element.disabled).toBe(true)
   })
 
   it('disables reset button while saving', async () => {
-    putMock.mockReturnValueOnce(new Promise(() => {}))
+    putMock.mockReturnValueOnce(new Promise<RuntimeConfigApiResult>(() => {}))
     const wrapper = mountView(() => [
       makeEntry({ key: 'RST', override_value: 'ovr', hot_reloadable: true }),
     ])
     await waitForLoaded(wrapper)
-    const resetBtn = wrapper.find('[data-testid="settings-runtime-config-reset"]')
+    const resetBtn = wrapper.find<HTMLButtonElement>('[data-testid="settings-runtime-config-reset"]')
     await resetBtn.trigger('click')
     await nextTick()
-    expect((resetBtn.element as HTMLButtonElement).disabled).toBe(true)
+    expect(resetBtn.element.disabled).toBe(true)
   })
 
   // ─── Multiple entries ──────────────────────────────────────────────────
@@ -630,13 +661,13 @@ describe('SettingsRuntimeConfigView', () => {
   // ─── Reload button disabled while loading ──────────────────────────────
 
   it('disables reload button while initial load', async () => {
-    getMock.mockReturnValueOnce(new Promise(() => {}))
+    getMock.mockReturnValueOnce(new Promise<RuntimeConfigApiResult>(() => {}))
     const wrapper = mount(SettingsRuntimeConfigView, {
       global: { stubs: { FeatureGate: gateStub } },
     })
     await nextTick()
-    const reloadBtn = wrapper.find('[data-testid="settings-runtime-config-reload"]')
-    expect((reloadBtn.element as HTMLButtonElement).disabled).toBe(true)
+    const reloadBtn = wrapper.find<HTMLButtonElement>('[data-testid="settings-runtime-config-reload"]')
+    expect(reloadBtn.element.disabled).toBe(true)
   })
 
   // ─── No override_value hides reset button ──────────────────────────────
