@@ -34,6 +34,11 @@
 on:
   pull_request:
     branches: [main]
+    # FAR-3675: body edits still run the gate (the `Proves:` fix is a body
+    # change); title-only edits are skipped at job level below because the
+    # marker is read only from the body. A base retarget also re-runs (the diff
+    # base moved). `reopened` stays: a PR reopened after its head moved while
+    # closed still needs a check run for the current head.
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
@@ -61,6 +66,11 @@ concurrency:
 jobs:
   prove-the-fix:
     name: Prove the fix marker
+    # FAR-3675: a pull_request `edited` event also fires on title-only edits.
+    # The `Proves:` marker is read only from the PR body and the diff base is
+    # the PR base branch, so a title-only edit cannot change the verdict; skip
+    # it without a runner. Body edits and base retargets still run.
+    if: github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     steps:

@@ -110,9 +110,20 @@ on:
   #
   # workflow_run events fire from the default branch's copy of this file and
   # carry the triggering run's conclusion / head_sha / head_branch.
+  #
+  # FAR-3675: ignore triggering product-CI runs on `main`. `ci.yml` is
+  # dispatched on `main` after every batch merge (`gh workflow run ci.yml
+  # --ref main`) and by release validation; those runs have no pull request to
+  # review, yet each one fired two `in_progress` and/or `completed` dispatches
+  # that resolved to "maps to no open PR" after allocating a runner (83 of the
+  # last 100 product-CI workflow_dispatch runs were on `main`, and December
+  # averaged ~3 review runs per CI run). PR CI runs are on PR/head branches,
+  # never `main`, so `branches-ignore` cannot drop a PR review. Manual
+  # `workflow_dispatch` and `repository_dispatch` review paths are unaffected.
   workflow_run:
     workflows: ["CI: Fast Validation"]
     types: [in_progress, completed]
+    branches-ignore: [main]
 
 permissions:
   contents: read

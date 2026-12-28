@@ -14,7 +14,12 @@ name: Windows Import Smoke
 # (astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 +
 # `uv sync --project backend --frozen --no-dev --no-install-project`), so the only
 # marginal cost is the runner start plus the (cached) import step. It runs on
-# backend pull requests and on pushes touching backend/src.
+# pull requests touching the import/test surface below and on pushes touching
+# backend/src. FAR-3675: the pull_request filter used to be `backend/**`, so
+# test-only and docs-only backend PRs paid for a Windows runner even though
+# nothing they changed is imported or executed by either job; the list below is
+# the actual surface (backend/src, the locked dependency files, the supervision
+# test + its shared fixtures, and this workflow).
 #
 # What it does NOT cover: it imports the modules only (start-up is not exercised),
 # and it validates one Python version on the windows-latest image. The companion
@@ -33,7 +38,21 @@ name: Windows Import Smoke
 on:
   pull_request:
     paths:
-      - 'backend/**'
+      - 'backend/src/**'
+      - 'backend/pyproject.toml'
+      - 'backend/uv.lock'
+      - 'backend/tests/__init__.py'
+      - 'backend/tests/_transport_strict.py'
+      - 'backend/tests/conftest.py'
+      - 'backend/tests/quarantine_plugin.py'
+      - 'backend/tests/helpers/**'
+      - 'backend/tests/unit/__init__.py'
+      - 'backend/tests/unit/_e2b_sandbox_bridge.py'
+      - 'backend/tests/unit/conftest.py'
+      - 'backend/tests/unit/launcher/__init__.py'
+      - 'backend/tests/unit/launcher/conftest.py'
+      - 'backend/tests/unit/launcher/test_launcher_shared.py'
+      - 'backend/tests/unit/launcher/test_supervisor_windows_supervision.py'
       - '.github/workflows/windows-import-smoke.yml'
   push:
     branches: [main]

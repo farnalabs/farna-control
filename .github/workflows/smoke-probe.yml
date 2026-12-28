@@ -1,6 +1,6 @@
 name: Smoke probe (Farnalabs-operated)
 
-# FAR-2704: a 15-minute read-only smoke probe of the Farnalabs-operated
+# FAR-2704: an hourly read-only smoke probe of the Farnalabs-operated
 # deployments (staging-control.farna.dev and control.farna.dev) running the
 # repo's existing @smoke Playwright subset.
 #
@@ -31,7 +31,7 @@ name: Smoke probe (Farnalabs-operated)
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
     inputs:
       environment:

@@ -305,8 +305,8 @@ evaluate and record state but page nobody. See
 
 ## 4. Smoke probe
 
-`.github/workflows/smoke-probe.yml` runs every 15 minutes (and on manual
-dispatch) against both Farnalabs-operated environments, as a matrix. It executes
+`.github/workflows/smoke-probe.yml` runs hourly (and on manual dispatch)
+against both Farnalabs-operated environments, as a matrix. It executes
 the `smoke` Playwright project - the `@smoke` tagged subset - never the full
 suite.
 
@@ -317,7 +317,7 @@ suite.
   authenticated and none calls `loginAsAdmin` on a remote target. The two tests
   that exercise a real failed login and a real successful login are tagged
   `@regression`, NOT `@smoke`, because they would authenticate again on every
-  15-minute tick (and a repeated failed login can trip lockout counters). The
+  hourly tick (and a repeated failed login can trip lockout counters). The
   probe is therefore read-dominated, not strictly read-only.
 - **Least privilege:** `permissions: contents: read`, `persist-credentials:
   false`, no `pull_request` trigger.
