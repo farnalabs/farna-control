@@ -73,10 +73,13 @@ FAILURE_VERIFICATION_FAILED = "fix_verification_failed"
 FAILURE_BUDGET_EXCEEDED = "budget_exceeded"
 FAILURE_PUBLISH_FAILED = "publish_failed"
 MARKER_PREFIX = "farna-onboarding-find-fix:"
+_OP_RUN_CREATE = "run.create"
+_OP_BRANCH_PUSH = "branch.push"
+_OP_PR_CREATE = "pr.create"
 
 _CORE_SCOPES = frozenset({"repository.read", "contents.write", "branch.create", "commit.create"})
 _PUSH_SCOPES = frozenset({"push"})
-_PR_SCOPES = frozenset({"push", "pr.create"})
+_PR_SCOPES = frozenset({"push", _OP_PR_CREATE})
 _INPUT_FIELDS = frozenset(
     {
         "provider",
@@ -372,17 +375,8 @@ def _validate_cost(raw: Any) -> float:
     return value
 
 
-def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
-    """Strictly validate a raw find-and-fix job input mapping."""
-    if not isinstance(payload, Mapping):
-        raise FindFixInputError("job input must be an object")
-    unknown = set(payload) - _INPUT_FIELDS
-    if unknown:
-        raise FindFixInputError(f"unknown find-and-fix input fields: {sorted(unknown)}")
+def _parse_source(payload: Mapping[str, Any]) -> CodeSource:
     provider = _normalise_provider(payload.get("provider"))
-    run_id = payload.get("run_id")
-    if not isinstance(run_id, str) or not run_id.strip():
-        raise FindFixInputError("run_id is required")
     owner = _optional_text(payload, "owner")
     repository = _optional_text(payload, "repository")
     workspace = _optional_text(payload, "workspace")
@@ -391,7 +385,7 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
         raise FindFixInputError("ref must be a non-empty string")
     subfolder = _optional_text(payload, "subfolder")
     try:
-        source = CodeSource(
+        return CodeSource(
             provider=provider,
             repository=repository,
             owner=owner,
@@ -401,9 +395,9 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
         )
     except ValueError as exc:
         raise FindFixInputError(str(exc)) from exc
-    open_pr = payload.get("open_pr", True)
-    if not isinstance(open_pr, bool):
-        raise FindFixInputError("open_pr must be a boolean")
+
+
+def _parse_scopes(payload: Mapping[str, Any], *, open_pr: bool) -> frozenset[str]:
     raw_scopes = payload.get("credential_scopes")
     if isinstance(raw_scopes, str) or not isinstance(raw_scopes, Sequence | set | frozenset):
         raise FindFixInputError("credential_scopes must be a list of capability names")
@@ -413,6 +407,10 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
     missing = _CORE_SCOPES - scopes
     if missing:
         raise FindFixInputError(f"find-and-fix requires core credential scopes: {sorted(missing)}")
+    return scopes
+
+
+def _parse_default_branch(payload: Mapping[str, Any]) -> str:
     default_branch = payload.get("default_branch", "main")
     if not isinstance(default_branch, str) or not default_branch.strip():
         raise FindFixInputError("default_branch must be a non-empty string")
@@ -420,16 +418,33 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
         assert_valid_ref_name(default_branch.strip())
     except BranchSafetyError as exc:
         raise FindFixInputError(str(exc)) from exc
+    return default_branch.strip()
+
+
+def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
+    """Strictly validate a raw find-and-fix job input mapping."""
+    if not isinstance(payload, Mapping):
+        raise FindFixInputError("job input must be an object")
+    unknown = set(payload) - _INPUT_FIELDS
+    if unknown:
+        raise FindFixInputError(f"unknown find-and-fix input fields: {sorted(unknown)}")
+    run_id = payload.get("run_id")
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise FindFixInputError("run_id is required")
+    source = _parse_source(payload)
+    open_pr = payload.get("open_pr", True)
+    if not isinstance(open_pr, bool):
+        raise FindFixInputError("open_pr must be a boolean")
     return FindFixInput(
         source=source,
         run_id=run_id.strip(),
-        credential_scopes=scopes,
+        credential_scopes=_parse_scopes(payload, open_pr=open_pr),
         open_pr=open_pr,
         focus=_validate_focus(payload.get("bug_focus")),
         allowed_paths=_validate_allowed_paths(payload.get("allowed_paths")),
         max_seconds=_validate_seconds(payload.get("max_seconds")),
         max_cost_usd=_validate_cost(payload.get("max_cost_usd")),
-        default_branch=default_branch.strip(),
+        default_branch=_parse_default_branch(payload),
     )
 
 
@@ -1012,7 +1027,7 @@ def _recovered_pr_outcome(
     observed["existing_branch"] = True
     trail.add(AuditEventType.RECOVERY, {"recovery_action": "existing_pull_request_reused", "branch": branch})
     trail.add(AuditEventType.PR_RECORDED, {"pr_id": pr["id"] or pr["number"] or "", "pr_url": pr["url"] or ""})
-    updated = _ensure_record(records, key=keys["pr"], operation="pr.create", identifier=pr["url"] or pr["id"] or pr["number"])
+    updated = _ensure_record(records, key=keys["pr"], operation=_OP_PR_CREATE, identifier=pr["url"] or pr["id"] or pr["number"])
     return _outcome(
         status=STATUS_PR_OPENED,
         summary="existing pull request reused; no duplicate created",
@@ -1021,6 +1036,200 @@ def _recovered_pr_outcome(
         input_sha256=_request_hash(request),
         operation_key=keys["run"],
         records=updated,
+        trail=trail,
+    )
+
+
+def _error_code(exc: Exception) -> str:
+    return str(getattr(exc, "error_code", "") or type(exc).__name__)
+
+
+def _branch_ready_result(
+    *,
+    summary: str,
+    decision: str,
+    proposal: FindFixProposal,
+    observed: dict[str, Any],
+    input_sha256: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    trail: _AuditTrail,
+) -> FindFixOutcome:
+    _audit_workspace(trail, decision)
+    return _outcome(
+        status=STATUS_BRANCH_READY,
+        summary=summary,
+        observed=observed,
+        agent_reported=_agent_report(proposal),
+        input_sha256=input_sha256,
+        operation_key=keys["run"],
+        records=records,
+        trail=trail,
+    )
+
+
+def _publish_failure_result(
+    *,
+    summary: str,
+    refusal_reason: str,
+    proposal: FindFixProposal,
+    observed: dict[str, Any],
+    input_sha256: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    trail: _AuditTrail,
+) -> FindFixOutcome:
+    observed["failure_code"] = FAILURE_PUBLISH_FAILED
+    trail.add(AuditEventType.REFUSAL, {"refusal_reason": refusal_reason})
+    return _failure_outcome(
+        status=STATUS_FAILED,
+        summary=summary,
+        observed=observed,
+        agent_reported=_agent_report(proposal),
+        input_sha256=input_sha256,
+        operation_key=keys["run"],
+        records=records,
+        trail=trail,
+        failure_code=FAILURE_PUBLISH_FAILED,
+    )
+
+
+async def _ensure_branch_pushed(
+    adapter: Any,
+    *,
+    request: FindFixInput,
+    branch: str,
+    proposal: FindFixProposal,
+    changes: Sequence[FileChange],
+    commit_sha: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+) -> tuple[bool, str, tuple[OperationRecord, ...]]:
+    branch_record = _find_record(records, keys["branch"])
+    try:
+        remote_branch = await _find_existing_branch(adapter, branch=branch, request=request)
+        observed["existing_branch"] = remote_branch is not None
+        if branch_record is not None:
+            trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
+        elif remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request):
+            trail.add(AuditEventType.RECOVERY, {"recovery_action": "existing_branch_matches_change", "branch": branch})
+            remote_sha = str(remote_branch.get("commit_sha") or commit_sha)
+            records = _ensure_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
+        else:
+            if remote_branch is None:
+                await adapter.create_branch(
+                    branch,
+                    from_ref=request.source.ref,
+                    repository=request.source.repository,
+                    owner=request.source.owner,
+                )
+            await _push_changes(adapter, request=request, branch=branch, changes=changes, proposal=proposal)
+            records = _ensure_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=commit_sha)
+    except CodeSourceError as exc:
+        return False, _error_code(exc), tuple(records)
+    return True, "", tuple(records)
+
+
+def _existing_pr_result(
+    *,
+    existing_pr: Mapping[str, Any],
+    proposal: FindFixProposal,
+    branch: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+    input_sha256: str,
+) -> FindFixOutcome:
+    pr = _result_pull_request(existing_pr, existing=True)
+    observed["pull_request"] = pr
+    trail.add(AuditEventType.RECOVERY, {"recovery_action": "existing_pull_request_reused", "branch": branch})
+    trail.add(AuditEventType.PR_RECORDED, {"pr_id": pr["id"] or pr["number"] or "", "pr_url": pr["url"] or ""})
+    records = _ensure_record(records, key=keys["pr"], operation=_OP_PR_CREATE, identifier=pr["url"] or pr["id"] or pr["number"])
+    _audit_workspace(trail, "forge_pr_existing")
+    return _outcome(
+        status=STATUS_PR_OPENED,
+        summary="existing pull request reused; no duplicate created",
+        observed=observed,
+        agent_reported=_agent_report(proposal),
+        input_sha256=input_sha256,
+        operation_key=keys["run"],
+        records=records,
+        trail=trail,
+    )
+
+
+async def _create_or_reuse_pr(
+    adapter: Any,
+    *,
+    request: FindFixInput,
+    branch: str,
+    proposal: FindFixProposal,
+    changed_files: tuple[str, ...],
+    commit_sha: str,
+    marker: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+    input_sha256: str,
+) -> FindFixOutcome:
+    existing_pr = await _find_existing_open_pr(adapter, branch=branch, request=request)
+    if existing_pr is not None:
+        return _existing_pr_result(
+            existing_pr=existing_pr,
+            proposal=proposal,
+            branch=branch,
+            keys=keys,
+            records=records,
+            observed=observed,
+            trail=trail,
+            input_sha256=input_sha256,
+        )
+    title = f"Find and fix: {_sanitise_message(proposal.defect.summary if proposal.defect else proposal.summary, 80)}"
+    body = _pr_body(
+        proposal,
+        marker=marker,
+        branch=branch,
+        commit_sha=commit_sha,
+        changed_files=changed_files,
+        test_runs=[*observed["test_runs"], *observed["checks"]],
+    )
+    try:
+        created = await adapter.create_pull_request(
+            title,
+            source_branch=branch,
+            target_branch=request.default_branch,
+            description=body,
+            repository=request.source.repository,
+            owner=request.source.owner,
+        )
+    except CodeSourceError as exc:
+        return _publish_failure_result(
+            summary="pull request creation failed; the branch and change are preserved",
+            refusal_reason=f"pr_create_failed:{_error_code(exc)}",
+            proposal=proposal,
+            observed=observed,
+            input_sha256=input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+        )
+    pr = _result_pull_request(created if isinstance(created, Mapping) else {})
+    observed["pull_request"] = pr
+    records = _ensure_record(records, key=keys["pr"], operation=_OP_PR_CREATE, identifier=pr["url"] or pr["id"] or pr["number"])
+    trail.add(AuditEventType.PR_RECORDED, {"pr_id": pr["id"] or pr["number"] or "", "pr_url": pr["url"] or ""})
+    _audit_workspace(trail, "forge_pr")
+    return _outcome(
+        status=STATUS_PR_OPENED,
+        summary="bug fixed on a dedicated branch and pull request opened",
+        observed=observed,
+        agent_reported=_agent_report(proposal),
+        input_sha256=input_sha256,
+        operation_key=keys["run"],
+        records=records,
         trail=trail,
     )
 
@@ -1043,130 +1252,63 @@ async def _publish_forge_change(
 ) -> FindFixOutcome:
     provider = request.source.provider
     if not _push_permitted(provider, request.credential_scopes):
-        _audit_workspace(trail, "forge_branch_only_without_push_scope")
-        return _outcome(
-            status=STATUS_BRANCH_READY,
+        return _branch_ready_result(
             summary="change committed on a dedicated local branch; forge push is not permitted",
+            decision="forge_branch_only_without_push_scope",
+            proposal=proposal,
             observed=observed,
-            agent_reported=_agent_report(proposal),
             input_sha256=input_sha256,
-            operation_key=keys["run"],
+            keys=keys,
             records=records,
             trail=trail,
         )
-    branch_record = _find_record(records, keys["branch"])
-    try:
-        remote_branch = await _find_existing_branch(adapter, branch=branch, request=request)
-        existing_branch = remote_branch is not None
-        observed["existing_branch"] = existing_branch
-        if branch_record is not None:
-            trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
-        elif existing_branch and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request):
-            trail.add(AuditEventType.RECOVERY, {"recovery_action": "existing_branch_matches_change", "branch": branch})
-            remote_sha = str(remote_branch.get("commit_sha") or commit_sha) if remote_branch else commit_sha
-            records = _ensure_record(records, key=keys["branch"], operation="branch.push", identifier=remote_sha)
-        else:
-            if not existing_branch:
-                await adapter.create_branch(
-                    branch,
-                    from_ref=request.source.ref,
-                    repository=request.source.repository,
-                    owner=request.source.owner,
-                )
-            await _push_changes(adapter, request=request, branch=branch, changes=changes, proposal=proposal)
-            records = _ensure_record(records, key=keys["branch"], operation="branch.push", identifier=commit_sha)
-    except CodeSourceError as exc:
-        error_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
-        observed["failure_code"] = FAILURE_PUBLISH_FAILED
-        trail.add(AuditEventType.REFUSAL, {"refusal_reason": f"publish_failed:{error_code}"})
-        return _failure_outcome(
-            status=STATUS_FAILED,
+    pushed, error_code, updated_records = await _ensure_branch_pushed(
+        adapter,
+        request=request,
+        branch=branch,
+        proposal=proposal,
+        changes=changes,
+        commit_sha=commit_sha,
+        keys=keys,
+        records=records,
+        observed=observed,
+        trail=trail,
+    )
+    if not pushed:
+        return _publish_failure_result(
             summary="publishing the dedicated branch failed; the branch and change are preserved",
+            refusal_reason=f"publish_failed:{error_code}",
+            proposal=proposal,
             observed=observed,
-            agent_reported=_agent_report(proposal),
             input_sha256=input_sha256,
-            operation_key=keys["run"],
-            records=records,
+            keys=keys,
+            records=updated_records,
             trail=trail,
-            failure_code=FAILURE_PUBLISH_FAILED,
         )
     if not _pr_permitted(provider, request):
-        _audit_workspace(trail, "forge_branch_only_without_pr_permission")
-        return _outcome(
-            status=STATUS_BRANCH_READY,
+        return _branch_ready_result(
             summary="dedicated branch pushed; opening a pull request is not permitted",
+            decision="forge_branch_only_without_pr_permission",
+            proposal=proposal,
             observed=observed,
-            agent_reported=_agent_report(proposal),
             input_sha256=input_sha256,
-            operation_key=keys["run"],
-            records=records,
+            keys=keys,
+            records=updated_records,
             trail=trail,
         )
-    existing_pr = await _find_existing_open_pr(adapter, branch=branch, request=request)
-    if existing_pr is not None:
-        pr = _result_pull_request(existing_pr, existing=True)
-        observed["pull_request"] = pr
-        trail.add(AuditEventType.RECOVERY, {"recovery_action": "existing_pull_request_reused", "branch": branch})
-        trail.add(AuditEventType.PR_RECORDED, {"pr_id": pr["id"] or pr["number"] or "", "pr_url": pr["url"] or ""})
-        records = _ensure_record(records, key=keys["pr"], operation="pr.create", identifier=pr["url"] or pr["id"] or pr["number"])
-        _audit_workspace(trail, "forge_pr_existing")
-        return _outcome(
-            status=STATUS_PR_OPENED,
-            summary="existing pull request reused; no duplicate created",
-            observed=observed,
-            agent_reported=_agent_report(proposal),
-            input_sha256=input_sha256,
-            operation_key=keys["run"],
-            records=records,
-            trail=trail,
-        )
-    title = f"Find and fix: {_sanitise_message(proposal.defect.summary if proposal.defect else proposal.summary, 80)}"
-    body = _pr_body(
-        proposal,
-        marker=marker,
+    return await _create_or_reuse_pr(
+        adapter,
+        request=request,
         branch=branch,
-        commit_sha=commit_sha,
+        proposal=proposal,
         changed_files=changed_files,
-        test_runs=[*observed["test_runs"], *observed["checks"]],
-    )
-    try:
-        created = await adapter.create_pull_request(
-            title,
-            source_branch=branch,
-            target_branch=request.default_branch,
-            description=body,
-            repository=request.source.repository,
-            owner=request.source.owner,
-        )
-    except CodeSourceError as exc:
-        error_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
-        observed["failure_code"] = FAILURE_PUBLISH_FAILED
-        trail.add(AuditEventType.REFUSAL, {"refusal_reason": f"pr_create_failed:{error_code}"})
-        return _failure_outcome(
-            status=STATUS_FAILED,
-            summary="pull request creation failed; the branch and change are preserved",
-            observed=observed,
-            agent_reported=_agent_report(proposal),
-            input_sha256=input_sha256,
-            operation_key=keys["run"],
-            records=records,
-            trail=trail,
-            failure_code=FAILURE_PUBLISH_FAILED,
-        )
-    pr = _result_pull_request(created if isinstance(created, Mapping) else {})
-    observed["pull_request"] = pr
-    records = _ensure_record(records, key=keys["pr"], operation="pr.create", identifier=pr["url"] or pr["id"] or pr["number"])
-    trail.add(AuditEventType.PR_RECORDED, {"pr_id": pr["id"] or pr["number"] or "", "pr_url": pr["url"] or ""})
-    _audit_workspace(trail, "forge_pr")
-    return _outcome(
-        status=STATUS_PR_OPENED,
-        summary="bug fixed on a dedicated branch and pull request opened",
+        commit_sha=commit_sha,
+        marker=marker,
+        keys=keys,
+        records=updated_records,
         observed=observed,
-        agent_reported=_agent_report(proposal),
-        input_sha256=input_sha256,
-        operation_key=keys["run"],
-        records=records,
         trail=trail,
+        input_sha256=input_sha256,
     )
 
 
@@ -1278,15 +1420,10 @@ async def _verify_proposal(
     return True, None, observations
 
 
-async def execute_find_and_fix_job(
+def _validate_execution_contract(
     adapter: Any,
-    sandbox: FindFixSandbox,
-    *,
     request: FindFixInput,
-    run_agent: Callable[[FindFixContext], FindFixProposal | Mapping[str, Any] | Awaitable[FindFixProposal | Mapping[str, Any]]],
-    records: Sequence[OperationRecord] = (),
-) -> FindFixOutcome:
-    """Run one find-and-fix job with safety, evidence and idempotency guards."""
+) -> tuple[CodeSourceProvider, str, dict[str, str], _AuditTrail]:
     if adapter.provider is not request.source.provider:
         raise FindFixValidationError(
             f"adapter provider {adapter.provider.value!r} does not match selected provider {request.source.provider.value!r}",
@@ -1306,19 +1443,43 @@ async def execute_find_and_fix_job(
     trail = _AuditTrail()
     trail.add(AuditEventType.CREDENTIAL_SCOPE, {"credential_identity": provider.value, "credential_scopes": sorted(scopes)})
     keys = {
-        "run": operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="run.create", run_id=request.run_id),
-        "branch": operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="branch.push", run_id=request.run_id),
-        "pr": operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="pr.create", run_id=request.run_id),
+        "run": operation_key(job=JobKind.FIND_AND_FIX, target=target, operation=_OP_RUN_CREATE, run_id=request.run_id),
+        "branch": operation_key(job=JobKind.FIND_AND_FIX, target=target, operation=_OP_BRANCH_PUSH, run_id=request.run_id),
+        "pr": operation_key(job=JobKind.FIND_AND_FIX, target=target, operation=_OP_PR_CREATE, run_id=request.run_id),
     }
-    budget = _BudgetTracker(request.max_seconds, request.max_cost_usd)
-    observed = _base_observed(request, branch=branch, worktree_path=getattr(sandbox, "worktree_path", None), budget=budget)
+    return provider, branch, keys, trail
+
+
+def _prepare_recorded_state(
+    records: Sequence[OperationRecord],
+    *,
+    keys: dict[str, str],
+    request: FindFixInput,
+    trail: _AuditTrail,
+    branch: str,
+) -> tuple[tuple[OperationRecord, ...], OperationRecord | None]:
     if _find_record(records, keys["run"]) is not None:
         trail.add(AuditEventType.RECOVERY, {"recovery_action": "run_already_recorded", "branch": branch})
-    records = _ensure_record(records, key=keys["run"], operation="run.create", identifier=request.run_id)
-    branch_record = _find_record(records, keys["branch"])
-    pr_record = _find_record(records, keys["pr"])
+    updated = _ensure_record(records, key=keys["run"], operation=_OP_RUN_CREATE, identifier=request.run_id)
+    branch_record = _find_record(updated, keys["branch"])
     if branch_record is not None:
         trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
+    return updated, branch_record
+
+
+async def _existing_pr_recovery(
+    adapter: Any,
+    *,
+    request: FindFixInput,
+    provider: CodeSourceProvider,
+    branch: str,
+    records: Sequence[OperationRecord],
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+    keys: dict[str, str],
+    branch_record: OperationRecord | None,
+) -> FindFixOutcome | None:
+    pr_record = _find_record(records, keys["pr"])
     if pr_record is not None:
         trail.add(AuditEventType.RECOVERY, {"recovery_action": "pr_create_already_recorded", "branch": branch})
         trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": _request_hash(request)})
@@ -1339,38 +1500,76 @@ async def execute_find_and_fix_job(
             records=records,
             trail=trail,
         )
-    if _pr_permitted(provider, request):
-        existing = await _find_existing_open_pr(adapter, branch=branch, request=request)
-        if existing is not None:
-            trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": _request_hash(request)})
-            return _recovered_pr_outcome(
-                existing=existing,
-                request=request,
-                observed=observed,
-                records=records,
-                trail=trail,
-                keys=keys,
-                branch=branch,
-                commit_sha=branch_record.identifier if branch_record is not None else None,
-            )
-    context = await collect_find_fix_context(adapter, request)
-    observed["inspected_files"] = list(context.inspected_paths)
-    trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": context.input_sha256})
-    proposal = validate_find_fix_proposal(await _run_agent(run_agent, context))
-    agent_reported = _agent_report(proposal)
-    if not proposal.found:
-        _audit_workspace(trail, "no_defect_found")
-        observed["budget"] = budget.snapshot()
-        return _outcome(
-            status=STATUS_NO_DEFECT_FOUND,
-            summary="no confident bug found; no change was made",
-            observed=observed,
-            agent_reported=agent_reported,
-            input_sha256=context.input_sha256,
-            operation_key=keys["run"],
-            records=records,
-            trail=trail,
-        )
+    if not _pr_permitted(provider, request):
+        return None
+    existing = await _find_existing_open_pr(adapter, branch=branch, request=request)
+    if existing is None:
+        return None
+    trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": _request_hash(request)})
+    return _recovered_pr_outcome(
+        existing=existing,
+        request=request,
+        observed=observed,
+        records=records,
+        trail=trail,
+        keys=keys,
+        branch=branch,
+        commit_sha=branch_record.identifier if branch_record is not None else None,
+    )
+
+
+def _verification_failure_summary(failure_code: str | None) -> str:
+    if failure_code == FAILURE_BUDGET_EXCEEDED:
+        return "the time or cost budget was exceeded; the branch and change are preserved"
+    if failure_code == FAILURE_TEST_DID_NOT_FAIL:
+        return "the proposed failing test did not fail"
+    return "the fix did not pass verification"
+
+
+async def _verify_observed_changes(
+    sandbox: FindFixSandbox,
+    *,
+    request: FindFixInput,
+    proposal: FindFixProposal,
+) -> tuple[str, ...]:
+    changed_files = _validate_observed_changed_paths(await sandbox.changed_files(), request)
+    proposed_paths = {change.path for change in proposal.changes}
+    unexpected = [path for path in changed_files if path not in proposed_paths]
+    if unexpected:
+        raise FindFixValidationError(f"observed changed files are outside the proposal: {unexpected}")
+    return changed_files
+
+
+async def _commit_verified_change(
+    sandbox: FindFixSandbox,
+    *,
+    proposal: FindFixProposal,
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+) -> str:
+    commit_message = f"Find and fix: {_sanitise_message(proposal.defect.summary if proposal.defect else proposal.summary, 80)}"
+    commit = _coerce_commit_observation(await sandbox.commit(commit_message))
+    observed["commit_sha"] = commit.commit_sha
+    trail.add(AuditEventType.COMMIT_RECORDED, {"commit_sha": commit.commit_sha})
+    return commit.commit_sha
+
+
+async def _deliver_verified_change(
+    adapter: Any,
+    sandbox: FindFixSandbox,
+    *,
+    request: FindFixInput,
+    proposal: FindFixProposal,
+    agent_reported: dict[str, str],
+    context: FindFixContext,
+    provider: CodeSourceProvider,
+    branch: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    observed: dict[str, Any],
+    budget: _BudgetTracker,
+    trail: _AuditTrail,
+) -> FindFixOutcome:
     assert_clean_start(is_clean=await sandbox.is_clean())
     await sandbox.prepare(branch=branch, base_ref=request.source.ref)
     _audit_workspace(trail, "dedicated_branch_prepared")
@@ -1384,35 +1583,23 @@ async def execute_find_and_fix_job(
     if not verified:
         changed = await _raw_changed_files(sandbox)
         observed["changed_files"] = [path for path in changed if _is_repo_relative_path(path)]
-        if failure_code == FAILURE_BUDGET_EXCEEDED:
-            summary = "the time or cost budget was exceeded; the branch and change are preserved"
-        elif failure_code == FAILURE_TEST_DID_NOT_FAIL:
-            summary = "the proposed failing test did not fail"
-        else:
-            summary = "the fix did not pass verification"
-        trail.add(AuditEventType.REFUSAL, {"refusal_reason": failure_code or FAILURE_VERIFICATION_FAILED})
+        code = failure_code or FAILURE_VERIFICATION_FAILED
+        trail.add(AuditEventType.REFUSAL, {"refusal_reason": code})
         return _failure_outcome(
             status=STATUS_FAILED,
-            summary=summary,
+            summary=_verification_failure_summary(failure_code),
             observed=observed,
             agent_reported=agent_reported,
             input_sha256=context.input_sha256,
             operation_key=keys["run"],
             records=records,
             trail=trail,
-            failure_code=failure_code or FAILURE_VERIFICATION_FAILED,
+            failure_code=code,
         )
-    changed_files = _validate_observed_changed_paths(await sandbox.changed_files(), request)
-    proposed_paths = {change.path for change in proposal.changes}
-    unexpected = [path for path in changed_files if path not in proposed_paths]
-    if unexpected:
-        raise FindFixValidationError(f"observed changed files are outside the proposal: {unexpected}")
+    changed_files = await _verify_observed_changes(sandbox, request=request, proposal=proposal)
     observed["changed_files"] = list(changed_files)
     trail.add(AuditEventType.CHANGED_PATHS, {"changed_paths": list(changed_files)})
-    commit_message = f"Find and fix: {_sanitise_message(proposal.defect.summary if proposal.defect else proposal.summary, 80)}"
-    commit = _coerce_commit_observation(await sandbox.commit(commit_message))
-    observed["commit_sha"] = commit.commit_sha
-    trail.add(AuditEventType.COMMIT_RECORDED, {"commit_sha": commit.commit_sha})
+    commit_sha = await _commit_verified_change(sandbox, proposal=proposal, observed=observed, trail=trail)
     marker = f"<!-- {MARKER_PREFIX}{keys['pr']} -->"
     if provider is CodeSourceProvider.LOCAL:
         _audit_workspace(trail, "local_branch_only")
@@ -1435,13 +1622,74 @@ async def execute_find_and_fix_job(
         proposal=proposal,
         changes=proposal.changes,
         changed_files=changed_files,
-        commit_sha=commit.commit_sha,
+        commit_sha=commit_sha,
         marker=marker,
         keys=keys,
         records=records,
         observed=observed,
         trail=trail,
         input_sha256=context.input_sha256,
+    )
+
+
+async def execute_find_and_fix_job(
+    adapter: Any,
+    sandbox: FindFixSandbox,
+    *,
+    request: FindFixInput,
+    run_agent: Callable[[FindFixContext], FindFixProposal | Mapping[str, Any] | Awaitable[FindFixProposal | Mapping[str, Any]]],
+    records: Sequence[OperationRecord] = (),
+) -> FindFixOutcome:
+    """Run one find-and-fix job with safety, evidence and idempotency guards."""
+    provider, branch, keys, trail = _validate_execution_contract(adapter, request)
+    current_records, branch_record = _prepare_recorded_state(records, keys=keys, request=request, trail=trail, branch=branch)
+    budget = _BudgetTracker(request.max_seconds, request.max_cost_usd)
+    observed = _base_observed(request, branch=branch, worktree_path=getattr(sandbox, "worktree_path", None), budget=budget)
+    recovery = await _existing_pr_recovery(
+        adapter,
+        request=request,
+        provider=provider,
+        branch=branch,
+        records=current_records,
+        observed=observed,
+        trail=trail,
+        keys=keys,
+        branch_record=branch_record,
+    )
+    if recovery is not None:
+        return recovery
+    context = await collect_find_fix_context(adapter, request)
+    observed["inspected_files"] = list(context.inspected_paths)
+    trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": context.input_sha256})
+    proposal = validate_find_fix_proposal(await _run_agent(run_agent, context))
+    agent_reported = _agent_report(proposal)
+    if not proposal.found:
+        _audit_workspace(trail, "no_defect_found")
+        observed["budget"] = budget.snapshot()
+        return _outcome(
+            status=STATUS_NO_DEFECT_FOUND,
+            summary="no confident bug found; no change was made",
+            observed=observed,
+            agent_reported=agent_reported,
+            input_sha256=context.input_sha256,
+            operation_key=keys["run"],
+            records=current_records,
+            trail=trail,
+        )
+    return await _deliver_verified_change(
+        adapter,
+        sandbox,
+        request=request,
+        proposal=proposal,
+        agent_reported=agent_reported,
+        context=context,
+        provider=provider,
+        branch=branch,
+        keys=keys,
+        records=current_records,
+        observed=observed,
+        budget=budget,
+        trail=trail,
     )
 
 

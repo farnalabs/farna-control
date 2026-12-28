@@ -58,6 +58,40 @@ _REVIEW_DECISION_DESCRIPTION = "Review decision with optional comments."
 _PREREQ_MODEL_BACKEND_LABEL = "One model backend"
 _PREREQ_GITHUB_RW_LABEL = "GitHub token with read and write access"
 
+# Repeated seed slugs, tags and node ids (S1192): single-source the literals
+# that appear three or more times across the built-in catalogue.
+_SLUG_PRD_INPUT = "prd-input"
+_SLUG_PR_REVIEW_DECISION = "pr-review-decision"
+_SLUG_HARNESS_ROLE = "harness-role"
+_SLUG_HARNESS_GUIDANCE = "harness-guidance"
+_SLUG_SPEC_IMPLEMENTER = "spec-implementer"
+_SLUG_SIMPLEST_WORKFLOW = "simplest-workflow"
+_NODE_DECISION_AGENT = "decision-agent"
+_NODE_ADVOCATE_FOR = "advocate-for"
+_NODE_ADVOCATE_AGAINST = "advocate-against"
+_NODE_MEMBER_1 = "member-1"
+_NODE_COUNCIL_MEDIATOR = "council-mediator"
+_NODE_CODE_DIFF_ANALYZER = "code-diff-analyzer"
+_NODE_COMMENT_GENERATOR = "comment-generator"
+_NODE_HITL_GATE = "hitl-gate"
+_SLUG_CHANGELOG_GENERATOR = "changelog-generator"
+_SLUG_RELEASE_NOTES_WRITER = "release-notes-writer"
+_NODE_SEVERITY_CLASSIFIER = "severity-classifier"
+_NODE_RUNBOOK_MATCHER = "runbook-matcher"
+_NODE_REMEDIATION_AGENT = "remediation-agent"
+_TAG_CODE_REVIEW = "code-review"
+_SLUG_PR_REVIEW_AGENT = "pr-review-agent"
+_TAG_CODE_GENERATION = "code-generation"
+_SLUG_PROMPT_TO_PR = "prompt-to-pr"
+_SLUG_CHANGELOG_AGENT = "changelog-agent"
+_SLUG_RELEASE_NOTES_AGENT = "release-notes-agent"
+_TAG_RELEASE_NOTES = "release-notes"
+_SLUG_PR_DESCRIPTION_AGENT = "pr-description-agent"
+_TAG_PR_DESCRIPTION = "pr-description"
+_SLUG_ISSUE_TRIAGE_AGENT = "issue-triage-agent"
+_NODE_TRIAGE_APPLY = "triage-apply"
+_SLUG_LICENSE_CHECKER_AGENT = "license-checker-agent"
+
 # FAR-2941: buyer-facing catalogue copy for the builder entries. The content
 # modules keep their internal names (which tests and manifests refer to); the
 # seed row and its copied ``content_json`` carry the public name and
@@ -317,7 +351,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-000000000010",
         primitive_type="schema",
         name="PRD Input Schema",
-        slug="prd-input",
+        slug=_SLUG_PRD_INPUT,
         description="Input schema for a product requirements document.",
         content_json={
             "fields": [
@@ -355,7 +389,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-000000000012",
         primitive_type="schema",
         name="PR Review Decision",
-        slug="pr-review-decision",
+        slug=_SLUG_PR_REVIEW_DECISION,
         description=("Output schema for PR-review inline-prompt agents: an APPROVE or REQUEST_CHANGES verdict, a one-paragraph summary, and optional per-finding details."),
         content_json={
             "fields": [
@@ -388,8 +422,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         slug="prd-ingestion",
         description="Reads a PRD document and normalises it into the PRD Input Schema.",
         content_json={
-            "input_schema": "prd-input",
-            "output_schema": "prd-input",
+            "input_schema": _SLUG_PRD_INPUT,
+            "output_schema": _SLUG_PRD_INPUT,
             "prompt_template": ("You are a technical analyst. Read the following product requirements document and extract the key information into structured form.\n\nDocument:\n{{ input }}"),
         },
         tags=["agent", "prd", "ingestion"],
@@ -401,7 +435,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         slug="requirements-writer",
         description="Transforms a normalised PRD into a structured requirements document.",
         content_json={
-            "input_schema": "prd-input",
+            "input_schema": _SLUG_PRD_INPUT,
             "output_schema": "requirements-output",
             "prompt_template": ("You are a senior software engineer. Given the following product requirements, produce a structured list of functional and non-functional requirements.\n\nPRD:\n{{ input }}"),
         },
@@ -464,7 +498,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "token_budget": None,
             "snippets": [
                 {
-                    "slug": "harness-role",
+                    "slug": _SLUG_HARNESS_ROLE,
                     "kind": "role",
                     "version": 1,
                     "name": "Harness Role",
@@ -472,7 +506,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "config_json": {},
                 },
                 {
-                    "slug": "harness-guidance",
+                    "slug": _SLUG_HARNESS_GUIDANCE,
                     "kind": "guidance",
                     "version": 1,
                     "name": "Harness Guidance",
@@ -481,8 +515,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 },
             ],
             "snippet_refs": [
-                {"slug": "harness-role", "version": 1, "mode": "include", "target_key": "harness-role", "ordinal": 0},
-                {"slug": "harness-guidance", "version": 1, "mode": "include", "target_key": "harness-guidance", "ordinal": 1},
+                {"slug": _SLUG_HARNESS_ROLE, "version": 1, "mode": "include", "target_key": _SLUG_HARNESS_ROLE, "ordinal": 0},
+                {"slug": _SLUG_HARNESS_GUIDANCE, "version": 1, "mode": "include", "target_key": _SLUG_HARNESS_GUIDANCE, "ordinal": 1},
             ],
             "files": [
                 {
@@ -621,7 +655,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-000000000065",
         primitive_type="agent",
         name="Spec Implementer",
-        slug="spec-implementer",
+        slug=_SLUG_SPEC_IMPLEMENTER,
         description=("Reads a freeform specification (markdown), implements the required changes in a target code path, runs a test command to validate, and optionally git-commits the result."),
         content_json={
             "input_schema": None,
@@ -643,13 +677,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "retry_policy": {},
             "token_budget": None,  # nosec B105 — None sentinel for "no budget", not a credential
         },
-        tags=["agent", "spec-implementer", "simplest-workflow", "day-1"],
+        tags=["agent", _SLUG_SPEC_IMPLEMENTER, _SLUG_SIMPLEST_WORKFLOW, "day-1"],
     ),
     _make_native(
         pid="00000000-0000-0000-0000-000000000071",
         primitive_type="workflow",
         name="Simplest Workflow",
-        slug="simplest-workflow",
+        slug=_SLUG_SIMPLEST_WORKFLOW,
         description=(
             "The absolute simplest Farna Control pipeline — a single agent that reads a "
             "freeform specification (markdown), implements the required changes in "
@@ -659,12 +693,12 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         ),
         content_json={
             "nodes": [
-                {"id": "spec-implementer", "agent": "spec-implementer"},
+                {"id": _SLUG_SPEC_IMPLEMENTER, "agent": _SLUG_SPEC_IMPLEMENTER},
             ],
             "edges": [],
-            "entry": "spec-implementer",
+            "entry": _SLUG_SPEC_IMPLEMENTER,
         },
-        tags=["workflow", "simplest-workflow", "day-1", "getting-started"],
+        tags=["workflow", _SLUG_SIMPLEST_WORKFLOW, "day-1", "getting-started"],
     ),
     # -----------------------------------------------------------------------
     # Farna Control example composite primitives
@@ -686,13 +720,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": ("You are an approver. Respond with APPROVED or REJECTED as the first word, followed by your reasoning."),
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "decision-agent",
+                        "node_id": _NODE_DECISION_AGENT,
                         "injection_point": "prompt_template",
                     },
                 },
             ],
             "sub_pipeline_graph_json": {
-                "nodes": [{"id": "decision-agent", "node_type": "agent", "label": "Decision Agent"}],
+                "nodes": [{"id": _NODE_DECISION_AGENT, "node_type": "agent", "label": "Decision Agent"}],
                 "edges": [],
             },
             "input_schema_id": None,
@@ -735,13 +769,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": ("You are a boolean evaluator. Respond with TRUE or FALSE as the first word, followed by your reasoning."),
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "decision-agent",
+                        "node_id": _NODE_DECISION_AGENT,
                         "injection_point": "prompt_template",
                     },
                 },
             ],
             "sub_pipeline_graph_json": {
-                "nodes": [{"id": "decision-agent", "node_type": "agent", "label": "Decision Agent"}],
+                "nodes": [{"id": _NODE_DECISION_AGENT, "node_type": "agent", "label": "Decision Agent"}],
                 "edges": [],
             },
             "input_schema_id": None,
@@ -784,7 +818,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": "We should migrate our monolith to microservices.",
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "advocate-for",
+                        "node_id": _NODE_ADVOCATE_FOR,
                         "injection_point": "prompt_template",
                     },
                 },
@@ -797,7 +831,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": ("You are an advocate. Argue strongly in favour of this position: {{parameter.position}}"),
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "advocate-for",
+                        "node_id": _NODE_ADVOCATE_FOR,
                         "injection_point": "prompt_template",
                     },
                 },
@@ -810,7 +844,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": "You are a critic. Argue strongly against this position: {{parameter.position}}",
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "advocate-against",
+                        "node_id": _NODE_ADVOCATE_AGAINST,
                         "injection_point": "prompt_template",
                     },
                 },
@@ -830,13 +864,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             ],
             "sub_pipeline_graph_json": {
                 "nodes": [
-                    {"id": "advocate-for", "node_type": "agent", "label": "Advocate For"},
-                    {"id": "advocate-against", "node_type": "agent", "label": "Advocate Against"},
+                    {"id": _NODE_ADVOCATE_FOR, "node_type": "agent", "label": "Advocate For"},
+                    {"id": _NODE_ADVOCATE_AGAINST, "node_type": "agent", "label": "Advocate Against"},
                     {"id": "mediator", "node_type": "agent", "label": "Mediator"},
                 ],
                 "edges": [
-                    {"source": "advocate-for", "target": "mediator", "edge_type": "normal"},
-                    {"source": "advocate-against", "target": "mediator", "edge_type": "normal"},
+                    {"source": _NODE_ADVOCATE_FOR, "target": "mediator", "edge_type": "normal"},
+                    {"source": _NODE_ADVOCATE_AGAINST, "target": "mediator", "edge_type": "normal"},
                 ],
             },
             "input_schema_id": None,
@@ -918,7 +952,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": "Analyse the following and provide your best recommendation.",
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "member-1",
+                        "node_id": _NODE_MEMBER_1,
                         "injection_point": "prompt_template",
                     },
                 },
@@ -940,22 +974,22 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": ("Below are {{council_member_count}} responses from different AI council members.\n\n{{nodes.council.output}}\n\nSynthesise them into a single coherent recommendation, noting areas of agreement and disagreement."),
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "council-mediator",
+                        "node_id": _NODE_COUNCIL_MEDIATOR,
                         "injection_point": "prompt_template",
                     },
                 },
             ],
             "sub_pipeline_graph_json": {
                 "nodes": [
-                    {"id": "member-1", "node_type": "agent", "label": "Council Member 1"},
+                    {"id": _NODE_MEMBER_1, "node_type": "agent", "label": "Council Member 1"},
                     {"id": "member-2", "node_type": "agent", "label": "Council Member 2"},
                     {"id": "member-3", "node_type": "agent", "label": "Council Member 3"},
-                    {"id": "council-mediator", "node_type": "agent", "label": "Council Mediator"},
+                    {"id": _NODE_COUNCIL_MEDIATOR, "node_type": "agent", "label": "Council Mediator"},
                 ],
                 "edges": [
-                    {"source": "member-1", "target": "council-mediator", "edge_type": "normal"},
-                    {"source": "member-2", "target": "council-mediator", "edge_type": "normal"},
-                    {"source": "member-3", "target": "council-mediator", "edge_type": "normal"},
+                    {"source": _NODE_MEMBER_1, "target": _NODE_COUNCIL_MEDIATOR, "edge_type": "normal"},
+                    {"source": "member-2", "target": _NODE_COUNCIL_MEDIATOR, "edge_type": "normal"},
+                    {"source": "member-3", "target": _NODE_COUNCIL_MEDIATOR, "edge_type": "normal"},
                 ],
             },
             "input_schema_id": None,
@@ -1191,21 +1225,21 @@ _PR_TEMPLATE_NODES = [
         "position": {"x": 50, "y": 100},
     },
     {
-        "id": "code-diff-analyzer",
+        "id": _NODE_CODE_DIFF_ANALYZER,
         "node_type": "agent",
         "agent_index": 1,
         "label": "Code Diff Analyzer",
         "position": {"x": 350, "y": 100},
     },
     {
-        "id": "comment-generator",
+        "id": _NODE_COMMENT_GENERATOR,
         "node_type": "agent",
         "agent_index": 2,
         "label": "Comment Generator",
         "position": {"x": 650, "y": 100},
     },
     {
-        "id": "hitl-gate",
+        "id": _NODE_HITL_GATE,
         "node_type": "manual",
         "label": _REVIEW_GATE_LABEL,
         "position": {"x": 950, "y": 100},
@@ -1222,17 +1256,17 @@ _PR_TEMPLATE_NODES = [
 _PR_TEMPLATE_EDGES = [
     {
         "source_node_id": "issue-reader",
-        "target_node_id": "code-diff-analyzer",
+        "target_node_id": _NODE_CODE_DIFF_ANALYZER,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "code-diff-analyzer",
-        "target_node_id": "comment-generator",
+        "source_node_id": _NODE_CODE_DIFF_ANALYZER,
+        "target_node_id": _NODE_COMMENT_GENERATOR,
         "edge_type": "normal",
     },
-    {"source_node_id": "comment-generator", "target_node_id": "hitl-gate", "edge_type": "normal"},
+    {"source_node_id": _NODE_COMMENT_GENERATOR, "target_node_id": _NODE_HITL_GATE, "edge_type": "normal"},
     {
-        "source_node_id": "hitl-gate",
+        "source_node_id": _NODE_HITL_GATE,
         "target_node_id": "pr-poster",
         "edge_type": "normal",
         "hitl_review_config": {
@@ -1253,21 +1287,21 @@ _RELEASE_TEMPLATE_NODES = [
         "position": {"x": 50, "y": 100},
     },
     {
-        "id": "changelog-generator",
+        "id": _SLUG_CHANGELOG_GENERATOR,
         "node_type": "agent",
         "agent_index": 1,
         "label": _CHANGELOG_GENERATOR_NAME,
         "position": {"x": 350, "y": 100},
     },
     {
-        "id": "release-notes-writer",
+        "id": _SLUG_RELEASE_NOTES_WRITER,
         "node_type": "agent",
         "agent_index": 2,
         "label": "Release Notes Writer",
         "position": {"x": 650, "y": 100},
     },
     {
-        "id": "hitl-gate",
+        "id": _NODE_HITL_GATE,
         "node_type": "manual",
         "label": "Release Gate",
         "position": {"x": 950, "y": 100},
@@ -1284,21 +1318,21 @@ _RELEASE_TEMPLATE_NODES = [
 _RELEASE_TEMPLATE_EDGES = [
     {
         "source_node_id": "version-bumper",
-        "target_node_id": "changelog-generator",
+        "target_node_id": _SLUG_CHANGELOG_GENERATOR,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "changelog-generator",
-        "target_node_id": "release-notes-writer",
+        "source_node_id": _SLUG_CHANGELOG_GENERATOR,
+        "target_node_id": _SLUG_RELEASE_NOTES_WRITER,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "release-notes-writer",
-        "target_node_id": "hitl-gate",
+        "source_node_id": _SLUG_RELEASE_NOTES_WRITER,
+        "target_node_id": _NODE_HITL_GATE,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "hitl-gate",
+        "source_node_id": _NODE_HITL_GATE,
         "target_node_id": "tag-creator",
         "edge_type": "normal",
         "hitl_review_config": {
@@ -1319,28 +1353,28 @@ _INCIDENT_TEMPLATE_NODES = [
         "position": {"x": 50, "y": 100},
     },
     {
-        "id": "severity-classifier",
+        "id": _NODE_SEVERITY_CLASSIFIER,
         "node_type": "agent",
         "agent_index": 1,
         "label": "Severity Classifier",
         "position": {"x": 350, "y": 100},
     },
     {
-        "id": "runbook-matcher",
+        "id": _NODE_RUNBOOK_MATCHER,
         "node_type": "agent",
         "agent_index": 2,
         "label": "Runbook Matcher",
         "position": {"x": 650, "y": 100},
     },
     {
-        "id": "remediation-agent",
+        "id": _NODE_REMEDIATION_AGENT,
         "node_type": "agent",
         "agent_index": 3,
         "label": "Remediation Agent",
         "position": {"x": 950, "y": 100},
     },
     {
-        "id": "hitl-gate",
+        "id": _NODE_HITL_GATE,
         "node_type": "manual",
         "label": "Verification Gate",
         "position": {"x": 1250, "y": 100},
@@ -1357,26 +1391,26 @@ _INCIDENT_TEMPLATE_NODES = [
 _INCIDENT_TEMPLATE_EDGES = [
     {
         "source_node_id": "alert-ingestor",
-        "target_node_id": "severity-classifier",
+        "target_node_id": _NODE_SEVERITY_CLASSIFIER,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "severity-classifier",
-        "target_node_id": "runbook-matcher",
+        "source_node_id": _NODE_SEVERITY_CLASSIFIER,
+        "target_node_id": _NODE_RUNBOOK_MATCHER,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "runbook-matcher",
-        "target_node_id": "remediation-agent",
+        "source_node_id": _NODE_RUNBOOK_MATCHER,
+        "target_node_id": _NODE_REMEDIATION_AGENT,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "remediation-agent",
-        "target_node_id": "hitl-gate",
+        "source_node_id": _NODE_REMEDIATION_AGENT,
+        "target_node_id": _NODE_HITL_GATE,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "hitl-gate",
+        "source_node_id": _NODE_HITL_GATE,
         "target_node_id": "postmortem-generator",
         "edge_type": "normal",
         "hitl_review_config": {
@@ -1402,9 +1436,9 @@ _BUILTIN_PRIMITIVES.extend(
                 "edges": _PR_TEMPLATE_EDGES,
                 "connector_type_refs": ["github"],
                 "schema_refs": [],
-                "category": "code-review",
+                "category": _TAG_CODE_REVIEW,
             },
-            tags=["pipeline_template", "code-review", "pr", "github"],
+            tags=["pipeline_template", _TAG_CODE_REVIEW, "pr", "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-000000000081",
@@ -1442,10 +1476,10 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-000000000097",
             primitive_type="agent",
             name="PR Review Agent",
-            slug="pr-review-agent",
+            slug=_SLUG_PR_REVIEW_AGENT,
             description=("Reviews a GitHub PR diff and returns a structured APPROVE/REQUEST_CHANGES verdict following the PR Review Decision schema."),
             content_json={
-                "output_schema": "pr-review-decision",
+                "output_schema": _SLUG_PR_REVIEW_DECISION,
                 "prompt_template": (
                     "You are a senior code reviewer. Review the following"
                     " GitHub PR diff for bugs, security issues, style"
@@ -1464,7 +1498,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ),
                 "connector_type_refs": [{"connector_type": "github", "capabilities": ["read", "code_review"]}],
             },
-            tags=["agent", "code-review", "pr", "github"],
+            tags=["agent", _TAG_CODE_REVIEW, "pr", "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-000000000098",
@@ -1474,8 +1508,8 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Give a GitHub pull request a structured AI review in one install: a review agent, a decision schema, and a pipeline. For review depth that follows the risk of each change, use Review Every Pull Request."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "pr-review-decision", "version": "1.0"},
-                    {"slug": "pr-review-agent", "version": "1.0"},
+                    {"slug": _SLUG_PR_REVIEW_DECISION, "version": "1.0"},
+                    {"slug": _SLUG_PR_REVIEW_AGENT, "version": "1.0"},
                     {"slug": "pr-review-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -1491,7 +1525,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
-            tags=["library_collection", "code-review", "pr", "github", "quick-start"],
+            tags=["library_collection", _TAG_CODE_REVIEW, "pr", "github", "quick-start"],
         ),
         # -------------------------------------------------------------------
         # FAR-787: Prompt-to-PR bundle (FAR-781)
@@ -1526,7 +1560,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "retry_policy": {},
                 "token_budget": None,
             },
-            tags=["agent", "prompt-to-pr", "code-generation", "github", "sandbox"],
+            tags=["agent", _SLUG_PROMPT_TO_PR, _TAG_CODE_GENERATION, "github", "sandbox"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-0000000000A1",
@@ -1598,21 +1632,21 @@ _BUILTIN_PRIMITIVES.extend(
                     },
                 ],
                 "connector_type_refs": ["github"],
-                "schema_refs": ["pr-review-decision"],
-                "category": "code-generation",
+                "schema_refs": [_SLUG_PR_REVIEW_DECISION],
+                "category": _TAG_CODE_GENERATION,
             },
-            tags=["pipeline_template", "prompt-to-pr", "code-generation", "pr", "github"],
+            tags=["pipeline_template", _SLUG_PROMPT_TO_PR, _TAG_CODE_GENERATION, "pr", "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-000000000099",
             primitive_type="library_collection",
             name="Turn a Ticket into a Pull Request",
-            slug="prompt-to-pr",
+            slug=_SLUG_PROMPT_TO_PR,
             description=("Take a task description or ticket and produce a reviewed GitHub pull request: an implement agent, a review agent, and a pipeline that records how the change was made."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "pr-review-decision", "version": "1.0"},
-                    {"slug": "pr-review-agent", "version": "1.0"},
+                    {"slug": _SLUG_PR_REVIEW_DECISION, "version": "1.0"},
+                    {"slug": _SLUG_PR_REVIEW_AGENT, "version": "1.0"},
                     {"slug": "prompt-to-pr-implement-agent", "version": "1.0"},
                     {"slug": "prompt-to-pr-pipeline", "version": "1.0"},
                 ],
@@ -1630,7 +1664,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
-            tags=["library_collection", "code-generation", "pr", "github", "sandbox"],
+            tags=["library_collection", _TAG_CODE_GENERATION, "pr", "github", "sandbox"],
         ),
         # -------------------------------------------------------------------
         # FAR-787: Changelog Generator bundle (FAR-782)
@@ -1639,7 +1673,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000A2",
             primitive_type="agent",
             name=_CHANGELOG_AGENT_NAME,
-            slug="changelog-agent",
+            slug=_SLUG_CHANGELOG_AGENT,
             description=("Reads merged PRs since a given tag and generates a conventional-commits markdown changelog grouped by type."),
             content_json={
                 "input_schema": None,
@@ -1691,14 +1725,14 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "changelog-agent",
+                        "id": _SLUG_CHANGELOG_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _CHANGELOG_AGENT_NAME,
                         "position": {"x": 50, "y": 100},
                     },
                     {
-                        "id": "hitl-gate",
+                        "id": _NODE_HITL_GATE,
                         "node_type": "manual",
                         "label": _REVIEW_GATE_LABEL,
                         "position": {"x": 350, "y": 100},
@@ -1710,8 +1744,8 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "edges": [
                     {
-                        "source_node_id": "changelog-agent",
-                        "target_node_id": "hitl-gate",
+                        "source_node_id": _SLUG_CHANGELOG_AGENT,
+                        "target_node_id": _NODE_HITL_GATE,
                         "edge_type": "normal",
                         "hitl_review_config": {
                             "label": "Approve Changelog",
@@ -1731,11 +1765,11 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-00000000009A",
             primitive_type="library_collection",
             name="Write a Changelog from Merged Pull Requests",
-            slug="changelog-generator",
+            slug=_SLUG_CHANGELOG_GENERATOR,
             description=("Generate a conventional-commits changelog from merged pull requests, with a changelog agent and a pipeline that records the release it was built from."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "changelog-agent", "version": "1.0"},
+                    {"slug": _SLUG_CHANGELOG_AGENT, "version": "1.0"},
                     {"slug": "changelog-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -1760,7 +1794,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000AA",
             primitive_type="agent",
             name=_RELEASE_NOTES_AGENT_NAME,
-            slug="release-notes-agent",
+            slug=_SLUG_RELEASE_NOTES_AGENT,
             description=("Reads merged PRs and closed issues for a milestone and generates marketing-ready release notes with highlights, breaking changes, and categorized features/fixes."),
             content_json={
                 "input_schema": None,
@@ -1781,7 +1815,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "retry_policy": {},
                 "token_budget": None,
             },
-            tags=["agent", "release-notes", "github", "linear"],
+            tags=["agent", _TAG_RELEASE_NOTES, "github", "linear"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-00000000009F",
@@ -1809,14 +1843,14 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "release-notes-agent",
+                        "id": _SLUG_RELEASE_NOTES_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _RELEASE_NOTES_AGENT_NAME,
                         "position": {"x": 50, "y": 100},
                     },
                     {
-                        "id": "hitl-gate",
+                        "id": _NODE_HITL_GATE,
                         "node_type": "manual",
                         "label": _REVIEW_GATE_LABEL,
                         "position": {"x": 350, "y": 100},
@@ -1828,8 +1862,8 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "edges": [
                     {
-                        "source_node_id": "release-notes-agent",
-                        "target_node_id": "hitl-gate",
+                        "source_node_id": _SLUG_RELEASE_NOTES_AGENT,
+                        "target_node_id": _NODE_HITL_GATE,
                         "edge_type": "normal",
                         "hitl_review_config": {
                             "label": "Approve Release Notes",
@@ -1843,7 +1877,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "schema_refs": [],
                 "category": "release",
             },
-            tags=["pipeline_template", "release-notes", "github", "linear"],
+            tags=["pipeline_template", _TAG_RELEASE_NOTES, "github", "linear"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-00000000009B",
@@ -1853,7 +1887,7 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Turn merged pull requests and closed issues into release notes a customer can read, with a release-notes agent and a pipeline that records the source range."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "release-notes-agent", "version": "1.0"},
+                    {"slug": _SLUG_RELEASE_NOTES_AGENT, "version": "1.0"},
                     {"slug": "release-notes-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -1869,7 +1903,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
-            tags=["library_collection", "release-notes", "github", "linear"],
+            tags=["library_collection", _TAG_RELEASE_NOTES, "github", "linear"],
         ),
         # -------------------------------------------------------------------
         # FAR-787: PR Description Writer bundle (FAR-784)
@@ -1878,7 +1912,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000A6",
             primitive_type="agent",
             name=_PR_DESCRIPTION_AGENT_NAME,
-            slug="pr-description-agent",
+            slug=_SLUG_PR_DESCRIPTION_AGENT,
             description=("Reads a branch diff and writes a structured PR description with What/Why/How/Testing/Related Issues sections."),
             content_json={
                 "input_schema": None,
@@ -1902,7 +1936,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "retry_policy": {},
                 "token_budget": None,
             },
-            tags=["agent", "pr-description", "github"],
+            tags=["agent", _TAG_PR_DESCRIPTION, "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-0000000000A7",
@@ -1924,7 +1958,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "pr-description-agent",
+                        "id": _SLUG_PR_DESCRIPTION_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _PR_DESCRIPTION_AGENT_NAME,
@@ -1934,9 +1968,9 @@ _BUILTIN_PRIMITIVES.extend(
                 "edges": [],
                 "connector_type_refs": ["github"],
                 "schema_refs": [],
-                "category": "pr-description",
+                "category": _TAG_PR_DESCRIPTION,
             },
-            tags=["pipeline_template", "pr-description", "github"],
+            tags=["pipeline_template", _TAG_PR_DESCRIPTION, "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-00000000009C",
@@ -1946,7 +1980,7 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Generate a structured pull request description (what changed, why, how, and how it was tested) from the branch diff, with a PR description agent and a pipeline."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "pr-description-agent", "version": "1.0"},
+                    {"slug": _SLUG_PR_DESCRIPTION_AGENT, "version": "1.0"},
                     {"slug": "pr-description-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -1962,7 +1996,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
-            tags=["library_collection", "pr-description", "github"],
+            tags=["library_collection", _TAG_PR_DESCRIPTION, "github"],
         ),
         # -------------------------------------------------------------------
         # FAR-787: Issue Triage bundle (FAR-785)
@@ -1971,7 +2005,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000A8",
             primitive_type="agent",
             name=_ISSUE_TRIAGE_AGENT_NAME,
-            slug="issue-triage-agent",
+            slug=_SLUG_ISSUE_TRIAGE_AGENT,
             description=("Reads a new issue and categorizes it (bug/feature/question/docs), suggests priority P0-P3, writes acceptance criteria, and suggests labels."),
             content_json={
                 "input_schema": None,
@@ -2044,7 +2078,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "issue-triage-agent",
+                        "id": _SLUG_ISSUE_TRIAGE_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _ISSUE_TRIAGE_AGENT_NAME,
@@ -2056,7 +2090,7 @@ _BUILTIN_PRIMITIVES.extend(
                         # comment through the GitHub connector; below it writes
                         # nothing. The `triage` marker selects the dedicated
                         # apply node (never a raw connector write).
-                        "id": "triage-apply",
+                        "id": _NODE_TRIAGE_APPLY,
                         "node_type": "connector",
                         "label": "Apply Triage",
                         "position": {"x": 350, "y": 100},
@@ -2072,7 +2106,7 @@ _BUILTIN_PRIMITIVES.extend(
                         },
                     },
                     {
-                        "id": "hitl-gate",
+                        "id": _NODE_HITL_GATE,
                         "node_type": "manual",
                         "label": "Triage Review Gate",
                         "position": {"x": 650, "y": 100},
@@ -2084,16 +2118,16 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "edges": [
                     {
-                        "source_node_id": "issue-triage-agent",
-                        "target_node_id": "triage-apply",
+                        "source_node_id": _SLUG_ISSUE_TRIAGE_AGENT,
+                        "target_node_id": _NODE_TRIAGE_APPLY,
                         "edge_type": "normal",
                     },
                     {
                         # The human gate runs after the apply step: above the
                         # threshold it confirms assignment and priority; below
                         # it reviews the whole classification (nothing applied).
-                        "source_node_id": "triage-apply",
-                        "target_node_id": "hitl-gate",
+                        "source_node_id": _NODE_TRIAGE_APPLY,
+                        "target_node_id": _NODE_HITL_GATE,
                         "edge_type": "normal",
                         "hitl_review_config": {
                             "label": "Confirm Triage",
@@ -2117,7 +2151,7 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Classify new GitHub issues with a category, priority, acceptance criteria, and suggested labels. Applies labels automatically and keeps the reasoning and a human gate before anything that routes a person's work."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "issue-triage-agent", "version": "1.0"},
+                    {"slug": _SLUG_ISSUE_TRIAGE_AGENT, "version": "1.0"},
                     {"slug": "issue-triage-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -2142,7 +2176,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000A4",
             primitive_type="agent",
             name=_LICENSE_CHECKER_AGENT_NAME,
-            slug="license-checker-agent",
+            slug=_SLUG_LICENSE_CHECKER_AGENT,
             description=("Scans dependency manifests (build.gradle, package.json, requirements.txt, go.mod, Cargo.toml, pyproject.toml), resolves licenses via SPDX/API, classifies by restrictiveness, and generates a structured report with commercial-use flags."),
             content_json={
                 "input_schema": None,
@@ -2204,14 +2238,14 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "license-checker-agent",
+                        "id": _SLUG_LICENSE_CHECKER_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _LICENSE_CHECKER_AGENT_NAME,
                         "position": {"x": 50, "y": 100},
                     },
                     {
-                        "id": "hitl-gate",
+                        "id": _NODE_HITL_GATE,
                         "node_type": "manual",
                         "label": "Compliance Review Gate",
                         "position": {"x": 350, "y": 100},
@@ -2223,8 +2257,8 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "edges": [
                     {
-                        "source_node_id": "license-checker-agent",
-                        "target_node_id": "hitl-gate",
+                        "source_node_id": _SLUG_LICENSE_CHECKER_AGENT,
+                        "target_node_id": _NODE_HITL_GATE,
                         "edge_type": "normal",
                         "hitl_review_config": {
                             "label": "Approve License Report",
@@ -2248,7 +2282,7 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Scan a repository's dependency manifests for licence compliance, classify each dependency by restrictiveness, and flag commercial-use concerns. Produces a report with a human gate; use Block Forbidden and High-Severity Licences when you need a gate that blocks."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "license-checker-agent", "version": "1.0"},
+                    {"slug": _SLUG_LICENSE_CHECKER_AGENT, "version": "1.0"},
                     {"slug": "license-checker-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [

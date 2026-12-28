@@ -5,12 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 AUTHOR = "Farna Control"
+JOB_NAME = "find-and-fix"
 SCHEMA_SLUG = "onboarding-find-fix-result"
 PIPELINE_SLUG = "onboarding-find-fix-pipeline"
 COLLECTION_SLUG = "onboarding-find-fix"
 COLLECTION_NAME = "Find and Fix a Bug"
 AGENT_NAME = "Bug Fixer"
-NODE_ID = "find-and-fix"
+NODE_ID = JOB_NAME
 
 STATUSES = ["pr_opened", "branch_ready", "no_defect_found", "failed"]
 SUPPORTED_FORGES = ("github", "gitlab", "gitea", "bitbucket", "azure_repos")
@@ -41,7 +42,7 @@ DEFAULT_BUDGET = {"max_seconds": 1800, "max_cost_usd": 5.0, "max_files": 40}
 
 ONBOARDING_JOB_CONFIG: dict[str, Any] = {
     "onboarding_job": {
-        "job": "find-and-fix",
+        "job": JOB_NAME,
         "credential_scopes": list(REQUIRED_CREDENTIAL_SCOPES),
         "open_pr": True,
         "default_branch": "main",
@@ -262,7 +263,7 @@ FIND_FIX_PIPELINE: dict[str, Any] = {
     ),
     "version": "1.0.0",
     "author": AUTHOR,
-    "tags": ["find-and-fix", "bug", "onboarding", "pipeline_template", "sandbox"],
+    "tags": [JOB_NAME, "bug", "onboarding", "pipeline_template", "sandbox"],
     "agents": [_EMBEDDED_AGENT],
     "graph_nodes": [
         {
@@ -302,7 +303,7 @@ FIND_FIX_COLLECTION: dict[str, Any] = {
     ),
     "version": "1.0.0",
     "author": AUTHOR,
-    "tags": ["library_collection", "find-and-fix", "bug", "onboarding", "quick-start"],
+    "tags": ["library_collection", JOB_NAME, "bug", "onboarding", "quick-start"],
     "trust_header": {"source": "modulo", "verified": True},
     "manifest_pins": [
         {"slug": SCHEMA_SLUG, "version": "1.0"},
