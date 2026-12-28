@@ -388,11 +388,13 @@ async def test_mint_refuses_missing_required_tracker_capability_without_adding_r
             session,
             run_id=run_id,
             org_id=_ORG,
-            pipeline_id=_PIPELINE,
-            graph_json={"nodes": [], "edges": []},
-            model_backend_pins_json=[],
-            environment_profile_id=_ENV_PROFILE,
-            tracker_binding=_static_binding(payload),
+            inputs=binding_mint.MintRunSnapshotInputs(
+                pipeline_id=_PIPELINE,
+                graph_json={"nodes": [], "edges": []},
+                model_backend_pins_json=[],
+                environment_profile_id=_ENV_PROFILE,
+                tracker_binding=_static_binding(payload),
+            ),
         )
     assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
     assert exc_info.value.decision.missing_required == (CAPABILITY_TICKET_READ,)
@@ -622,11 +624,13 @@ async def test_mint_persists_optional_source_host_capability_delta(session: Asyn
         session,
         run_id=run_id,
         org_id=_ORG,
-        pipeline_id=_PIPELINE,
-        graph_json={"nodes": [], "edges": []},
-        model_backend_pins_json=[],
-        environment_profile_id=_ENV_PROFILE,
-        source_host_binding=_static_binding(payload),
+        inputs=binding_mint.MintRunSnapshotInputs(
+            pipeline_id=_PIPELINE,
+            graph_json={"nodes": [], "edges": []},
+            model_backend_pins_json=[],
+            environment_profile_id=_ENV_PROFILE,
+            source_host_binding=_static_binding(payload),
+        ),
     )
     source_snapshot = next(snapshot for snapshot in snapshots if snapshot.slot == Port.SOURCE_HOST.value)
     delta = next(entry for entry in source_snapshot.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
@@ -780,12 +784,14 @@ async def test_mint_resolver_only_fills_missing_explicit_bindings(session: Async
         session,
         run_id=uuid.uuid4(),
         org_id=_ORG,
-        pipeline_id=_PIPELINE,
-        graph_json={"nodes": []},
-        model_backend_pins_json=[],
-        environment_profile_id=_ENV_PROFILE,
-        tracker_binding=explicit_tracker,
-        connector_binding_resolver=lambda _surfaces: (None, resolver_source_host),
+        inputs=binding_mint.MintRunSnapshotInputs(
+            pipeline_id=_PIPELINE,
+            graph_json={"nodes": []},
+            model_backend_pins_json=[],
+            environment_profile_id=_ENV_PROFILE,
+            tracker_binding=explicit_tracker,
+            connector_binding_resolver=lambda _surfaces: (None, resolver_source_host),
+        ),
     )
     assert next(snapshot for snapshot in snapshots if snapshot.slot == "tracker").adapter_identifier == "linear"
     assert next(snapshot for snapshot in snapshots if snapshot.slot == "source_host").adapter_identifier == "github"
@@ -793,12 +799,14 @@ async def test_mint_resolver_only_fills_missing_explicit_bindings(session: Async
         session,
         run_id=uuid.uuid4(),
         org_id=_ORG,
-        pipeline_id=_PIPELINE,
-        graph_json={"nodes": []},
-        model_backend_pins_json=[],
-        environment_profile_id=_ENV_PROFILE,
-        source_host_binding=explicit_source_host,
-        connector_binding_resolver=lambda _surfaces: (resolver_tracker, None),
+        inputs=binding_mint.MintRunSnapshotInputs(
+            pipeline_id=_PIPELINE,
+            graph_json={"nodes": []},
+            model_backend_pins_json=[],
+            environment_profile_id=_ENV_PROFILE,
+            source_host_binding=explicit_source_host,
+            connector_binding_resolver=lambda _surfaces: (resolver_tracker, None),
+        ),
     )
     assert next(snapshot for snapshot in snapshots_second if snapshot.slot == "tracker").adapter_identifier == "linear"
     assert next(snapshot for snapshot in snapshots_second if snapshot.slot == "source_host").adapter_identifier == "github"
@@ -810,13 +818,15 @@ async def test_mint_resolver_only_fills_missing_explicit_bindings(session: Async
         session,
         run_id=uuid.uuid4(),
         org_id=_ORG,
-        pipeline_id=_PIPELINE,
-        graph_json={"nodes": []},
-        model_backend_pins_json=[],
-        environment_profile_id=_ENV_PROFILE,
-        tracker_binding=explicit_tracker,
-        source_host_binding=explicit_source_host,
-        connector_binding_resolver=_must_not_run,
+        inputs=binding_mint.MintRunSnapshotInputs(
+            pipeline_id=_PIPELINE,
+            graph_json={"nodes": []},
+            model_backend_pins_json=[],
+            environment_profile_id=_ENV_PROFILE,
+            tracker_binding=explicit_tracker,
+            source_host_binding=explicit_source_host,
+            connector_binding_resolver=_must_not_run,
+        ),
     )
     assert next(snapshot for snapshot in snapshots_third if snapshot.slot == "tracker").adapter_identifier == "linear"
 
@@ -1128,9 +1138,11 @@ async def test_mint_run_binding_snapshot_in_session_refuses_missing_profile(sess
             session,
             run_id=uuid.uuid4(),
             org_id=_ORG,
-            graph_json={"nodes": []},
-            model_backend_pins_json=[],
-            environment_profile_id=missing_profile_id,
+            inputs=binding_mint.MintRunSnapshotInputs(
+                graph_json={"nodes": []},
+                model_backend_pins_json=[],
+                environment_profile_id=missing_profile_id,
+            ),
         )
     assert "environment profile" in str(excinfo.value)
 

@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
-from farna.binding_snapshot import mint_run_binding_snapshot_in_session
+from farna.binding_snapshot import MintRunSnapshotInputs, mint_run_binding_snapshot_in_session
 from farna.capture.redaction import capture_tombstone_payload, scrub_capture_payload
 from farna.connectors.base import connector_binding_operation
 from farna.core.exceptions import (
@@ -2644,15 +2644,17 @@ async def create_run(
             session,
             run_id=run_id,
             org_id=org_id,
-            pipeline_id=pipeline_id,
-            graph_json=graph_json,
-            model_backend_pins_json=model_backend_pins_json,
-            environment_profile_id=environment_profile_id,
-            variant_config_snapshot=opts.variant_config_snapshot,
-            snapshot_id=snapshot_id,
-            snapshot_version=await _snapshot_version(session, snapshot_id),
-            onboarding_source=session.info.get("_onboarding_source") if trigger_type == _MANUAL_TRIGGER_TYPE else None,
-            connector_binding_resolver=opts.connector_binding_resolver,
+            inputs=MintRunSnapshotInputs(
+                pipeline_id=pipeline_id,
+                graph_json=graph_json,
+                model_backend_pins_json=model_backend_pins_json,
+                environment_profile_id=environment_profile_id,
+                variant_config_snapshot=opts.variant_config_snapshot,
+                snapshot_id=snapshot_id,
+                snapshot_version=await _snapshot_version(session, snapshot_id),
+                onboarding_source=session.info.get("_onboarding_source") if trigger_type == _MANUAL_TRIGGER_TYPE else None,
+                connector_binding_resolver=opts.connector_binding_resolver,
+            ),
         )
     except BindingRefusedError as exc:
         from farna.composition_root.binding_validation import defer_capability_binding_refusal_audit

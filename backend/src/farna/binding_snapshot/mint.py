@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -511,7 +512,12 @@ def _resolve_run_snapshot_reference(*, snapshot_id: Any, snapshot_version: int |
     A missing reference stays ``(None, None)`` so the snapshot records it as
     unresolved instead of inventing a version.
     """
-    resolved_id = str(snapshot_id) if isinstance(snapshot_id, uuid.UUID) else (str(snapshot_id) if isinstance(snapshot_id, str) and snapshot_id.strip() else None)
+    if isinstance(snapshot_id, uuid.UUID):
+        resolved_id: str | None = str(snapshot_id)
+    elif isinstance(snapshot_id, str) and snapshot_id.strip():
+        resolved_id = snapshot_id
+    else:
+        resolved_id = None
     resolved_version = snapshot_version if isinstance(snapshot_version, int) else None
     return resolved_id, resolved_version
 
@@ -532,24 +538,42 @@ def _resolve_configured_connector_bindings(
     return tracker, source_host
 
 
+@dataclass(frozen=True)
+class MintRunSnapshotInputs:
+    """Grouped inputs for minting one run's binding snapshots."""
+
+    graph_json: Any
+    model_backend_pins_json: Any
+    environment_profile_id: Any
+    pipeline_id: Any = None
+    variant_config_snapshot: Any = None
+    tracker_binding: Any = None
+    source_host_binding: Any = None
+    connector_binding_resolver: ConnectorBindingResolver | None = None
+    snapshot_id: Any = None
+    snapshot_version: int | None = None
+    onboarding_source: Mapping[str, Any] | None = None
+
+
 async def mint_run_binding_snapshot_in_session(
     session: AsyncSession,
     *,
     run_id: uuid.UUID,
     org_id: uuid.UUID,
-    pipeline_id: Any = None,
-    graph_json: Any,
-    model_backend_pins_json: Any,
-    environment_profile_id: Any,
-    variant_config_snapshot: Any = None,
-    tracker_binding: Any = None,
-    source_host_binding: Any = None,
-    connector_binding_resolver: ConnectorBindingResolver | None = None,
-    snapshot_id: Any = None,
-    snapshot_version: int | None = None,
-    onboarding_source: Mapping[str, Any] | None = None,
+    inputs: MintRunSnapshotInputs,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build and stage every slot snapshot row for one run (mint-time, same transaction)."""
+    pipeline_id = inputs.pipeline_id
+    graph_json = inputs.graph_json
+    model_backend_pins_json = inputs.model_backend_pins_json
+    environment_profile_id = inputs.environment_profile_id
+    variant_config_snapshot = inputs.variant_config_snapshot
+    tracker_binding = inputs.tracker_binding
+    source_host_binding = inputs.source_host_binding
+    connector_binding_resolver = inputs.connector_binding_resolver
+    snapshot_id = inputs.snapshot_id
+    snapshot_version = inputs.snapshot_version
+    onboarding_source = inputs.onboarding_source
     profile = await _load_environment_profile(session, org_id=org_id, environment_profile_id=environment_profile_id)
     if isinstance(environment_profile_id, uuid.UUID) and profile is None:
         raise BindingSnapshotMintRefusedError(f"Binding snapshot mint refused: bound environment profile {environment_profile_id} was not found.")
@@ -671,13 +695,15 @@ async def ensure_run_binding_snapshot_in_session(
                 session,
                 run_id=run_id,
                 org_id=org_id,
-                pipeline_id=getattr(run, "pipeline_id", None),
-                graph_json=getattr(snapshot, "graph_json", None),
-                model_backend_pins_json=getattr(snapshot, "model_backend_pins_json", None),
-                environment_profile_id=getattr(snapshot, "environment_profile_id", None),
-                variant_config_snapshot=getattr(run, "variant_config_snapshot", None),
-                snapshot_id=getattr(run, "snapshot_id", None),
-                snapshot_version=getattr(snapshot, "snapshot_version", None),
+                inputs=MintRunSnapshotInputs(
+                    pipeline_id=getattr(run, "pipeline_id", None),
+                    graph_json=getattr(snapshot, "graph_json", None),
+                    model_backend_pins_json=getattr(snapshot, "model_backend_pins_json", None),
+                    environment_profile_id=getattr(snapshot, "environment_profile_id", None),
+                    variant_config_snapshot=getattr(run, "variant_config_snapshot", None),
+                    snapshot_id=getattr(run, "snapshot_id", None),
+                    snapshot_version=getattr(snapshot, "snapshot_version", None),
+                ),
             )
     except IntegrityError:
         rows_after = await _select_run_slot_rows(session, org_id=org_id, run_id=run_id)
@@ -699,6 +725,7 @@ async def ensure_run_binding_snapshot(
 
 __all__ = [
     "ConnectorBindingResolver",
+    "MintRunSnapshotInputs",
     "ensure_run_binding_snapshot",
     "ensure_run_binding_snapshot_in_session",
     "mint_run_binding_snapshot_in_session",

@@ -289,6 +289,19 @@ describe('RunnerSelectionStep branch coverage', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-runner-profile"]').exists()).toBe(true)
   })
 
+  it('ignores a non-string profile selection value', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    postMock.mockResolvedValue({ data: readyPreflight(), error: undefined })
+    const wrapper = mountStep()
+    await settle()
+    expect(postMock).toHaveBeenCalledTimes(1)
+
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 42)
+    await settle()
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-profile"]').exists()).toBe(true)
+  })
+
   it('renders unresolved model and read-only workspace summaries', async () => {
     getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
     postMock.mockResolvedValue({

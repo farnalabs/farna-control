@@ -18,6 +18,7 @@ from farna.binding_snapshot.historical import (
     load_run_binding_snapshots_in_session,
 )
 from farna.binding_snapshot.mint import (
+    MintRunSnapshotInputs,
     ensure_run_binding_snapshot,
     ensure_run_binding_snapshot_in_session,
     mint_run_binding_snapshot_in_session,
@@ -61,6 +62,7 @@ __all__ = [
     "BindingSnapshotValidationError",
     "CapabilityDeltaRecord",
     "FrozenEnvironmentProfile",
+    "MintRunSnapshotInputs",
     "SlotBindingSnapshot",
     "SnapshotProvenance",
     "SnapshotProvenanceClass",

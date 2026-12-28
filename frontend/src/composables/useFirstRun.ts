@@ -62,7 +62,7 @@ function newRunIdempotencyKey(): string {
   // There is no predictable-PRNG fallback: without Web Crypto there is no
   // safe idempotency key, so fail closed rather than risk a colliding key.
   if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
-    throw new Error('A secure random source is required to start a first run')
+    throw new TypeError('A secure random source is required to start a first run')
   }
   if (typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()

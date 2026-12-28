@@ -259,9 +259,11 @@ async def test_mint_loads_the_pinned_versions(monkeypatch: pytest.MonkeyPatch) -
         session,
         run_id=uuid.uuid4(),
         org_id=org_id,
-        graph_json=_graph(),
-        model_backend_pins_json=None,
-        environment_profile_id=None,
+        inputs=mint.MintRunSnapshotInputs(
+            graph_json=_graph(),
+            model_backend_pins_json=None,
+            environment_profile_id=None,
+        ),
     )
 
     loader.assert_awaited_once_with(session, org_id, {VERSION_ID})
