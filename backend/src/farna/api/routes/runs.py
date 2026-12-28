@@ -2068,9 +2068,7 @@ async def trigger_run(
     except SnapshotLockNotAvailableError as exc:
         _raise_snapshot_lock_unavailable(exc)
 
-    except StorageExhaustedError:
-        raise
-    except HTTPException:
+    except (StorageExhaustedError, HTTPException):
         raise
     except Exception:
         _log.exception(_CODE_PIPELINE_EXECUTION_UNEXPECTED_ERROR)
