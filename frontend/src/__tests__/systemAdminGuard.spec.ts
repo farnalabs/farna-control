@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import yaml from 'js-yaml'
+import type { RouteLocationNormalized, RouteMeta } from 'vue-router'
 
 // FAR-1797: the router looks a route up by `to.name` in `manifestByName`
 // (router/index.ts), so the router route NAME must equal the REAL manifest
@@ -70,8 +71,18 @@ vi.mock('../stores/planStore', () => ({ usePlanStore }))
 import { hydrateManifestMeta, enforceRoleTierVisibility } from '../router'
 import router from '../router'
 
-function makeRoute(name: string, meta: Record<string, unknown> = {}): any {
-  return { name, meta }
+function makeRoute(name: string, meta: RouteMeta = {}): RouteLocationNormalized {
+  return {
+    name,
+    meta,
+    path: '',
+    fullPath: '',
+    params: {},
+    query: {},
+    hash: '',
+    matched: [],
+    redirectedFrom: undefined,
+  }
 }
 
 const planStore = {
