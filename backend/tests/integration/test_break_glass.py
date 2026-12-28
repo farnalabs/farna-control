@@ -122,11 +122,6 @@ async def test_break_glass_columns_and_check_exist(db_engine: AsyncEngine) -> No
             assert all(owner != "farna_control_migrate" for owner in owners.values()), owners
 
         func_owners = {row[0]: row[1] for row in (await conn.execute(text("SELECT p.oid::regprocedure::text, pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid IN ('public.lookup_api_key_org(text)'::regprocedure, 'public.deactivate_break_glass(uuid, uuid, boolean)'::regprocedure)"))).fetchall()}
-        # 0406_break_glass_function_ownership converges both SECURITY DEFINER
-        # owners on farna_control_migrate: the role owns the four tables the
-        # definers read/update and bypasses FORCE RLS. Removing that migration
-        # leaves the functions owned by the migration runner (a superuser in
-        # testcontainers) and the assertions below fail.
         assert set(func_owners.values()) == {"farna_control_migrate"}, func_owners
 
 

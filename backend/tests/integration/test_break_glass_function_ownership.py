@@ -1,24 +1,3 @@
-"""FAR-3643 — upgraded-database break-glass deactivation ownership regression.
-
-Production reproduced ``permission denied for table accounts`` from
-``SELECT public.deactivate_break_glass(...)``: the SECURITY DEFINER ran as its
-owner, and on an upgraded database that owner was no longer a role with access
-to ``public.accounts``. Migration ``0406_break_glass_function_ownership``
-converges the tables and both SECURITY DEFINER functions on
-``farna_control_migrate``.
-
-This module reproduces the production ownership break on a REAL Postgres 16:
-it migrates to the revision just before 0406, re-owns
-``deactivate_break_glass`` to a legacy non-privileged role (the upgraded-DB
-failure state), proves the caller paths fail with ``permission denied for
-table accounts``, applies 0406, and proves both the operator/break-glass path
-and the SCIM deprovisioning path succeed as the real ``farna_control_app`` /
-``farna_control_breakglass`` login roles.
-
-Without 0406 the post-upgrade assertions fail (the function stays owned by the
-legacy role and the calls keep raising permission denied).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -50,9 +29,13 @@ _BREAK_GLASS_PASSWORD = "bgpass"
 _MIGRATE_ROLE = "farna_control_migrate"
 _SYSTEM_ROLE = "farna_control_system"
 _SYSTEM_PASSWORD = "syspass"
-_LEGACY_OWNER = "modulo_migrate"
+_LEGACY_FUNCTION_OWNER = "legacy_break_glass_function_owner"
+_LEGACY_TABLE_OWNER = "legacy_break_glass_table_owner"
 
 _PRE_FIX_REVISION = "0405_observability_alert_trigger"
+
+_TABLES = ("accounts", "org_memberships", "token_families", "org_api_keys")
+_FUNCTIONS = ("deactivate_break_glass", "lookup_api_key_org")
 
 
 def _async_url(raw_url: str) -> str:
@@ -75,7 +58,6 @@ def _with_database(database_url: str, database: str) -> str:
 def _alembic_config() -> Config:
     config = Config(BACKEND_ROOT / "alembic.ini")
     config.set_main_option("script_location", str(BACKEND_ROOT / "src" / "farna" / "db" / "migrations"))
-    # Skip fileConfig so env.py does not disable loggers for the pytest session.
     config.config_file_name = None
     return config
 
@@ -103,12 +85,14 @@ def _provision_roles(admin_sync_url: str) -> None:
         f'DROP ROLE IF EXISTS "{_BREAK_GLASS_ROLE}"',
         f'DROP ROLE IF EXISTS "{_APP_ROLE}"',
         f'DROP ROLE IF EXISTS "{_SYSTEM_ROLE}"',
-        f'DROP ROLE IF EXISTS "{_LEGACY_OWNER}"',
+        f'DROP ROLE IF EXISTS "{_LEGACY_FUNCTION_OWNER}"',
+        f'DROP ROLE IF EXISTS "{_LEGACY_TABLE_OWNER}"',
         f'CREATE ROLE "{_MIGRATE_ROLE}" NOSUPERUSER NOLOGIN BYPASSRLS',
         f"CREATE ROLE \"{_BREAK_GLASS_ROLE}\" LOGIN BYPASSRLS PASSWORD '{_BREAK_GLASS_PASSWORD}'",
         f"CREATE ROLE \"{_APP_ROLE}\" NOSUPERUSER NOBYPASSRLS LOGIN PASSWORD '{_APP_PASSWORD}'",
         f"CREATE ROLE \"{_SYSTEM_ROLE}\" LOGIN BYPASSRLS PASSWORD '{_SYSTEM_PASSWORD}'",
-        f'CREATE ROLE "{_LEGACY_OWNER}" NOSUPERUSER NOLOGIN BYPASSRLS',
+        f'CREATE ROLE "{_LEGACY_FUNCTION_OWNER}" NOSUPERUSER NOLOGIN BYPASSRLS',
+        f'CREATE ROLE "{_LEGACY_TABLE_OWNER}" NOSUPERUSER NOLOGIN BYPASSRLS',
     ]
 
     async def _run() -> None:
@@ -137,21 +121,23 @@ def pg_admin_url() -> Iterator[str]:
 
 @pytest.fixture
 def upgraded_db(pg_admin_url: str) -> str:
-    """A fresh database migrated to the revision before 0406, in the broken owner state."""
     database = f"bg_owner_{uuid.uuid4().hex[:12]}"
     asyncio.run(_create_database(pg_admin_url, database))
     db_url = _with_database(pg_admin_url, database)
     _upgrade(db_url, _PRE_FIX_REVISION)
 
-    async def _break_function_owner() -> None:
+    async def _break_ownership() -> None:
         engine = create_async_engine(db_url, poolclass=NullPool)
         try:
             async with engine.begin() as conn:
-                await conn.execute(text(f'ALTER FUNCTION public.deactivate_break_glass(uuid, uuid, boolean) OWNER TO "{_LEGACY_OWNER}"'))
+                await conn.execute(
+                    text(f'ALTER FUNCTION public.deactivate_break_glass(uuid, uuid, boolean) OWNER TO "{_LEGACY_FUNCTION_OWNER}"'),
+                )
+                await conn.execute(text(f'ALTER TABLE public.accounts OWNER TO "{_LEGACY_TABLE_OWNER}"'))
         finally:
             await engine.dispose()
 
-    asyncio.run(_break_function_owner())
+    asyncio.run(_break_ownership())
     return db_url
 
 
@@ -165,14 +151,14 @@ async def _create_org(engine: AsyncEngine) -> uuid.UUID:
     return org_id
 
 
-async def _create_account(engine: AsyncEngine, *, email: str | None = None, is_break_glass: bool = False) -> uuid.UUID:
+async def _create_account(engine: AsyncEngine, *, is_break_glass: bool = False) -> uuid.UUID:
     account_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
             text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active, is_break_glass, break_glass_expires_at) VALUES (:id, :email, :name, 'hash', 'local', true, :bg, CASE WHEN :bg THEN now() + interval '1 hour' ELSE NULL END)"),
             {
                 "id": str(account_id),
-                "email": email or f"bgo-{account_id.hex[:12]}@example.com",
+                "email": f"bgo-{account_id.hex[:12]}@example.com",
                 "name": f"BGO User {account_id.hex[:8]}",
                 "bg": is_break_glass,
             },
@@ -198,7 +184,23 @@ async def _call_deactivate(engine: AsyncEngine, caller: uuid.UUID, target: uuid.
 
 async def _function_owners(engine: AsyncEngine) -> dict[str, str]:
     async with engine.connect() as conn:
-        rows = (await conn.execute(text("SELECT p.oid::regprocedure::text, pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid IN ('public.lookup_api_key_org(text)'::regprocedure, 'public.deactivate_break_glass(uuid, uuid, boolean)'::regprocedure)"))).fetchall()
+        rows = (
+            await conn.execute(
+                text("SELECT p.proname, pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY(:names)"),
+                {"names": list(_FUNCTIONS)},
+            )
+        ).fetchall()
+    return {str(row[0]): str(row[1]) for row in rows}
+
+
+async def _table_owners(engine: AsyncEngine) -> dict[str, str]:
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text("SELECT c.relname, pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY(:names)"),
+                {"names": list(_TABLES)},
+            )
+        ).fetchall()
     return {str(row[0]): str(row[1]) for row in rows}
 
 
@@ -209,7 +211,6 @@ def _assert_permission_denied(exc_info: pytest.ExceptionInfo[DBAPIError]) -> Non
 
 
 async def test_operator_deactivate_works_after_0406_upgrade(upgraded_db: str) -> None:
-    """FAR-3643: the break-glass CLI's SECURITY DEFINER path works after 0406."""
     admin_engine = create_async_engine(upgraded_db, poolclass=NullPool)
     breakglass_url = _with_credentials(upgraded_db, _BREAK_GLASS_ROLE, _BREAK_GLASS_PASSWORD)
 
@@ -225,7 +226,8 @@ async def test_operator_deactivate_works_after_0406_upgrade(upgraded_db: str) ->
         _assert_permission_denied(exc_info)
 
         _upgrade(upgraded_db, "heads")
-        assert set((await _function_owners(admin_engine)).values()) == {_MIGRATE_ROLE}
+        assert await _function_owners(admin_engine) == dict.fromkeys(_FUNCTIONS, _MIGRATE_ROLE)
+        assert await _table_owners(admin_engine) == dict.fromkeys(_TABLES, _MIGRATE_ROLE)
 
         await _call_deactivate(breakglass_engine, caller, target, force=True)
 
@@ -245,7 +247,6 @@ async def test_operator_deactivate_works_after_0406_upgrade(upgraded_db: str) ->
 
 
 async def test_scim_deactivate_works_after_0406_upgrade(upgraded_db: str) -> None:
-    """FAR-3643: SCIM deprovisioning calls the same definer and heals on 0406."""
     admin_engine = create_async_engine(upgraded_db, poolclass=NullPool)
     app_url = _with_credentials(upgraded_db, _APP_ROLE, _APP_PASSWORD)
     app_engine = create_async_engine(app_url, poolclass=NullPool)
