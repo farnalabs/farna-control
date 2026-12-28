@@ -19,8 +19,17 @@ import pytest
 import respx
 
 from farna.connectors.base import Capability, ConnectorPayload, ConnectorQuery, ConnectorType
-from farna.connectors.gitlab import _PROTECTED_BRANCHES_MAX_PAGES, REQUIRED_CHECK_CONTEXT, GitLabConnector
-from farna.connectors.gitlab import _WRITE_SCOPE_REQUIREMENTS as GITLAB_WRITE_SCOPE_REQUIREMENTS
+from farna.connectors.gitlab import (
+    _PROTECTED_BRANCHES_MAX_PAGES,
+    REQUIRED_CHECK_CONTEXT,
+    GitLabConnector,
+    _project_path,
+    _resolve_project_ref,
+    _rule_matches_branch,
+)
+from farna.connectors.gitlab import (
+    _WRITE_SCOPE_REQUIREMENTS as GITLAB_WRITE_SCOPE_REQUIREMENTS,
+)
 from farna.connectors.required_check import (
     ENFORCEMENT_STATE_ADVISORY,
     ENFORCEMENT_STATE_UNKNOWN,
@@ -137,6 +146,90 @@ def test_gitlab_connector_declares_code_source_capabilities() -> None:
     assert Capability.CREATE_PR in capabilities
 
 
+@pytest.mark.parametrize(
+    ("rule_name", "branch", "expected"),
+    [
+        ("main", "main", True),
+        ("release/*", "release/1.0", True),
+        ("release/*", "release/feature/1.0", True),
+        ("release/?", "release/1", False),
+        ("release/[abc]", "release/a", False),
+        ("release/[abc]", "release/[abc]", True),
+    ],
+    ids=[
+        "exact",
+        "star-wildcard",
+        "star-wildcard-matches-slash",
+        "question-mark-is-literal",
+        "brackets-are-literal",
+        "literal-branch-name",
+    ],
+)
+def test_rule_matches_branch_uses_gitlab_star_only_wildcard(rule_name: str, branch: str, expected: bool) -> None:
+    assert _rule_matches_branch(rule_name, branch) is expected
+
+
+@pytest.mark.parametrize(
+    ("project", "match"),
+    [
+        ("..", "path segments"),
+        (".", "path segments"),
+        ("a/../b", "path segments"),
+        ("a//b", "path segments"),
+        ("/a", "path segments"),
+        ("a/", "path segments"),
+        (" a ", "whitespace"),
+        ("a b", "whitespace"),
+        ("a\\b", "backslash"),
+        ("group/proj?x=1", "safe path characters"),
+    ],
+    ids=[
+        "dot-dot",
+        "dot",
+        "embedded-traversal",
+        "double-slash",
+        "leading-slash",
+        "trailing-slash",
+        "padded-whitespace",
+        "inner-whitespace",
+        "backslash",
+        "unsafe-character",
+    ],
+)
+def test_resolve_project_ref_rejects_unsafe_project_paths(project: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match) as exc_info:
+        _resolve_project_ref({"project": project}, "branch_protection")
+    assert "project filter" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "project",
+    ["..", ".", "a/../b", "a//b", "/a", "a/", " a ", "a b", "a\\b"],
+    ids=[
+        "dot-dot",
+        "dot",
+        "embedded-traversal",
+        "double-slash",
+        "leading-slash",
+        "trailing-slash",
+        "padded-whitespace",
+        "inner-whitespace",
+        "backslash",
+    ],
+)
+def test_project_path_rejects_unsafe_project_values(project: str) -> None:
+    with pytest.raises(ValueError, match="GitLab 'project' filter"):
+        _project_path(project)
+
+
+def test_resolve_project_ref_accepts_nested_group_path_and_numeric_id() -> None:
+    assert _resolve_project_ref({"project": "group/sub/project"}, "branch_protection") == "group/sub/project"
+    assert _resolve_project_ref({"repo": "group/sub/project"}, "branch_protection") == "group/sub/project"
+    assert _resolve_project_ref({"project": "123"}, "branch_protection") == "123"
+    assert _project_path("group/sub/project") == "group%2Fsub%2Fproject"
+    assert _project_path("123") == "123"
+
+
 # ---------------------------------------------------------------------------
 # query("branch_protection") — GitLab's fail-closed reads.
 # ---------------------------------------------------------------------------
@@ -191,6 +284,17 @@ async def test_branch_protection_non_matching_rule_is_not_protected(connector: G
     assert record["reason"] == "branch_not_protected"
     assert not record["required_contexts"]
     assert not record["required_checks"]
+
+
+@respx.mock
+async def test_branch_protection_question_mark_rule_is_literal(connector: GitLabConnector) -> None:
+    _mock_branch_and_protection(rules=[{"name": "ma?n"}])
+
+    result = await _query_protection(connector)
+
+    record = result.records[0]
+    assert record["protected"] is False
+    assert record["reason"] == "branch_not_protected"
 
 
 @respx.mock
@@ -455,6 +559,122 @@ async def test_branch_protection_check_scoped_to_other_branch_is_not_required(co
     assert record["reason"] == "not_required"
     assert not record["required_contexts"]
     assert not record["required_checks"]
+
+
+@respx.mock
+async def test_branch_protection_bracket_rule_on_external_check_is_literal(connector: GitLabConnector) -> None:
+    _mock_branch_and_protection()
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": True})
+    respx.get(EXTERNAL_CHECKS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"id": 3, "name": REQUIRED_CHECK_CONTEXT, "protected_branches": [{"name": "ma[abc]n"}]}],
+        ),
+    )
+
+    result = await _query_protection(connector)
+
+    record = result.records[0]
+    assert record["protected"] is True
+    assert record["status_checks_required"] is True
+    assert record["enforced"] is False
+    assert record["state"] == "advisory"
+    assert record["reason"] == "not_required"
+    assert not record["required_contexts"]
+    assert not record["required_checks"]
+
+
+@respx.mock
+async def test_branch_protection_follows_external_status_checks_pagination(connector: GitLabConnector) -> None:
+    _mock_branch_and_protection()
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": True})
+    pages_seen: list[tuple[str, str]] = []
+
+    def _list_pages(request: httpx.Request) -> httpx.Response:
+        page = request.url.params.get("page", "1")
+        per_page = request.url.params.get("per_page", "")
+        pages_seen.append((page, per_page))
+        if page == "1":
+            return httpx.Response(
+                200,
+                json=[{"id": 1, "name": "ci/other", "protected_branches": []}],
+                headers={"X-Next-Page": "2"},
+            )
+        return httpx.Response(
+            200,
+            json=[{"id": 2, "name": REQUIRED_CHECK_CONTEXT, "protected_branches": []}],
+            headers={"X-Next-Page": ""},
+        )
+
+    checks_route = respx.get(EXTERNAL_CHECKS_URL).mock(side_effect=_list_pages)
+
+    result = await _query_protection(connector)
+
+    assert pages_seen == [("1", "100"), ("2", "100")]
+    assert checks_route.call_count == 2
+    record = result.records[0]
+    assert record["protected"] is True
+    assert record["status_checks_required"] is True
+    assert record["required_contexts"] == ["ci/other", REQUIRED_CHECK_CONTEXT]
+    assert record["reason"] == "required_by_app_only"
+    assert record["enforced"] is False
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "second_page",
+    [
+        {"json": {"message": "not a list"}},
+        {"text": "not-json"},
+    ],
+    ids=["non-list-page", "invalid-json-page"],
+)
+async def test_branch_protection_malformed_external_status_checks_page_is_unknown(
+    connector: GitLabConnector,
+    second_page: dict[str, Any],
+) -> None:
+    _mock_branch_and_protection()
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": True})
+
+    def _list_pages(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page", "1") == "1":
+            return httpx.Response(
+                200,
+                json=[{"id": 1, "name": "ci/other", "protected_branches": []}],
+                headers={"X-Next-Page": "2"},
+            )
+        return httpx.Response(200, **second_page)
+
+    respx.get(EXTERNAL_CHECKS_URL).mock(side_effect=_list_pages)
+
+    result = await _query_protection(connector)
+
+    record = result.records[0]
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
+    assert record["state"] == "unknown"
+    assert record["reason"] == "protection_unreadable"
+
+
+@respx.mock
+async def test_branch_protection_external_status_checks_exceeding_page_bound_is_unknown(
+    connector: GitLabConnector,
+) -> None:
+    _mock_branch_and_protection()
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": True})
+    checks_route = respx.get(EXTERNAL_CHECKS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"id": 1, "name": "ci/other", "protected_branches": []}],
+            headers={"X-Next-Page": "2"},
+        ),
+    )
+
+    result = await _query_protection(connector)
+
+    assert checks_route.call_count == _PROTECTED_BRANCHES_MAX_PAGES
+    record = result.records[0]
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
+    assert record["state"] == "unknown"
 
 
 @respx.mock
@@ -917,6 +1137,51 @@ async def test_commit_status_read_failure_leaves_status_unpublished(connector: G
 
 
 @respx.mock
+async def test_commit_status_unreadable_protection_still_publishes_with_unknown_record(
+    connector: GitLabConnector,
+) -> None:
+    _mock_scope()
+    respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
+    respx.get(PROTECTED_LIST_URL).mock(return_value=httpx.Response(200, json={"message": "not a list"}))
+    post_route = respx.post(STATUS_URL).mock(return_value=httpx.Response(201, json={"id": 15}))
+    payload = ConnectorPayload(
+        resource="commit_status",
+        data={
+            "project": PROJECT,
+            "sha": SHA,
+            "state": "success",
+            "description": "Farna Control verdict: all checks passed",
+            "branch": "main",
+        },
+    )
+
+    result = await connector.write(payload)
+
+    assert post_route.call_count == 1
+    sent = json.loads(post_route.calls.last.request.content)
+    assert sent == {
+        "name": REQUIRED_CHECK_CONTEXT,
+        "state": "success",
+        "description": "Farna Control verdict: all checks passed",
+    }
+    assert tuple(result) == ("check", "enforcement")
+    assert result["check"]["status_id"] == 15
+    assert result["check"]["state"] == "success"
+    assert result["check"]["context"] == REQUIRED_CHECK_CONTEXT
+    assert result["check"]["sha"] == SHA
+    enforcement = result["enforcement"]
+    assert tuple(enforcement) == _RECORD_KEYS
+    assert enforcement == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
+    assert enforcement["state"] == "unknown"
+    assert enforcement["reason"] == "protection_unreadable"
+    assert enforcement["enforced"] is False
+    assert enforcement["status_checks_required"] is None
+    assert enforcement["connector_type"] == "gitlab"
+    assert enforcement["context"] == REQUIRED_CHECK_CONTEXT
+    assert enforcement["branch"] == "main"
+
+
+@respx.mock
 async def test_commit_status_blocked_without_api_scope(connector: GitLabConnector) -> None:
     respx.get(_TOKEN_INFO).mock(return_value=httpx.Response(200, json={"scope": ["read_api"]}))
     payload = ConnectorPayload(
@@ -931,18 +1196,27 @@ async def test_commit_status_blocked_without_api_scope(connector: GitLabConnecto
 @pytest.mark.parametrize(
     ("data", "match"),
     [
-        ({"sha": SHA, "state": "success"}, "Missing required filter 'project'"),
-        ({"project": 7, "sha": SHA, "state": "success"}, "GitLab commit_status filter 'project' must be a non-empty string"),
+        ({"sha": SHA, "state": "success"}, "GitLab commit_status write requires 'project' in data"),
+        ({"project": 7, "sha": SHA, "state": "success"}, "GitLab commit_status write field 'project' must be a non-empty string"),
         ({"project": "", "sha": SHA, "state": "success"}, "must be a non-empty string"),
         ({"project": "   ", "sha": SHA, "state": "success"}, "must be a non-empty string"),
-        ({"repo": 7, "sha": SHA, "state": "success"}, "filter 'repo' must be a non-empty string"),
+        ({"project": "..", "sha": SHA, "state": "success"}, "path segments"),
+        ({"project": "a/../b", "sha": SHA, "state": "success"}, "path segments"),
+        ({"project": "a//b", "sha": SHA, "state": "success"}, "path segments"),
+        ({"project": "/a", "sha": SHA, "state": "success"}, "path segments"),
+        ({"project": "a/", "sha": SHA, "state": "success"}, "path segments"),
+        ({"project": " a ", "sha": SHA, "state": "success"}, "write field 'project' must not contain whitespace"),
+        ({"project": "a b", "sha": SHA, "state": "success"}, "write field 'project' must not contain whitespace"),
+        ({"project": "a\\b", "sha": SHA, "state": "success"}, "write field 'project' must not contain a backslash"),
+        ({"project": "group/proj?x=1", "sha": SHA, "state": "success"}, "safe path characters"),
+        ({"repo": 7, "sha": SHA, "state": "success"}, "write field 'repo' must be a non-empty string"),
         ({"project": "a/b", "repo": "c/d", "sha": SHA, "state": "success"}, "accepts only one of 'project' or 'repo'"),
-        ({"project": PROJECT, "state": "success"}, "Missing required filter 'sha'"),
-        ({"project": PROJECT, "sha": 123, "state": "success"}, "GitLab commit_status 'sha' must be a string"),
+        ({"project": PROJECT, "state": "success"}, "GitLab commit_status write requires 'sha' in data"),
+        ({"project": PROJECT, "sha": 123, "state": "success"}, "GitLab commit_status write field 'sha' must be a string"),
         ({"project": PROJECT, "sha": "abc123def456", "state": "success"}, "'sha' must be a full 40- or 64-character hex object id"),
         ({"project": PROJECT, "sha": "../../heads/main", "state": "success"}, "'sha' must be a full 40- or 64-character hex object id"),
-        ({"project": PROJECT, "sha": SHA}, "Missing required filter 'state'"),
-        ({"project": PROJECT, "sha": SHA, "state": 1}, "GitLab commit_status 'state' must be a string"),
+        ({"project": PROJECT, "sha": SHA}, "GitLab commit_status write requires 'state' in data"),
+        ({"project": PROJECT, "sha": SHA, "state": 1}, "GitLab commit_status write field 'state' must be a string"),
         ({"project": PROJECT, "sha": SHA, "state": "pending"}, "'state' must be one of"),
         ({"project": PROJECT, "sha": SHA, "state": "success", "context": ""}, "'context' must be a non-empty string"),
         ({"project": PROJECT, "sha": SHA, "state": "success", "context": 9}, "'context' must be a non-empty string"),
@@ -959,6 +1233,15 @@ async def test_commit_status_blocked_without_api_scope(connector: GitLabConnecto
         "non-string-project",
         "blank-project",
         "whitespace-project",
+        "dot-dot-project",
+        "traversal-project",
+        "double-slash-project",
+        "leading-slash-project",
+        "trailing-slash-project",
+        "padded-whitespace-project",
+        "inner-whitespace-project",
+        "backslash-project",
+        "unsafe-character-project",
         "non-string-repo",
         "both-project-and-repo",
         "missing-sha",
@@ -979,12 +1262,19 @@ async def test_commit_status_blocked_without_api_scope(connector: GitLabConnecto
         "non-string-target-url",
     ],
 )
-async def test_commit_status_rejects_bad_input_without_a_request(
+async def test_commit_status_rejects_bad_input_without_publishing(
     connector: GitLabConnector,
     data: dict[str, Any],
     match: str,
 ) -> None:
     with respx.mock(assert_all_mocked=True) as router:
+        token_route = router.get(_TOKEN_INFO).mock(return_value=httpx.Response(200, json=_FULL_SCOPES))
         with pytest.raises(ValueError, match=match):
             await connector.write(ConnectorPayload(resource="commit_status", data=data))
-        assert router.calls.call_count == 0
+        assert token_route.call_count == 1
+        status_calls = [call for call in router.calls if call.request.url.path.endswith(f"/statuses/{SHA}")]
+        assert not status_calls
+        post_calls = [call for call in router.calls if call.request.method == "POST"]
+        assert not post_calls
+        assert router.calls.call_count == 1
+        assert router.calls[0].request.url.path == "/oauth/token/info"

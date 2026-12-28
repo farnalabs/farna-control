@@ -8,13 +8,16 @@ about the request we send or the structured dict we return.
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
 from typing import Any
 
 import httpx
 import pytest
 import respx
 
+import farna.connectors.github as github_module
 from farna.connectors.base import ConnectorPayload, ConnectorQuery, ConnectorType
 from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, CodeSourceValidationError
 from farna.connectors.forgejo import ForgejoConnector
@@ -77,9 +80,11 @@ def forgejo() -> ForgejoConnector:
 
 
 def test_shared_vocabulary_matches_github_constants() -> None:
-    assert GITHUB_REQUIRED_CHECK_CONTEXT is REQUIRED_CHECK_CONTEXT
+    github_source = inspect.getsource(github_module)
+    assert re.search(r"^[ \t]*REQUIRED_CHECK_CONTEXT[ \t]*=", github_source, re.MULTILINE) is None
+    assert GITHUB_REQUIRED_CHECK_CONTEXT == REQUIRED_CHECK_CONTEXT
     assert REQUIRED_CHECK_CONTEXT == "farna-control/verdict"
-    assert GITEA_REQUIRED_CHECK_CONTEXT is REQUIRED_CHECK_CONTEXT
+    assert GITEA_REQUIRED_CHECK_CONTEXT == REQUIRED_CHECK_CONTEXT
     assert frozenset({"success", "failure"}) == VERDICT_STATES
 
 
@@ -338,14 +343,37 @@ async def test_branch_protection_reads_branch_fields_not_admin_rule_endpoint(con
 
 
 @respx.mock
-async def test_branch_protection_protected_without_effective_name_uses_branch_fields(connector: GiteaConnector) -> None:
+async def test_branch_protection_enabled_with_no_contexts_reports_not_required(connector: GiteaConnector) -> None:
     route = respx.get(BRANCH_URL).mock(
         return_value=httpx.Response(
             200,
             json={
                 "protected": True,
-                "effective_branch_protection_name": "",
                 "enable_status_check": True,
+                "status_check_contexts": [],
+            },
+        ),
+    )
+    result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
+
+    assert route.call_count == 1
+    enforcement = result.records[0]
+    assert enforcement["protected"] is True
+    assert enforcement["status_checks_required"] is True
+    assert enforcement["enforced"] is False
+    assert enforcement["state"] == "advisory"
+    assert enforcement["reason"] == "not_required"
+    assert not enforcement["required_contexts"]
+
+
+@respx.mock
+async def test_branch_protection_non_bool_enable_status_check_is_unreadable(connector: GiteaConnector) -> None:
+    route = respx.get(BRANCH_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "protected": True,
+                "enable_status_check": "yes",
                 "status_check_contexts": [REQUIRED_CHECK_CONTEXT],
             },
         ),
@@ -353,45 +381,50 @@ async def test_branch_protection_protected_without_effective_name_uses_branch_fi
     result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
 
     assert route.call_count == 1
-    assert result.records[0]["enforced"] is True
+    enforcement = result.records[0]
+    assert enforcement == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitea")
+    assert enforcement["state"] == "unknown"
+    assert enforcement["reason"] == "protection_unreadable"
 
 
 @respx.mock
-async def test_branch_protection_whitespace_effective_name_uses_branch_fields(connector: GiteaConnector) -> None:
-    route = respx.get(BRANCH_URL).mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "protected": True,
-                "effective_branch_protection_name": "   ",
-                "enable_status_check": True,
-                "status_check_contexts": [REQUIRED_CHECK_CONTEXT],
-            },
-        ),
-    )
-    result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
-
-    assert route.call_count == 1
-    assert result.records[0]["enforced"] is True
-
-
-@respx.mock
-async def test_branch_protection_named_rule_missing_status_fields_is_unknown(connector: GiteaConnector) -> None:
+async def test_branch_protection_missing_protected_field_is_unreadable(connector: GiteaConnector) -> None:
     branch_route = respx.get(BRANCH_URL).mock(
         return_value=httpx.Response(
             200,
-            json={"protected": True, "effective_branch_protection_name": "main"},
+            json={"enable_status_check": True, "status_check_contexts": [REQUIRED_CHECK_CONTEXT]},
         ),
     )
     result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
 
     assert branch_route.call_count == 1
     enforcement = result.records[0]
+    assert enforcement == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitea")
     assert enforcement["state"] == "unknown"
     assert enforcement["reason"] == "protection_unreadable"
     assert enforcement["status_checks_required"] is None
     assert enforcement["enforced"] is False
     assert enforcement["connector_type"] == "gitea"
+
+
+@respx.mock
+async def test_branch_protection_malformed_status_check_contexts_is_unreadable(connector: GiteaConnector) -> None:
+    respx.get(BRANCH_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "protected": True,
+                "enable_status_check": True,
+                "status_check_contexts": "farna-control/verdict",
+            },
+        ),
+    )
+    result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
+
+    enforcement = result.records[0]
+    assert enforcement == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitea")
+    assert enforcement["state"] == "unknown"
+    assert enforcement["reason"] == "protection_unreadable"
 
 
 @respx.mock
@@ -408,16 +441,12 @@ async def test_branch_protection_branch_read_server_error_propagates(connector: 
     "body",
     [
         {"protected": True, "status_check_contexts": []},
-        {"protected": True, "enable_status_check": "yes", "status_check_contexts": []},
         {"protected": True, "enable_status_check": True},
-        {"protected": True, "enable_status_check": True, "status_check_contexts": "farna-control/verdict"},
         {"protected": True, "enable_status_check": True, "status_check_contexts": [123]},
     ],
     ids=[
         "missing-enable-status-check",
-        "non-bool-enable-status-check",
         "missing-contexts",
-        "contexts-not-a-list",
         "contexts-non-string-entry",
     ],
 )
@@ -460,23 +489,32 @@ async def test_branch_protection_invalid_json_branch_response_is_unknown(connect
 
 
 @respx.mock
-async def test_branch_protection_unprotected_branch_ignores_effective_rule_name(connector: GiteaConnector) -> None:
+async def test_branch_protection_unprotected_branch_is_not_protected_regardless_of_extra_keys(
+    connector: GiteaConnector,
+) -> None:
     respx.get(BRANCH_URL).mock(
         return_value=httpx.Response(
             200,
-            json={"protected": False, "effective_branch_protection_name": "main"},
+            json={
+                "protected": False,
+                "effective_branch_protection_name": "main",
+                "enable_status_check": "yes",
+                "status_check_contexts": "not-a-list",
+            },
         ),
     )
     result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
 
     enforcement = result.records[0]
     assert enforcement["protected"] is False
+    assert enforcement["status_checks_required"] is False
+    assert enforcement["enforced"] is False
     assert enforcement["state"] == "advisory"
     assert enforcement["reason"] == "branch_not_protected"
 
 
 @respx.mock
-async def test_branch_protection_non_string_effective_rule_name_is_ignored(connector: GiteaConnector) -> None:
+async def test_branch_protection_ignores_non_string_extra_branch_fields(connector: GiteaConnector) -> None:
     respx.get(BRANCH_URL).mock(
         return_value=httpx.Response(
             200,
@@ -492,25 +530,6 @@ async def test_branch_protection_non_string_effective_rule_name_is_ignored(conne
 
     assert result.records[0]["enforced"] is True
     assert result.records[0]["reason"] == "required"
-
-
-@respx.mock
-async def test_branch_protection_named_rule_with_malformed_contexts_is_unknown(connector: GiteaConnector) -> None:
-    respx.get(BRANCH_URL).mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "protected": True,
-                "effective_branch_protection_name": "main",
-                "enable_status_check": True,
-                "status_check_contexts": "farna-control/verdict",
-            },
-        ),
-    )
-    result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
-
-    assert result.records[0]["state"] == "unknown"
-    assert result.records[0]["reason"] == "protection_unreadable"
 
 
 @respx.mock
@@ -730,6 +749,54 @@ async def test_commit_status_read_failure_leaves_status_unpublished(connector: G
         status_calls = [call for call in router.calls if call.request.url.path.endswith(f"/statuses/{SHA}")]
         assert not status_calls
         assert router.calls.call_count == 1
+
+
+@respx.mock
+async def test_commit_status_unreadable_protection_still_publishes_with_unknown_record(
+    connector: GiteaConnector,
+) -> None:
+    branch_route = respx.get(BRANCH_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"protected": True, "enable_status_check": "yes", "status_check_contexts": []},
+        ),
+    )
+    post_route = respx.post(STATUS_URL).mock(return_value=httpx.Response(201, json={"id": 14}))
+    payload = ConnectorPayload(
+        resource="commit_status",
+        data={
+            "repo": REPO,
+            "sha": SHA,
+            "state": "success",
+            "description": "Farna Control verdict: all checks passed",
+            "branch": "main",
+        },
+    )
+
+    result = await connector.write(payload)
+
+    assert branch_route.call_count == 1
+    assert post_route.call_count == 1
+    sent = json.loads(post_route.calls.last.request.content)
+    assert sent == {
+        "state": "success",
+        "context": REQUIRED_CHECK_CONTEXT,
+        "description": "Farna Control verdict: all checks passed",
+    }
+    assert tuple(result) == ("check", "enforcement")
+    assert result["check"]["status_id"] == 14
+    assert result["check"]["state"] == "success"
+    assert result["check"]["context"] == REQUIRED_CHECK_CONTEXT
+    assert result["check"]["sha"] == SHA
+    enforcement = result["enforcement"]
+    assert enforcement == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitea")
+    assert enforcement["state"] == "unknown"
+    assert enforcement["reason"] == "protection_unreadable"
+    assert enforcement["enforced"] is False
+    assert enforcement["status_checks_required"] is None
+    assert enforcement["connector_type"] == "gitea"
+    assert enforcement["context"] == REQUIRED_CHECK_CONTEXT
+    assert enforcement["branch"] == "main"
 
 
 @respx.mock

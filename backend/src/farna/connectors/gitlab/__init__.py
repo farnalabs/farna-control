@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import contextlib
-import fnmatch
 import json
 import random
 import re
@@ -314,13 +313,39 @@ def _parse_scope_field(raw: Any) -> frozenset[str]:
     return frozenset(s for s in raw if isinstance(s, str) and s)
 
 
+_PROJECT_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _validate_project_path(value: str, *, label: str) -> str:
+    """Validate a GitLab project path or numeric ID; return it unchanged.
+
+    GitLab resolves a numeric project ID or a slash-separated namespace path.
+    Anything else can add or traverse URL path segments once interpolated into
+    ``/projects/{encoded}/...``: surrounding or interior whitespace, backslashes,
+    empty segments (leading/trailing/doubled ``/``), ``.``/``..`` segments, and
+    characters outside GitLab's safe project path set are all rejected.
+    """
+    if any(char.isspace() for char in value):
+        raise ValueError(f"{label} must not contain whitespace: {value!r}")
+    if "\\" in value:
+        raise ValueError(f"{label} must not contain a backslash: {value!r}")
+    if value.isdigit():
+        return value
+    segments = value.split("/")
+    if any(segment in {"", ".", ".."} for segment in segments):
+        raise ValueError(f"{label} must not contain empty, '.' or '..' path segments: {value!r}")
+    if any(_PROJECT_SEGMENT_RE.fullmatch(segment) is None for segment in segments):
+        raise ValueError(f"{label} must use only safe path characters [A-Za-z0-9._-] per segment: {value!r}")
+    return value
+
+
 def _project_path(project_id: str) -> str:
-    """URL-encode a project path like 'group/subgroup/project'.
+    """URL-encode a validated project path like 'group/subgroup/project'.
 
     Numeric project IDs are accepted (coerced to strings) because GitLab
-    resolves them. ``None``, booleans, empty/whitespace-only strings, and other
-    non-scalar values raise a descriptive ``ValueError`` instead of a raw
-    ``TypeError`` from ``quote()``.
+    resolves them. ``None``, booleans, empty/whitespace-only strings, unsafe or
+    traversal paths, and other non-scalar values raise a descriptive
+    ``ValueError`` instead of a raw ``TypeError`` from ``quote()``.
     """
     if project_id is None or isinstance(project_id, bool):
         raise ValueError(f"GitLab 'project' filter must be a project ID or path, got {project_id!r}")
@@ -330,40 +355,55 @@ def _project_path(project_id: str) -> str:
         project_id = str(project_id)
     if not project_id.strip():
         raise ValueError("GitLab 'project' filter must be a non-empty project ID or path")
-    return quote(project_id, safe="")
+    validated = _validate_project_path(project_id, label="GitLab 'project' filter")
+    return quote(validated, safe="")
 
 
-def _resolve_project_ref(data: dict[str, Any], resource: str) -> str:
-    """Resolve a GitLab project identifier from a ``project`` or ``repo`` key.
+def _resolve_project_ref(data: dict[str, Any], resource: str, *, write: bool = False) -> str:
+    """Resolve and validate a GitLab project identifier from a ``project`` or ``repo`` key.
 
     GitLab addresses projects by path (``group/subgroup/project``); ``repo`` is
     accepted as an alias so callers can share the forge-neutral filter shape.
-    Exactly one of the two keys must be present as a non-empty string.
+    Exactly one of the two keys must be present as a non-empty string; the value
+    must be a numeric project ID or a safe, non-traversing namespace path.
     """
     present = [key for key in ("project", "repo") if key in data]
     if not present:
+        if write:
+            raise ValueError(f"GitLab {resource} write requires 'project' in data")
         raise ValueError(f"Missing required filter 'project' for GitLab resource {resource!r}")
     if len(present) > 1:
         raise ValueError(f"GitLab resource {resource!r} accepts only one of 'project' or 'repo', not both")
     key = present[0]
     value = data[key]
     if not isinstance(value, str) or not value.strip():
+        if write:
+            raise ValueError(f"GitLab {resource} write field '{key}' must be a non-empty string")
         raise ValueError(f"GitLab {resource} filter '{key}' must be a non-empty string")
-    return value
+    label = f"GitLab {resource} write field '{key}'" if write else f"GitLab {resource} project filter '{key}'"
+    return _validate_project_path(value, label=label)
 
 
-#: Upper bound on protected-branch list pages followed while matching a branch.
-#: Exceeding it is unreadable (fail closed) rather than risking a missed rule.
+#: Upper bound on paginated list pages followed while evaluating protection
+#: (protected-branch rules or External Status Checks). Exceeding it is
+#: unreadable (fail closed) rather than risking a missed rule.
 _PROTECTED_BRANCHES_MAX_PAGES = 100
 
 
 def _rule_matches_branch(rule_name: str, branch: str) -> bool:
     """Whether a GitLab protected-branch rule name covers *branch*.
 
-    GitLab returns the RULE name (e.g. ``release/*``), not the branch name, so
-    an exact match or a GitLab wildcard match counts.
+    GitLab returns the RULE name (e.g. ``release/*``), not the branch name.
+    GitLab's only wildcard is ``*`` (any characters, including ``/``); every
+    other character — including ``?`` and ``[...]`` — is literal, unlike shell
+    globs. So a rule without ``*`` matches only an exact branch name.
     """
-    return rule_name == branch or fnmatch.fnmatchcase(branch, rule_name)
+    if rule_name == branch:
+        return True
+    if "*" not in rule_name:
+        return False
+    pattern = ".*".join(re.escape(part) for part in rule_name.split("*"))
+    return re.fullmatch(pattern, branch) is not None
 
 
 def _applicable_external_status_checks(body: list[Any], branch: str) -> list[str] | None:
@@ -371,9 +411,9 @@ def _applicable_external_status_checks(body: list[Any], branch: str) -> list[str
 
     An entry applies to every branch when ``protected_branches`` is absent or
     empty, and to a branch when any rule ``name`` equals *branch* or matches it
-    as a GitLab wildcard (``release/*``). Any entry whose shape cannot be
-    interpreted yields ``None`` so the caller reports ``protection_unreadable``
-    instead of guessing which checks apply.
+    with GitLab's ``*``-only wildcard (e.g. ``release/*``). Any entry whose
+    shape cannot be interpreted yields ``None`` so the caller reports
+    ``protection_unreadable`` instead of guessing which checks apply.
     """
     names: list[str] = []
     for entry in body:
@@ -530,6 +570,15 @@ class GitLabConnector(ConnectorBase):
             return filters[key]
         except KeyError:
             raise ValueError(f"Missing required filter {key!r} for GitLab resource {resource!r}") from None
+
+    def _require_write_field(self, data: dict[str, Any], key: str, resource: str) -> str:
+        """Get a required write field or raise a write-appropriate ValueError."""
+        if key not in data:
+            raise ValueError(f"GitLab {resource} write requires '{key}' in data")
+        value = data[key]
+        if not isinstance(value, str):
+            raise ValueError(f"GitLab {resource} write field '{key}' must be a string")
+        return value
 
     async def _call_api(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """Call GitLab API with retry/backoff for retryable statuses.
@@ -1145,6 +1194,33 @@ class GitLabConnector(ConnectorBase):
         record = await self._read_required_check_enforcement(encoded, branch, context)
         return ConnectorResult(records=[record], total=1)
 
+    async def _paginated_list(self, encoded: str, path: str) -> list[Any] | None:
+        """Read a paginated project list endpoint, following ``X-Next-Page``.
+
+        Requests 100 entries per page and aggregates every page. Returns
+        ``None`` when any page body is not a JSON list or more pages than the
+        bound are required, so the caller fails closed with
+        ``protection_unreadable`` — never advisory. HTTP errors propagate via
+        ``_call_api``.
+        """
+        page = "1"
+        entries: list[Any] = []
+        for _ in range(_PROTECTED_BRANCHES_MAX_PAGES):
+            response = await self._call_api(
+                "GET",
+                f"/projects/{encoded}/{path}",
+                params={"per_page": 100, "page": page},
+            )
+            body = json_list(response)
+            if body is None:
+                return None
+            entries.extend(body)
+            next_page = _parse_next_page(response)
+            if next_page is None:
+                return entries
+            page = next_page
+        return None
+
     async def _protected_branch_rules(self, encoded: str) -> list[str] | None:
         """Return every protected-branch rule name, following pagination.
 
@@ -1155,29 +1231,18 @@ class GitLabConnector(ConnectorBase):
         more pages than the bound) so the caller fails closed with
         ``protection_unreadable`` — never advisory.
         """
-        page = "1"
+        body = await self._paginated_list(encoded, "protected_branches")
+        if body is None:
+            return None
         names: list[str] = []
-        for _ in range(_PROTECTED_BRANCHES_MAX_PAGES):
-            response = await self._call_api(
-                "GET",
-                f"/projects/{encoded}/protected_branches",
-                params={"per_page": 100, "page": page},
-            )
-            body = json_list(response)
-            if body is None:
+        for entry in body:
+            if not isinstance(entry, dict):
                 return None
-            for entry in body:
-                if not isinstance(entry, dict):
-                    return None
-                rule_name = entry.get("name")
-                if not isinstance(rule_name, str) or not rule_name:
-                    return None
-                names.append(rule_name)
-            next_page = _parse_next_page(response)
-            if next_page is None:
-                return names
-            page = next_page
-        return None
+            rule_name = entry.get("name")
+            if not isinstance(rule_name, str) or not rule_name:
+                return None
+            names.append(rule_name)
+        return names
 
     async def _read_required_check_enforcement(self, encoded: str, branch: str, context: str) -> dict[str, Any]:
         """Read GitLab protection state for one branch/context; never "enforced".
@@ -1236,8 +1301,7 @@ class GitLabConnector(ConnectorBase):
                 required_contexts=[],
                 required_checks=[],
             )
-        checks_response = await self._call_api("GET", f"/projects/{encoded}/external_status_checks")
-        checks_body = json_list(checks_response)
+        checks_body = await self._paginated_list(encoded, "external_status_checks")
         if checks_body is None:
             return unreadable_protection_record(context, branch, connector_type=connector_type)
         required_contexts = _applicable_external_status_checks(checks_body, branch)
@@ -1797,14 +1861,10 @@ class GitLabConnector(ConnectorBase):
         side effect (which a retry would duplicate).
         """
         data = payload.data
-        encoded = _project_path(_resolve_project_ref(data, "commit_status"))
-        raw_sha = self._require_filter(data, "sha", "commit_status")
-        if not isinstance(raw_sha, str):
-            raise ValueError("GitLab commit_status 'sha' must be a string")
+        encoded = _project_path(_resolve_project_ref(data, "commit_status", write=True))
+        raw_sha = self._require_write_field(data, "sha", "commit_status")
         sha = validate_commit_sha(raw_sha, forge="GitLab", resource="commit_status")
-        state = self._require_filter(data, "state", "commit_status")
-        if not isinstance(state, str):
-            raise ValueError("GitLab commit_status 'state' must be a string")
+        state = self._require_write_field(data, "state", "commit_status")
         if state not in VERDICT_STATES:
             raise ValueError(f"GitLab commit_status 'state' must be one of {sorted(VERDICT_STATES)}; got {state!r}")
         context = data.get("context", REQUIRED_CHECK_CONTEXT)

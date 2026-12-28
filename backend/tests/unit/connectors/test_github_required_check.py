@@ -25,6 +25,7 @@ from farna.connectors.github import (
     GitHubNotFoundError,
     _required_status_check_contexts,
 )
+from farna.connectors.required_check import unreadable_protection_record
 
 TOKEN = "ghp_test_token"
 REPO = "owner/repo"
@@ -536,6 +537,52 @@ async def test_commit_status_read_failure_leaves_status_unpublished(connector: G
     with pytest.raises(GitHubAuthError):
         await connector.write(payload)
     assert status_route.call_count == 0
+
+
+@respx.mock
+async def test_commit_status_unreadable_protection_still_publishes_with_unknown_record(
+    connector: GitHubConnector,
+) -> None:
+    status_route = respx.post(STATUS_URL).mock(
+        return_value=httpx.Response(201, json={"id": 14, "url": "https://api.github.com/statuses/14"}),
+    )
+    respx.get(PROTECTION_URL).mock(
+        return_value=httpx.Response(200, json={"required_status_checks": "not-an-object"}),
+    )
+    payload = ConnectorPayload(
+        resource="commit_status",
+        data={
+            "repo": REPO,
+            "sha": SHA,
+            "state": "failure",
+            "description": "Farna Control verdict: failed",
+            "branch": "main",
+        },
+    )
+
+    result = await connector.write(payload)
+
+    assert status_route.call_count == 1
+    sent = json.loads(status_route.calls.last.request.content)
+    assert sent == {
+        "state": "failure",
+        "context": REQUIRED_CHECK_CONTEXT,
+        "description": "Farna Control verdict: failed",
+    }
+    assert tuple(result) == ("check", "enforcement")
+    assert result["check"]["state"] == "failure"
+    assert result["check"]["context"] == REQUIRED_CHECK_CONTEXT
+    assert result["check"]["status_id"] == 14
+    assert result["check"]["url"] == "https://api.github.com/statuses/14"
+    enforcement = result["enforcement"]
+    assert enforcement == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="github")
+    assert enforcement["state"] == "unknown"
+    assert enforcement["reason"] == "protection_unreadable"
+    assert enforcement["enforced"] is False
+    assert enforcement["status_checks_required"] is None
+    assert enforcement["connector_type"] == "github"
+    assert enforcement["context"] == REQUIRED_CHECK_CONTEXT
+    assert enforcement["branch"] == "main"
 
 
 @respx.mock
