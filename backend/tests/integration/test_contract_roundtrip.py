@@ -745,6 +745,19 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "replay_webhook_api_v1_triggers__trigger_id__webhook_replay__event_id__post",
     },
     {
+        # FAR-3624 added snapshot-pin validation to the polling/ongoing update
+        # handlers. A live call needs a seeded polling/ongoing trigger, so pin
+        # their wire shapes deterministically here instead.
+        "path": "/api/v1/triggers/{trigger_id}/polling",
+        "method": "patch",
+        "operation_id": "update_polling_config_api_v1_triggers__trigger_id__polling_patch",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/ongoing",
+        "method": "patch",
+        "operation_id": "update_ongoing_config_api_v1_triggers__trigger_id__ongoing_patch",
+    },
+    {
         # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
         # on mutually exclusive revision_id/at). The live case needs a
         # published system map with a revision, which a fixed-sample harness
@@ -2351,6 +2364,30 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/triggers/{trigger_id}/webhook": {
         "run_id": "00000000-0000-0000-0000-000000000010",
         "status": "accepted",
+    },
+    "/api/v1/triggers/{trigger_id}/polling": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "active": True,
+        "daily_spend_limit": None,
+        "config_json": {},
+        "next_fire_at": None,
+    },
+    "/api/v1/triggers/{trigger_id}/ongoing": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "active": True,
+        "max_concurrent_runs": 1,
+        "daily_spend_limit": None,
+        "config_json": {},
+        "next_fire_at": None,
+        "in_flight": 0,
+        "streak_status": {
+            "enabled": False,
+            "streak": 0,
+            "threshold": 0,
+            "state": "unconfigured",
+            "deactivated_reason": None,
+            "last_outcomes": [],
+        },
     },
     "/api/v1/libraries/{primitive_id}/create-pipeline": {
         "id": "00000000-0000-0000-0000-000000000010",
