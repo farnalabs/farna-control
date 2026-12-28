@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,12 @@ from farna.db.models.org_membership import OrgMembership
 from farna.db.models.scim_rejected_write import ScimRejectedWrite
 from farna.db.models.team import Team
 
+#: Surface-wide refusals: one row each per organisation, outside the row cap.
+SURFACE_RESOURCE_TYPE: Final[str] = "Directory"
+SURFACE_METHOD: Final[str] = "ANY"
+THROTTLED_KEY: Final[str] = "throttled"
+REFUSED_KEY: Final[str] = "refused"
+UNIDENTIFIED_PREFIX: Final[str] = "unidentified:"
 #: Distinct open-or-recent rows kept per organisation before further new
 #: targets are folded into one overflow row per resource type and method.
 MAX_ROWS_PER_ORG: Final[int] = 500
@@ -61,7 +67,7 @@ async def _find(session: AsyncSession, org_id: uuid.UUID, write: RejectedWrite) 
 
 async def _has_room(session: AsyncSession, org_id: uuid.UUID) -> bool:
     """Whether a new row fits, evicting the oldest acknowledged row if needed."""
-    count = await session.scalar(select(func.count()).select_from(ScimRejectedWrite).where(ScimRejectedWrite.organisation_id == org_id))
+    count = await session.scalar(select(func.count()).select_from(ScimRejectedWrite).where(ScimRejectedWrite.organisation_id == org_id, ScimRejectedWrite.resource_type != SURFACE_RESOURCE_TYPE))
     if (count or 0) < MAX_ROWS_PER_ORG:
         return True
     oldest = await session.scalar(select(ScimRejectedWrite.id).where(ScimRejectedWrite.organisation_id == org_id, ScimRejectedWrite.acknowledged_at.is_not(None)).order_by(ScimRejectedWrite.acknowledged_at).limit(1))
@@ -86,25 +92,39 @@ def _overflow(write: RejectedWrite) -> RejectedWrite:
     )
 
 
-async def record_rejected_write(session: AsyncSession, org_id: uuid.UUID, write: RejectedWrite) -> bool:
-    """Insert or coalesce one rejected write.
+def kind_of(resource_key: str) -> str:
+    """What a row stands for: one resource, or a group of rejections."""
+    if resource_key in (OVERFLOW_KEY, THROTTLED_KEY, REFUSED_KEY):
+        return resource_key
+    return "unidentified" if resource_key.startswith(UNIDENTIFIED_PREFIX) else "resource"
 
-    Returns ``True`` when this opened a warning (a new row, or one that had
-    been acknowledged), so the caller notifies administrators once rather than
-    on every provider retry.
-    """
-    now = datetime.now(UTC)
+
+async def purge_expired(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Delete acknowledged rows, and the personal data in them, past retention."""
     await session.execute(
         delete(ScimRejectedWrite).where(
             ScimRejectedWrite.organisation_id == org_id,
-            ScimRejectedWrite.acknowledged_at < now - ACKNOWLEDGED_RETENTION,
+            ScimRejectedWrite.acknowledged_at < datetime.now(UTC) - ACKNOWLEDGED_RETENTION,
         )
     )
-    existing = await _find(session, org_id, write)
-    if existing is None and not await _has_room(session, org_id):
+
+
+async def record_rejected_write(session: AsyncSession, org_id: uuid.UUID, write: RejectedWrite) -> bool:
+    """Insert or coalesce one rejected write.
+
+    Returns ``True`` only when the organisation had no open warning before this
+    write, so administrators are notified once while warnings are open rather
+    than once per resource or per provider retry.
+    """
+    now = datetime.now(UTC)
+    if session.get_bind().dialect.name == "postgresql":
+        # Serialise writers per organisation until commit, so concurrent first
+        # failures cannot each notify, and the row cap holds.
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"scim_rejected_writes:{org_id}"})
+    await purge_expired(session, org_id)
+    open_before = await session.scalar(select(ScimRejectedWrite.id).where(ScimRejectedWrite.organisation_id == org_id, ScimRejectedWrite.acknowledged_at.is_(None)).limit(1))
+    if write.resource_type != SURFACE_RESOURCE_TYPE and await _find(session, org_id, write) is None and not await _has_room(session, org_id):
         write = _overflow(write)
-        existing = await _find(session, org_id, write)
-    opened = existing is None or existing.acknowledged_at is not None
 
     table = ScimRejectedWrite.__table__
     insert: Any = postgresql.insert if session.get_bind().dialect.name == "postgresql" else sqlite.insert
@@ -148,7 +168,7 @@ async def record_rejected_write(session: AsyncSession, org_id: uuid.UUID, write:
             },
         )
     )
-    return opened
+    return open_before is None
 
 
 async def list_rejected_writes(
@@ -167,6 +187,11 @@ async def list_rejected_writes(
     open_count = await session.scalar(select(func.count()).select_from(ScimRejectedWrite).where(in_org, unacknowledged))
     result = await session.execute(select(ScimRejectedWrite).where(*filters).order_by(ScimRejectedWrite.last_failed_at.desc(), ScimRejectedWrite.id).limit(limit).offset(offset))
     return list(result.scalars().all()), int(total or 0), int(open_count or 0)
+
+
+async def count_acknowledged(session: AsyncSession, org_id: uuid.UUID) -> int:
+    count = await session.scalar(select(func.count()).select_from(ScimRejectedWrite).where(ScimRejectedWrite.organisation_id == org_id, ScimRejectedWrite.acknowledged_at.is_not(None)))
+    return int(count or 0)
 
 
 async def resolve_resource_names(session: AsyncSession, org_id: uuid.UUID, rows: Sequence[ScimRejectedWrite]) -> dict[uuid.UUID, str]:

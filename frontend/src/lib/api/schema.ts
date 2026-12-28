@@ -917,6 +917,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/scim/rejected-writes/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge Scim Rejected Writes
+         * @description Acknowledge exactly the warnings, at the revisions, the administrator was shown.
+         */
+        post: operations["acknowledge_scim_rejected_writes_api_v1_admin_scim_rejected_writes_acknowledge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": {
         parameters: {
             query?: never;
@@ -12847,6 +12867,19 @@ export interface components {
             /** Org Roles */
             org_roles?: string[];
         };
+        /** AcknowledgeItem */
+        AcknowledgeItem: {
+            /**
+             * Revision
+             * @description The revision shown when the warning was read
+             */
+            revision: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+        };
         /** AcknowledgeRequest */
         AcknowledgeRequest: {
             /**
@@ -15205,6 +15238,21 @@ export interface components {
              * Format: binary
              */
             file: string;
+        };
+        /** BulkAcknowledgeRequest */
+        BulkAcknowledgeRequest: {
+            /** Items */
+            items: components["schemas"]["AcknowledgeItem"][];
+        };
+        /** BulkAcknowledgeResponse */
+        BulkAcknowledgeResponse: {
+            /** Acknowledged */
+            acknowledged: number;
+            /**
+             * Skipped
+             * @description Warnings that changed, or were already acknowledged, since they were read
+             */
+            skipped: number;
         };
         /** BulkReassignResponse */
         BulkReassignResponse: {
@@ -25346,6 +25394,8 @@ export interface components {
             total: number;
             /** Open Count */
             open_count: number;
+            /** Acknowledged Count */
+            acknowledged_count: number;
         };
         /** ScimRejectedWriteResponse */
         ScimRejectedWriteResponse: {
@@ -25356,6 +25406,11 @@ export interface components {
             id: string;
             /** Resource Type */
             resource_type: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "resource" | "unidentified" | "overflow" | "throttled" | "refused";
             /** Resource Id */
             resource_id: string | null;
             /** Resource Name */
@@ -30988,6 +31043,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScimRejectedWriteListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    acknowledge_scim_rejected_writes_api_v1_admin_scim_rejected_writes_acknowledge_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkAcknowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkAcknowledgeResponse"];
                 };
             };
             /** @description Validation Error */

@@ -8,6 +8,15 @@ one row instead of adding one per attempt.
 
 A row never holds a token or a request body: only the identifiers needed to
 find the resource, the response status, ``scimType`` and a truncated detail.
+
+``userName`` (often an email address), ``externalId`` and ``displayName`` are
+personal data. An unacknowledged row is kept until an administrator has checked
+it; an acknowledged one is purged after
+:data:`~farna.db.crud.scim_rejected_write.ACKNOWLEDGED_RETENTION`. Rows are part
+of the organisation data export and are deleted with the organisation.
+
+Refusals that hit the whole surface (throttling, the feature being unavailable)
+are one row per organisation with ``resource_type`` ``Directory``.
 """
 
 from __future__ import annotations
@@ -34,8 +43,8 @@ class ScimRejectedWrite(OrgScoped):
     __tablename__ = "scim_rejected_writes"
     __table_args__ = (
         UniqueConstraint("organisation_id", "resource_type", "resource_key", "method", name="uq_scim_rejected_writes_target"),
-        CheckConstraint("resource_type IN ('User', 'Group')", name="ck_scim_rejected_writes_resource_type"),
-        CheckConstraint("method IN ('POST', 'PUT', 'PATCH', 'DELETE')", name="ck_scim_rejected_writes_method"),
+        CheckConstraint("resource_type IN ('User', 'Group', 'Directory')", name="ck_scim_rejected_writes_resource_type"),
+        CheckConstraint("method IN ('POST', 'PUT', 'PATCH', 'DELETE', 'ANY')", name="ck_scim_rejected_writes_method"),
         Index("ix_scim_rejected_writes_org_open", "organisation_id", "acknowledged_at", "last_failed_at"),
     )
 

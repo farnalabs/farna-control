@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -23,7 +23,10 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited, bind_audit_resource
 from farna.db.crud.scim_rejected_write import (
     acknowledge_rejected_write,
+    count_acknowledged,
+    kind_of,
     list_rejected_writes,
+    purge_expired,
     rejected_write_exists,
     resolve_resource_names,
 )
@@ -36,6 +39,7 @@ router = APIRouter(prefix="/api/v1/admin/scim/rejected-writes", tags=["admin-sci
 class ScimRejectedWriteResponse(BaseModel):
     id: uuid.UUID
     resource_type: str
+    kind: Literal["resource", "unidentified", "overflow", "throttled", "refused"]
     resource_id: uuid.UUID | None
     resource_name: str | None
     user_name: str | None
@@ -56,16 +60,31 @@ class ScimRejectedWriteListResponse(BaseModel):
     items: list[ScimRejectedWriteResponse]
     total: int
     open_count: int
+    acknowledged_count: int
 
 
 class AcknowledgeRequest(BaseModel):
     revision: int = Field(ge=1, description="The revision shown when the warning was read")
 
 
+class AcknowledgeItem(AcknowledgeRequest):
+    id: uuid.UUID
+
+
+class BulkAcknowledgeRequest(BaseModel):
+    items: list[AcknowledgeItem] = Field(min_length=1, max_length=100)
+
+
+class BulkAcknowledgeResponse(BaseModel):
+    acknowledged: int
+    skipped: int = Field(description="Warnings that changed, or were already acknowledged, since they were read")
+
+
 def _response(row: ScimRejectedWrite, name: str | None) -> ScimRejectedWriteResponse:
     return ScimRejectedWriteResponse(
         id=row.id,
         resource_type=row.resource_type,
+        kind=kind_of(row.resource_key),
         resource_id=row.resource_id,
         resource_name=name,
         user_name=row.user_name,
@@ -95,10 +114,43 @@ async def list_scim_rejected_writes(
     org_id = current_user.organisation_id
     async with session.begin():
         await set_rls_org(session, org_id)
+        await purge_expired(session, org_id)
+        acknowledged_count = await count_acknowledged(session, org_id)
         rows, total, open_count = await list_rejected_writes(session, org_id, include_acknowledged=include_acknowledged, limit=limit, offset=offset)
         names = await resolve_resource_names(session, org_id, rows)
         items = [_response(row, names.get(row.resource_id) if row.resource_id else None) for row in rows]
-    return ScimRejectedWriteListResponse(items=items, total=total, open_count=open_count)
+    return ScimRejectedWriteListResponse(items=items, total=total, open_count=open_count, acknowledged_count=acknowledged_count)
+
+
+@router.post(
+    "/acknowledge",
+    dependencies=[
+        Depends(
+            audited(
+                "scim_rejected_writes_acknowledged",
+                "scim_rejected_write",
+                principal_dep=get_current_tenant_user,
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        )
+    ],
+)
+@handle_db_errors("admin.scim_sync.acknowledge_many")
+async def acknowledge_scim_rejected_writes(
+    req: BulkAcknowledgeRequest,
+    current_user: Annotated[TenantPrincipal, require_permission("scim_sync.acknowledge")],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> BulkAcknowledgeResponse:
+    """Acknowledge exactly the warnings, at the revisions, the administrator was shown."""
+    org_id = current_user.organisation_id
+    acknowledged = 0
+    async with session.begin():
+        await set_rls_org(session, org_id)
+        for item in req.items:
+            row = await acknowledge_rejected_write(session, org_id, item.id, revision=item.revision, account_id=current_user.account_id)
+            acknowledged += row is not None
+    return BulkAcknowledgeResponse(acknowledged=acknowledged, skipped=len(req.items) - acknowledged)
 
 
 @router.post(

@@ -349,8 +349,10 @@ resolution strictly org-scoped and truthful.
 
 ### Rejected-write visibility (FAR-3656)
 
-- [x] A rejected authenticated User or Group write is recorded after the request rolls back, coalesced per target and method, notified once to admins, and cleared only by an admin acknowledging the revision they saw
+- [x] A rejected authenticated User or Group write is recorded after the request rolls back, coalesced per target and method, notified once to admins while any warning is open, and cleared only by an admin acknowledging the revision they saw
       <!-- behaviour: scim-provisioning-24 | tests: backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_rejected_group_patch_is_recorded_after_its_transaction_rolls_back, backend/tests/unit/scim/test_scim_rejected_writes.py::test_retries_coalesce_and_notify_once, backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_later_successful_request_does_not_clear_the_warning, backend/tests/unit/scim/test_scim_rejected_writes.py::test_admin_acknowledgement_clears_only_what_was_seen, backend/tests/unit/scim/test_scim_rejected_writes.py::test_non_admins_can_neither_list_nor_acknowledge -->
+- [x] Throttled requests through the SCIM rate limiter raise one organisation-wide warning, not one per user or group, and a create whose body names nothing is never merged with a different one
+      <!-- behaviour: scim-provisioning-25 | tests: backend/tests/unit/scim/test_scim_rejected_writes.py::test_requests_throttled_by_the_real_rate_limiter_raise_one_organisation_warning, backend/tests/unit/scim/test_scim_rejected_writes.py::test_different_unidentified_creates_are_never_merged -->
 
 ## Known Gaps
 

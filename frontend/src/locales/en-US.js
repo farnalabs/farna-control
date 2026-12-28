@@ -5938,9 +5938,21 @@ export default {
       "title": "Rejected changes from your identity provider ({count})",
       "advice": "Farna Control rejected these changes and your identity provider may not send them again, so access could be wrong. Compare the user or group membership with your identity provider and fix any difference before marking a warning as checked. A later successful sync does not clear it.",
       "resource": { "User": "User", "Group": "Group" },
+      "kind": {
+        "unidentified": "New user or group the request did not name",
+        "overflow": "Many other users or groups, not listed one by one",
+        "throttled": "Throttled requests (whole organisation)",
+        "refused": "Changes refused while SCIM was unavailable (whole organisation)"
+      },
       "failure": "{method} failed with status {status}, {count} time(s), last on {when}",
+      "surfaceFailure": "Refused with status {status}, last recorded on {when}",
+      "acknowledged": "Marked as checked on {when}.",
       "acknowledge": "Mark membership checked",
-      "more": "{count} more not shown. They appear as you clear these."
+      "acknowledgeNamed": "Mark membership checked for {name}",
+      "acknowledgeShown": "Mark all {count} shown as checked",
+      "showHistory": "Show checked warnings",
+      "hideHistory": "Hide checked warnings",
+      "more": "{count} more not shown."
     },
     "agents": {
       "AgentInheritanceSummary": {

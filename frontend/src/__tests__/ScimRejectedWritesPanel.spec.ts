@@ -15,6 +15,7 @@ const BASE_URL = '/api/v1/admin/scim/rejected-writes'
 function item(overrides: Record<string, unknown> = {}) {
   return {
     id: 'w-1',
+    kind: 'resource',
     resource_type: 'Group',
     resource_id: 'g-1',
     resource_name: 'Platform',
@@ -34,8 +35,8 @@ function item(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function list(items: unknown[], openCount = items.length) {
-  return { items, total: openCount, open_count: openCount }
+function list(items: unknown[], openCount = items.length, acknowledgedCount = 0) {
+  return { items, total: openCount, open_count: openCount, acknowledged_count: acknowledgedCount }
 }
 
 async function mountPanel() {
@@ -90,7 +91,7 @@ describe('ScimRejectedWritesPanel', () => {
     ])
     expect(rows[1].text()).toContain('DELETE failed with status 409')
     expect(wrapper.text()).toContain('identity provider')
-    expect(wrapper.text()).toContain('3 more not shown')
+    expect(wrapper.text()).toContain('3 more not shown.')
   })
 
   it('acknowledges the revision that was shown and reloads', async () => {
@@ -103,6 +104,66 @@ describe('ScimRejectedWritesPanel', () => {
 
     expect(mockPost).toHaveBeenCalledWith(`${BASE_URL}/w-1/acknowledge`, { revision: 2 })
     expect(wrapper.find('[data-testid="scim-sync-panel"]').exists()).toBe(false)
+  })
+
+  it('labels grouped rejections instead of showing an empty name', async () => {
+    mockGet.mockResolvedValue(
+      list([
+        item({ id: 'o', kind: 'overflow', resource_name: null, resource_id: null }),
+        item({ id: 't', kind: 'throttled', resource_type: 'Directory', method: 'ANY', status_code: 429, resource_name: null }),
+        item({ id: 'r', kind: 'refused', resource_type: 'Directory', method: 'ANY', status_code: 402, resource_name: null }),
+        item({ id: 'u', kind: 'unidentified', resource_type: 'User', resource_name: null, resource_id: null }),
+      ]),
+    )
+
+    const wrapper = await mountPanel()
+
+    const rows = wrapper.findAll('[data-testid="scim-sync-item"]')
+    expect(rows.map(row => row.find('p').text())).toEqual([
+      'Many other users or groups, not listed one by one',
+      'Throttled requests (whole organisation)',
+      'Changes refused while SCIM was unavailable (whole organisation)',
+      'New user or group the request did not name',
+    ])
+    expect(rows[1].text()).toContain('Refused with status 429')
+    expect(rows[1].text()).not.toContain('time(s)')
+  })
+
+  it('names the user or group in each button and acknowledges all that are shown', async () => {
+    mockGet.mockResolvedValueOnce(list([item(), item({ id: 'w-2', resource_name: 'Ops', revision: 5 })])).mockResolvedValue(list([]))
+    mockPost.mockResolvedValue({})
+    const wrapper = await mountPanel()
+
+    const labels = wrapper.findAll('[data-testid="scim-sync-acknowledge"]').map(button => button.attributes('aria-label'))
+    expect(labels).toEqual(['Mark membership checked for Group: Platform', 'Mark membership checked for Group: Ops'])
+    await wrapper.find('[data-testid="scim-sync-acknowledge-all"]').trigger('click')
+    await flushPromises()
+
+    expect(mockPost).toHaveBeenCalledWith(`${BASE_URL}/acknowledge`, {
+      items: [
+        { id: 'w-1', revision: 2 },
+        { id: 'w-2', revision: 5 },
+      ],
+    })
+  })
+
+  it('shows and hides checked warnings, even when none are open', async () => {
+    const checked = item({ acknowledged_at: '2026-12-27T12:00:00Z' })
+    mockGet.mockImplementation((url: string) => Promise.resolve(url === BASE_URL ? list([], 0, 1) : { ...list([checked], 0, 1), total: 1 }))
+    const wrapper = await mountPanel()
+    const toggle = () => wrapper.find('[data-testid="scim-sync-history"]')
+
+    await toggle().trigger('click')
+    await flushPromises()
+
+    expect(mockGet).toHaveBeenLastCalledWith(`${BASE_URL}?include_acknowledged=true`)
+    expect(wrapper.find('[data-testid="scim-sync-item"]').text()).toContain('Marked as checked on')
+    expect(wrapper.find('[data-testid="scim-sync-acknowledge"]').exists()).toBe(false)
+
+    await toggle().trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="scim-sync-item"]').exists()).toBe(false)
   })
 
   it('keeps the warning and shows why when it changed since it was read', async () => {

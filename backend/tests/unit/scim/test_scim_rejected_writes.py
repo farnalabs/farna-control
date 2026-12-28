@@ -24,8 +24,9 @@ from starlette.types import Message, Receive, Scope, Send
 
 from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.main import app
+from farna.api.middleware.rate_limiter import ScimRateLimitMiddleware
 from farna.api.scim import rejected_writes
-from farna.api.scim.rejected_writes import MAX_INSPECTED_BYTES, ScimRejectedWriteMiddleware, build_rejected_write
+from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware, build_rejected_write
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_auth import get_scim_plan_context
@@ -120,6 +121,11 @@ class _Database:
         return bool(self.run(lambda session: crud.record_rejected_write(session, org_id, write)))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_throttle_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rejected_writes, "_surface_written", {})
+
+
 @pytest.fixture
 def database(tmp_path: Path) -> Generator[_Database, None, None]:
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'scim-rejected.db'}")
@@ -191,6 +197,123 @@ def test_retries_coalesce_and_notify_once(client: TestClient, database: _Databas
     (row,) = database.rows()
     assert (row.failure_count, row.revision) == (3, 3)
     assert len(database.notifications()) == 1
+
+
+def test_many_failing_targets_notify_once_while_any_warning_is_open(client: TestClient, database: _Database) -> None:
+    for _ in range(3):
+        client.delete(f"/scim/v2/Groups/{uuid.uuid4()}", headers=AUTH_HEADERS)
+    assert len(database.notifications()) == 1
+
+    database.run(lambda session: session.execute(update(ScimRejectedWrite).values(acknowledged_at=datetime.now(UTC))))
+    client.delete(f"/scim/v2/Groups/{uuid.uuid4()}", headers=AUTH_HEADERS)
+
+    assert len(database.notifications()) == 2
+
+
+class _ExhaustedRegistry:
+    """A shared bucket with nothing left, as during a large first sync."""
+
+    async def check(self, _key: str, _max_requests: int, _window_s: int) -> bool:
+        return False
+
+
+def test_requests_throttled_by_the_real_rate_limiter_raise_one_organisation_warning(client: TestClient, database: _Database) -> None:
+    limiter = ScimRateLimitMiddleware(app, settings=_settings(scim_token=SCIM_TOKEN), registry=_ExhaustedRegistry())
+    stack = ScimRejectedWriteMiddleware(limiter)
+
+    async def with_app(scope: Scope, receive: Receive, send: Send) -> None:
+        scope["app"] = app
+        await stack(scope, receive, send)
+
+    persisted = AsyncMock(wraps=rejected_writes._persist)
+    with patch.object(rejected_writes, "_persist", persisted):
+        throttled_client = TestClient(with_app)
+        responses = [throttled_client.delete(f"/scim/v2/Groups/{uuid.uuid4()}", headers=AUTH_HEADERS) for _ in range(20)]
+
+    assert [response.status_code for response in responses] == [429] * 20
+    assert persisted.await_count == 1
+    assert [(row.resource_type, row.resource_key, row.method, row.status_code) for row in database.rows()] == [("Directory", "throttled", "ANY", 429)]
+    assert len(database.notifications()) == 1
+
+
+def test_the_organisation_warning_is_written_again_after_the_interval(recorded_clock: list[float]) -> None:
+    due = [rejected_writes._surface_write_due(ORG_ID, "throttled")]
+    recorded_clock[0] += rejected_writes.SURFACE_WRITE_INTERVAL_SECONDS - 1
+    due.append(rejected_writes._surface_write_due(ORG_ID, "throttled"))
+    recorded_clock[0] += 2
+    due.append(rejected_writes._surface_write_due(ORG_ID, "throttled"))
+
+    assert due == [True, False, True]
+
+
+@pytest.fixture
+def recorded_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    clock = [1000.0]
+    monkeypatch.setattr(rejected_writes.time, "monotonic", lambda: clock[0])
+    return clock
+
+
+def test_an_unlicensed_plan_raises_one_organisation_warning(client: TestClient, database: _Database) -> None:
+    app.dependency_overrides[get_scim_plan_context] = lambda: DbPlanContext(FeatureFlagRegistry(current_tier="community"))
+
+    responses = [client.delete(f"/scim/v2/Groups/{uuid.uuid4()}", headers=AUTH_HEADERS) for _ in range(3)]
+
+    assert {response.status_code for response in responses} == {402}
+    (row,) = database.rows()
+    assert (row.resource_type, row.resource_key, row.failure_count) == ("Directory", "refused", 1)
+
+
+def test_a_notification_failure_does_not_lose_the_warning(client: TestClient, database: _Database, caplog: pytest.LogCaptureFixture) -> None:
+    with patch.object(rejected_writes, "create_notification", new=AsyncMock(side_effect=RuntimeError("no notifications"))):
+        client.delete(_GROUP_URL.replace(str(_TEAM_ID), str(uuid.uuid4())), headers=AUTH_HEADERS)
+
+    assert len(database.rows()) == 1
+    assert any(record.getMessage().startswith("scim.rejected_write.notify_failed") for record in caplog.records)
+
+
+def test_logs_carry_no_identifiers_from_the_body_and_no_database_error_text(client: TestClient, database: _Database, caplog: pytest.LogCaptureFixture) -> None:
+    failure = RuntimeError("INSERT parameters: private@example.com")
+    with patch.object(rejected_writes, "record_rejected_write", new=AsyncMock(side_effect=failure)), caplog.at_level(logging.DEBUG, logger=rejected_writes.__name__):
+        client.post("/scim/v2/Users", json={"userName": "private@example.com"}, headers=AUTH_HEADERS)
+
+    own = [record for record in caplog.records if record.name == rejected_writes.__name__]
+    assert own
+    logged = " ".join(f"{record.getMessage()} {record.__dict__}" for record in own)
+    assert "private@example.com" not in logged
+    assert all(record.exc_info is None for record in own)
+
+
+def test_the_row_cap_does_not_swallow_the_organisation_warning(database: _Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(crud, "MAX_ROWS_PER_ORG", 1)
+    database.record(_write("a"))
+
+    database.record(crud.RejectedWrite("Directory", "throttled", None, None, None, None, "ANY", 429, None, "throttled"))
+
+    assert sorted(row.resource_key for row in database.rows()) == ["a", "throttled"]
+
+
+def test_bulk_acknowledgement_clears_only_the_revisions_shown(client: TestClient, database: _Database) -> None:
+    database.record(_write("a"))
+    database.record(_write("b"))
+    shown = [{"id": str(row.id), "revision": row.revision} for row in database.rows()]
+    database.record(_write("b"))
+
+    response = client.post(f"{_ADMIN_URL}/acknowledge", json={"items": shown})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"acknowledged": 1, "skipped": 1}
+    listed = client.get(_ADMIN_URL).json()
+    assert (listed["open_count"], listed["acknowledged_count"]) == (1, 1)
+
+
+def test_listing_purges_expired_checked_warnings(client: TestClient, database: _Database) -> None:
+    database.record(_write("old"))
+    _acknowledge_all(database, at=datetime.now(UTC) - crud.ACKNOWLEDGED_RETENTION - timedelta(days=1))
+
+    listed = client.get(_ADMIN_URL, params={"include_acknowledged": True}).json()
+
+    assert (listed["total"], listed["acknowledged_count"]) == (0, 0)
+    assert not database.rows()
 
 
 def test_a_later_successful_request_does_not_clear_the_warning(client: TestClient, database: _Database) -> None:
@@ -316,7 +439,7 @@ def recorded() -> Generator[AsyncMock, None, None]:
         yield record
 
 
-def test_a_throttled_write_is_recorded_and_the_streamed_error_forwarded_intact(recorded: AsyncMock) -> None:
+def test_a_streamed_error_is_recorded_and_forwarded_intact(recorded: AsyncMock) -> None:
     async def throttled(receive: Receive, send: Send) -> None:
         await _drain(receive)
         await send({"type": "http.response.start", "status": 429, "headers": []})
@@ -352,8 +475,9 @@ def test_a_crash_after_the_response_started_is_not_recorded_twice(recorded: Asyn
     assert recorded.await_count == 0
 
 
-def test_an_oversized_body_reaches_the_app_whole_but_is_not_inspected(recorded: AsyncMock) -> None:
-    chunks = [b"x" * MAX_INSPECTED_BYTES, b"y" * 10, b"z"]
+def test_an_oversized_body_reaches_the_app_whole_but_is_not_inspected(recorded: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rejected_writes, "MAX_INSPECTED_BYTES", 16)
+    chunks = [b"x" * 16, b"y" * 10, b"z"]
     seen: list[bytes] = []
 
     async def refuse(receive: Receive, send: Send) -> None:
@@ -364,7 +488,39 @@ def test_an_oversized_body_reaches_the_app_whole_but_is_not_inspected(recorded: 
     _Recorder(refuse).call(chunks)
 
     assert seen == [b"".join(chunks)]
-    assert not recorded.await_args.args[2]
+    assert recorded.await_args.args[2] is None
+
+
+def test_a_large_group_body_is_still_identified(client: TestClient, database: _Database) -> None:
+    body = {
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+        "members": [{"value": str(uuid.uuid4())} for _ in range(3000)],
+        "externalId": "big-1",
+        "displayName": "Everyone",
+    }
+    assert len(json.dumps(body)) > 64 * 1024
+
+    response = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
+
+    assert response.status_code >= 400, response.text
+    (row,) = database.rows()
+    assert (row.display_name, row.external_id, row.resource_key) == ("Everyone", "big-1", "externalId:big-1")
+
+
+def test_different_unidentified_creates_are_never_merged() -> None:
+    def key(body: bytes | None) -> str:
+        write = build_rejected_write("POST", "/scim/v2/Users", body, 400, b"{}")
+        assert write is not None
+        return write.resource_key
+
+    first, second = key(b"{broken-1"), key(b"{broken-2")
+    retry = key(b"{broken-1")
+    assert first != second
+    assert retry == first
+    # Nothing to compare (too large, or empty): every attempt stays its own row.
+    assert len({key(None) for _ in range(3)}) == 3
+    assert len({key(b"") for _ in range(3)}) == 3
+    assert crud.kind_of(key(None)) == "unidentified"
 
 
 def test_paths_outside_users_and_groups_pass_straight_through(recorded: AsyncMock) -> None:
@@ -372,8 +528,16 @@ def test_paths_outside_users_and_groups_pass_straight_through(recorded: AsyncMoc
         await send({"type": "http.response.start", "status": 404, "headers": []})
         await send({"type": "http.response.body", "body": b""})
 
-    for path in ("/scim/v2/Bulk", "/api/v1/users"):
-        _Recorder(not_found).call([b"{}"], path=path)
+    for method, path in (
+        ("POST", "/scim/v2/Bulk"),
+        ("POST", "/api/v1/users"),
+        ("POST", "/scim/v2/.search"),
+        ("POST", "/scim/v2/Users/.search"),
+        ("DELETE", "/scim/v2/Users/.search"),
+        ("DELETE", "/scim/v2/Users"),
+        ("PATCH", "/scim/v2/Groups/abc/members"),
+    ):
+        _Recorder(not_found).call([b"{}"], path=path, method=method)
 
     assert recorded.await_count == 0
 
@@ -383,11 +547,10 @@ def test_paths_outside_users_and_groups_pass_straight_through(recorded: AsyncMoc
     [
         (b'{"externalId": "E-1", "displayName": "Ops"}', "externalId:E-1"),
         (b'{"displayName": "Ops"}', "displayName:ops"),
-        (b'["not", "an", "object"]', "unidentified"),
     ],
 )
 def test_group_create_keys_fall_back_through_the_identifiers(body: bytes, key: str) -> None:
-    write = build_rejected_write("POST", "/scim/v2/Groups/", body, 503, b'{"detail": "internal table name"}')
+    write = build_rejected_write("POST", "/scim/v2/Groups/", body, 500, b'{"detail": "internal table name"}')
 
     assert write is not None
     assert write.resource_key == key
@@ -419,7 +582,7 @@ def test_new_targets_beyond_the_cap_fold_into_one_overflow_row(database: _Databa
 
     opened = [database.record(_write(name)) for name in ("a", "b", "c", "d", "a")]
 
-    assert opened == [True, True, True, False, False]
+    assert opened == [True, False, False, False, False]
     rows = {row.resource_key: row for row in database.rows()}
     assert sorted(rows) == ["a", "b", "overflow"]
     assert (rows["overflow"].failure_count, rows["overflow"].user_name) == (2, None)
@@ -518,7 +681,9 @@ def test_non_admins_can_neither_list_nor_acknowledge(client: TestClient, databas
     listed = client.get(_ADMIN_URL)
     acknowledged = client.post(f"{_ADMIN_URL}/{row.id}/acknowledge", json={"revision": 1})
 
-    assert [listed.status_code, acknowledged.status_code] == [403, 403]
+    bulk = client.post(f"{_ADMIN_URL}/acknowledge", json={"items": [{"id": str(row.id), "revision": 1}]})
+
+    assert [listed.status_code, acknowledged.status_code, bulk.status_code] == [403, 403, 403]
     assert database.rows()[0].acknowledged_at is None
 
 

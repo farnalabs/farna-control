@@ -83,8 +83,8 @@ def upgrade() -> None:
             name="scim_rejected_writes_acknowledged_by_fkey",
         ),
         sa.UniqueConstraint("organisation_id", "resource_type", "resource_key", "method", name="uq_scim_rejected_writes_target"),
-        sa.CheckConstraint("resource_type IN ('User', 'Group')", name="ck_scim_rejected_writes_resource_type"),
-        sa.CheckConstraint("method IN ('POST', 'PUT', 'PATCH', 'DELETE')", name="ck_scim_rejected_writes_method"),
+        sa.CheckConstraint("resource_type IN ('User', 'Group', 'Directory')", name="ck_scim_rejected_writes_resource_type"),
+        sa.CheckConstraint("method IN ('POST', 'PUT', 'PATCH', 'DELETE', 'ANY')", name="ck_scim_rejected_writes_method"),
     )
     op.create_index("ix_scim_rejected_writes_organisation_id", _TABLE, ["organisation_id"])
     op.create_index("ix_scim_rejected_writes_org_open", _TABLE, ["organisation_id", "acknowledged_at", "last_failed_at"])
