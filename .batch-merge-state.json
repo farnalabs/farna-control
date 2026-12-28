@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac",
-  "batch_head_sha": "02776d2a66b1149e33ab20c8a9dcbc2c851b81a9",
+  "batch_head_sha": "c431e8b77e6894d3c4fee2c50d6bbff88414eb61",
   "batch_id": "1798423295-66eebe36",
   "branch": "batch/1798423295-66eebe36",
-  "checkpointed_at": "2026-12-28T02:02:30Z",
+  "checkpointed_at": "2026-12-28T02:02:33Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -83,6 +83,13 @@
       "included_count": 11,
       "pending_count": 1,
       "pr_number": 4844
+    },
+    {
+      "checkpointed_at": "2026-12-28T02:02:33Z",
+      "head_sha": "c431e8b77e6894d3c4fee2c50d6bbff88414eb61",
+      "included_count": 12,
+      "pending_count": 0,
+      "pr_number": 4845
     }
   ],
   "created_at": "2026-12-28T02:01:36Z",
@@ -269,13 +276,7 @@
       ],
       "number": 4844,
       "title": "fix(FAR-366) [partial]: code_smells - .github dedup script SonarCloud findings"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "sonarqube/code-smells-7",
       "head_sha": "867982f0af9462ce46b7da0f2c7c267a0d6957da",
@@ -289,8 +290,13 @@
       "title": "fix(FAR-366) [partial]: code_smells - launcher upgrade SonarCloud findings"
     }
   ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T02:02:30Z",
+  "updated_at": "2026-12-28T02:02:33Z",
   "version": 1
 }
