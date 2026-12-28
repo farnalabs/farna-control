@@ -988,20 +988,7 @@ async def _reconcile_agent_entity(
     try:
         async with session.begin_nested():
             agent.prompt_template = prompt
-            agent.description = fields["description"]
-            if isinstance(fields.get("is_executable"), bool):
-                agent.is_executable = fields["is_executable"]
-            agent.connector_type_refs = fields["connector_type_refs"] or []
-            agent.checks = fields["checks"]
-            agent.retry_policy = fields["retry_policy"] or {}
-            agent.token_budget = fields["token_budget"]
-
-            input_slug = fields["input_schema_slug"]
-            if isinstance(input_slug, str) and input_slug in schema_slug_map:
-                agent.input_schema_id = schema_slug_map[input_slug]
-            output_slug = fields["output_schema_slug"]
-            if isinstance(output_slug, str) and output_slug in schema_slug_map:
-                agent.output_schema_id = schema_slug_map[output_slug]
+            _apply_agent_content_fields(agent, fields, schema_slug_map)
             if not await _reconcile_agent_version(
                 session,
                 org_id,
@@ -1020,6 +1007,24 @@ async def _reconcile_agent_entity(
     except ValueError as exc:
         raise CollectionUpgradeError(f"Agent entity {entity_id} reconciliation failed: {exc}") from exc
     return True
+
+
+def _apply_agent_content_fields(
+    agent: Agent,
+    fields: dict[str, Any],
+    schema_slug_map: dict[str, uuid.UUID],
+) -> None:
+    agent.description = fields["description"]
+    if isinstance(fields.get("is_executable"), bool):
+        agent.is_executable = fields["is_executable"]
+    agent.connector_type_refs = fields["connector_type_refs"] or []
+    agent.checks = fields["checks"]
+    agent.retry_policy = fields["retry_policy"] or {}
+    agent.token_budget = fields["token_budget"]
+    for slug_key, id_attr in (("input_schema_slug", "input_schema_id"), ("output_schema_slug", "output_schema_id")):
+        slug = fields[slug_key]
+        if isinstance(slug, str) and slug in schema_slug_map:
+            setattr(agent, id_attr, schema_slug_map[slug])
 
 
 def _schema_slug_map(pin_entity_ids: dict[str, dict[str, list[str]]]) -> dict[str, uuid.UUID]:

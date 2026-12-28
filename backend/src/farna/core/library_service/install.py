@@ -1734,20 +1734,58 @@ def _agent_bundle_entry(
         "mcp_servers": copy.deepcopy(list(content.get("mcp_servers") or [])),
         "secret_refs": copy.deepcopy(list(content.get("secret_refs") or [])),
     }
+    _apply_agent_schema_refs(entry, content, schema_ids_by_slug)
+    _validate_agent_bundle_entry(pin, content, entry)
+    return entry
+
+
+def _apply_agent_schema_refs(
+    entry: dict[str, Any],
+    content: Mapping[str, Any],
+    schema_ids_by_slug: dict[str, str],
+) -> None:
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = content.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:
             entry[id_key] = schema_ids_by_slug[slug_ref]
+
+
+def _agent_primitive_label(
+    pin: LibraryPrimitive | SimpleNamespace,
+    content: Mapping[str, Any],
+    entry: Mapping[str, Any],
+) -> str:
+    for candidate in (
+        getattr(pin, "slug", None),
+        content.get("slug"),
+        getattr(pin, "name", None),
+        entry.get("name"),
+    ):
+        if candidate:
+            return str(candidate)
+    return "<unknown>"
+
+
+def _is_valid_agent_version(raw_version: Any) -> bool:
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int):
+        return False
+    return raw_version >= 1
+
+
+def _validate_agent_bundle_entry(
+    pin: LibraryPrimitive | SimpleNamespace,
+    content: Mapping[str, Any],
+    entry: dict[str, Any],
+) -> None:
     # A versioned library agent needs an explicit positive version number when
     # it declares snippet/file/secret composition; legacy entries simply omit it.
     raw_version = entry["agent_version"]
-    if raw_version is not None and (not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version < 1):
-        label = getattr(pin, "slug", None) or content.get("slug") or getattr(pin, "name", None) or entry.get("name") or "<unknown>"
+    if raw_version is not None and not _is_valid_agent_version(raw_version):
+        label = _agent_primitive_label(pin, content, entry)
         raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid agent_version")
     if not isinstance(entry["is_executable"], bool):
-        label = getattr(pin, "slug", None) or content.get("slug") or getattr(pin, "name", None) or entry.get("name") or "<unknown>"
+        label = _agent_primitive_label(pin, content, entry)
         raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid is_executable")
-    return entry
 
 
 def _append_agent_pin(

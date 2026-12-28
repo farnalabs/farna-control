@@ -1680,6 +1680,56 @@ async def _export_parent_extends(
     return {"agent": parent_agent.slug, "version": parent.version_no}
 
 
+def _version_or_agent_field(version: AgentVersion, agent: Agent, attr: str) -> Any:
+    value = getattr(version, attr)
+    return value if value is not None else getattr(agent, attr, None)
+
+
+async def _export_child_version_payload(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    version: AgentVersion,
+) -> dict[str, Any]:
+    snippet_defs, snippet_refs = await _export_child_snippets(session, org_id, version)
+    return {
+        "snippet_defs": snippet_defs,
+        "snippet_refs": snippet_refs,
+        "files": await _db_files(session, org_id, version),
+        "mcp_servers": await _db_export_mcp_servers(session, org_id, version),
+        "secret_refs": await _db_secret_refs(session, org_id, version),
+        "model_class": version.model_class,
+        "harness": version.harness,
+        "permissions": dict(version.permissions_json or {}),
+        "capabilities": list(version.required_environment_capabilities or []),
+    }
+
+
+async def _export_root_version_payload(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    version: AgentVersion,
+    refs: list[Any],
+    snippets: list[dict[str, Any]],
+    resolved_json: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    if resolved_json is not None:
+        snippet_defs, snippet_refs = await _export_resolved_snippets(session, org_id, resolved_json)
+    else:
+        snippet_defs, snippet_refs = _export_direct_snippets(refs, snippets)
+    model_class, harness, permissions, capabilities = _export_resolved_overrides(version, resolved_json)
+    return {
+        "snippet_defs": snippet_defs,
+        "snippet_refs": snippet_refs,
+        "files": await _export_files(session, org_id, version, resolved_json),
+        "mcp_servers": await _export_mcp_servers(session, org_id, version, resolved_json),
+        "secret_refs": await _export_secret_refs(session, org_id, version, resolved_json),
+        "model_class": model_class,
+        "harness": harness,
+        "permissions": permissions,
+        "capabilities": capabilities,
+    }
+
+
 async def export_agent_version_fields(
     session: AsyncSession,
     agent: Agent,
@@ -1691,29 +1741,9 @@ async def export_agent_version_fields(
     org_id = agent.organisation_id
     resolved_json = version.resolved_json if isinstance(version.resolved_json, Mapping) else None
     if version.parent_version_id is not None:
-        snippet_defs, snippet_refs = await _export_child_snippets(session, org_id, version)
-        files = await _db_files(session, org_id, version)
-        mcp_servers = await _db_export_mcp_servers(session, org_id, version)
-        secret_refs = await _db_secret_refs(session, org_id, version)
-        model_class = version.model_class
-        harness = version.harness
-        permissions = dict(version.permissions_json or {})
-        capabilities = list(version.required_environment_capabilities or [])
-        prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
-        token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
-        agent_commands = version.agent_commands if version.agent_commands is not None else getattr(agent, "agent_commands", None)
+        payload = await _export_child_version_payload(session, org_id, version)
     else:
-        if resolved_json is not None:
-            snippet_defs, snippet_refs = await _export_resolved_snippets(session, org_id, resolved_json)
-        else:
-            snippet_defs, snippet_refs = _export_direct_snippets(refs, snippets)
-        files = await _export_files(session, org_id, version, resolved_json)
-        mcp_servers = await _export_mcp_servers(session, org_id, version, resolved_json)
-        secret_refs = await _export_secret_refs(session, org_id, version, resolved_json)
-        model_class, harness, permissions, capabilities = _export_resolved_overrides(version, resolved_json)
-        prompt_template = version.prompt_template if version.prompt_template is not None else getattr(agent, "prompt_template", None)
-        token_budget = version.token_budget if version.token_budget is not None else getattr(agent, "token_budget", None)
-        agent_commands = version.agent_commands if version.agent_commands is not None else getattr(agent, "agent_commands", None)
+        payload = await _export_root_version_payload(session, org_id, version, refs, snippets, resolved_json)
     fields: dict[str, Any] = {
         "kind": version.kind,
         "agent_version_id": str(version.id),
@@ -1723,19 +1753,19 @@ async def export_agent_version_fields(
         "slug": getattr(agent, "slug", None),
         "is_executable": bool(getattr(agent, "is_executable", True)),
         "parent_version_id": str(version.parent_version_id) if version.parent_version_id is not None else None,
-        "harness": harness,
-        "model_class": model_class,
-        "prompt_template": prompt_template,
-        "token_budget": token_budget,
-        "agent_commands": agent_commands,
+        "harness": payload["harness"],
+        "model_class": payload["model_class"],
+        "prompt_template": _version_or_agent_field(version, agent, "prompt_template"),
+        "token_budget": _version_or_agent_field(version, agent, "token_budget"),
+        "agent_commands": _version_or_agent_field(version, agent, "agent_commands"),
         "schema_profile": version.schema_profile,
-        "required_environment_capabilities": capabilities,
-        "permissions_json": permissions,
-        "snippets": snippet_defs,
-        "snippet_refs": snippet_refs,
-        "files": files,
-        "mcp_servers": mcp_servers,
-        "secret_refs": secret_refs,
+        "required_environment_capabilities": payload["capabilities"],
+        "permissions_json": payload["permissions"],
+        "snippets": payload["snippet_defs"],
+        "snippet_refs": payload["snippet_refs"],
+        "files": payload["files"],
+        "mcp_servers": payload["mcp_servers"],
+        "secret_refs": payload["secret_refs"],
     }
     parent_extends = await _export_parent_extends(session, org_id, version)
     if parent_extends is not None:
