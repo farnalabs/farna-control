@@ -263,17 +263,49 @@ describe('ForgeEnforcement forge-specific guidance', () => {
       ['forgejo', 'in Forgejo'],
     ] as const
     for (const [connectorType, forgeName] of cases) {
-      const wrapper = mountNotice(
-        mapForgeEnforcement(enforcement({ connector_type: connectorType, reason: 'status_checks_not_required' })),
-      )
+      for (const reason of ADVISORY_REASONS) {
+        const wrapper = mountNotice(
+          mapForgeEnforcement(enforcement({ connector_type: connectorType, reason })),
+        )
 
-      const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
-      expect(remediation).toContain('required status check contexts')
-      expect(remediation).toContain(forgeName)
-      expect(remediation).not.toContain('GitHub App')
-      expect(remediation).not.toContain('enforce_admins')
-      wrapper.unmount()
+        const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+        expect(remediation, reason).toContain('farna-control/verdict')
+        expect(remediation, reason).toContain('required status check contexts')
+        expect(remediation, reason).toContain(forgeName)
+        expect(remediation, reason).not.toContain('GitHub App')
+        expect(remediation, reason).not.toContain('enforce_admins')
+        expect(remediation, reason).not.toContain('bypassing is turned off')
+        wrapper.unmount()
+      }
     }
+  })
+
+  it('states the verified Gitea admin caveat without inventing an admin setting', () => {
+    const wrapper = mountNotice(
+      mapForgeEnforcement(enforcement({ connector_type: 'gitea', reason: 'not_required' })),
+    )
+
+    const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+    expect(remediation).toContain('Repository administrators can still bypass branch protection with a force merge')
+    expect(remediation).toContain('Gitea 1.22 has no setting to enforce the rule on admins')
+    expect(remediation).not.toContain('apply_to_admins')
+    expect(remediation).not.toContain('Apply to admins')
+    expect(remediation).not.toContain('enforce_admins')
+    wrapper.unmount()
+  })
+
+  it('states the verified Forgejo admin caveats with the apply_to_admins setting', () => {
+    const wrapper = mountNotice(
+      mapForgeEnforcement(enforcement({ connector_type: 'forgejo', reason: 'not_required' })),
+    )
+
+    const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+    expect(remediation).toContain('Apply to admins')
+    expect(remediation).toContain('apply_to_admins')
+    expect(remediation).toContain('Instance administrators can still bypass branch protection')
+    expect(remediation).not.toContain('enforce_admins')
+    expect(remediation).not.toContain('Gitea 1.22')
+    wrapper.unmount()
   })
 
   it('renders generic app-pinned guidance for Gitea and Forgejo', () => {
