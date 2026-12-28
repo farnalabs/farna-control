@@ -174,7 +174,7 @@ def test_skips_when_a_fix_push_followed_an_approval(trailing_comment: bool) -> N
 
     assert skip is True
     assert "same SHA" in reason
-    verdict, _ = dedup.approval_verdict(reviews, commits, HEAD)
+    verdict, _ = dedup.approval_verdict(reviews, HEAD)
     assert verdict == "ok"
 
 

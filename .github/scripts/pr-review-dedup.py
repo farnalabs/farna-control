@@ -79,7 +79,7 @@ def committed_after(c: Commit, epoch: int) -> bool:
     return ce > epoch
 
 
-def approval_verdict(reviews: list[Review], commits: list[Commit], head_sha: str | None = None) -> tuple[str, str]:
+def approval_verdict(reviews: list[Review], head_sha: str | None = None) -> tuple[str, str]:
     """Return (verdict, reason): ``ok`` when an APPROVED review persists, else ``stale``.
 
     An APPROVED review persists across later pushes; a later CHANGES_REQUESTED
@@ -120,7 +120,7 @@ def uncovered_reason(anchor: Review, commits: list[Commit]) -> str | None:
     if not commits:
         return "commit list is empty"
     if anchor.get("state") == "APPROVED":
-        verdict, reason = approval_verdict([anchor], commits)
+        verdict, reason = approval_verdict([anchor])
         return None if verdict == "ok" else f"merge guard says stale: {reason}"
     try:
         review_epoch = parse_iso(anchor.get("submitted_at") or "")
