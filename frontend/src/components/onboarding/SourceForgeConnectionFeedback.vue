@@ -12,12 +12,14 @@
     v-else-if="state === 'error' && errorMessage"
     :message="errorMessage"
     :on-retry="handleRetry"
+    :retryable="!busy"
     retry-test-id="first-run-wizard-source-connection-retry"
     compact
     data-testid="first-run-wizard-source-connection-error"
   >
     <template #actions>
       <Button
+        v-if="!busy"
         type="button"
         variant="plain"
         size="sm"
@@ -52,6 +54,7 @@ defineProps<{
   errorMessage: string | null
   connectedName: string | null
   providerLabel: string
+  busy?: boolean
 }>()
 
 const emit = defineEmits<{

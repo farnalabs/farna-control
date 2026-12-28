@@ -20,7 +20,7 @@
       :scope-labels="scopeLabels"
       :token-scopes="requiredTokenScopes"
       :provider-label="providerLabel"
-      :missing-capabilities="missingCapabilities"
+      :goal-label="goalLabel"
       :goal-supported="goalSupported"
       :token-scopes-note="tokenScopesNote"
     />
@@ -67,6 +67,7 @@
       :error-message="connectionErrorMessageValue"
       :connected-name="connectedConnector?.connectorName ?? null"
       :provider-label="providerLabel"
+      :busy="connectionCleanupPending"
       @retry="retryConnection"
       @change="chooseNewConnection"
     />
@@ -169,13 +170,13 @@ const {
   connectionError,
   connectedConnector,
   restoreSettled,
+  connectionCleanupPending,
   showBaseUrl,
   showOrganization,
   baseUrlPlaceholder,
   jobScopes,
   requiredTokenScopes,
   terminology,
-  missingCapabilities,
   goalSupported,
   existingForProvider,
   canConnect,
@@ -193,6 +194,7 @@ const {
 })
 
 const providerLabel = computed(() => t(`components.onboarding.OnboardingSourceStep.providers.${provider.value}`))
+const goalLabel = computed(() => t(`components.onboarding.FirstRunWizard.goal_${props.goal}_label`))
 const connectName = computed(() => connectorNameFor(provider.value))
 
 const repositoryNounLower = computed(() => t(

@@ -283,6 +283,38 @@ describe('SourceForgeTargetPicker', () => {
     ])
   })
 
+  it('preserves a selected pull request target branch when branches resolve later', async () => {
+    const branchesPending = deferred<ReturnType<typeof listResponse>>()
+    getMock.mockImplementation(async (url: string) => {
+      if (url.endsWith('/repositories')) return listResponse('github', [repoItem()])
+      if (url.endsWith('/branches')) return branchesPending.promise
+      if (url.endsWith('/pull-requests')) {
+        return listResponse('github', [{ number: 7, title: 'Fix bug', target_branch: 'main', source_branch: 'feature' }])
+      }
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    const wrapper = mountPicker({ goal: 'review_pr' })
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-pull-request').vm.$emit('update:modelValue', '7')
+    await settle()
+
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: '7' },
+    ])
+
+    branchesPending.resolve(listResponse('github', [
+      { name: 'develop', commit_sha: 'a' },
+      { name: 'main', commit_sha: 'b' },
+    ]))
+    await settle()
+
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: '7' },
+    ])
+  })
+
   it('offers a manual owner/repository/PR-number fallback when the PR list fails or is empty', async () => {
     standardApi({ pullRequests: errorResponse(403, 'no_access: denied') })
     const wrapper = mountPicker({ goal: 'review_pr' })
@@ -310,13 +342,19 @@ describe('SourceForgeTargetPicker', () => {
 
     await wrapper.find('[data-testid="first-run-wizard-source-ref-manual-toggle"]').trigger('click')
     await nextTick()
-    expect(wrapper.find('[data-testid="first-run-wizard-source-ref-input"]').exists()).toBe(true)
+    const refInput = wrapper.find('[data-testid="first-run-wizard-source-ref-input"]')
+    expect(refInput.exists()).toBe(true)
+    expect((refInput.element as HTMLInputElement).value).toBe('develop')
 
-    await wrapper.find('[data-testid="first-run-wizard-source-ref-input"]').setValue('hotfix')
+    await refInput.setValue('hotfix')
+    await nextTick()
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'hotfix', pullRequestNumber: null },
+    ])
     await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="first-run-wizard-source-manual-repository"]').exists()).toBe(true)
-    expect((wrapper.find('[data-testid="first-run-wizard-source-manual-ref"]').element as HTMLInputElement).value).toBe('develop')
+    expect((wrapper.find('[data-testid="first-run-wizard-source-manual-ref"]').element as HTMLInputElement).value).toBe('hotfix')
   })
 
   it('recovers from a thrown repository listing failure with retry and manual entry', async () => {

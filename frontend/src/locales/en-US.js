@@ -6578,14 +6578,14 @@ export default {
         "token_scopes": {
           "heading": "{provider} token scopes required to connect",
           "github_note": "Classic personal access tokens need repo and read:org. Fine-grained tokens need contents:read, contents:write and pull_requests:write.",
-          "gitlab_note": "Grant api, or grant both read_api and write_repository; the connection check verifies all three scopes are covered.",
-          "gitea_note": "The Gitea connection check verifies these token scopes.",
+          "gitlab_note": "Grant a token with the api scope; api covers read_api and write_repository. A token with only read_api and write_repository is rejected by the connection check.",
+          "gitea_note": "These are the token scopes the Gitea connector operations need. The connection check verifies your account and repository read access.",
           "bitbucket_note": "Use an app password or OAuth token with repository and pull request read/write access; the connection check verifies the authenticated user.",
           "azure_repos_note": "Use a personal access token with Code read and write; the connection check also verifies your profile."
         },
         "unsupported": {
           "title": "This forge cannot run the selected job",
-          "message": "{provider} does not declare the capabilities this job requires: {capabilities}. Choose another forge to continue."
+          "message": "{provider} cannot run the selected job ({goal}): it does not declare every capability this job requires. Choose another forge to continue."
         },
         "errors": {
           "missing_access": "The token cannot access this source. Check that it has access to the repository or workspace.",

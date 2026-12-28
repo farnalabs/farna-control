@@ -191,7 +191,7 @@
               size="sm"
               class="min-h-11"
               data-testid="first-run-wizard-source-ref-manual-toggle"
-              @click="branchManual = true"
+              @click="enterManualRef"
             >
               {{ $t('components.onboarding.OnboardingSourceStep.picker.enter_ref_manually') }}
             </Button>
@@ -362,6 +362,7 @@ const {
   selectRepository,
   loadBranches,
   selectBranch,
+  enterManualRef,
   loadPullRequests,
   selectPullRequest,
   toggleMode,

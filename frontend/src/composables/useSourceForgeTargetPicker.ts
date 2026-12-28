@@ -141,6 +141,22 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     selectedPrNumber.value = null
   }
 
+  function currentPickedRef(): string {
+    return (branchManual.value ? manualSelectedRef.value : selectedRef.value).trim()
+  }
+
+  function applyRefSelection(ref: string, names: readonly string[]): void {
+    if (names.includes(ref)) {
+      selectedRef.value = ref
+      branchManual.value = false
+      manualSelectedRef.value = ''
+      return
+    }
+    selectedRef.value = ''
+    branchManual.value = true
+    manualSelectedRef.value = ref
+  }
+
   async function loadRepositories(): Promise<void> {
     if (needsOwnerContext.value && !ownerContext.value.trim()) return
     const token = ++reposToken
@@ -226,16 +242,25 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
         },
       })
       if (token !== branchesToken) return
+      const existingRef = currentPickedRef()
       if (error || !data) {
         branchError.value = classifySourceError(error, response?.status, 'list')
-        branchManual.value = true
-        manualSelectedRef.value = selected.defaultBranch ?? ''
-        selectedRef.value = ''
+        if (existingRef) {
+          applyRefSelection(existingRef, [])
+        } else {
+          branchManual.value = true
+          manualSelectedRef.value = selected.defaultBranch ?? ''
+          selectedRef.value = ''
+        }
         return
       }
       branches.value = data.items ?? []
       branchesLoaded.value = true
       const names = branchOptions.value.map(option => option.value)
+      if (existingRef) {
+        applyRefSelection(existingRef, names)
+        return
+      }
       if (names.length === 0) {
         branchManual.value = true
         manualSelectedRef.value = selected.defaultBranch ?? ''
@@ -256,6 +281,11 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     } catch (error: unknown) {
       if (token !== branchesToken) return
       branchError.value = classifySourceError(error, undefined, 'list')
+      const existingRef = currentPickedRef()
+      if (existingRef) {
+        applyRefSelection(existingRef, [])
+        return
+      }
       branchManual.value = true
       manualSelectedRef.value = selected.defaultBranch ?? ''
     } finally {
@@ -308,17 +338,18 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     const match = pullRequests.value.find(item => String(item.number) === String(value))
     const targetBranch = match?.target_branch ?? null
     if (targetBranch) {
-      selectedRef.value = targetBranch
-      branchManual.value = false
-      if (!branchOptions.value.some(option => option.value === targetBranch)) {
-        manualSelectedRef.value = targetBranch
-        branchManual.value = true
-      }
+      applyRefSelection(targetBranch, branchOptions.value.map(option => option.value))
     }
   }
 
   function preferredRef(selected: SelectedRepository): string {
+    if (branchManual.value && manualSelectedRef.value.trim()) return manualSelectedRef.value
     return selectedRef.value || manualSelectedRef.value || selected.defaultBranch || 'main'
+  }
+
+  function enterManualRef(): void {
+    if (!branchManual.value) manualSelectedRef.value = selectedRef.value
+    branchManual.value = true
   }
 
   function prefillManualFromSelection(): void {
@@ -400,6 +431,7 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     selectRepository,
     loadBranches,
     selectBranch,
+    enterManualRef,
     loadPullRequests,
     selectPullRequest,
     toggleMode,

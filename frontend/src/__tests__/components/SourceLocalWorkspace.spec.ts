@@ -113,10 +113,12 @@ describe('SourceLocalWorkspace', () => {
     await settle()
 
     expect(wrapper.find('[data-testid="workspace-folder-load-error"]').exists()).toBe(true)
+    expect(wrapper.emitted('restore-settled')).toBeUndefined()
     await wrapper.find('[data-testid="workspace-folder-retry"]').trigger('click')
     await settle()
 
     expect(getMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.emitted('restore-settled')).toHaveLength(1)
     expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
       { kind: 'local', workspaceFolderId: '11111111-1111-1111-1111-111111111111', readOnly: false, folderName: 'App code' },
     ])

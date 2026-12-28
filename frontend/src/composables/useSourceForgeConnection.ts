@@ -61,14 +61,10 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
    * tell a failed restore from a still-pending one.
    */
   const restoreSettled = ref(false)
+  const cleaningConnectorId = ref<string | null>(null)
 
   let requestToken = 0
   let pendingInitialConnectorId = initial?.connectorId ?? null
-  // A connector created by this flow whose post-create verification failed and
-  // whose cleanup DELETE also failed: a corrected retry rotates its credentials
-  // with PATCH instead of POSTing the same fixed name again (which would hit
-  // the org-unique name 409). Keyed by provider so creating another provider's
-  // connector never loses a provider's rotation target.
   const pendingCreatedConnectors = new Map<CodeSourceProviderId, string>()
 
   const profile = computed(() => CODE_SOURCE_PROVIDER_PROFILES[provider.value])
@@ -87,6 +83,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     missingCapabilitiesForGoal(capabilities.value, options.goal()),
   )
   const goalSupported = computed(() => missingCapabilities.value.length === 0)
+  const connectionCleanupPending = computed(() => cleaningConnectorId.value !== null)
 
   type ConnectorTestOutcome = 'connected' | 'failed' | 'cancelled'
 
@@ -129,6 +126,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
   async function loadConnectors(): Promise<void> {
     connectorsLoading.value = true
     connectorsError.value = false
+    let listLoaded = false
     try {
       const { data, error } = await api.GET('/api/v1/connectors', { params: { query: { page: 1, page_size: 100 } } })
       if (error || !data) {
@@ -153,16 +151,18 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
           await testConnector(match.id)
         }
       }
+      listLoaded = true
     } catch {
       connectorsError.value = true
     } finally {
       connectorsLoading.value = false
-      restoreSettled.value = true
+      if (listLoaded) restoreSettled.value = true
     }
   }
 
   function chooseConnector(value: string | number): void {
     const next = String(value)
+    if (cleaningConnectorId.value !== null && next === `existing:${cleaningConnectorId.value}`) return
     connectorChoice.value = next
     connectError.value = null
     roleRefused.value = false
@@ -176,6 +176,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
   }
 
   function chooseNewConnection(): void {
+    if (cleaningConnectorId.value !== null) return
     connectorChoice.value = 'new'
     connectionError.value = null
     connectionState.value = 'idle'
@@ -185,6 +186,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
   }
 
   function retryConnection(): void {
+    if (cleaningConnectorId.value !== null) return
     void testConnector(connectorChoice.value.replace(/^existing:/, ''))
   }
 
@@ -246,6 +248,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
   }
 
   async function testConnector(connectorId: string): Promise<ConnectorTestOutcome> {
+    if (cleaningConnectorId.value === connectorId) return 'cancelled'
     const requestId = ++requestToken
     connectionState.value = 'testing'
     connectionError.value = null
@@ -329,18 +332,12 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     connectError.value = kind
   }
 
-  /**
-   * Best-effort cleanup of a connector created by this flow whose post-create
-   * verification failed. Deleting it keeps the org-unique `Onboarding
-   * <provider>` name free for the corrected retry (no 409 loop). A failed
-   * delete falls back to PATCH credential rotation on the next retry; warn
-   * (never silently) and leave the user-visible failure in place.
-   */
   async function discardUnverifiedConnector(
     connectorId: string,
     providerId: CodeSourceProviderId,
     flowToken: number,
   ): Promise<boolean> {
+    cleaningConnectorId.value = connectorId
     try {
       const { error, response } = await api.DELETE('/api/v1/connectors/{connector_id}', {
         params: { path: { connector_id: connectorId } },
@@ -355,11 +352,39 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
         connectError.value = connectionError.value ?? 'provider_error'
         clearConnected()
         connectorChoice.value = 'new'
+      } else if (connectedConnector.value?.connectorId === connectorId) {
+        clearConnected()
       }
       return true
     } catch (err: unknown) {
       console.warn('[onboarding-source] failed to delete unverified connector', connectorId, err)
       return false
+    } finally {
+      if (cleaningConnectorId.value === connectorId) cleaningConnectorId.value = null
+    }
+  }
+
+  async function discardSupersededCreatedConnector(
+    connectorId: string,
+    providerId: CodeSourceProviderId,
+    connector: ConnectorItem,
+  ): Promise<void> {
+    try {
+      const { error, response } = await api.DELETE('/api/v1/connectors/{connector_id}', {
+        params: { path: { connector_id: connectorId } },
+      })
+      if (error || (typeof response?.status === 'number' && response.status >= 400)) {
+        console.warn('[onboarding-source] failed to delete superseded connector', connectorId, response?.status)
+        pendingCreatedConnectors.set(providerId, connectorId)
+        upsertConnector(connector)
+        return
+      }
+      connectors.value = connectors.value.filter(item => item.id !== connectorId)
+      clearPendingCreatedById(connectorId)
+    } catch (err: unknown) {
+      console.warn('[onboarding-source] failed to delete superseded connector', connectorId, err)
+      pendingCreatedConnectors.set(providerId, connectorId)
+      upsertConnector(connector)
     }
   }
 
@@ -381,17 +406,27 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     const updatingId = pendingCreatedConnectors.get(providerId) ?? null
     try {
       const { data, error, response } = await submitNewConnector(providerId, credential, config, updatingId)
-      if (requestId !== requestToken) return
+      if (requestId !== requestToken) {
+        if (!error && data?.id && !updatingId) {
+          await discardSupersededCreatedConnector(data.id, providerId, {
+            id: data.id,
+            name: data.name,
+            connectorTypeId: data.connector_type_id,
+          })
+        }
+        return
+      }
       if (error || !data) {
         handleConnectFailure(classifySourceError(error, response?.status, 'connect'), updatingId)
         return
       }
-      token.value = ''
       if (!updatingId) pendingCreatedConnectors.set(providerId, data.id)
       upsertConnector({ id: data.id, name: data.name, connectorTypeId: data.connector_type_id })
       connectorChoice.value = `existing:${data.id}`
       const outcome = await testConnector(data.id)
-      if (outcome === 'failed' && !updatingId) {
+      if (outcome === 'connected') {
+        token.value = ''
+      } else if (outcome === 'failed' && !updatingId) {
         await discardUnverifiedConnector(data.id, providerId, requestToken)
       }
     } catch (err: unknown) {
@@ -428,6 +463,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     connectedConnector,
     descriptor,
     restoreSettled,
+    connectionCleanupPending,
     profile,
     showBaseUrl,
     showOrganization,

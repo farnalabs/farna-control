@@ -5,7 +5,7 @@
     :icon="false"
     live="polite"
     :title="$t('components.onboarding.OnboardingSourceStep.unsupported.title')"
-    :message="$t('components.onboarding.OnboardingSourceStep.unsupported.message', { provider: providerLabel, capabilities: missingCapabilities.join(', ') })"
+    :message="$t('components.onboarding.OnboardingSourceStep.unsupported.message', { provider: providerLabel, goal: goalLabel })"
     data-testid="first-run-wizard-source-unsupported"
   />
 
@@ -56,7 +56,7 @@ defineProps<{
   scopeLabels: readonly string[]
   tokenScopes: readonly string[]
   providerLabel: string
-  missingCapabilities: readonly string[]
+  goalLabel: string
   goalSupported: boolean
   tokenScopesNote: string
 }>()

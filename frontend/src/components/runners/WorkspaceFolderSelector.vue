@@ -109,8 +109,7 @@
 /*
  * Reusable allowlisted-host-workspace-folder selector.
  *
- * Reusable contract (shared with the onboarding source step; see
- * docs/product-map/auth/onboarding.md):
+ * Contract:
  * - Drive it with `useWorkspaceCapability()` from
  *   `composables/workspaceFolderSelection.ts` and pass `capability`, `loading`,
  *   `loaded` and `error` here.

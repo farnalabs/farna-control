@@ -83,18 +83,16 @@ export interface CodeSourceProviderProfile {
   owner: CodeSourceOwnerProfile
   connection: CodeSourceConnectionProfile
   /**
-   * The forge token scopes the connector's health check verifies, or (for
-   * providers whose health check only verifies an authenticated user) the
-   * minimum scopes the connector operations need. Separate from the logical
-   * pipeline job capabilities in `JOB_LEAST_PRIVILEGE_SCOPES`.
+   * The forge token scopes the connector needs: the scopes its health check
+   * verifies where the provider exposes granted scopes, otherwise the minimum
+   * scopes its operations need. Separate from the logical pipeline job
+   * capabilities in `JOB_LEAST_PRIVILEGE_SCOPES`.
    */
   requiredTokenScopes: readonly string[]
 }
 
 const ALL_FORGE_CAPABILITIES: readonly CodeSourceCapability[] = CODE_SOURCE_CAPABILITIES
 
-// Mirrors CODE_SOURCE_CAPABILITIES in backend/src/farna/connectors/code_source.py
-// and the declaration of record in docs/code-source-capability-matrix.md.
 const AZURE_REPOS_CAPABILITIES: readonly CodeSourceCapability[] = ALL_FORGE_CAPABILITIES.filter(
   capability => capability !== 'post_pull_request_review' && capability !== 'tracker_read',
 )

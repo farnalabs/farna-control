@@ -89,12 +89,13 @@ const value = computed<OnboardingLocalSourceSelection | null>(() => {
 
 watch(value, next => emit('update:value', next), { immediate: true })
 
-function retry(): void {
-  void load()
+async function retry(): Promise<void> {
+  await load()
+  if (loaded.value) emit('restore-settled')
 }
 
 onMounted(async () => {
   await ensureLoaded()
-  emit('restore-settled')
+  if (loaded.value) emit('restore-settled')
 })
 </script>

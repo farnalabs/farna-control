@@ -268,13 +268,17 @@ credential-free captured source selection for the goal flow (FAR-3588):
   `SourceForgeConnectionFeedback.vue`. It shows the selected goal's logical
   pipeline job capability names (mirroring `allowed_scopes_for` in
   `backend/src/farna/core/onboarding_jobs/contracts.py`) clearly separated from
-  a second list of the forge's own token scopes the connection check requires
-  (GitHub classic `repo`/`read:org` or fine-grained
-  `contents:read`/`contents:write`/`pull_requests:write`; GitLab `api` or
-  `read_api`+`write_repository`; Gitea `read:user`/`read:repository`/`write:repository`;
-  Bitbucket repository and pull request read/write; Azure Repos PAT profile and
-  code scopes), so the UI never presents logical capability names as grantable
-  forge scopes. It reuses an existing active org-visible connector with
+  a second list of the forge's own token scopes each connector needs (GitHub
+  classic `repo`/`read:org` or fine-grained
+  `contents:read`/`contents:write`/`pull_requests:write`; GitLab
+  `read_api`/`write_repository`/`api`, where the connection check requires all
+  three and `api` implies the other two, so `read_api` + `write_repository`
+  alone is rejected; Gitea `read:user`/`read:repository`/`write:repository`,
+  the scopes the connector operations need while the connection check verifies
+  the account and repository read; Bitbucket repository and pull request
+  read/write; Azure Repos PAT profile and code scopes), so the UI never presents
+  logical capability names as grantable forge scopes. It reuses an existing
+  active org-visible connector with
   credentials only after an explicit choice (never auto-binding one), discloses
   that a new connector is saved with `visibility: 'org'`, creates it through
   `POST /api/v1/connectors`, and runs the credential connection test through
@@ -285,8 +289,9 @@ credential-free captured source selection for the goal flow (FAR-3588):
   as props, scope labels use the descriptor nouns, and a goal/provider
   combination whose declared capabilities omit a required capability (for
   example Azure Repos for Review a PR, which excludes
-  `post_pull_request_review`) renders an unsupported-capability notice instead
-  of the job scopes/form and never emits a complete selection. A failed
+  `post_pull_request_review`) renders an unsupported-capability notice naming
+  the forge and goal instead of the job scopes/form and never emits a complete
+  selection. A failed
   post-create health/descriptor check discards the just-created connector
   through `DELETE /api/v1/connectors/{id}` (best-effort with a console warning
   on failure) and returns to the connect form with the failure shown, so the
@@ -345,8 +350,8 @@ credential-free captured source selection for the goal flow (FAR-3588):
 
 - 2026-12-28: **FAR-3566 onboarding source step**: added the reusable
   `OnboardingSourceStep` with the guided forge connection (validated forges,
-  pipeline job capability names separated from the forge token scopes the
-  connection check requires, explicit reuse/org-visible disclosure, connection
+  pipeline job capability names separated from the forge token scopes each
+  connector needs, explicit reuse/org-visible disclosure, connection
   test, secret-free ask-admin state), the repository/branch/PR picker with
   manual fallbacks and typed localized errors, the first-class local workspace
   option using the FAR-3557 selector/capability contract, the captured-selection
@@ -361,9 +366,21 @@ credential-free captured source selection for the goal flow (FAR-3588):
   FAR-3565 descriptor's declared capabilities and terminology drive the picker,
   scope labels and goal/provider gating (Azure Repos cannot run Review a PR and
   emits no selection); and the large connection/picker components were split
-  into child components and composables under the 400-line guideline. No backend
-  route was added; the existing connector, FAR-3565 code-source and FAR-3557
-  capability routes are reused.
+  into child components and composables under the 400-line guideline. Second
+  pre-PR review fixes: GitLab scope guidance states that `api` is required and
+  `read_api` + `write_repository` alone is rejected; the Gitea note says those
+  are the scopes connector operations need while the check verifies account and
+  repository read; a superseded POST still cleans up (or records for PATCH
+  rotation) the created connector instead of leaving an orphan; retry and change
+  controls are suppressed while an unverified-connector cleanup delete is in
+  flight; the token stays available so Retry after a post-create health failure
+  is not a silent no-op; a late branch-list load preserves an explicitly
+  selected PR target branch; entering manual ref mode copies the selected ref
+  and manual prefill prefers the active manual ref; a transient connector-list
+  or capability-load error no longer settles a pending restore to null; and the
+  unsupported-capability notice names the forge and goal instead of raw
+  capability ids. No backend route was added; the existing connector, FAR-3565
+  code-source and FAR-3557 capability routes are reused.
 - 2026-12-25: **FAR-3569 outcome-first result and next steps**: added the reusable
   `OnboardingOutcomeResult` and `OnboardingNextSteps` components on the live
   first-run result surface, the pure `onboardingOutcome.ts` derivations, the

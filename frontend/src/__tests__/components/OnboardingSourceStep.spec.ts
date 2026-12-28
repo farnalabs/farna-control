@@ -950,6 +950,76 @@ describe('OnboardingSourceStep', () => {
     }])
   })
 
+  it('keeps a restored selection pending while the connector list fails and restores it on retry', async () => {
+    let listCalls = 0
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') {
+        listCalls += 1
+        return listCalls === 1
+          ? fail(500, 'list down')
+          : ok({ items: [connector()], total: 1, page: 1, page_size: 100 })
+      }
+      if (url === '/api/v1/runners/workspaces/capability') return workspaceCapability()
+      if (url.endsWith('/health')) return ok({ ok: true, detail: 'octocat' })
+      if (url.endsWith('/code-source')) return ok(descriptor('github'))
+      if (url.endsWith('/code-source/repositories')) return codeSourceList('github', [{ id: 1, name: 'octo/repo', default_branch: 'main' }])
+      if (url.endsWith('/code-source/branches')) return codeSourceList('github', [{ name: 'release', commit_sha: 'abc' }])
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    const restored = {
+      kind: 'forge' as const,
+      connectorId: 'conn-1',
+      provider: 'github' as const,
+      connectorTypeId: 'github',
+      repository: 'repo',
+      owner: 'octo',
+      ref: 'release',
+      pullRequestNumber: null,
+    }
+    const wrapper = mountStep({ initialSelection: restored })
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
+    const selections = wrapper.emitted('update:selection') ?? []
+    expect(selections.some(args => args[0] === null)).toBe(false)
+
+    await wrapper.find('[data-testid="first-run-wizard-source-connectors-retry"]').trigger('click')
+    await settle()
+
+    expect(wrapper.emitted('update:selection')?.at(-1)).toEqual([restored])
+  })
+
+  it('keeps a restored local selection pending while the capability load fails and restores it on retry', async () => {
+    let capabilityCalls = 0
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/runners/workspaces/capability') {
+        capabilityCalls += 1
+        if (capabilityCalls === 1) throw new Error('network down')
+        return workspaceCapability([
+          { id: 'folder-1', name: 'App code', read_only: false, is_default: true, exists_on_disk: true },
+        ])
+      }
+      return ok({ items: [], total: 0, page: 1, page_size: 100 })
+    })
+    const restored = {
+      kind: 'local' as const,
+      workspaceFolderId: 'folder-1',
+      readOnly: false,
+      folderName: 'App code',
+    }
+    const wrapper = mountStep({ initialSelection: restored })
+    await settle()
+
+    expect(wrapper.find('[data-testid="workspace-folder-load-error"]').exists()).toBe(true)
+    const selections = wrapper.emitted('update:selection') ?? []
+    expect(selections.some(args => args[0] === null)).toBe(false)
+
+    await wrapper.find('[data-testid="workspace-folder-retry"]').trigger('click')
+    await settle()
+
+    expect(wrapper.emitted('update:selection')?.at(-1)).toEqual([restored])
+  })
+
   it('renders connection failure feedback with Change while the initial connector list failed', async () => {
     mockApi({
       connectors: fail(500, 'list down'),
@@ -1046,6 +1116,137 @@ describe('OnboardingSourceStep', () => {
       ref: 'main',
       pullRequestNumber: null,
     }])
+  })
+
+  it('retries a post-create failure from the connect form without a silent no-op', async () => {
+    let healthCalls = 0
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') return ok({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/runners/workspaces/capability') return workspaceCapability()
+      if (url.endsWith('/health')) {
+        healthCalls += 1
+        if (healthCalls === 1) return ok({ ok: false, detail: 'Invalid or expired GitLab token (HTTP 401)' })
+        return ok({ ok: true, detail: 'octocat' })
+      }
+      if (url.endsWith('/code-source')) return ok(descriptor('gitlab'))
+      if (url.endsWith('/code-source/repositories')) return codeSourceList('gitlab', [{ id: 1, name: 'group/project', default_branch: 'main' }])
+      if (url.endsWith('/code-source/branches')) return codeSourceList('gitlab', [{ name: 'main', commit_sha: 'abc' }])
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    postMock
+      .mockImplementationOnce(async () => created({ id: 'conn-new', name: 'Onboarding GitLab', connector_type_id: 'gitlab' }))
+      .mockImplementationOnce(async () => created({ id: 'conn-new-2', name: 'Onboarding GitLab', connector_type_id: 'gitlab' }))
+    deleteMock.mockImplementation(async () => ({ data: undefined, error: undefined, response: { status: 204 } }))
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-gitlab"]').setValue(true)
+    await nextTick()
+
+    await connectNew(wrapper, 'glpat-wrong')
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connect-error"]').exists()).toBe(true)
+    expect((wrapper.find('[data-testid="first-run-wizard-source-token"]').element as HTMLInputElement).value).toBe('glpat-wrong')
+
+    await wrapper.find('[data-testid="first-run-wizard-source-connect-retry"]').trigger('click')
+    await settle()
+
+    expect(postMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').text()).toContain('Onboarding GitLab')
+  })
+
+  it('suppresses retry and change while unverified cleanup is in flight so cleanup cannot delete a verified connector', async () => {
+    let healthCalls = 0
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') return ok({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/runners/workspaces/capability') return workspaceCapability()
+      if (url.endsWith('/health')) {
+        healthCalls += 1
+        return ok({ ok: false, detail: 'Invalid or expired GitHub token (HTTP 401)' })
+      }
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    postMock.mockImplementation(async () => created({ id: 'conn-new', name: 'Onboarding GitHub', connector_type_id: 'github' }))
+    const deletePending = deferred<{ data: undefined; error: undefined; response: { status: number } }>()
+    deleteMock.mockImplementation(() => deletePending.promise)
+    const wrapper = mountStep()
+    await settle()
+
+    await wrapper.find('[data-testid="first-run-wizard-source-token"]').setValue(SECRET_TOKEN)
+    await wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').trigger('submit')
+    await settle()
+
+    expect(deleteMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-change"]').exists()).toBe(false)
+    expect(healthCalls).toBe(1)
+
+    deletePending.resolve({ data: undefined, error: undefined, response: { status: 204 } })
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connect-error"]').exists()).toBe(true)
+  })
+
+  it('cleans up a connector created by a superseded POST', async () => {
+    const postPending = deferred<{ data: unknown; error: undefined; response: { status: number } }>()
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') return ok({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/runners/workspaces/capability') return workspaceCapability()
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    postMock.mockImplementationOnce(() => postPending.promise)
+    deleteMock.mockImplementation(async () => ({ data: undefined, error: undefined, response: { status: 204 } }))
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-token"]').setValue(SECRET_TOKEN)
+    await wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').trigger('submit')
+    await nextTick()
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-gitlab"]').setValue(true)
+    await nextTick()
+
+    postPending.resolve(created({ id: 'conn-orphan', name: 'Onboarding GitHub', connector_type_id: 'github' }))
+    await settle()
+
+    expect(deleteMock).toHaveBeenCalledTimes(1)
+    expect(deleteMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}', {
+      params: { path: { connector_id: 'conn-orphan' } },
+    })
+  })
+
+  it('records a superseded POST connector for PATCH rotation when cleanup delete fails', async () => {
+    const postPending = deferred<{ data: unknown; error: undefined; response: { status: number } }>()
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') return ok({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/runners/workspaces/capability') return workspaceCapability()
+      if (url.endsWith('/health')) return ok({ ok: true, detail: 'octocat' })
+      if (url.endsWith('/code-source')) return ok(descriptor('github'))
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    postMock.mockImplementationOnce(() => postPending.promise)
+    deleteMock.mockImplementation(async () => fail(500, 'delete down'))
+    patchMock.mockImplementation(async () => ok({ id: 'conn-orphan', name: 'Onboarding GitHub', connector_type_id: 'github' }))
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-token"]').setValue(SECRET_TOKEN)
+    await wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').trigger('submit')
+    await nextTick()
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-gitlab"]').setValue(true)
+    await nextTick()
+
+    postPending.resolve(created({ id: 'conn-orphan', name: 'Onboarding GitHub', connector_type_id: 'github' }))
+    await settle()
+    expect(deleteMock).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-github"]').setValue(true)
+    await nextTick()
+    await connectNew(wrapper, 'ghp_corrected')
+
+    expect(patchMock).toHaveBeenCalledTimes(1)
+    expect(patchMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}', {
+      params: { path: { connector_id: 'conn-orphan' } },
+      body: { credentials: 'ghp_corrected', config_json: {} },
+    })
+    expect(postMock).toHaveBeenCalledTimes(1)
   })
 
   it('rotates the created connector credentials when cleanup delete fails and a fresh POST would collide', async () => {
@@ -1213,7 +1414,9 @@ describe('OnboardingSourceStep', () => {
 
     const unsupported = wrapper.find('[data-testid="first-run-wizard-source-unsupported"]')
     expect(unsupported.exists()).toBe(true)
-    expect(unsupported.text()).toContain('post_pull_request_review')
+    expect(unsupported.text()).toContain('Azure Repos')
+    expect(unsupported.text()).toContain('Review a PR')
+    expect(unsupported.text()).not.toContain('post_pull_request_review')
     expect(wrapper.find('[data-testid="first-run-wizard-source-scopes"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="first-run-wizard-source-target"]').exists()).toBe(false)
@@ -1241,7 +1444,9 @@ describe('OnboardingSourceStep', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').exists()).toBe(true)
     const unsupported = wrapper.find('[data-testid="first-run-wizard-source-unsupported"]')
     expect(unsupported.exists()).toBe(true)
-    expect(unsupported.text()).toContain('post_pull_request_review')
+    expect(unsupported.text()).toContain('GitHub')
+    expect(unsupported.text()).toContain('Review a PR')
+    expect(unsupported.text()).not.toContain('post_pull_request_review')
     expect(wrapper.find('[data-testid="first-run-wizard-source-target"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(false)
     expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
@@ -1453,10 +1658,19 @@ describe('OnboardingSourceStep', () => {
 
     await wrapper.find('[data-testid="first-run-wizard-source-provider-gitlab"]').setValue(true)
     await nextTick()
-    expect(wrapper.find('[data-testid="first-run-wizard-source-token-scopes"]').text()).toContain('GitLab token scopes required to connect')
-    const gitlabScopes = wrapper.find('[data-testid="first-run-wizard-source-token-scopes"]')
+    const gitlabSection = wrapper.find('[data-testid="first-run-wizard-source-token-scopes"]')
+    expect(gitlabSection.text()).toContain('GitLab token scopes required to connect')
+    expect(gitlabSection.text()).toContain('Grant a token with the api scope')
+    expect(gitlabSection.text()).toContain('read_api and write_repository is rejected')
+    const gitlabScopes = gitlabSection
       .findAll('[data-testid="first-run-wizard-source-token-scope"]')
       .map(item => item.text())
     expect(gitlabScopes).toEqual(['read_api', 'write_repository', 'api'])
+
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-gitea"]').setValue(true)
+    await nextTick()
+    const giteaSection = wrapper.find('[data-testid="first-run-wizard-source-token-scopes"]')
+    expect(giteaSection.text()).toContain('token scopes the Gitea connector operations need')
+    expect(giteaSection.text()).not.toContain('connection check verifies these token scopes')
   })
 })

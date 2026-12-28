@@ -19,9 +19,10 @@ Actions, settings, member and secret capabilities that delivery rejects.
 
 These values are Farna Control pipeline capability names, not forge token
 scopes. The onboarding Source step labels them as pipeline job capabilities and
-shows the provider's own forge token scopes (the scopes the connector health
-check verifies, or the minimum scopes the connector operations need) separately
-in `SourceForgeScopeSummary.vue`.
+shows the provider's own forge token scopes (the scopes each connector needs;
+the health check verifies granted scopes where the provider exposes them,
+otherwise the list is the minimum scopes the connector operations need)
+separately in `SourceForgeScopeSummary.vue`.
 
 ## Branch safety
 

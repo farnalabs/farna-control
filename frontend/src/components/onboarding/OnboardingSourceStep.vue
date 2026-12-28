@@ -89,19 +89,12 @@ const { t } = useI18n()
 
 type SourceKind = 'forge' | 'local'
 
-// Captured at setup: a binding parent writes an emitted null back into
-// `initialSelection`, so the restore source must not be read from props after
-// mount. Restored owner/repository/ref/PR survive that write-back and a
-// remount (the Change setup path).
 const restoredSelection = props.initialSelection
 
 const sourceKind = ref<SourceKind>(restoredSelection?.kind === 'local' ? 'local' : 'forge')
 const connected = ref<SourceConnectedEvent | null>(null)
 const forgeTarget = ref<SourceForgeTarget | null>(null)
 const localValue = ref<OnboardingLocalSourceSelection | null>(null)
-// A restored selection is pending until its connector/folder is re-verified.
-// Do not emit update:selection(null) while pending: that would wipe the
-// parent's stored selection before the async restore can complete.
 const restorePending = ref(restoredSelection !== null)
 
 const kindOptions = computed<RadioOption<SourceKind>[]>(() => [
