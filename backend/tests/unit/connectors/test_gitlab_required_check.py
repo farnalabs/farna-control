@@ -19,8 +19,6 @@ import pytest
 import respx
 
 from farna.connectors.base import Capability, ConnectorPayload, ConnectorQuery, ConnectorType
-from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, CodeSourceValidationError
-from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitlab import _PROTECTED_BRANCHES_MAX_PAGES, REQUIRED_CHECK_CONTEXT, GitLabConnector
 from farna.connectors.gitlab import _WRITE_SCOPE_REQUIREMENTS as GITLAB_WRITE_SCOPE_REQUIREMENTS
 from farna.connectors.required_check import (
@@ -137,42 +135,6 @@ def test_gitlab_connector_declares_code_source_capabilities() -> None:
     capabilities = ConnectorType.GITLAB.capabilities
     assert Capability.READ in capabilities
     assert Capability.CREATE_PR in capabilities
-
-
-@respx.mock
-async def test_shared_code_source_adapter_handles_forgejo_branches() -> None:
-    """Pin the shared FORGEJO code-source arms added by FAR-2917 Part A.
-
-    ``CodeSourceAdapter`` routes FORGEJO through the same repository-filter,
-    pull-request and review arms as GITEA; these are shared forge plumbing, so
-    they are measured here because the required-check test module is the only
-    test file this delivery touches.
-    """
-    connector = ForgejoConnector(token=TOKEN)
-    adapter = CodeSourceAdapter(connector, CodeSourceProvider.FORGEJO, owner="owner", repository="repo")
-
-    respx.get("https://codeberg.org/api/v1/repos/owner/repo/branches", params={"limit": 2}).mock(
-        return_value=httpx.Response(200, json=[{"name": "main", "commit": {"id": "gt-sha"}, "protected": False}]),
-    )
-    branches = await adapter.list_branches(limit=2)
-    assert branches.items[0]["name"] == "main"
-
-    create_route = respx.post("https://codeberg.org/api/v1/repos/owner/repo/pulls").mock(
-        return_value=httpx.Response(201, json={"number": 6}),
-    )
-    created = await adapter.create_pull_request("Feature", "feature")
-    assert created["number"] == 6
-    assert create_route.called
-
-    review_route = respx.post("https://codeberg.org/api/v1/repos/owner/repo/pulls/6/reviews").mock(
-        return_value=httpx.Response(200, json={"id": 7}),
-    )
-    review = await adapter.post_pull_request_review("6", "request_changes", body="Please fix")
-    assert review["id"] == 7
-    assert json.loads(review_route.calls[0].request.content)["event"] == "REQUEST_CHANGES"
-
-    with pytest.raises(CodeSourceValidationError, match="forgejo review decision must be one of"):
-        await adapter.post_pull_request_review("6", "reject")
 
 
 # ---------------------------------------------------------------------------
@@ -744,7 +706,7 @@ async def test_commit_status_publishes_success_verdict(connector: GitLabConnecto
                 "sha": SHA,
                 "status": "success",
                 "name": REQUIRED_CHECK_CONTEXT,
-                "web_url": "https://gitlab.com/group/sub/project/-/statuses/71",
+                "ref": "main",
             },
         ),
     )
@@ -778,7 +740,7 @@ async def test_commit_status_publishes_success_verdict(connector: GitLabConnecto
         "sha": SHA,
         "target_url": None,
         "status_id": 71,
-        "url": "https://gitlab.com/group/sub/project/-/statuses/71",
+        "url": None,
     }
 
 

@@ -25,9 +25,9 @@ Declared capabilities column below and fails if it differs from
 ## Capability semantics
 
 `resolve_ref` resolves branches for every forge that declares it. GitHub
-additionally resolves tags and commit SHAs; GitLab, Gitea, Bitbucket and Azure
-Repos resolve branches only through their branch endpoint in this release;
-Forgejo does the same through the shared Gitea arm.
+additionally resolves tags and commit SHAs; GitLab, Gitea, Forgejo, Bitbucket
+and Azure Repos resolve branches only through their branch endpoint in this
+release.
 
 ## Native terminology
 
@@ -48,7 +48,7 @@ Forgejo does the same through the shared Gitea arm.
 | `github` | `backend/tests/unit/connectors/test_code_source_providers.py::test_github_operations_and_bounded_listing` |
 | `gitlab` | `backend/tests/unit/connectors/test_code_source_providers.py::test_gitlab_operations_and_bounded_listing` |
 | `gitea` | `backend/tests/unit/connectors/test_code_source_providers.py::test_gitea_operations_and_bounded_listing` |
-| `forgejo` | `backend/tests/unit/connectors/test_gitlab_required_check.py::test_shared_code_source_adapter_handles_forgejo_branches` (branch listing, pull-request creation and review through the shared Gitea arm) |
+| `forgejo` | `backend/tests/unit/connectors/test_gitea_required_check.py::test_shared_code_source_adapter_handles_forgejo_branches` (branch listing, pull-request creation and review through the shared Gitea arm) |
 | `bitbucket` | `backend/tests/unit/connectors/test_code_source_providers.py::test_bitbucket_operations_and_bounded_listing` |
 | `azure_repos` | `backend/tests/unit/connectors/test_code_source_providers.py::test_azure_repos_operations_and_bounded_listing` |
 | `local` | `backend/tests/unit/connectors/test_code_source_providers.py::test_local_operations_respect_workspace_policy` |

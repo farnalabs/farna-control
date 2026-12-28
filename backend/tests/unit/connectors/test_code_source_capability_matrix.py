@@ -68,7 +68,7 @@ def test_matrix_doc_matches_declared_capabilities() -> None:
 def test_matrix_documents_resolve_ref_branch_semantics() -> None:
     matrix_doc = " ".join(_MATRIX_PATH.read_text(encoding="utf-8").lower().split())
     assert "`resolve_ref` resolves branches" in matrix_doc
-    assert "gitlab, gitea, bitbucket and azure repos resolve" in matrix_doc
+    assert "gitlab, gitea, forgejo, bitbucket and azure repos resolve" in matrix_doc
 
 
 def test_matrix_exposes_unsupported_operations_for_azure_and_local() -> None:

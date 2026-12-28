@@ -16,6 +16,7 @@ import pytest
 import respx
 
 from farna.connectors.base import ConnectorPayload, ConnectorQuery, ConnectorType
+from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, CodeSourceValidationError
 from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import REQUIRED_CHECK_CONTEXT as GITEA_REQUIRED_CHECK_CONTEXT
 from farna.connectors.gitea import GiteaConnector
@@ -874,6 +875,40 @@ def test_forgejo_code_source_provider_mapping() -> None:
     assert list_query_resource(CodeSourceProvider.FORGEJO, "branches") == "branches"
     assert list_query_resource(CodeSourceProvider.FORGEJO, "pull_requests") == "pulls"
     assert native_terminology(CodeSourceProvider.FORGEJO) == native_terminology(CodeSourceProvider.GITEA)
+
+
+@respx.mock
+async def test_shared_code_source_adapter_handles_forgejo_branches() -> None:
+    """Pin the shared FORGEJO code-source arms.
+
+    ``CodeSourceAdapter`` routes FORGEJO through the same repository-filter,
+    pull-request and review arms as GITEA.
+    """
+    connector = ForgejoConnector(token=TOKEN)
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.FORGEJO, owner="owner", repository="repo")
+
+    respx.get("https://codeberg.org/api/v1/repos/owner/repo/branches", params={"limit": 2}).mock(
+        return_value=httpx.Response(200, json=[{"name": "main", "commit": {"id": "gt-sha"}, "protected": False}]),
+    )
+    branches = await adapter.list_branches(limit=2)
+    assert branches.items[0]["name"] == "main"
+
+    create_route = respx.post("https://codeberg.org/api/v1/repos/owner/repo/pulls").mock(
+        return_value=httpx.Response(201, json={"number": 6}),
+    )
+    created = await adapter.create_pull_request("Feature", "feature")
+    assert created["number"] == 6
+    assert create_route.called
+
+    review_route = respx.post("https://codeberg.org/api/v1/repos/owner/repo/pulls/6/reviews").mock(
+        return_value=httpx.Response(200, json={"id": 7}),
+    )
+    review = await adapter.post_pull_request_review("6", "request_changes", body="Please fix")
+    assert review["id"] == 7
+    assert json.loads(review_route.calls[0].request.content)["event"] == "REQUEST_CHANGES"
+
+    with pytest.raises(CodeSourceValidationError, match="forgejo review decision must be one of"):
+        await adapter.post_pull_request_review("6", "reject")
 
 
 def test_hub_builds_forgejo_connector() -> None:
