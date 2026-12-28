@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from farna.cli.apply import _CREATED
 from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure
 from farna.cli.apply.models import (
     AgentEntity,
@@ -40,7 +41,6 @@ _AGENT_COMMANDS = "agent_commands"
 _ALLOWED_TOOLS = "allowed_tools"
 _ARCHIVED = "archived"
 _CONTENT = "content"
-_CREATED = "created"
 _DESCRIPTION = "description"
 _ENV_VAR = "env_var"
 _HARNESS = "harness"
@@ -862,7 +862,7 @@ def _apply_agent_version(  # NOSONAR S3776 - one version apply step over create,
     version: AgentVersionEntity,
     current_entities: dict[str, Any],
     current_agent: dict[str, Any],
-    status: str,
+    status: str,  # NOSONAR S1172 - retained parameter keeps the existing caller call contract
 ) -> None:
     agent_id = str(current_agent["id"])
     live = (current_agent.get(_VERSIONS) or {}).get(version.version)
