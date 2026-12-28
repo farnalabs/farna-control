@@ -703,13 +703,28 @@ jobs:
     # and only the job timeout as a backstop. Every deferred suite is printed as
     # "deferred to CI" (never silently skipped) and the train runs everything.
     #
+    # FAR-3670 exception - PR-tier targeted integration gates: the RLS policy
+    # gate (tests/integration/test_rls_policy_gate.py) and the tenant-scope
+    # registry guard (tests/integration/test_tenant_scope_registry.py) both
+    # guard the database-enforced tenant boundary (ADR 070). The selector adds
+    # both modules when a change touches the policy surface (the migration
+    # chain, tenant_scope.py, rls.py) or either gate file, and
+    # --include-pr-tier-integration (CI only; the local pre-push call does not
+    # pass it and keeps the integration deferral) runs them here because the
+    # runner has Docker, instead of waiting for the composed-branch validation.
+    # Cost: only matching PRs pay the two modules plus a testcontainers Postgres
+    # boot and migration chain (measured locally on dev-1: 116 tests in 1m30s
+    # with a warm image; no extra runner allocation - same job). The 25-minute
+    # job timeout and 900s selector budget cover that suite on the 2-vCPU
+    # runner; unrelated PRs are unchanged.
+    #
     # `!= 'false'` (not `== 'true'`) is the fail-open form used throughout this
     # workflow: an absent or unparseable output must RUN the gate, never skip it.
     name: Test (Backend) affected
     needs: [current-head-gate, changes]
     if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -743,6 +758,10 @@ jobs:
           # way, and never to the full suite).
           BASE_REF: ${{ github.base_ref }}
           EVENT_NAME: ${{ github.event_name }}
+          # The targeted integration gates may start a testcontainers Postgres;
+          # the Ryuk reaper is disabled as in every other testcontainers CI
+          # job in this repo (contract-roundtrip, merge-validate, deploy).
+          TESTCONTAINERS_RYUK_DISABLED: "true"
         run: |
           set -euo pipefail
           # A pull_request checkout is the GitHub merge commit, whose first
@@ -762,7 +781,7 @@ jobs:
           # driver is invoked from the repository root with --project backend.
           uv run --no-build --project backend --no-sync \
             python scripts/run_affected_tests.py \
-            --prepush --base "$BASE" --max-files 80 --time-budget-seconds 600
+            --prepush --include-pr-tier-integration --base "$BASE" --max-files 80 --time-budget-seconds 900
 
   backend-architecture:
     # The architecture suite runs on every backend PR as well as in the merge
