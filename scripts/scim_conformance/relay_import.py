@@ -114,8 +114,12 @@ def _parse_instant(value: Any) -> dt.datetime:
 def load_relay_log(path: str | Path, *, since: str = "", until: str = "") -> list[dict[str, Any]]:
     """Load and convert the exchanges recorded in ``[since, until)``."""
     source = Path(path)
+    # ``path`` is the operator-supplied ``import-relay --input`` CLI argument (the
+    # README documents a recording outside the repo), so this local tool reads the
+    # file the operator chose; it is not remotely supplied input, so Sonar's S8707
+    # path-traversal taint flow is a false positive.
     try:
-        lines = source.read_text(encoding="utf-8").splitlines()
+        lines = source.read_text(encoding="utf-8").splitlines()  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         raise FixtureError(f"cannot read relay log {source}: {exc}") from exc
     lower = _parse_instant(since) if since else None
