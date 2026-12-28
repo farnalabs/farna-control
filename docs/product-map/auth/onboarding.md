@@ -110,7 +110,8 @@ contract: `POST /api/v1/onboarding/seed-examples` and
 The "Find a bug" card is backed by the versioned **Find and Fix a Bug** library
 collection (`onboarding-find-fix` in
 `backend/src/farna/core/library_service/onboarding_find_fix.py`): a result
-schema, a sandbox-agent pipeline template carrying the `find-and-fix`
+schema, an inline agent proposal output schema, a sandbox-agent pipeline
+template carrying the `find-and-fix`
 onboarding policy and the collection entry with connector, model-backend and
 sandbox-runner prerequisites. The job (`backend/src/farna/core/onboarding_jobs/find_and_fix.py`)
 inspects the selected forge repository or local host workspace, optionally

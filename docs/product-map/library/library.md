@@ -164,7 +164,8 @@ and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
 
 The onboarding starter bundle **Find and Fix a Bug** (`onboarding-find-fix`)
 ships the find-and-fix workflow behind the "Find a bug" card: a result schema
-separating observed facts, agent claims and evidence; a sandbox pipeline
+separating observed facts, agent claims and evidence, an inline agent proposal
+output schema on the sandbox node; a sandbox pipeline
 template carrying the `find-and-fix` onboarding policy; and the collection entry
 with connector, model-backend and sandbox-runner prerequisites. It works on a
 selected forge repository or local host workspace, writes a failing test before

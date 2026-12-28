@@ -111,7 +111,8 @@ statements so a future copy edit cannot drop them silently.
 
 **Find and Fix a Bug** (`onboarding-find-fix`) is the onboarding starter job for
 the "Find a bug" card. Its workflow is a sandbox agent pipeline with a versioned
-result schema and the `find-and-fix` onboarding policy (`repository.read`,
+result schema (the platform outcome contract), an inline agent proposal output
+schema on the sandbox node, and the `find-and-fix` onboarding policy (`repository.read`,
 `contents.write`, `branch.create`, `commit.create`, plus `push` and `pr.create`
 only when a pull request is permitted; never `merge`). It inspects the selected
 forge repository or local host workspace, optionally focused by a bug

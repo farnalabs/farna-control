@@ -53,9 +53,11 @@ paths, commits, PRs, reviews, refusals and recovery. Details are limited to
 ## Find and fix starter job
 
 `backend/src/farna/core/library_service/onboarding_find_fix.py` ships the
-versioned **Find and Fix a Bug** bundle (`onboarding-find-fix`): a result schema,
-a sandbox-agent pipeline template carrying the `find-and-fix` onboarding policy
-and a collection entry with its prerequisites. The template pins the result
+versioned **Find and Fix a Bug** bundle (`onboarding-find-fix`): a platform
+result schema (observed facts, agent claims and evidence), an inline agent
+proposal output schema on the sandbox node, a sandbox-agent pipeline template
+carrying the `find-and-fix` onboarding policy and a collection entry with its
+prerequisites. The template pins the result
 schema and declares the `onboarding_job` policy with the full allowed scope set
 and `open_pr: true`; collection install carries that `config_json` onto the
 installed pipeline.

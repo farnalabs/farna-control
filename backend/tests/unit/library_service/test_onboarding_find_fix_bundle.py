@@ -151,7 +151,7 @@ def test_pipeline_declares_find_and_fix_policy_and_sandbox_contract() -> None:
     assert node["template_id"] == "opencode"
     assert node["mode"] == "llm"
     assert node["input_schema_json"] == onboarding_find_fix.FIND_FIX_INPUT_SCHEMA
-    assert node["output_schema_json"] == onboarding_find_fix.FIND_FIX_RESULT_SCHEMA
+    assert node["output_schema_json"] == onboarding_find_fix.FIND_FIX_PROPOSAL_SCHEMA
     assert node["agent_commands"] == ["opencode run --auto --format json < /home/user/prompt.md"]
     assert node["git_credentials"] == "scoped"
     assert node["single_pr_per_run"] is True
@@ -185,7 +185,7 @@ def test_bundle_build_carries_onboarding_job_config_and_sandbox_node() -> None:
     node = pipeline["graph_nodes_json"][0]
     assert node["node_type"] == "sandbox_agent"
     assert node["input_schema_json"] == onboarding_find_fix.FIND_FIX_INPUT_SCHEMA
-    assert node["output_schema_json"] == onboarding_find_fix.FIND_FIX_RESULT_SCHEMA
+    assert node["output_schema_json"] == onboarding_find_fix.FIND_FIX_PROPOSAL_SCHEMA
     assert node["agent_id"]
 
 
@@ -225,6 +225,27 @@ def test_result_schema_accepts_valid_outcome_and_separates_observed_from_claims(
         },
     }
     assert not validator.is_valid(missing_test_phase)
+
+
+def test_agent_proposal_schema_matches_prompt_output_and_separates_claims() -> None:
+    validator = Draft202012Validator(onboarding_find_fix.FIND_FIX_PROPOSAL_SCHEMA)
+    proposal = {
+        "found": True,
+        "summary": "Found a division by zero.",
+        "defect": {"summary": "divide() divides by zero", "file": "src/calc.py", "line": 3},
+        "test_command": "pytest -q tests/test_calc.py",
+        "test_files": ["tests/test_calc.py"],
+        "checks": ["ruff check src/calc.py"],
+        "changes": [{"path": "tests/test_calc.py", "content": "def test(): pass\n"}],
+        "agent_reported": {"summary": "fixed"},
+    }
+    assert not list(validator.iter_errors(proposal))
+    assert not list(validator.iter_errors({"found": False, "summary": "No confident bug found."}))
+    assert validator.is_valid({"found": True, "summary": "Minimal proposal without changes"})
+    assert not validator.is_valid({"found": "yes", "summary": "bad type"})
+    assert not validator.is_valid({"found": True, "summary": "x", "defect": {"line": 0}})
+    assert not validator.is_valid({"found": True, "summary": "x", "extra": 1})
+    assert onboarding_find_fix.FIND_FIX_RESULT_SCHEMA != onboarding_find_fix.FIND_FIX_PROPOSAL_SCHEMA
 
 
 def test_result_schema_accepts_no_defect_outcome() -> None:

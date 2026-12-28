@@ -147,6 +147,44 @@ _OBSERVED_OBJECT_SCHEMA: dict[str, Any] = {
     },
 }
 
+FIND_FIX_PROPOSAL_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "title": "Onboarding Find and Fix Agent Proposal",
+    "description": "The structured proposal the sandbox agent writes to output.json: a defect with a failing test and fix, or a no-confident-bug result.",
+    "required": ["found", "summary"],
+    "additionalProperties": False,
+    "properties": {
+        "found": {"type": "boolean", "description": "Whether a confident, actionable defect was found."},
+        "summary": {"type": "string", "description": "One-paragraph outcome summary from the agent."},
+        "defect": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "summary": {"type": "string"},
+                "file": {"type": "string"},
+                "line": {"type": "integer", "minimum": 1},
+                "evidence": {"type": "string"},
+            },
+        },
+        "test_command": {"type": "string", "description": "The command that runs the new failing test."},
+        "test_files": {"type": "array", "items": {"type": "string"}},
+        "checks": {"type": "array", "items": {"type": "string"}},
+        "changes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["path", "content"],
+                "additionalProperties": False,
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+            },
+        },
+        "agent_reported": {"type": "object", "additionalProperties": {"type": "string"}},
+    },
+}
+
 FIND_FIX_RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "title": "Onboarding Find and Fix Result",
@@ -275,7 +313,7 @@ FIND_FIX_PIPELINE: dict[str, Any] = {
             "template_id": "opencode",
             "mode": "llm",
             "input_schema_json": FIND_FIX_INPUT_SCHEMA,
-            "output_schema_json": FIND_FIX_RESULT_SCHEMA,
+            "output_schema_json": FIND_FIX_PROPOSAL_SCHEMA,
             "agent_prompt": FIND_FIX_PROMPT,
             "agent_commands": [_PREPARE_COMMAND],
             "git_credentials": "scoped",
@@ -356,6 +394,7 @@ __all__ = [
     "FIND_FIX_INPUT_SCHEMA",
     "FIND_FIX_PIPELINE",
     "FIND_FIX_PROMPT",
+    "FIND_FIX_PROPOSAL_SCHEMA",
     "FIND_FIX_RESULT_SCHEMA",
     "LOCAL_CONNECTOR_TYPE",
     "NODE_ID",
