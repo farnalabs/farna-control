@@ -144,6 +144,37 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
+  "failed_at": "2026-12-28T02:32:22Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161440264697,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161451820163,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161440264697,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161451820163,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52206544499
+  },
   "included": [
     {
       "head_ref": "deliver/far-3634-recommendation-cap",
@@ -294,10 +325,11 @@
     "batch_size": 12,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52206544499,
-  "updated_at": "2026-12-28T02:03:23Z",
+  "updated_at": "2026-12-28T02:32:22Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4850,
   "version": 1
 }
