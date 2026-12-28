@@ -307,6 +307,145 @@ def _blueprint_content(
     }
 
 
+_SECURITY_REVIEW_LENS_BODY = (
+    "Security review lens:\n"
+    "- Validate untrusted input at the trust boundary before it reaches a query, command, template or file path.\n"
+    "- Never log, return or commit credentials, tokens or secret values.\n"
+    "- Enforce authentication, authorization and tenant isolation on every data path and fail closed when a check is uncertain.\n"
+)
+_SQL_MIGRATION_SAFETY_LENS_BODY = (
+    "SQL and migration safety lens:\n"
+    "- Check queries for injection, missing organisation or tenant filters, and unbounded table scans.\n"
+    "- Check migrations for destructive steps, locking rewrites on large tables, and backfills that assume an empty table.\n"
+    "- Check that a schema change keeps existing readers and writers working through a rolling deploy.\n"
+)
+_ACCESSIBILITY_REVIEW_LENS_BODY = (
+    "Accessibility review lens:\n"
+    "- Check semantic elements, accessible names, label associations and ARIA only where native semantics fall short.\n"
+    "- Check keyboard reachability, focus order, visible focus and escape from overlays.\n"
+    "- Check colour contrast, live-region announcements and reduced-motion handling for every interactive state.\n"
+)
+
+_PYTHON_IMPLEMENTATION_GUIDANCE_BODY = (
+    "Python implementation guidance:\n"
+    "- Use pytest as the primary test runner and add or update tests beside the behaviour you change.\n"
+    "- Run ruff check, ruff format --check and mypy on the changed modules before reporting.\n"
+    "- Annotate public functions and use explicit container types so static checking stays clean.\n"
+    "- Follow FastAPI dependency injection and Pydantic request and response models, validating input at the boundary.\n"
+    "- Use parameterised SQL with the async PostgreSQL driver and keep tenant scoping inside the transaction.\n"
+)
+_PYTHON_REVIEW_CORRECTNESS_LENS_BODY = (
+    "Python correctness lens:\n"
+    "- Check the change against the task, the surrounding code and the error paths, not only the happy path.\n"
+    "- Check that the tests cover the changed behaviour and would fail without the change.\n"
+    "- Check edge cases such as empty collections, missing rows and concurrent updates.\n"
+)
+_PYTHON_REVIEW_TYPING_LENS_BODY = (
+    "Python typing lens:\n- Check annotations on public functions, explicit container types and mypy cleanliness.\n- Check that request and response data is validated through typed models at the boundary.\n- Check that suppressions are absent or justified instead of hiding a real type mismatch.\n"
+)
+_PYTHON_FIX_GUIDANCE_BODY = (
+    "Python fix guidance:\n"
+    "- Reproduce the failing check first and map the reported failure to the smallest root-cause change.\n"
+    "- Keep the fix inside the reported scope and never edit, skip or delete tests to pass.\n"
+    "- Re-run the failing test or check and report the exact result.\n"
+    "- Run ruff and mypy on the changed modules and fix the findings rather than suppressing them.\n"
+)
+_VUE_TYPESCRIPT_IMPLEMENTATION_GUIDANCE_BODY = (
+    "TypeScript and Vue implementation guidance:\n"
+    "- Use vitest as the primary test runner and keep tests beside the changed component or module.\n"
+    "- Run eslint and vue-tsc --noEmit on the changed workspace before reporting.\n"
+    "- Prefer Vue 3 script setup with typed props and emits, and keep component state minimal.\n"
+    "- Avoid any and type component boundaries and shared helpers explicitly.\n"
+    "- Keep user-facing strings in locale files and give every interactive element an accessible name.\n"
+)
+_VUE_TYPESCRIPT_REVIEW_CORRECTNESS_LENS_BODY = (
+    "TypeScript and Vue correctness lens:\n"
+    "- Check component and composable behaviour against the task, including loading, empty and error states.\n"
+    "- Check that typed props, emits and models match their callers and that the tests would fail without the change.\n"
+    "- Check reactive state, computed values and watchers for stale assumptions and edge cases.\n"
+)
+_VUE_TYPESCRIPT_REVIEW_PERFORMANCE_LENS_BODY = (
+    "Frontend performance lens:\n"
+    "- Check for unnecessary re-renders, watcher loops and heavy work on the render path.\n"
+    "- Check the bundle impact of new dependencies and prefer lazy or dynamic imports for large modules.\n"
+    "- Check list rendering keys, memoisation and debouncing for user-triggered requests.\n"
+)
+_VUE_TYPESCRIPT_FIX_GUIDANCE_BODY = (
+    "TypeScript and Vue fix guidance:\n"
+    "- Reproduce the failing test, lint or type check first and map the reported failure to the smallest root-cause change.\n"
+    "- Keep the fix inside the reported scope and never edit, skip or delete tests to pass.\n"
+    "- Re-run the failing check and report the exact result.\n"
+    "- Run vitest, eslint and vue-tsc on the changed workspace and fix findings rather than suppressing them.\n"
+)
+
+
+def _guidance_snippet(slug: str, name: str, body: str) -> dict[str, Any]:
+    return {
+        "slug": slug,
+        "kind": "guidance",
+        "version": 1,
+        "name": name,
+        "body": body,
+        "config_json": {},
+    }
+
+
+def _security_review_lens() -> dict[str, Any]:
+    return _guidance_snippet("security-review-lens", "Security Review Lens", _SECURITY_REVIEW_LENS_BODY)
+
+
+def _sql_migration_safety_lens() -> dict[str, Any]:
+    return _guidance_snippet("sql-migration-safety-lens", "SQL and Migration Safety Lens", _SQL_MIGRATION_SAFETY_LENS_BODY)
+
+
+def _accessibility_review_lens() -> dict[str, Any]:
+    return _guidance_snippet("accessibility-review-lens", "Accessibility Review Lens", _ACCESSIBILITY_REVIEW_LENS_BODY)
+
+
+def _specialization_content(
+    *,
+    slug: str,
+    base_slug: str,
+    prompt_template: str,
+    agent_commands: list[str],
+    permissions_json: dict[str, str],
+    snippets: list[dict[str, Any]],
+    skill_path: str,
+    skill_content: str,
+) -> dict[str, Any]:
+    snippet_defs = [dict(item) for item in snippets]
+    snippet_refs = [
+        {
+            "slug": snippet["slug"],
+            "version": snippet["version"],
+            "mode": "include",
+            "target_key": snippet["slug"],
+            "ordinal": ordinal,
+        }
+        for ordinal, snippet in enumerate(snippet_defs)
+    ]
+    return {
+        "kind": "harness",
+        "agent_version": 1,
+        "agent_version_source": "library",
+        "agent_version_status": "published",
+        "is_executable": True,
+        "slug": slug,
+        "extends": {"agent": base_slug, "version": 1},
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "prompt_template": prompt_template,
+        "agent_commands": list(agent_commands),
+        "permissions_json": dict(permissions_json),
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "snippets": snippet_defs,
+        "snippet_refs": snippet_refs,
+        "files": [{"path": skill_path, "mode": "include", "content": skill_content}],
+        "mcp_servers": [],
+        "secret_refs": [],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Built-in Farna Control primitives (in-memory, no DB row required)
 # ---------------------------------------------------------------------------
@@ -612,6 +751,288 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             },
         ),
         tags=["agent", "harness", "blueprint", "role", "fixer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000B5",
+        primitive_type="agent",
+        name="Python Implementer",
+        slug="python-implementer",
+        description=("Executable harness Implementer specialization for Python services. Extends implementer-base v1 and adds pytest, ruff and mypy conventions, FastAPI and PostgreSQL guidance, the SQL and security review lenses, a Python implementation skill and stack check commands."),
+        content_json=_specialization_content(
+            slug="python-implementer",
+            base_slug="implementer-base",
+            prompt_template=("You are the Python Implementer. Apply the inherited Implementer contract with the Python guidance to implement the requested change, run the Python checks, and report the evidence."),
+            agent_commands=["python -m pytest", "ruff check .", "ruff format --check .", "uv run mypy ."],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[
+                _guidance_snippet(
+                    "python-implementation-guidance",
+                    "Python Implementation Guidance",
+                    _PYTHON_IMPLEMENTATION_GUIDANCE_BODY,
+                ),
+                _sql_migration_safety_lens(),
+                _security_review_lens(),
+            ],
+            skill_path="skill/python-implementation/SKILL.md",
+            skill_content=(
+                "---\n"
+                "kind: skill\n"
+                "id: python-implementation\n"
+                "description: Implement a Python change with pytest, ruff and mypy checks.\n"
+                "---\n"
+                "\n"
+                "Inspect the surrounding Python code and tests, make the smallest complete change, run pytest, ruff and "
+                "mypy on the affected modules, and report the observed results.\n"
+            ),
+        ),
+        tags=["agent", "harness", "specialization", "python", "implementer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000B6",
+        primitive_type="agent",
+        name="Python Reviewer",
+        slug="python-reviewer",
+        description=(
+            "Executable harness Reviewer specialization for Python services. Extends reviewer-base v1 and adds Python correctness and typing lenses, the reusable security and SQL migration lenses, a Python review skill and stack check commands while keeping the inherited read-only permissions."
+        ),
+        content_json=_specialization_content(
+            slug="python-reviewer",
+            base_slug="reviewer-base",
+            prompt_template=("You are the Python Reviewer. Apply the inherited Reviewer contract and the Python review lenses to inspect the change without editing it, and return the structured verdict."),
+            agent_commands=["python -m pytest", "ruff check .", "uv run mypy ."],
+            permissions_json={
+                "read": "allow",
+                "write": "deny",
+                "edit": "deny",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "deny",
+                "task": "deny",
+            },
+            snippets=[
+                _guidance_snippet(
+                    "python-review-correctness-lens",
+                    "Python Review Correctness Lens",
+                    _PYTHON_REVIEW_CORRECTNESS_LENS_BODY,
+                ),
+                _guidance_snippet(
+                    "python-review-typing-lens",
+                    "Python Review Typing Lens",
+                    _PYTHON_REVIEW_TYPING_LENS_BODY,
+                ),
+                _security_review_lens(),
+                _sql_migration_safety_lens(),
+            ],
+            skill_path="skill/python-review/SKILL.md",
+            skill_content=(
+                "---\n"
+                "kind: skill\n"
+                "id: python-review\n"
+                "description: Review a Python change with correctness, typing, security and SQL lenses.\n"
+                "---\n"
+                "\n"
+                "Read the change and its tests, check behaviour, typing, security and SQL or migration risk, do not edit "
+                "the code, and return the structured verdict with evidence behind each finding.\n"
+            ),
+        ),
+        tags=["agent", "harness", "specialization", "python", "reviewer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000B7",
+        primitive_type="agent",
+        name="Python Fixer",
+        slug="python-fixer",
+        description=("Executable harness Fixer specialization for Python services. Extends fixer-base v1 and adds Python fix guidance that maps CI and test failures to minimal safe fixes, the reusable security and SQL migration lenses, a Python fix skill and stack check commands."),
+        content_json=_specialization_content(
+            slug="python-fixer",
+            base_slug="fixer-base",
+            prompt_template=("You are the Python Fixer. Apply the inherited Fixer contract and the Python fix guidance to diagnose the reported failure, apply the smallest safe fix, and report the result."),
+            agent_commands=["python -m pytest", "ruff check .", "uv run mypy ."],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[
+                _guidance_snippet(
+                    "python-fix-guidance",
+                    "Python Fix Guidance",
+                    _PYTHON_FIX_GUIDANCE_BODY,
+                ),
+                _security_review_lens(),
+                _sql_migration_safety_lens(),
+            ],
+            skill_path="skill/python-fix/SKILL.md",
+            skill_content=(
+                "---\n"
+                "kind: skill\n"
+                "id: python-fix\n"
+                "description: Map a Python CI or test failure to a minimal safe fix.\n"
+                "---\n"
+                "\n"
+                "Reproduce the reported Python failure, diagnose the root cause from the output, change only the code "
+                "the failure requires, keep existing tests intact, and re-run the failing check.\n"
+            ),
+        ),
+        tags=["agent", "harness", "specialization", "python", "fixer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000B8",
+        primitive_type="agent",
+        name="TypeScript/Vue Implementer",
+        slug="vue-typescript-implementer",
+        description=(
+            "Executable harness Implementer specialization for TypeScript and Vue applications. Extends "
+            "implementer-base v1 and adds vitest, eslint and vue-tsc conventions, Vue 3 guidance, the accessibility "
+            "and security review lenses, a TypeScript and Vue implementation skill and stack check commands."
+        ),
+        content_json=_specialization_content(
+            slug="vue-typescript-implementer",
+            base_slug="implementer-base",
+            prompt_template=("You are the TypeScript and Vue Implementer. Apply the inherited Implementer contract with the TypeScript and Vue guidance to implement the requested change, run the frontend checks, and report the evidence."),
+            agent_commands=["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[
+                _guidance_snippet(
+                    "vue-typescript-implementation-guidance",
+                    "TypeScript and Vue Implementation Guidance",
+                    _VUE_TYPESCRIPT_IMPLEMENTATION_GUIDANCE_BODY,
+                ),
+                _accessibility_review_lens(),
+                _security_review_lens(),
+            ],
+            skill_path="skill/vue-typescript-implementation/SKILL.md",
+            skill_content=(
+                "---\n"
+                "kind: skill\n"
+                "id: vue-typescript-implementation\n"
+                "description: Implement a TypeScript or Vue change with vitest, eslint and vue-tsc checks.\n"
+                "---\n"
+                "\n"
+                "Inspect the surrounding components, composables and tests, make the smallest complete change, run "
+                "vitest, eslint and vue-tsc on the affected workspace, and report the observed results.\n"
+            ),
+        ),
+        tags=["agent", "harness", "specialization", "vue", "typescript", "implementer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000B9",
+        primitive_type="agent",
+        name="TypeScript/Vue Reviewer",
+        slug="vue-typescript-reviewer",
+        description=(
+            "Executable harness Reviewer specialization for TypeScript and Vue applications. Extends reviewer-base v1 "
+            "and adds TypeScript and Vue correctness and frontend performance lenses, the reusable accessibility and "
+            "security lenses, a TypeScript and Vue review skill and stack check commands while keeping read-only permissions."
+        ),
+        content_json=_specialization_content(
+            slug="vue-typescript-reviewer",
+            base_slug="reviewer-base",
+            prompt_template=("You are the TypeScript and Vue Reviewer. Apply the inherited Reviewer contract and the frontend review lenses to inspect the change without editing it, and return the structured verdict."),
+            agent_commands=["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+            permissions_json={
+                "read": "allow",
+                "write": "deny",
+                "edit": "deny",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "deny",
+                "task": "deny",
+            },
+            snippets=[
+                _guidance_snippet(
+                    "vue-typescript-review-correctness-lens",
+                    "TypeScript and Vue Review Correctness Lens",
+                    _VUE_TYPESCRIPT_REVIEW_CORRECTNESS_LENS_BODY,
+                ),
+                _guidance_snippet(
+                    "vue-typescript-review-performance-lens",
+                    "Frontend Performance Lens",
+                    _VUE_TYPESCRIPT_REVIEW_PERFORMANCE_LENS_BODY,
+                ),
+                _accessibility_review_lens(),
+                _security_review_lens(),
+            ],
+            skill_path="skill/vue-typescript-review/SKILL.md",
+            skill_content=(
+                "---\n"
+                "kind: skill\n"
+                "id: vue-typescript-review\n"
+                "description: Review a TypeScript or Vue change with accessibility and performance lenses.\n"
+                "---\n"
+                "\n"
+                "Read the change and its tests, check component behaviour, typing, accessibility, performance and "
+                "security, do not edit the code, and return the structured verdict with evidence behind each finding.\n"
+            ),
+        ),
+        tags=["agent", "harness", "specialization", "vue", "typescript", "reviewer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BA",
+        primitive_type="agent",
+        name="TypeScript/Vue Fixer",
+        slug="vue-typescript-fixer",
+        description=(
+            "Executable harness Fixer specialization for TypeScript and Vue applications. Extends fixer-base v1 and "
+            "adds frontend fix guidance that maps CI, type and test failures to minimal safe fixes, the reusable "
+            "accessibility and security lenses, a TypeScript and Vue fix skill and stack check commands."
+        ),
+        content_json=_specialization_content(
+            slug="vue-typescript-fixer",
+            base_slug="fixer-base",
+            prompt_template=("You are the TypeScript and Vue Fixer. Apply the inherited Fixer contract and the frontend fix guidance to diagnose the reported failure, apply the smallest safe fix, and report the result."),
+            agent_commands=["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[
+                _guidance_snippet(
+                    "vue-typescript-fix-guidance",
+                    "TypeScript and Vue Fix Guidance",
+                    _VUE_TYPESCRIPT_FIX_GUIDANCE_BODY,
+                ),
+                _accessibility_review_lens(),
+                _security_review_lens(),
+            ],
+            skill_path="skill/vue-typescript-fix/SKILL.md",
+            skill_content=(
+                "---\n"
+                "kind: skill\n"
+                "id: vue-typescript-fix\n"
+                "description: Map a frontend, type or test failure to a minimal safe fix.\n"
+                "---\n"
+                "\n"
+                "Reproduce the reported frontend failure, diagnose the root cause from the output, change only the code "
+                "the failure requires, keep existing tests intact, and re-run the failing check.\n"
+            ),
+        ),
+        tags=["agent", "harness", "specialization", "vue", "typescript", "fixer"],
     ),
     # -----------------------------------------------------------------------
     # Simplest Workflow primitives (agent + workflow)
