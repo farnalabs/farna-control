@@ -411,8 +411,8 @@ async def test_seeded_secret_in_retrieved_log_does_not_reach_persistence(case: _
 
 @pytest.mark.parametrize(
     ("case", "cursor"),
-    [(_CASES[4], "5"), (_CASES[5], "5"), (_CASES[7], "6")],
-    ids=["jenkins", "teamcity", "woodpecker"],
+    [(_CASES[0], "5"), (_CASES[4], "5"), (_CASES[5], "5"), (_CASES[7], "6")],
+    ids=["github-actions", "jenkins", "teamcity", "woodpecker"],
 )
 @respx.mock
 async def test_cursor_starting_inside_private_key_block_stays_redacted(case: _Case, cursor: str) -> None:

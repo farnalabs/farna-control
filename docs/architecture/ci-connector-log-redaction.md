@@ -21,9 +21,10 @@ The exposure gate is the retrieval boundary, before the returned log or status e
 run state or persistence. Redaction is not deferred to render time:
 
 - Every shipped CI runner calls `_redact_retrieved_log` / `_redact_retrieved_run` /
-  `_redact_retrieved_runs` before returning a `CIRunLog` or `CIRun`; the `_TracedConnector`
-  proxy calls the same helpers again so a future or third-party adapter that forgets
-  them still cannot pass raw secrets into the dispatch node state.
+  `_redact_retrieved_runs` (or `_redact_retrieved_lines` before cursor slicing) before
+  returning a `CIRunLog` or `CIRun`; the `_TracedConnector` proxy calls the same helpers
+  again so a future or third-party adapter that forgets them still cannot pass raw
+  secrets into the dispatch node state.
 - The run `id` is deliberately not redacted: it is the run-id contract key that
   `get_run_status` / `get_run_logs` consume for polling.
 - Every adapter redacts the complete retrieved log before applying cursor slicing
