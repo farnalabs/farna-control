@@ -117,6 +117,26 @@
             @update:model-value="onToggleShowArchived"
           />
         </div>
+        <!-- FAR-3647: the list is one page (page_size 100) and the folder
+             badges are derived from those loaded rows, so when the
+             archived-inclusive response reports more rows than the page
+             returned say so rather than presenting the counts as complete.
+             Only surfaced in archived mode so the default list is unchanged.
+             The aria-live wrapper is hoisted above the loading/error/empty/
+             table branches, next to the Show archived toggle: the toggle
+             triggers a refetch that flips `loading`, and a wrapper inside the
+             content branch unmounted and remounted with the note already
+             present, which defeats announcement. The note inside stays gated
+             on archivedListTruncated (aria-live only, no role="status"). -->
+        <div aria-live="polite" aria-atomic="true">
+          <p
+            v-if="archivedListTruncated"
+            class="mb-2 text-xs text-muted-foreground"
+            data-testid="pipeline-list-truncated-note"
+          >
+            {{ $t('views.PipelineListView.showing_first_loaded_of_total', { loaded: allPipelines.length, total: pipelinesResp.total }) }}
+          </p>
+        </div>
         <div v-if="loading || !foldersReady">
           <!-- Reserve the mobile folder-filter row and the breadcrumb row that the
                real content renders above the table, so the table does not drop
@@ -197,23 +217,6 @@
             @root-click="onSelectFolder(null)"
           />
           <h2 v-else class="mb-4 text-base font-semibold text-foreground">{{ $t('views.PipelineListView.all_pipelines') }}</h2>
-          <!-- FAR-3647: the list is one page (page_size 100) and the folder
-               badges are derived from those loaded rows, so when the
-               archived-inclusive response reports more rows than the page
-               returned say so rather than presenting the counts as complete.
-               Only surfaced in archived mode so the default list is unchanged.
-               The aria-live container stays mounted so a screen reader
-               announces the note when the Show archived toggle makes it
-               appear or change (aria-live only, no role="status"). -->
-          <div aria-live="polite" aria-atomic="true">
-            <p
-              v-if="archivedListTruncated"
-              class="mb-2 text-xs text-muted-foreground"
-              data-testid="pipeline-list-truncated-note"
-            >
-              {{ $t('views.PipelineListView.showing_first_loaded_of_total', { loaded: allPipelines.length, total: pipelinesResp.total }) }}
-            </p>
-          </div>
           <!-- Table / Tree view -->
           <DataCard padding="none" class="rounded-lg border border-border overflow-hidden">
             <p id="pipeline-list-table-scroll-instructions" class="sr-only">

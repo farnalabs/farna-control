@@ -2620,7 +2620,13 @@ describe('PipelineListView archived pipelines (FAR-3647)', () => {
       // The All-pipelines badge follows the archived-inclusive server total.
       expect(wrapper.find('[data-testid="folder-tree-all-pipelines"]').text()).toContain('5')
       // The page cap is stated, not hidden: 3 loaded rows of a 5-row total.
-      expect(wrapper.find('[data-testid="pipeline-list-truncated-note"]').text()).toContain('Showing 3 of 5 pipelines')
+      // The note is announced from inside the persistent live region, never
+      // as a sibling of it, or the region would have nothing to announce.
+      const note = wrapper.find('[data-testid="pipeline-list-truncated-note"]')
+      expect(note.text()).toContain('Showing 3 of 5 pipelines')
+      const liveRegion = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+      expect(liveRegion.find('[data-testid="pipeline-list-truncated-note"]').exists()).toBe(true)
+      expect(note.element.closest('[aria-live="polite"][aria-atomic="true"]')).toBe(liveRegion.element)
       wrapper.unmount()
     } finally {
       delete mockResponses['/api/v1/pipeline-folders']
@@ -2642,6 +2648,77 @@ describe('PipelineListView archived pipelines (FAR-3647)', () => {
     expect(liveRegion.exists()).toBe(true)
     expect(liveRegion.text()).toBe('')
     wrapper.unmount()
+  })
+
+  it('keeps the aria-live region mounted across the Show archived refetch', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = {
+      items: [activeRow, archivedRow],
+      total: 5,
+      page: 1,
+      page_size: 100,
+    }
+    mockResponses['/api/v1/pipelines?page_size=1&include_archived=true'] = { items: [], total: 5, page: 1, page_size: 1 }
+    // Hold the archived-inclusive list request pending so the loading branch
+    // (and the live region during it) is observable. Structurally typed (no
+    // `any`): the mocked client is a plain vi.fn.
+    const getMock = api.GET as unknown as {
+      getMockImplementation: () => ((url: string, options?: unknown) => Promise<unknown>) | undefined
+      mockImplementation: (fn: (url: string, options?: unknown) => Promise<unknown>) => void
+    }
+    const original = getMock.getMockImplementation()
+    let releaseArchived: (() => void) | undefined
+    getMock.mockImplementation((url: string, options?: unknown) => {
+      const query = (options as { params?: { query?: { include_archived?: boolean; page_size?: number } } } | undefined)?.params?.query ?? {}
+      if (url === '/api/v1/pipelines' && query.include_archived === true && query.page_size === 100) {
+        return new Promise((resolve) => {
+          releaseArchived = () => resolve({
+            data: mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'],
+            error: undefined,
+          })
+        })
+      }
+      return original ? original(url, options) : Promise.resolve({ data: mockResponses.default, error: undefined })
+    })
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+
+      const regionBefore = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+      expect(regionBefore.exists()).toBe(true)
+      const regionElement = regionBefore.element
+
+      await wrapper.find('[data-testid="pipeline-list-show-archived"]').setValue(true)
+      await flushPromises()
+      await nextTick()
+
+      // The refetch has flipped `loading` (the skeleton table is showing) and
+      // the same live-region DOM node is still mounted.
+      expect(wrapper.find('table[aria-busy="true"]').exists()).toBe(true)
+      const regionDuring = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+      expect(regionDuring.exists()).toBe(true)
+      expect(regionDuring.element).toBe(regionElement)
+
+      expect(releaseArchived).toBeDefined()
+      releaseArchived!()
+      await flushPromises()
+      await nextTick()
+
+      const regionAfter = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+      expect(regionAfter.exists()).toBe(true)
+      expect(regionAfter.element).toBe(regionElement)
+      const note = regionAfter.find('[data-testid="pipeline-list-truncated-note"]')
+      expect(note.exists()).toBe(true)
+      expect(note.text()).toContain('Showing 2 of 5 pipelines')
+      wrapper.unmount()
+    } finally {
+      if (original) getMock.mockImplementation(original)
+    }
   })
 })
 
