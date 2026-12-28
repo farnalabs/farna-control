@@ -2,8 +2,24 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
 
-const { postMock } = vi.hoisted(() => ({ postMock: vi.fn() }))
+type RunResponse = components['schemas']['RunResponse']
+type RunIOResponse = components['schemas']['RunIOResponse']
+
+interface PostOptions {
+  params?: { path?: Record<string, string> }
+  body?: Record<string, unknown>
+}
+
+interface PostResult {
+  data?: Record<string, unknown> | null
+  error?: { status?: number; detail?: string } | undefined
+}
+
+type PostMock = (url: string, opts?: PostOptions) => Promise<PostResult>
+
+const { postMock } = vi.hoisted(() => ({ postMock: vi.fn<PostMock>() }))
 
 vi.mock('../lib/api/client', () => ({
   api: {
@@ -70,13 +86,19 @@ vi.mock('../lib/api/runs', () => ({
 import RunDetailView from '../views/RunDetailView.vue'
 import { api } from '../lib/api/client'
 
-function guardrailBlockedRun() {
+function guardrailBlockedRun(): RunResponse {
   return {
     run_id: 'test-run-id',
     pipeline_id: 'test-pipeline',
+    langgraph_thread_id: 'test-thread-id',
     status: 'check_failed',
     error_code: 'check.blocked',
     error_detail: 'Blocked by guardrail block_credit_card',
+    child_runs_cost_usd: '0.000000',
+    child_runs_count: 0,
+    aggregate_cost_usd: '0.000000',
+    gate_fired: true,
+    execution_attempt_count: 0,
     guardrail_summary: {
       evaluated: 3,
       passed: 2,
@@ -90,13 +112,25 @@ function guardrailBlockedRun() {
   }
 }
 
-function mountView(run: unknown = guardrailBlockedRun(), attachTo = false) {
-  ;(api.GET as any).mockImplementation((url: string) => {
+function runIO(): RunIOResponse {
+  return {
+    run_id: 'test-run-id',
+    status: 'complete',
+    outputs_json: {},
+    node_telemetry: {},
+    input_payload: {},
+    stdout_total_length: 0,
+    stderr_total_length: 0,
+  }
+}
+
+function mountView(run: RunResponse = guardrailBlockedRun(), attachTo = false) {
+  vi.mocked(api.GET).mockImplementation((url: string) => {
     if (url === '/api/v1/runs/{run_id}') {
       return Promise.resolve({ data: run, error: undefined })
     }
     if (url === '/api/v1/runs/{run_id}/io') {
-      return Promise.resolve({ data: { outputs_json: {}, node_telemetry: {}, input_payload: {} }, error: undefined })
+      return Promise.resolve({ data: runIO(), error: undefined })
     }
     return Promise.resolve({ data: null, error: undefined })
   })
@@ -166,8 +200,8 @@ describe('RunDetailView guardrail summary + override', () => {
     expect(postMock).toHaveBeenCalledTimes(1)
     const [url, opts] = postMock.mock.calls[0]
     expect(url).toBe('/api/v1/runs/{run_id}/guardrail-override')
-    expect(opts.params.path.run_id).toBe('test-run-id')
-    expect(opts.body).toEqual({ input_data: { query: 'safe' } })
+    expect(opts?.params?.path?.run_id).toBe('test-run-id')
+    expect(opts?.body).toEqual({ input_data: { query: 'safe' } })
   })
 
   it('shows the re-block error when the corrected input still violates (422)', async () => {

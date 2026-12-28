@@ -164,11 +164,6 @@
       "count": 4
     }
   },
-  "src/__tests__/RunDetailGuardrail.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/RunDetailViewBranch.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4
