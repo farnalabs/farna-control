@@ -265,6 +265,7 @@ def test_update_cron_config_happy_path_updates_all_fields(client: tuple[TestClie
     trigger = _make_trigger()
     ctxs = list(_happy_patches())
     ctxs.append(patch(f"{_PREFIX}_load_trigger_for_update", new=AsyncMock(return_value=trigger)))
+    ctxs.append(patch("farna.core.trigger_validation.is_valid_snapshot_pin", new=AsyncMock(return_value=True)))
     for c in ctxs:
         c.__enter__()
     try:
@@ -484,6 +485,7 @@ def test_update_polling_config_happy_path_schedules_and_merges(client: tuple[Tes
     ctxs.append(patch(f"{_PREFIX}clear_trigger_streak_after_reenable", new=clear_mock))
     ctxs.append(patch(f"{_PREFIX}_load_trigger_for_update", new=AsyncMock(return_value=trigger)))
     ctxs.append(patch(f"{_PREFIX}TriggerEngine", return_value=engine))
+    ctxs.append(patch("farna.core.trigger_validation.is_valid_snapshot_pin", new=AsyncMock(return_value=True)))
     for c in ctxs:
         c.__enter__()
     try:
@@ -1746,3 +1748,39 @@ def test_test_trigger_environment_profile_binding_error_returns_422(client: tupl
     assert resp.status_code == 422, resp.text
     assert "node_environment_profile_invalid" in resp.json()["detail"]
     create_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "trigger_type", "body"),
+    [
+        ("patch", f"/api/v1/triggers/{_TRIGGER_ID}/cron", "cron", {"snapshot_id": str(uuid.uuid4())}),
+        ("patch", f"/api/v1/triggers/{_TRIGGER_ID}/polling", "polling", {"snapshot_id": str(uuid.uuid4())}),
+        ("patch", f"/api/v1/triggers/{_TRIGGER_ID}/ongoing", "ongoing", {"snapshot_id": str(uuid.uuid4())}),
+        ("put", f"/api/v1/triggers/{_TRIGGER_ID}", "cron", {"config_json": {"snapshot_id": str(uuid.uuid4())}}),
+        ("post", f"/api/v1/pipelines/{_PIPELINE_ID}/triggers", "manual", {"trigger_type": "manual", "name": "n", "config_json": {"snapshot_id": str(uuid.uuid4())}}),
+    ],
+    ids=["cron", "polling", "ongoing", "update", "create"],
+)
+def test_saving_a_foreign_snapshot_pin_returns_422(client: tuple[TestClient, AsyncMock], method: str, url: str, trigger_type: str, body: dict) -> None:
+    http, session = client
+    trigger = _make_trigger(trigger_type=trigger_type)
+    ctxs = list(_happy_patches())
+    ctxs.append(patch(f"{_PREFIX}_load_trigger_for_update", new=AsyncMock(return_value=trigger)))
+    ctxs.append(patch(f"{_PREFIX}_require_unique_trigger_name", new=AsyncMock()))
+    for c in ctxs:
+        c.__enter__()
+    try:
+        if method == "put":
+            session.execute = AsyncMock(return_value=_trigger_result([trigger]))
+            with patch("farna.core.trigger_validation.is_valid_snapshot_pin", new=AsyncMock(return_value=False)):
+                resp = http.put(url, json=body)
+        else:
+            resp = getattr(http, method)(url, json=body)
+    finally:
+        for c in reversed(ctxs):
+            c.__exit__(None, None, None)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "snapshot_id must refer to a snapshot of this trigger's pipeline"
+    assert not trigger.config_json
+    session.add.assert_not_called()

@@ -34,7 +34,7 @@ def test_revision_continues_the_single_linear_head() -> None:
     assert module.down_revision == "0400_workspace_rules"
     head = assert_single_linear_head(script_directory())
     assert isinstance(head, str)
-    assert head == "0405_observability_alert_trigger"
+    assert head == "0406_break_glass_function_ownership"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:

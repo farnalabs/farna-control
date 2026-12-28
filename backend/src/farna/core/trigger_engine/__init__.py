@@ -460,6 +460,16 @@ def _path_hits_exclude_values(raw_payload: dict[str, Any], path: str, excluded_v
     return any(_value_equals_any(value, excluded_values) for value in _extract_field_values(raw_payload, path))
 
 
+def _is_valid_event_exclude_filters(event_exclude_filters: Any) -> bool:
+    """Return True when an exclusion-filter config has the expected shape."""
+    if not isinstance(event_exclude_filters, dict):
+        return False
+    rules = event_exclude_filters.items()
+    if not rules:
+        return True
+    return all(_is_valid_exclude_rule(path, excluded_values) for path, excluded_values in rules)
+
+
 def _passes_event_exclude_filters(raw_payload: dict[str, Any], event_exclude_filters: Any) -> bool:
     """Return True when no configured excluded value appears in the payload.
 
@@ -473,14 +483,12 @@ def _passes_event_exclude_filters(raw_payload: dict[str, Any], event_exclude_fil
     non-scalar excluded value) rejects the event — exclusions fail closed,
     consistent with ``_matches_event_filters``.
     """
-    if not isinstance(event_exclude_filters, dict):
+    if not _is_valid_event_exclude_filters(event_exclude_filters):
         return False
-    for path, excluded_values in event_exclude_filters.items():
-        if not _is_valid_exclude_rule(path, excluded_values):
-            return False
-        if _path_hits_exclude_values(raw_payload, path, excluded_values):
-            return False
-    return True
+    rules = event_exclude_filters.items()
+    if not rules:
+        return True
+    return all(not _path_hits_exclude_values(raw_payload, path, excluded_values) for path, excluded_values in rules)
 
 
 def _apply_payload_mapping(raw_payload: dict[str, Any], mapping: dict[str, str]) -> dict[str, Any]:

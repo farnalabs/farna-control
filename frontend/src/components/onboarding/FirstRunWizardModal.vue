@@ -225,7 +225,11 @@ const systemMapsAvailable = computed(() => isSystemMapsAvailable({
 }))
 
 watch(systemMapsReadFeatureEnabled, (enabled) => {
-  if (enabled) void planStore.fetchPermissions()
+  // FAR-3642: SidebarNav (via useNavVisibilityContext) already resolves the
+  // caller's permissions at mount. Only ask when nothing has settled yet, so a
+  // default-enabled instance does not issue a redundant permissions call on
+  // the first plan load.
+  if (enabled && planStore.permissionsSource === 'none') void planStore.fetchPermissions()
 }, { immediate: true })
 
 const closeBlocked = computed(

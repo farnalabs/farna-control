@@ -73,7 +73,7 @@ describe('workspaceFolderSelection helpers', () => {
   it('derives the blocking issue for a selection from capability state', () => {
     const loaded = { capability: capability(), loaded: true, loading: false, error: null }
     expect(workspaceSelectionIssue('local', null, loaded)).toBeNull()
-    expect(workspaceSelectionIssue('e2b', FOLDER.id, loaded)).toBeNull()
+    expect(workspaceSelectionIssue('e2b', FOLDER.id, loaded)).toBe('unsupported_provider')
     expect(workspaceSelectionIssue('local', FOLDER.id, loaded)).toBeNull()
     expect(workspaceSelectionIssue('local', 'unknown-id', loaded)).toBe('stale')
     expect(workspaceSelectionIssue('local', MISSING_FOLDER.id, loaded)).toBe('missing_on_disk')
@@ -88,6 +88,14 @@ describe('workspaceFolderSelection helpers', () => {
       loading: false,
       error: null,
     })).toBe('stale')
+  })
+
+  it('refuses a selection on an unsupported provider even when capability is unloaded', () => {
+    const unloaded = { capability: null, loaded: false, loading: true, error: null }
+    expect(workspaceSelectionIssue('e2b', FOLDER.id, unloaded)).toBe('unsupported_provider')
+    expect(workspaceSelectionIssue('local_docker', FOLDER.id, unloaded)).toBe('unsupported_provider')
+    expect(workspaceSelectionIssue(' E2B ', FOLDER.id, unloaded)).toBe('unsupported_provider')
+    expect(workspaceSelectionIssue('e2b', '   ', unloaded)).toBeNull()
   })
 })
 

@@ -60,7 +60,9 @@ fi
 # serves). A genuine migration failure is still bare-FATAL after the retries,
 # because the fault is real and must be reported (ADR 072 Decision 6).
 if [[ "$SKIP_MIGRATION" -eq 0 ]]; then
-  if ! python3 -m farna.launcher.backup_gate --owner fly-release; then
+  if [[ "${ALEMBIC_REHEARSAL:-}" == "1" ]]; then
+    echo "  Migration rehearsal mode (ALEMBIC_REHEARSAL=1): skipping the migration backup acknowledgement gate (all changes roll back)."
+  elif ! python3 -m farna.launcher.backup_gate --owner fly-release; then
     echo "FATAL: Fly release stopped by the migration backup acknowledgement gate (see above). No migration was applied." >&2
     exit 1
   fi

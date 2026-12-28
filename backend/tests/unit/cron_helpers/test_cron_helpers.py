@@ -2758,6 +2758,7 @@ class TestCreateRunPauseClassification:
         with (
             patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True),
             patch("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", new_callable=AsyncMock),
+            patch("farna.db.crud.run._enforce_snapshot_ownership_gate", new_callable=AsyncMock),
         ):
             if pause_eligible:
                 with pytest.raises(TriggersPausedError):
@@ -2793,6 +2794,7 @@ class TestCreateRunPauseClassification:
         with (
             patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True),
             patch("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", new_callable=AsyncMock),
+            patch("farna.db.crud.run._enforce_snapshot_ownership_gate", new_callable=AsyncMock),
         ):
             run = await create_run(
                 session,

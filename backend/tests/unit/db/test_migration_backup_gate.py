@@ -442,6 +442,7 @@ def _run_fly_release(
     database_url: str,
     align_state: str = "ok",
     ack: str | None = None,
+    rehearsal: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     app_root = tmp_path / "app"
     (app_root / "deploy" / "fly").mkdir(parents=True)
@@ -466,6 +467,8 @@ def _run_fly_release(
     }
     if ack is not None:
         env[gate.ACK_ENV] = ack
+    if rehearsal:
+        env["ALEMBIC_REHEARSAL"] = "1"
     result = subprocess.run(  # noqa: S603 - fixed argv, the shipped release script under test
         ["/bin/bash", str(_FLY_RELEASE)],
         check=False,
@@ -486,6 +489,16 @@ def test_fly_release_pending_without_ack_fails_before_migrating(tmp_path: Path) 
     assert "FARNA_CONTROL_UPGRADE_BACKUP_ACK" in result.stderr
     assert "pg_dump" in result.stderr
     assert not [call for call in calls if call.startswith("alembic upgrade")]
+
+
+@pytest.mark.posix_only
+def test_fly_release_rehearsal_skips_backup_gate_when_migration_pending(tmp_path: Path) -> None:
+    url = _write_sqlite(tmp_path, {_older_revision()})
+    result, calls = _run_fly_release(tmp_path, database_url=url, rehearsal=True)
+    assert result.returncode == 0, result.stderr
+    assert "skipping the migration backup acknowledgement gate" in result.stdout
+    assert "farna.launcher.backup_gate" not in "\n".join(calls)
+    assert [call for call in calls if call.startswith("alembic upgrade heads")]
 
 
 @pytest.mark.posix_only

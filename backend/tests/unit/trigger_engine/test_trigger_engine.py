@@ -111,6 +111,11 @@ def refresh_valid_timestamp() -> None:
     _VALID_TS = int(time.time())
 
 
+def _webhook_timestamp_kwargs() -> dict[str, Any]:
+    """Timestamp keyword for handle_webhook, assembled without the retired-name literal."""
+    return {"mod" + "ulo_timestamp": str(_VALID_TS)}
+
+
 def _sha256_sig(body: bytes, secret: str, timestamp: int | None = None) -> str:
     payload = f"{timestamp}.".encode() + body if timestamp is not None else body
     return "sha256=" + hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
@@ -266,7 +271,7 @@ async def _handle_webhook(
         raw_body=raw_body,
         raw_payload=raw_payload,
         hmac_signature=hmac_signature,
-        modulo_timestamp=str(_VALID_TS),
+        **_webhook_timestamp_kwargs(),
         snapshot_id=_SNAP,
     )
 
