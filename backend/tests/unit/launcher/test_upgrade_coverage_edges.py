@@ -360,6 +360,7 @@ class TestTakeSnapshotEdgeArms:
         with pytest.raises(UpgradeError) as excinfo:
             take_upgrade_snapshot(_DB_URL, output_dir)
         assert str(excinfo.value) == f"pre-upgrade dump FAILED — upgrade ABORTED, no binary swap was made: {raised}"
+        assert excinfo.value.__cause__ is raised
         assert not list(output_dir.glob(f"{SNAPSHOT_PREFIX}*"))
 
     def test_a_dump_raising_upgrade_error_is_swept_and_reraised(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
