@@ -226,16 +226,18 @@ describe('RunnerSelectionStep', () => {
     expect(postMock.mock.calls[1][1].body.model_backend_id).toBe('backend-2')
   })
 
-  it('renders an already observed source ref and sha in the summary', async () => {
+  it('renders a caller-supplied unverified source ref and sha in the summary', async () => {
     getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
     postMock.mockResolvedValue({
-      data: readyPreflight({ source: { ref: 'main', sha: 'abc123' } }),
+      data: readyPreflight({ source: { ref: 'main', sha: 'abc123', state: 'supplied_unverified' } }),
       error: undefined,
     })
     const wrapper = mountStep({ sourceRef: 'main', sourceSha: 'abc123' })
     await settle()
 
-    expect(wrapper.find('[data-testid="first-run-wizard-ready-source"]').text()).toContain('main @ abc123')
+    const sourceText = wrapper.find('[data-testid="first-run-wizard-ready-source"]').text()
+    expect(sourceText).toContain('main @ abc123')
+    expect(sourceText).toContain('unverified')
   })
 
   it('shows ephemeral workspace and read-only workspace truthfully', async () => {

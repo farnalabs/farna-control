@@ -384,16 +384,10 @@ async def validate_profile_workspace_selection(
     re-validated at dispatch. Raises :class:`WorkspaceSelectionRefusedError`
     with a typed, path-free detail. No selection is a no-op.
     """
-    folder_id = _parse_workspace_selection(profile_config, provider_type)
-    if folder_id is None:
+    selection = _parse_dispatch_selection(profile_config, org_id=org_id, provider_type=provider_type)
+    if selection is None:
         return
-    org_uuid = _parse_uuid(org_id)
-    if org_uuid is None:
-        raise WorkspaceSelectionRefusedError(
-            _WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE,
-            _ORG_CONTEXT_MISSING_MESSAGE,
-            folder_id=folder_id,
-        )
+    org_uuid, folder_id = selection
     await _resolve_allowlisted_folder(
         session,
         org_uuid=org_uuid,

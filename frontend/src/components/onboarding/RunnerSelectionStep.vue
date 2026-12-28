@@ -221,6 +221,9 @@ const REFUSAL_KEYS: Record<string, string> = {
   workspace_folder_unavailable: 'components.onboarding.RunnerSelectionStep.error_workspace_missing',
   workspace_read_only_unsupported: 'components.onboarding.RunnerSelectionStep.error_read_only_unsupported',
   workspace_folder_not_accessible_to_runner: 'components.onboarding.RunnerSelectionStep.error_workspace_refused',
+  workspace_host_mapping_invalid: 'components.onboarding.RunnerSelectionStep.error_workspace_refused',
+  workspace_host_mapping_mismatch: 'components.onboarding.RunnerSelectionStep.error_workspace_refused',
+  workspace_host_mapping_unavailable: 'components.onboarding.RunnerSelectionStep.error_workspace_refused',
   workspace_allowlist_unavailable: 'components.onboarding.RunnerSelectionStep.error_workspace_refused',
   runner_profile_unavailable: 'components.onboarding.RunnerSelectionStep.error_profile_unavailable',
   model_unavailable: 'components.onboarding.RunnerSelectionStep.error_model_unavailable',
@@ -240,7 +243,8 @@ const sourceSummary = computed(() => {
   const refValue = source.ref ?? props.sourceRef
   const sha = source.sha ?? props.sourceSha
   if (!refValue && !sha) return t('components.onboarding.RunnerSelectionStep.source_unresolved')
-  return [refValue, sha].filter(Boolean).join(' @ ')
+  const summary = [refValue, sha].filter(Boolean).join(' @ ')
+  return `${summary} (${t('components.onboarding.RunnerSelectionStep.source_unverified')})`
 })
 
 const modelSummary = computed(() => {

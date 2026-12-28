@@ -133,17 +133,20 @@ dispatch-time Docker host-mapping and runner-user access checks):
 `runner_profile_unavailable`, `unsupported_provider`, `runner_unavailable`,
 `capability_not_approved`, `workspace_selection_unsupported`,
 `workspace_path_not_allowed`, `workspace_folder_id_invalid`,
-`workspace_folder_not_allowlisted`, `workspace_folder_unavailable`,
-`workspace_read_only_unsupported`, `workspace_folder_not_accessible_to_runner`,
-`workspace_allowlist_unavailable`, `model_unavailable`. Refusals are audited as
+`workspace_host_mapping_invalid`, `workspace_host_mapping_mismatch`,
+`workspace_host_mapping_unavailable`, `workspace_folder_not_allowlisted`,
+`workspace_folder_unavailable`, `workspace_read_only_unsupported`,
+`workspace_folder_not_accessible_to_runner`, `workspace_allowlist_unavailable`,
+`model_unavailable`. Refusals are audited as
 `onboarding_runner_preflight_refused` carrying only the job and error code (no
 secrets, no host paths). Refusals that carry missing required capabilities or
 credential scopes populate `missing_capabilities`. A ready answer renders the
-"Ready to run" summary with the caller-supplied source ref/SHA (shape-checked,
-marked `supplied_unverified` rather than observed, or "Not selected yet"),
-model identity/status, runner and workspace name/mode, and the side-effect
-warning: a run creates a branch and can open a pull request, and never merges.
-The step does not block the existing in-process first run.
+"Ready to run" summary with the caller-supplied source ref/SHA rendered as
+unverified (shape-checked, marked `supplied_unverified` rather than observed,
+or "Not selected yet"), model identity/status, runner and workspace name/mode,
+and the side-effect warning: a run creates a branch and can open a pull
+request, and never merges. The step does not block the existing in-process
+first run.
 
 `POST /api/v1/runs` accepts an optional `Idempotency-Key` header and optional
 `source` contract (`provider`, `repository`, `ref`, `commit_sha`). The key is
@@ -158,7 +161,7 @@ and returns the existing run. Reusing the key for a different pipeline,
 `idempotency_key_conflict`, audited as `onboarding_run_dispatch_refused` with
 only the error code and bound to the run-triggered audit reason. The source
 contract travels engine-side on the request session and is never read from
-caller-controlled `input_payload`. Creation and replay emit
+caller-controlled `input_payload`. Keyed creation and replay emit
 `onboarding_run_dispatched` with only run id, pipeline id and the replayed flag;
 a replay does not dispatch the run again.
 The frontend `useFirstRun` keeps one key per attempt and clears it after a

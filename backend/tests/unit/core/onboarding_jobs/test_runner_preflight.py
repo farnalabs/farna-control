@@ -404,6 +404,7 @@ async def test_preflight_ready_ephemeral_workspace_without_model(engine: AsyncEn
     response = await _run_preflight(engine)
     assert response.state == "ready"
     assert response.workspace == {"selected": False, "mode": "ephemeral"}
+    assert response.source == {"ref": None, "sha": None, "state": "unresolved"}
     assert response.model == {"id": None, "status": None}
 
 
@@ -527,6 +528,34 @@ async def test_preflight_refuses_inactive_model(engine: AsyncEngine) -> None:
     )
     assert response.state == "refused"
     assert response.error_code == "model_unavailable"
+
+
+def test_preflight_refusal_suppresses_the_coarse_success_audit(client: TestClient) -> None:
+    from farna.core.onboarding_jobs.preflight import RunnerPreflightResponse
+
+    refused = RunnerPreflightResponse(
+        state="refused",
+        profile_id=_PROFILE,
+        profile_name="Selected runner",
+        provider_type="local",
+        runner="Selected runner",
+        workspace={},
+        capabilities=[],
+        error_code="runner_unavailable",
+        detail="The selected runner is not available.",
+    )
+    with (
+        patch("farna.api.routes.onboarding.build_runner_preflight", AsyncMock(return_value=refused)),
+        patch("farna.api.routes.onboarding.append_audit_event_isolated", AsyncMock()),
+        patch("farna.core.audit_coverage._emit", AsyncMock()) as emit,
+    ):
+        response = client.post(
+            "/api/v1/onboarding/runner-preflight",
+            json={"profile_id": str(_PROFILE), "job": "find-and-fix"},
+        )
+    assert response.status_code == 200
+    assert response.json()["state"] == "refused"
+    emit.assert_not_awaited()
 
 
 def test_preflight_ready_route_does_not_audit_a_refusal(client: TestClient) -> None:

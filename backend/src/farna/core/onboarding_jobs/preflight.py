@@ -49,6 +49,7 @@ ID_KEY = "id"
 ACTIVE_VALUE = "active"
 SOURCE_STATE_KEY = "state"
 SOURCE_STATE_SUPPLIED = "supplied_unverified"
+SOURCE_STATE_UNRESOLVED = "unresolved"
 SOURCE_REF_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
 SOURCE_SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{4,64}$")
 CAPABILITY_NOT_APPROVED = "capability_not_approved"
@@ -100,7 +101,7 @@ class RunnerPreflightResponse(BaseModel):
 
 def _source_summary(request: RunnerPreflightRequest) -> dict[str, str | None]:
     if request.source_ref is None and request.source_sha is None:
-        return {"ref": None, "sha": None}
+        return {"ref": None, "sha": None, SOURCE_STATE_KEY: SOURCE_STATE_UNRESOLVED}
     return {"ref": request.source_ref, "sha": request.source_sha, SOURCE_STATE_KEY: SOURCE_STATE_SUPPLIED}
 
 

@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -121,6 +121,7 @@ async def get_first_run_readiness(
 @handle_db_errors("onboarding.runner_preflight")
 async def runner_preflight(
     request: RunnerPreflightRequest,
+    http_request: Request,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
 ) -> RunnerPreflightResponse:
@@ -139,6 +140,7 @@ async def runner_preflight(
             request=request,
         )
     if response.state == "refused":
+        http_request.state.audit_no_change = True
         await append_audit_event_isolated(
             session,
             principal,
