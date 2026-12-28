@@ -44,7 +44,7 @@ The Reviewer base's verdict contract defines an explicit bar rather than a tauto
 
 The trimmed catalogue deliberately removes:
 
-- the one-line stack skill files that repeated the same checks as the stack guidance;
+- the one-line pseudo-skill files (the six stack skill files and the starter example skill) that repeated snippet or prompt content;
 - duplicated role instructions from prompts, role snippets, guidance snippets and skill files;
 - generic always-on lenses (security review, SQL/migration safety, accessibility review, Python correctness and typing, and frontend performance) as unconditional attachments;
 - absolute company-specific stack rules: tenant scoping, specific frameworks (FastAPI, Pydantic), async PostgreSQL mandates, Vue 3 script-setup and `avoid any` rules, and mandatory locale-file rules;
@@ -79,7 +79,7 @@ The seed snippets for a shared preset or scoped guidance carry the same slug, ve
 
 The agent permission schema has coarse per-category values only: `read`, `write`, `edit`, `shell`, `network`, `mcp` and `task`, each `allow`, `ask` or `deny`. It cannot express command-level rules such as "allow tests but deny destructive shell", and no product mechanism auto-approves or filters individual commands. The catalogue therefore states the limitation instead of pretending to enforce a narrower rule.
 
-`shell: ask` means the harness may ask an approver before running a shell command. In an interactive session a person can approve the command; in an unattended run there may be no approver, so a shell command can stall or be refused depending on the runner's policy. The shipped implementer and fixer bases default to `shell: ask` as the safe choice; an unattended deployment that needs non-interactive shell must explicitly set `shell: allow` in its own agent version (accepting the broader capability) or provide approval through its runner policy outside the agent definition. The Reviewer posture is read-only for code through `edit: deny` and `write: deny`; it is not a promise that the reviewer cannot run a shell command if an approver allows one.
+`shell: ask` means the harness may ask an approver before running a shell command. In an interactive session a person can approve the command; in an unattended run there may be no approver, so a shell command can stall or be refused depending on the runner's policy. The shipped implementer and fixer bases default to `shell: ask` as the safe choice. A child version extending a base cannot widen an inherited permission (see the one-parent rule below), so setting `shell: allow` on a child of a shipped base has no effect and the narrower inherited `shell: ask` remains. An unattended deployment that needs non-interactive shell must instead publish a standalone (non-extending) agent version with `shell: allow` (accepting the broader capability), provide approval through its runner policy outside the agent definition, or use a base or version whose shell permission is already `allow`. The Reviewer posture is read-only for code through `edit: deny` and `write: deny`; it is not a promise that the reviewer cannot run a shell command if an approver allows one.
 
 ## Adding another stack
 

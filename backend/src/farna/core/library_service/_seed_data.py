@@ -480,13 +480,6 @@ def _specialization_content(
     }
 
 
-# Permission defaults use the coarse category schema (read/write/edit/shell/
-# network/mcp/task: allow|ask|deny); it cannot express command-level shell
-# rules. shell: ask is the safe interactive default; an unattended run needs an
-# approver or an explicit operator decision on that category. See
-# docs/operations/agent-role-blueprints.md.
-
-
 # ---------------------------------------------------------------------------
 # Built-in Farna Control primitives (in-memory, no DB row required)
 # ---------------------------------------------------------------------------
@@ -626,7 +619,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="agent",
         name="Harness Agent Starter",
         slug="harness-agent-starter",
-        description=("A minimal harness-agent definition showing versioned role and guidance snippets plus a skill file. Imports as draft version 1 so an operator can review and publish it after configuring a model-class registry."),
+        description=("A minimal harness-agent definition showing versioned role and guidance snippets. Imports as draft version 1 so an operator can review and publish it after configuring a model-class registry."),
         content_json={
             "kind": "harness",
             "agent_version": 1,
@@ -634,7 +627,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "agent_version_status": "draft",
             "harness": "opencodev1",
             "model_class": "builder",
-            "prompt_template": "Use the role and guidance snippets to review the change, then report findings.",
+            "prompt_template": "Follow the loaded role and guidance for this agent.",
             "agent_commands": [_SEED_HARNESS_LAUNCH_COMMAND],
             "permissions_json": {"read": "allow", "edit": "ask"},
             "required_environment_capabilities": [_SEED_HARNESS_OPENCODEV1],
@@ -662,13 +655,6 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "snippet_refs": [
                 {"slug": _SEED_HARNESS_ROLE, "version": 1, "mode": "include", "target_key": _SEED_HARNESS_ROLE, "ordinal": 0},
                 {"slug": _SEED_HARNESS_GUIDANCE, "version": 1, "mode": "include", "target_key": _SEED_HARNESS_GUIDANCE, "ordinal": 1},
-            ],
-            "files": [
-                {
-                    "path": "skill/harness-starter/SKILL.md",
-                    "mode": "include",
-                    "content": "---\nkind: skill\nid: harness-starter\ndescription: Review the requested change.\n---\n\nCheck the diff and report findings.\n",
-                }
             ],
             "mcp_servers": [],
             "secret_refs": [],

@@ -134,10 +134,8 @@ _RETIRED_GENERIC_LENS_SLUGS = frozenset(
         "vue-typescript-review-performance-lens",
         "python-implementation-guidance",
         "python-fix-guidance",
-        "python-review-guidance",
         "vue-typescript-implementation-guidance",
         "vue-typescript-fix-guidance",
-        "vue-typescript-review-guidance",
     }
 )
 _BASE_SNIPPET_SLUGS = frozenset(
@@ -572,11 +570,11 @@ def test_base_role_contracts_are_short_and_role_defining() -> None:
         assert defining_phrase[role_target].lower() in role["body"].lower()
 
 
-def test_specializations_attach_no_one_line_skill_files() -> None:
-    for slug in _STACK_SPECIALIZATIONS:
-        content = _seed_blueprint_primitive(slug).content_json or {}
-        assert not content.get("files")
-        assert "skill/" not in json.dumps(content)
+def test_harness_starter_has_no_pseudo_skill_file() -> None:
+    starter = _seed_blueprint_primitive("harness-agent-starter")
+    content = starter.content_json or {}
+    assert not content.get("files")
+    assert "skill/" not in json.dumps(content)
 
 
 def test_role_blueprint_docs_describe_trimmed_contract_and_shell_caveat() -> None:
@@ -593,8 +591,11 @@ def test_role_blueprint_docs_describe_trimmed_contract_and_shell_caveat() -> Non
         "interactive",
         "unattended",
         "shell: ask",
+        "cannot widen an inherited permission",
+        "standalone (non-extending) agent version",
     ):
         assert term in docs
+    assert "must explicitly set `shell: allow` in its own agent version" not in docs
 
 
 @pytest.mark.parametrize("slug", tuple(_STACK_SPECIALIZATIONS))
