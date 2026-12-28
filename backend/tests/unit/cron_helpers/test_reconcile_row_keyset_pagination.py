@@ -90,7 +90,7 @@ class TestReconcileRowCursorStorage:
             json.dumps({"created_at": "nope", "id": "x"}),
             json.dumps({"created_at": "2026-01-01T00:00:00", "id": "not-a-uuid"}),
             json.dumps({"created_at": "2026-01-01T00:00:00", "id": 5}),
-            json.dumps({"id": str(uuid.uuid4())}),
+            json.dumps({"id": "00000000-0000-0000-0000-000000000001"}),
             json.dumps(["a"]),
         ],
     )
