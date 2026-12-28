@@ -279,6 +279,10 @@ RENAMES_PATH = "scripts/ratchet-renames.json"
 #: Environment hint the CI workflow passes for a push event.
 BASE_ENV_VAR = "RATCHET_BASE_REV"
 
+#: Git subcommand and ratchet key referenced from several check sites.
+_REV_PARSE = "rev-parse"
+_BRAND_RATCHET_KEY = "brand-consistency"
+
 #: The single-commit parent revision, used as a documented fallback base.
 _PARENT_REV = "HEAD^"
 
@@ -355,7 +359,7 @@ def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def _resolve_repo_root() -> Path:
     """The git worktree containing the current directory (works in worktrees)."""
     result = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
+        ["git", _REV_PARSE, "--show-toplevel"],
         check=False,
         capture_output=True,
         text=True,
@@ -367,7 +371,7 @@ def _resolve_repo_root() -> Path:
 
 
 def _rev_exists(repo_root: Path, rev: str) -> bool:
-    result = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{_validated_git_arg(rev, 'revision')}^{{commit}}")
+    result = _git(repo_root, _REV_PARSE, "--verify", "--quiet", f"{_validated_git_arg(rev, 'revision')}^{{commit}}")
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
@@ -1969,8 +1973,8 @@ def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     """
     if not _rev_exists(repo_root, _HEAD_SECOND_PARENT):
         return None
-    first = _git(repo_root, "rev-parse", "HEAD^1")
-    second = _git(repo_root, "rev-parse", _HEAD_SECOND_PARENT)
+    first = _git(repo_root, _REV_PARSE, "HEAD^1")
+    second = _git(repo_root, _REV_PARSE, _HEAD_SECOND_PARENT)
     if first.returncode != 0 or second.returncode != 0:
         raise RatchetError("HEAD has a second parent but its parents could not be resolved")
     head_first = first.stdout.strip()
@@ -2101,7 +2105,7 @@ class Ratchet:
 
 RATCHETS: tuple[Ratchet, ...] = (
     Ratchet(
-        "brand-consistency",
+        _BRAND_RATCHET_KEY,
         DEFAULT_BASELINE,
         "per-file brand-copy occurrence counts (raise/add for an existing file = looser)",
         parse_baseline,
@@ -2350,7 +2354,7 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
         print(f"ratchet-baseline guard: FAILED CLOSED - {exc}", file=sys.stderr)
         return 1
 
-    brand_mappings = rename_mappings.get("brand-consistency", ()) if baseline_rel == DEFAULT_BASELINE else ()
+    brand_mappings = rename_mappings.get(_BRAND_RATCHET_KEY, ()) if baseline_rel == DEFAULT_BASELINE else ()
     try:
         base = parse_baseline(base_text, source=f"{baseline_rel}@{rev}")
     except RatchetError as exc:
@@ -2363,8 +2367,8 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
 
     try:
         if brand_mappings:
-            brand_mappings = _drop_inherited_retired_mappings("brand-consistency", base, current, brand_mappings, inherited_rename_keys)
-            base = _apply_rename_mappings("brand-consistency", base, current, brand_mappings)
+            brand_mappings = _drop_inherited_retired_mappings(_BRAND_RATCHET_KEY, base, current, brand_mappings, inherited_rename_keys)
+            base = _apply_rename_mappings(_BRAND_RATCHET_KEY, base, current, brand_mappings)
         comparison_current = _without_new_file_entries(repo_root, rev, base, current)
     except RatchetError as exc:
         print(f"ratchet-baseline guard: FAILED CLOSED - {baseline_rel}: {exc}", file=sys.stderr)
