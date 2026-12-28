@@ -164,6 +164,7 @@ class TestValidateTriggerConfigKeys:
         detail = exc_info.value.detail
         assert "accepted_events" in detail
         assert "event_filters" in detail
+        assert "event_exclude_filters" in detail
 
     def test_mix_of_valid_and_invalid_rejects(self) -> None:
         """A mix of valid and invalid keys is rejected (not just the invalid ones)."""
@@ -182,6 +183,7 @@ class TestValidateTriggerConfigKeys:
         detail = exc_info.value.detail
         assert "'accepted_events'" in detail
         assert "'event_filters'" in detail
+        assert "'event_exclude_filters'" in detail
 
     def test_context_param_appears_in_error(self) -> None:
         """The context parameter labels the source in the error message."""

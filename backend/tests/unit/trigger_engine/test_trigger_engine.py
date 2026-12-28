@@ -1778,6 +1778,10 @@ def test_extract_field_values_projects_over_lists(path: str, expected: list[Any]
         pytest.param("pull_request.labels.name", False, id="string-config-fails-closed"),
         pytest.param({1: ["x"]}, False, id="non-string-path-fails-closed"),
         pytest.param({"": ["x"]}, False, id="empty-path-fails-closed"),
+        pytest.param({"a..b": ["opened"]}, False, id="empty-middle-segment-fails-closed"),
+        pytest.param({".action": ["opened"]}, False, id="empty-leading-segment-fails-closed"),
+        pytest.param({"action.": ["opened"]}, False, id="empty-trailing-segment-fails-closed"),
+        pytest.param({"pull_request..labels.name": ["manual-delivery"]}, False, id="empty-nested-segment-fails-closed"),
         pytest.param({"pull_request.labels.name": ("manual-delivery",)}, False, id="tuple-exclude-container-matches"),
         pytest.param({"pull_request.labels.name": {"manual-delivery"}}, False, id="set-exclude-container-matches"),
     ],
@@ -1937,7 +1941,9 @@ async def test_handle_webhook_event_exclude_filter_rejects_excluded_label() -> N
     mock_create.assert_not_called()
     mock_dedup.assert_not_called()
     assert "pull_request" in excinfo.value.reason
-    assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+    rejected_events = [c[0][0] for c in session.add.call_args_list if getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted"]
+    assert rejected_events
+    assert "event_exclude_filters" in (rejected_events[0].error_detail or "")
 
 
 async def test_handle_webhook_event_exclude_filter_label_list_without_excluded_passes() -> None:
@@ -2096,6 +2102,64 @@ async def test_handle_webhook_event_exclude_filter_malformed_config_rejects() ->
 
     mock_create.assert_not_called()
     assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "exclude_config",
+    [
+        pytest.param([], id="empty-list"),
+        pytest.param("", id="empty-string"),
+        pytest.param(0, id="zero"),
+        pytest.param(False, id="false"),
+    ],
+)
+async def test_handle_webhook_event_exclude_filter_falsy_malformed_config_rejects(exclude_config: Any) -> None:
+    """Falsy malformed exclusion configs still reach the matcher and reject."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": exclude_config})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    with (
+        patch("farna.core.trigger_engine.create_run") as mock_create,
+        pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
+    ):
+        await TriggerEngine().handle_webhook(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
+            hmac_signature=None,
+            modulo_timestamp=str(_VALID_TS),
+            snapshot_id=_SNAP,
+        )
+
+    mock_create.assert_not_called()
+    assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+
+
+async def test_handle_webhook_event_exclude_filter_empty_dict_passes() -> None:
+    """An empty exclusion dict excludes nothing and the event is accepted."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": {}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    run_mock = MagicMock(id=uuid.uuid4())
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock),
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        run, te, _ = await TriggerEngine().handle_webhook(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD,
+            hmac_signature=None,
+            modulo_timestamp=str(_VALID_TS),
+            snapshot_id=_SNAP,
+        )
+
+    assert run is run_mock
+    assert te.validation_result == "accepted"
 
 
 async def test_handle_webhook_rate_limit_exceeded() -> None:

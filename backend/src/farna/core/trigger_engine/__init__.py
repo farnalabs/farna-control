@@ -423,9 +423,6 @@ def _project_field_values(payload: Any, parts: list[str]) -> list[Any]:
     ``_extract_field``'s walk.
     """
     if isinstance(payload, list):
-        # A list (intermediate or final) projects the remaining walk over each
-        # element, collecting the flattened results (an empty walk yields the
-        # elements themselves).
         values: list[Any] = []
         for item in payload:
             values.extend(_project_field_values(item, parts))
@@ -453,14 +450,14 @@ def _passes_event_exclude_filters(raw_payload: dict[str, Any], event_exclude_fil
     walk over each element), and the event is rejected when ANY resolved value
     is in the excluded list. A path that resolves to nothing (missing key,
     empty list) never excludes. Malformed config (non-dict config, non-string
-    or empty path, a non-list/tuple/set exclude list, or a non-scalar excluded
-    value) rejects the event — exclusions fail closed, consistent with
-    ``_matches_event_filters``.
+    path or empty path segment, a non-list/tuple/set exclude list, or a
+    non-scalar excluded value) rejects the event — exclusions fail closed,
+    consistent with ``_matches_event_filters``.
     """
     if not isinstance(event_exclude_filters, dict):
         return False
     for path, excluded_values in event_exclude_filters.items():
-        if not isinstance(path, str) or not path:
+        if not isinstance(path, str) or any(not segment for segment in path.split(".")):
             return False
         if not isinstance(excluded_values, (list, tuple, set)):
             return False
@@ -2300,7 +2297,8 @@ class TriggerEngine:
             )
 
         event_exclude_filters = cfg.get("event_exclude_filters")
-        if event_exclude_filters and not _passes_event_exclude_filters(delivery.raw_payload, event_exclude_filters):
+        if event_exclude_filters is not None and not _passes_event_exclude_filters(delivery.raw_payload, event_exclude_filters):
+            exclusion_reason = f"event_exclude_filters {event_exclude_filters} excluded the {payload_subject} payload (keys: {list(delivery.raw_payload.keys())})"
             _log.info(
                 "%s event value exclusion not accepted for trigger %s (event_exclude_filters=%s, payload_keys=%s)",
                 log_prefix,
@@ -2314,11 +2312,9 @@ class TriggerEngine:
                 org_id=delivery.org_id,
                 payload_hash=payload_hash,
                 result="event_value_filter_not_accepted",
+                error_detail=exclusion_reason[:2000],
             )
-            raise EventNotAcceptedError(
-                delivery.trigger.id,
-                reason=(f"event_exclude_filters {event_exclude_filters} excluded the {payload_subject} payload (keys: {list(delivery.raw_payload.keys())})"),
-            )
+            raise EventNotAcceptedError(delivery.trigger.id, reason=exclusion_reason)
 
     async def _run_pre_trigger_guardrail(
         self,

@@ -116,7 +116,8 @@ def validate_trigger_config_keys(
                 f"{unrecognised}. "
                 f"Recognised keys: {sorted(_RECOGNISED_TRIGGER_CONFIG_KEYS)}. "
                 "If you intended to filter events, use 'accepted_events' "
-                "(event-type gate) or 'event_filters' (value gate). "
+                "(event-type gate), 'event_filters' (value gate) or "
+                "'event_exclude_filters' (exclusion gate). "
                 "To remove a stale key, send it as null "
                 '(e.g. {"events": null}).'
             ),
