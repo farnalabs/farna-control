@@ -1,5 +1,3 @@
-"""Unit and route tests for the first-run wizard over the Beta reference stack."""
-
 from __future__ import annotations
 
 import uuid

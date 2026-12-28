@@ -88,9 +88,6 @@ STEP_LABELS: dict[str, str] = {
 
 WIZARD_PIPELINE_NAME = "First-run governed ticket to PR"
 METHOD_DELIVERY_STATUS = "ticket_to_pr.delivery_status"
-# The buyer-facing receipt names the canonical snapshot digest method without
-# its internal namespace prefix (everything before the first underscore, which
-# the canonical method always carries); deriving it keeps the two values in step.
 METHOD_SNAPSHOT_DIGEST = SNAPSHOT_DIGEST_METHOD.split("_", 1)[1]
 _WIZARD_RUN_FAILED_ERROR_CODE = "harness.executor_failed"
 _WIZARD_INPUT_PAYLOAD_STACK_TUPLE_KEY = "first_run_stack_tuple"

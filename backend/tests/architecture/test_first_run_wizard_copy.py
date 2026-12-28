@@ -1,5 +1,3 @@
-"""Architecture check: first-run wizard buyer copy carries no excluded terms."""
-
 from __future__ import annotations
 
 import ast
@@ -142,7 +140,6 @@ def _manifest_feature_copy() -> str:
 
 
 def _module_strings(path: Path) -> str:
-    """Every string constant in a Python module, docstrings included."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     excluded: set[int] = set()
     for node in tree.body:

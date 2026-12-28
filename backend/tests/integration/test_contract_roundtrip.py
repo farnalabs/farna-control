@@ -202,9 +202,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
     },
     {
-        # FAR-3397 added the first-run wizard's five-step reference-stack
-        # preflight. A fresh org answers 200 with honest needs_setup steps, so
-        # the live case needs no seeding beyond the shared admin principal.
         "path": "/api/v1/onboarding/reference-stack",
         "method": "get",
         "operation_id": "get_reference_stack_preflight_api_v1_onboarding_reference_stack_get",
@@ -661,11 +658,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
     },
     {
-        # FAR-3397 added the first-run wizard's governed ticket-to-PR run. A
-        # live success needs an active tracker connector, an active source-host
-        # connector and a runner environment profile, so the receipt wire shape
-        # (snapshot identity, policy decisions, outcome, per-field provenance)
-        # is pinned deterministically against ``ReferenceStackReceipt``.
         "path": "/api/v1/onboarding/reference-stack/run",
         "method": "post",
         "operation_id": "run_reference_stack_endpoint_api_v1_onboarding_reference_stack_run_post",
@@ -2148,9 +2140,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dismissed": False,
         "should_show": True,
     },
-    # FAR-3397 ``get_reference_stack_preflight`` returns the five guided setup
-    # steps; a fresh org reads an honest needs_setup preflight with per-field
-    # provenance covering observed, derived, reported and unavailable classes.
     "/api/v1/onboarding/reference-stack": {
         "stack_tuple": "python-uv-pytest",
         "stack_status": "not_yet_supported",
@@ -2290,10 +2279,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             },
         ],
     },
-    # FAR-3397 ``run_reference_stack_endpoint`` returns the provenance-labelled
-    # receipt; the contract-only sample carries every required receipt field
-    # (snapshot identity, policy decisions, outcome, per-field provenance with
-    # all four provenance classes).
     "/api/v1/onboarding/reference-stack/run": {
         "outcome": "opened_pull_request",
         "ticket_ref": "FAR-3397",

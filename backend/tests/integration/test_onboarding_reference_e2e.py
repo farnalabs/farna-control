@@ -1,5 +1,3 @@
-"""End-to-end proof for the first-run wizard preflight and governed run."""
-
 from __future__ import annotations
 
 import asyncio
@@ -197,7 +195,6 @@ async def _cleanup(db_engine: AsyncEngine, *org_ids: uuid.UUID) -> None:
 
 @contextmanager
 def _provider_wire() -> Generator[dict[str, int], None, None]:
-    """In-process wire fixtures for the real Linear and GitHub connectors."""
     counters = {
         "issue_queries": 0,
         "comment_mutations": 0,
@@ -301,7 +298,6 @@ async def _seed_ready_org(db_engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]
 
 @contextmanager
 def _runner_ready() -> Generator[None, None, None]:
-    """Configure the E2B runtime provider so readiness and mint agree."""
     with patch.dict(os.environ, {"FARNA_CONTROL_E2B_API_KEY": "e2b_test_key"}):
         yield
 
