@@ -48,3 +48,6 @@ SYSTEM_MAPS_FLAG = "system_maps"
 # probes). The MCP sub-app (/mcp), SCIM (/scim), the OAuth discovery metadata
 # (/.well-known) and the docs surface are outside it and keep their own auth.
 API_PATH_PREFIX = "/api/v1"
+
+# Standard HTTP retry-after header, shared by rate-limited route modules.
+RETRY_AFTER_HEADER = "Retry-After"
