@@ -841,6 +841,80 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_run_workspace_events_api_v1_runs__run_id__workspace_events_get",
     },
+    # ADR 070 Phase 1B threaded the credential-scope context through these run
+    # request paths. The reads and writes need seeded run rows and request
+    # payloads a fixed-sample harness does not provide, so their wire shapes are
+    # pinned deterministically against the OpenAPI and generated frontend types.
+    {
+        "path": "/api/v1/runs/stats",
+        "method": "get",
+        "operation_id": "get_run_stats_endpoint_api_v1_runs_stats_get",
+    },
+    {
+        "path": "/api/v1/runs/stats/heatmap",
+        "method": "get",
+        "operation_id": "get_run_heatmap_endpoint_api_v1_runs_stats_heatmap_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/cancel",
+        "method": "post",
+        "operation_id": "cancel_run_api_v1_runs__run_id__cancel_post",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/io",
+        "method": "get",
+        "operation_id": "get_run_io_endpoint_api_v1_runs__run_id__io_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/work-items/enrichment",
+        "method": "get",
+        "operation_id": "get_run_work_item_enrichment_api_v1_runs__run_id__work_items_enrichment_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/export-fixture",
+        "method": "get",
+        "operation_id": "export_run_fixture_api_v1_runs__run_id__export_fixture_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/output",
+        "method": "get",
+        "operation_id": "get_run_node_output_api_v1_runs__run_id__nodes__node_id__output_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/observe",
+        "method": "post",
+        "operation_id": "observe_run_node_api_v1_runs__run_id__nodes__node_id__observe_post",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal",
+        "method": "post",
+        "operation_id": "reveal_node_prompt_api_v1_runs__run_id__nodes__node_id__prompt_reveal_post",
+    },
+    {
+        "path": "/api/v1/runs/diff",
+        "method": "post",
+        "operation_id": "diff_node_output_api_v1_runs_diff_post",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/artifacts",
+        "method": "get",
+        "operation_id": "list_run_artifacts_api_v1_runs__run_id__nodes__node_id__artifacts_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/attempts/{attempt_key}/artifacts/{stream}",
+        "method": "get",
+        "operation_id": "get_run_artifact_api_v1_runs__run_id__nodes__node_id__attempts__attempt_key__artifacts__stream__get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/schema-enforcement",
+        "method": "get",
+        "operation_id": "get_run_schema_enforcement_api_v1_runs__run_id__schema_enforcement_get",
+    },
+    {
+        "path": "/api/v1/runs/schema-enforcement/flip-guard",
+        "method": "get",
+        "operation_id": "get_schema_enforcement_flip_guard_api_v1_runs_schema_enforcement_flip_guard_get",
+    },
     {
         "path": "/api/v1/libraries/{primitive_id}/adapt",
         "method": "post",
@@ -2988,6 +3062,86 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "timestamp": "2026-01-02T03:04:05Z",
         },
     ],
+    # Deterministic wire shapes for the ADR 070 Phase 1B run request paths.
+    "/api/v1/runs/stats": {
+        "total_runs": 0,
+        "completed_runs": 0,
+        "failed_runs": 0,
+    },
+    "/api/v1/runs/stats/heatmap": [
+        {
+            "date": "2026-01-02",
+            "count": 0,
+        },
+    ],
+    "/api/v1/runs/{run_id}/cancel": {"status": "cancel_requested"},
+    "/api/v1/runs/{run_id}/io": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "run_number": 1,
+        "status": "completed",
+        "input_payload": {},
+        "outputs_json": {},
+        "node_telemetry": {},
+        "fixture_map": {},
+        "node_labels": {},
+        "stdout_total_length": 0,
+        "stderr_total_length": 0,
+    },
+    "/api/v1/runs/{run_id}/work-items/enrichment": {"items": []},
+    "/api/v1/runs/{run_id}/export-fixture": {
+        "fixture_name": "contract-roundtrip",
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "status": "completed",
+        "snapshot_graph_json": {},
+        "input_payload": None,
+        "outputs_json": None,
+        "fixture_map": {},
+    },
+    "/api/v1/runs/{run_id}/nodes/{node_id}/output": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "node_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "output": {},
+        "stdout_artifact": None,
+        "stderr_artifact": None,
+    },
+    "/api/v1/runs/{run_id}/nodes/{node_id}/observe": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "node_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "human_observed_at": None,
+        "human_observed_by": None,
+    },
+    "/api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal": {
+        "prompt": "",
+        "messages": [],
+        "token_count": 0,
+        "prompt_always_visible": False,
+    },
+    "/api/v1/runs/diff": {
+        "run_id_a": "00000000-0000-0000-0000-000000000004",
+        "run_id_b": "00000000-0000-0000-0000-000000000005",
+        "node_output_a": {},
+        "node_output_b": {},
+        "diff_lines": [],
+        "has_diff": False,
+    },
+    "/api/v1/runs/{run_id}/nodes/{node_id}/artifacts": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "node_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "artifacts": [],
+    },
+    "/api/v1/runs/{run_id}/nodes/{node_id}/attempts/{attempt_key}/artifacts/{stream}": {},
+    "/api/v1/runs/{run_id}/schema-enforcement": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "mode": "warn",
+        "enforced_count": 0,
+        "violations": [],
+    },
+    "/api/v1/runs/schema-enforcement/flip-guard": {
+        "verdict": "hold",
+        "enforced_count": 0,
+        "violation_count": 0,
+    },
     # The changed upload handler returns the analysis of the extracted bundle.
     # ``pipeline_name`` and ``bundle_json`` are the required wire keys the
     # generated frontend type marks non-optional; the rest default to empty.

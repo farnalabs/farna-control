@@ -31,6 +31,8 @@ PrincipalT = TypeVar("PrincipalT", bound=AuthenticatedPrincipal)
 
 _bearer = HTTPBearer()
 _bearer_optional = HTTPBearer(auto_error=False)
+_WWW_AUTHENTICATE = "WWW-Authenticate"
+_BEARER_SCHEME = "Bearer"
 
 
 class InvalidToken(HTTPException):
@@ -38,7 +40,7 @@ class InvalidToken(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=detail,
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE: _BEARER_SCHEME},
         )
 
 
@@ -55,7 +57,7 @@ class AccountNotFound(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found. Please log in again.",
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE: _BEARER_SCHEME},
         )
 
 
@@ -64,7 +66,7 @@ class OrganisationNotFound(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Organisation not found. Please log in again.",
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE: _BEARER_SCHEME},
         )
 
 
