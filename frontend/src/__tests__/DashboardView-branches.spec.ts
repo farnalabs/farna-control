@@ -11,8 +11,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import type { DashboardSummary, PeriodMetric } from '../stores/dashboard'
 
-const mockSummaryData = {
+const mockSummaryData: DashboardSummary = {
   total_runs: 142,
   active_pipelines: 8,
   run_counts_by_status: { running: 3, awaiting_human: 2, failed: 5, idle: 12 },
@@ -24,14 +25,15 @@ const mockSummaryData = {
     per_pipeline: {},
     per_team_pipeline: {},
   },
+  config_warnings: [],
   trend: [
-    { date: '2026-06-23', run_count: 18, check_pass_rate: 80.0, token_spend_usd: 12.50 },
-    { date: '2026-06-24', run_count: 22, check_pass_rate: 85.0, token_spend_usd: 15.20 },
-    { date: '2026-06-25', run_count: 15, check_pass_rate: 78.0, token_spend_usd: 10.10 },
-    { date: '2026-06-26', run_count: 20, check_pass_rate: 82.0, token_spend_usd: 14.00 },
-    { date: '2026-06-27', run_count: 25, check_pass_rate: 88.0, token_spend_usd: 18.75 },
-    { date: '2026-06-28', run_count: 19, check_pass_rate: 81.0, token_spend_usd: 13.30 },
-    { date: '2026-06-29', run_count: 23, check_pass_rate: 84.0, token_spend_usd: 16.40 },
+    { date: '2026-06-23', run_count: 18, check_pass_rate: 80.0, token_spend_usd: 12.50, avg_time_to_approve_ms: null, rejection_rate: null },
+    { date: '2026-06-24', run_count: 22, check_pass_rate: 85.0, token_spend_usd: 15.20, avg_time_to_approve_ms: null, rejection_rate: null },
+    { date: '2026-06-25', run_count: 15, check_pass_rate: 78.0, token_spend_usd: 10.10, avg_time_to_approve_ms: null, rejection_rate: null },
+    { date: '2026-06-26', run_count: 20, check_pass_rate: 82.0, token_spend_usd: 14.00, avg_time_to_approve_ms: null, rejection_rate: null },
+    { date: '2026-06-27', run_count: 25, check_pass_rate: 88.0, token_spend_usd: 18.75, avg_time_to_approve_ms: null, rejection_rate: null },
+    { date: '2026-06-28', run_count: 19, check_pass_rate: 81.0, token_spend_usd: 13.30, avg_time_to_approve_ms: null, rejection_rate: null },
+    { date: '2026-06-29', run_count: 23, check_pass_rate: 84.0, token_spend_usd: 16.40, avg_time_to_approve_ms: null, rejection_rate: null },
   ],
   recent_runs: [
     { id: 'run-1', pipeline_name: 'Deploy Pipeline', status: 'complete', created_at: '2026-06-29T10:30:00Z', trigger_type: 'manual' },
@@ -46,7 +48,14 @@ const mockPlanData = {
   flags: [{ name: 'analytics_page', currently_active: true }],
 }
 
-const mockGet = vi.hoisted(() => vi.fn())
+interface ApiResponseFixture {
+  data: unknown
+  error?: unknown
+}
+
+const mockGet = vi.hoisted(() =>
+  vi.fn<(url: string, options?: unknown) => Promise<ApiResponseFixture>>(),
+)
 vi.mock('../lib/api/client', () => ({
   api: { GET: mockGet },
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
@@ -56,6 +65,39 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import DashboardView from '../views/DashboardView.vue'
+
+interface DashboardViewVm {
+  checkDeltaDirection: 'up' | 'down' | 'flat' | null
+  hasCheckData: boolean
+  checkSparklineData: Array<number | null>
+  checkRateDisplay: string
+  spendTrackedDays: number
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isDashboardViewVm(value: unknown): value is DashboardViewVm {
+  if (!isRecord(value)) return false
+  const direction = value.checkDeltaDirection
+  return (
+    (direction === null || direction === 'up' || direction === 'down' || direction === 'flat') &&
+    typeof value.hasCheckData === 'boolean' &&
+    Array.isArray(value.checkSparklineData) &&
+    value.checkSparklineData.every((entry: unknown) => entry === null || typeof entry === 'number') &&
+    typeof value.checkRateDisplay === 'string' &&
+    typeof value.spendTrackedDays === 'number'
+  )
+}
+
+function dashboardVm(wrapper: { vm: unknown }): DashboardViewVm {
+  const vm = wrapper.vm
+  if (!isDashboardViewVm(vm)) {
+    throw new Error('DashboardView did not expose the setup bindings this spec exercises')
+  }
+  return vm
+}
 
 function setupDefaultMocks() {
   mockGet.mockImplementation((url: string) => {
@@ -376,7 +418,7 @@ describe('DashboardView branches — checkDeltaPctText', () => {
     const checkCard = wrapper.find('[data-testid="dashboard-check-rate"]')
     expect(checkCard.exists()).toBe(true)
     // The arrow direction resolves the nullish delta to no direction.
-    expect((wrapper.vm as unknown as { checkDeltaDirection: string | null }).checkDeltaDirection).toBeNull()
+    expect(dashboardVm(wrapper).checkDeltaDirection).toBeNull()
     wrapper.unmount()
   })
 })
@@ -873,7 +915,7 @@ describe('DashboardView branches — onMounted', () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
     // Should have fetched plan for community tier
-    const urls = mockGet.mock.calls.map((c: unknown[]) => c[0])
+    const urls = mockGet.mock.calls.map((c) => c[0])
     expect(urls).toContain('/api/v1/plan')
     wrapper.unmount()
   })
@@ -1096,17 +1138,35 @@ describe('DashboardView branches — computed guards', () => {
     await flushPromises()
     const { useDashboardStore } = await import('../stores/dashboard')
     const store = useDashboardStore()
-    const vm = wrapper.vm as any
+    const vm = dashboardVm(wrapper)
 
     store.summary = null
     await flushPromises()
     expect(vm.hasCheckData).toBe(false)
     expect(vm.checkSparklineData).toEqual([])
 
+    const zeroMetric: PeriodMetric = { current: 0, previous: 0, delta_pct: 0 }
     store.summary = {
       ...mockSummaryData,
-      period: { days: 7, metrics: { check_pass_rate: { current: null, previous: 80, delta_pct: null } } },
-    } as any
+      period: {
+        days: 7,
+        metrics: {
+          total_runs: zeroMetric,
+          active_pipelines: zeroMetric,
+          run_counts_by_status: {
+            running: zeroMetric,
+            awaiting_human: zeroMetric,
+            failed: zeroMetric,
+            idle: zeroMetric,
+          },
+          check_pass_rate: { current: null, previous: 80, delta_pct: null },
+          spend: zeroMetric,
+          tokens: zeroMetric,
+          success_rate: zeroMetric,
+          avg_duration_ms: zeroMetric,
+        },
+      },
+    }
     await flushPromises()
     expect(vm.checkRateDisplay).toBe('n/a')
     wrapper.unmount()
@@ -1116,7 +1176,7 @@ describe('DashboardView branches — computed guards', () => {
     localStorage.setItem('modulo.dashboard.trendWindow', 'all')
     const wrapper = mount(DashboardView)
     await flushPromises()
-    expect((wrapper.vm as any).spendTrackedDays).toBe(0)
+    expect(dashboardVm(wrapper).spendTrackedDays).toBe(0)
     wrapper.unmount()
   })
 })
