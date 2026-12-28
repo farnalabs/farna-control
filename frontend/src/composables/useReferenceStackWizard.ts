@@ -36,7 +36,7 @@ export function useReferenceStackWizard() {
     () => preflight.value?.ready_to_run === true && receipt.value === null,
   )
   const stackTuple = computed(() => preflight.value?.stack_tuple ?? null)
-  const stackStatus = computed(() => preflight.value?.stack_status ?? null)
+  const stackStatus = computed(() => preflight.value?.stack_status ?? '')
   const packagingShape = computed(() => preflight.value?.packaging_shape ?? null)
 
   async function loadPreflight(): Promise<ReferenceStackPreflight | null> {

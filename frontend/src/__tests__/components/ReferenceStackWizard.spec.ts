@@ -243,3 +243,87 @@ describe('ReferenceStackWizard', () => {
     expect(wrapper.find('[data-testid="reference-stack-receipt"]').exists()).toBe(true)
   })
 })
+
+
+describe('ReferenceStackWizard edge states', () => {
+  it('renders unknown stack and step states and steps with no provenance', async () => {
+    const weirdPreflight = {
+      ...preflight,
+      stack_status: 'experimental',
+      steps: [
+        {
+          key: 'connections',
+          label: 'Connections',
+          state: 'mystery',
+          summary: 'Unexpected state from the server.',
+          remedy: null,
+        },
+        ...preflight.steps.slice(1),
+      ],
+    }
+    apiMocks.get.mockResolvedValue(ok(weirdPreflight))
+    const wrapper = mount(ReferenceStackWizard)
+    await settle()
+
+    expect(wrapper.get('[data-testid="reference-stack-wizard-stack"]').text()).toContain('experimental')
+    const items = wrapper.findAll('[data-testid="reference-stack-step"]')
+    expect(items[0].get('[data-testid="reference-stack-step-state"]').text()).toBe('mystery')
+    expect(items[0].find('[data-testid="reference-stack-step-provenance"]').exists()).toBe(false)
+  })
+
+  it('renders a deduplicated receipt and a receipt with missing optional fields', async () => {
+    const deduplicated = { ...receipt, outcome: 'deduplicated' }
+    apiMocks.post.mockResolvedValueOnce(ok(deduplicated))
+    const wrapper = mount(ReferenceStackWizard)
+    await settle()
+
+    await wrapper.get('[data-testid="reference-stack-ticket-ref"]').setValue('FAR-123')
+    await wrapper.get('[data-testid="reference-stack-repository"]').setValue('acme/repo')
+    await wrapper.get('[data-testid="reference-stack-base-branch"]').setValue('   ')
+    await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
+    await settle()
+
+    expect(apiMocks.post).toHaveBeenCalledWith(
+      '/api/v1/onboarding/reference-stack/run',
+      expect.objectContaining({
+        body: { ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' },
+      }),
+    )
+    expect(wrapper.get('[data-testid="reference-stack-receipt-outcome"]').text()).toContain('Returned the existing governed run')
+  })
+
+  it('renders a sparse receipt with unknown outcome and missing optional fields', async () => {
+    const sparse = {
+      ...receipt,
+      outcome: 'other',
+      snapshot_identity: { run_id: null, minted_at: null, snapshot_digest: 'sha256:sparse' },
+      policy_decisions: undefined,
+      per_field_provenance: undefined,
+    }
+    apiMocks.post.mockResolvedValueOnce(ok(sparse))
+    const wrapper = mount(ReferenceStackWizard)
+    await settle()
+
+    await wrapper.get('[data-testid="reference-stack-ticket-ref"]').setValue('FAR-124')
+    await wrapper.get('[data-testid="reference-stack-repository"]').setValue('acme/other')
+    await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
+    await settle()
+
+    const outcomeText = wrapper.get('[data-testid="reference-stack-receipt-outcome"]').text()
+    expect(outcomeText).toContain('other')
+    expect(wrapper.get('[data-testid="reference-stack-receipt-snapshot-run-id"]').text()).toContain('not recorded')
+    expect(wrapper.get('[data-testid="reference-stack-receipt-snapshot-minted-at"]').text()).toContain('not recorded')
+    expect(wrapper.findAll('[data-testid="reference-stack-receipt-policy-decision"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="reference-stack-receipt-provenance"]').exists()).toBe(true)
+  })
+
+  it('does not submit while required inputs are empty', async () => {
+    const wrapper = mount(ReferenceStackWizard)
+    await settle()
+
+    await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
+    await settle()
+
+    expect(apiMocks.post).not.toHaveBeenCalled()
+  })
+})

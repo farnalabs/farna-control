@@ -51,7 +51,7 @@
         </p>
         <details v-if="(step.provenance ?? []).length > 0" class="text-xs" data-testid="reference-stack-step-provenance">
           <summary class="cursor-pointer text-muted-foreground">{{ $t('components.onboarding.ReferenceStackWizard.provenance_label') }}</summary>
-          <RunFieldProvenance :records="step.provenance ?? []" />
+          <RunFieldProvenance :records="step.provenance" />
         </details>
       </li>
     </ol>
@@ -222,7 +222,7 @@ const STACK_STATUS_KEYS: Record<string, string> = {
 }
 
 const stackStatusText = computed(() => {
-  const status = stackStatus.value ?? ''
+  const status = stackStatus.value
   const key = STACK_STATUS_KEYS[status]
   return key ? t(key) : status
 })
@@ -256,7 +256,6 @@ async function loadSteps(): Promise<void> {
 }
 
 async function handleRun(): Promise<void> {
-  if (!canRun.value) return
   await wizard.run({
     ticket_ref: ticketRef.value.trim(),
     repository: repository.value.trim(),

@@ -55,6 +55,9 @@ describe('useReferenceStackWizard', () => {
   it('loads the preflight steps and exposes readiness and stack facts', async () => {
     apiMocks.get.mockResolvedValue(ok(preflight))
     const wizard = useReferenceStackWizard()
+    expect(wizard.stackTuple.value).toBeNull()
+    expect(wizard.stackStatus.value).toBe('')
+    expect(wizard.packagingShape.value).toBeNull()
 
     const result = await wizard.loadPreflight()
 
@@ -178,5 +181,88 @@ describe('useReferenceStackWizard', () => {
     expect(wizard.receipt.value).toBeNull()
     expect(wizard.loadError.value).toBeNull()
     expect(wizard.runError.value).toBeNull()
+  })
+})
+
+
+describe('useReferenceStackWizard edge paths', () => {
+  it('returns null when loading or running after dispose', async () => {
+    const wizard = useReferenceStackWizard()
+    wizard.dispose()
+    expect(await wizard.loadPreflight()).toBeNull()
+    expect(await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })).toBeNull()
+    expect(apiMocks.get).not.toHaveBeenCalled()
+    expect(apiMocks.post).not.toHaveBeenCalled()
+  })
+
+  it('treats an aborted superseded load as benign', async () => {
+    apiMocks.get.mockImplementationOnce((_url: string, options: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('aborted')))
+      }),
+    )
+    apiMocks.get.mockResolvedValueOnce(ok(preflight))
+    const wizard = useReferenceStackWizard()
+
+    const first = wizard.loadPreflight()
+    const second = await wizard.loadPreflight()
+
+    expect(second).toEqual(preflight)
+    expect(await first).toBeNull()
+    expect(wizard.loadError.value).toBeNull()
+  })
+
+  it('surfaces an empty preflight response as a load error', async () => {
+    apiMocks.get.mockResolvedValue({ data: undefined, error: undefined, response: { status: 204 } })
+    const wizard = useReferenceStackWizard()
+    const result = await wizard.loadPreflight()
+    expect(result).toBeNull()
+    expect(wizard.loadError.value).toContain('could not be loaded')
+  })
+
+  it('surfaces an empty run response as a run error', async () => {
+    apiMocks.post.mockResolvedValue({ data: undefined, error: undefined, response: { status: 204 } })
+    const wizard = useReferenceStackWizard()
+    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    expect(result).toBeNull()
+    expect(wizard.runError.value).toContain('could not be loaded')
+    expect(wizard.receipt.value).toBeNull()
+  })
+
+  it('surfaces a thrown run failure as a run error', async () => {
+    apiMocks.post.mockRejectedValue(new Error('connection reset'))
+    const wizard = useReferenceStackWizard()
+    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    expect(result).toBeNull()
+    expect(wizard.runError.value).toContain('connection reset')
+    expect(wizard.running.value).toBe(false)
+  })
+
+  it('drops an aborted run that rejects after dispose', async () => {
+    apiMocks.post.mockImplementation((_url: string, options: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('aborted')))
+      }),
+    )
+    const wizard = useReferenceStackWizard()
+    const pending = wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    wizard.dispose()
+    expect(await pending).toBeNull()
+    expect(wizard.runError.value).toBeNull()
+    expect(wizard.running.value).toBe(false)
+  })
+
+  it('drops a run that resolves after dispose without setting a receipt', async () => {
+    apiMocks.post.mockImplementation((_url: string, options: { signal: AbortSignal }) =>
+      new Promise((resolve) => {
+        options.signal.addEventListener('abort', () => resolve(ok(receipt)))
+      }),
+    )
+    const wizard = useReferenceStackWizard()
+    const pending = wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    wizard.dispose()
+    expect(await pending).toBeNull()
+    expect(wizard.receipt.value).toBeNull()
+    expect(wizard.running.value).toBe(false)
   })
 })
