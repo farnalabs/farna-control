@@ -100,6 +100,7 @@
     "tests/unit/connectors/test_github_scopes.py",
     "tests/unit/connectors/test_gitlab.py",
     "tests/unit/connectors/test_gitlab_issues.py",
+    "tests/unit/connectors/test_gitlab_required_check.py",
     "tests/unit/connectors/test_gitlab_resilience.py",
     "tests/unit/connectors/test_gitlab_review.py",
     "tests/unit/connectors/test_grafana.py",
