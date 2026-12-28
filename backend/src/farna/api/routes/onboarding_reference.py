@@ -229,15 +229,7 @@ async def run_reference_stack_endpoint(
                 session,
                 organisation_id=principal.organisation_id,
             )
-            tracker_choice = check_reference_stack_run_requirements(requirements)
-            source_host_choice = requirements.source_host
-            environment_profile_id = requirements.environment_profile_id
-            if source_host_choice is None or environment_profile_id is None:
-                raise ReferenceStackRunRefusedError(
-                    code="first_run.reference_stack.requirements_missing",
-                    message="The wizard setup is incomplete.",
-                    remedy="Complete the Connections and Execution environment steps, then run the wizard again.",
-                )
+            tracker_choice, source_host_choice, environment_profile_id = check_reference_stack_run_requirements(requirements)
             tracker_binding = build_configured_tracker_binding(tracker_choice.connector_type_id, tracker_choice.surface())
             source_host_binding = build_configured_source_host_binding(source_host_choice.connector_type_id, source_host_choice.surface())
             if tracker_binding is None or source_host_binding is None:

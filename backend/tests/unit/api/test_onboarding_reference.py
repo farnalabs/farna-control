@@ -5,12 +5,14 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
+from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
+import farna.core.first_run.reference_stack as reference_stack
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes import onboarding_reference
@@ -337,8 +339,11 @@ def test_check_requirements_names_missing_connections_and_environment_profile() 
     with pytest.raises(ReferenceStackRunRefusedError) as no_profile:
         check_reference_stack_run_requirements(ReferenceStackRunRequirements(tracker=connector, source_host=connector, environment_profile_id=None))
     assert no_profile.value.code == "first_run.reference_stack.execution_environment_missing"
-    resolved = check_reference_stack_run_requirements(ReferenceStackRunRequirements(tracker=connector, source_host=connector, environment_profile_id=uuid.uuid4()))
-    assert resolved is connector
+    profile_id = uuid.uuid4()
+    tracker, source_host, resolved_profile_id = check_reference_stack_run_requirements(ReferenceStackRunRequirements(tracker=connector, source_host=connector, environment_profile_id=profile_id))
+    assert tracker is connector
+    assert source_host is connector
+    assert resolved_profile_id == profile_id
 
 
 def _receipt() -> ReferenceStackReceipt:
@@ -637,3 +642,664 @@ async def test_resolve_ticket_to_pr_ports_returns_adapters_for_active_connection
         )
     assert tracker_port is not None
     assert source_host_port is not None
+
+
+def _rows_result(rows: list[Any]) -> MagicMock:
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = list(rows)
+    return result
+
+
+def _scalar_result(value: Any) -> MagicMock:
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = value
+    return result
+
+
+class _QueueSession:
+    def __init__(self, *results: Any) -> None:
+        self._results = list(results)
+        self.statements: list[Any] = []
+        self.added: list[Any] = []
+        self.flushed = 0
+
+    async def execute(self, statement: object) -> Any:
+        self.statements.append(statement)
+        if not self._results:
+            raise AssertionError("unexpected execute call")
+        return self._results.pop(0)
+
+    def add(self, obj: Any) -> None:
+        self.added.append(obj)
+
+    async def flush(self) -> None:
+        self.flushed += 1
+
+
+def _background_factory() -> Any:
+    @asynccontextmanager
+    async def _session(_org_id: uuid.UUID, **_kwargs: Any) -> AsyncGenerator[_QueueSession, None]:
+        yield _QueueSession()
+
+    return _session
+
+
+def _connector_row(
+    connector_type_id: Any,
+    *,
+    connector_id: uuid.UUID | None = None,
+    allowed_operations: Any = ("read", "write"),
+    visibility: Any = "team",
+    include_operations: bool = True,
+) -> SimpleNamespace:
+    values: dict[str, Any] = {
+        "id": connector_id or uuid.uuid4(),
+        "connector_type_id": connector_type_id,
+        "visibility": visibility,
+    }
+    if include_operations:
+        values["allowed_operations"] = allowed_operations
+    return SimpleNamespace(**values)
+
+
+def _profile_row(provider_type: str, name: str) -> SimpleNamespace:
+    return SimpleNamespace(id=uuid.uuid4(), provider_type=provider_type, name=name)
+
+
+def _loader_manifest() -> Any:
+    return load_manifest()
+
+
+@pytest.mark.asyncio
+async def test_load_reference_stack_preflight_reads_rows_and_builds_all_steps() -> None:
+    connectors = [
+        _connector_row(None, include_operations=False),
+        _connector_row("slack"),
+        _connector_row("Linear", allowed_operations=["read", "write"]),
+        _connector_row("GitHub", allowed_operations=None),
+    ]
+    models = [
+        SimpleNamespace(name="Primary", status="active"),
+        SimpleNamespace(name="Legacy", status="inactive"),
+    ]
+    profiles = [
+        _profile_row("kubernetes", "Kubernetes Runner"),
+        _profile_row("runner_docker", "Bundled Runner (Docker)"),
+    ]
+    session = _QueueSession(_rows_result(connectors), _rows_result(models), _rows_result(profiles))
+    workspace_row = SimpleNamespace(
+        repository_url="https://github.com/acme/repo",
+        repository_ref="main",
+        source_files={"AGENTS.md": "rules"},
+        compiled_artefact={"digest": "sha256:compiled"},
+        compiled_artefact_digest="sha256:compiled",
+        pinned_digest=None,
+        compiled_at=None,
+    )
+    view = {
+        "drift": {"state": "in_sync", "detail": "digests match"},
+        "compiled_artefact": {"digest": "sha256:compiled"},
+        "provenance": {"author": "rules-projector"},
+    }
+    builder = MagicMock(return_value=view)
+    with (
+        patch.object(reference_stack, "list_runner_probe_cache", AsyncMock(return_value=[])),
+        patch.object(reference_stack, "configured_runner_providers", return_value=[]),
+        patch.object(reference_stack, "load_workspace_rules", AsyncMock(return_value=workspace_row)),
+    ):
+        preflight = await reference_stack.load_reference_stack_preflight(
+            session,
+            organisation_id=_ORG_ID,
+            engine_configured=True,
+            workspace_rules_view_builder=builder,
+            manifest=_loader_manifest(),
+        )
+
+    assert [step.key for step in preflight.steps] == [
+        STEP_CONNECTIONS,
+        STEP_MODEL_ROUTING,
+        STEP_WORKSPACE_RULES,
+        STEP_EXECUTION_ENVIRONMENT,
+        STEP_COMPONENTS,
+    ]
+    assert _step(preflight, STEP_CONNECTIONS).state == "ready"
+    assert _step(preflight, STEP_MODEL_ROUTING).state == "ready"
+    assert _step(preflight, STEP_WORKSPACE_RULES).state == "ready"
+    assert _step(preflight, STEP_EXECUTION_ENVIRONMENT).summary
+    assert preflight.stack_tuple == "python-uv-pytest"
+    assert preflight.stack_status == "not_yet_supported"
+    assert preflight.ready_to_run is True
+    assert builder.call_args.kwargs["source_files"] == {"AGENTS.md": "rules"}
+    assert builder.call_args.kwargs["repository_url"] == "https://github.com/acme/repo"
+
+
+@pytest.mark.asyncio
+async def test_load_reference_stack_preflight_handles_empty_rows_and_missing_profile() -> None:
+    session = _QueueSession(_rows_result([]), _rows_result([]), _rows_result([]))
+    with (
+        patch.object(reference_stack, "list_runner_probe_cache", AsyncMock(return_value=[])),
+        patch.object(reference_stack, "configured_runner_providers", return_value=[]),
+        patch.object(reference_stack, "load_workspace_rules", AsyncMock(return_value=None)),
+    ):
+        preflight = await reference_stack.load_reference_stack_preflight(
+            session,
+            organisation_id=_ORG_ID,
+            engine_configured=False,
+            workspace_rules_view_builder=MagicMock(return_value=None),
+        )
+
+    assert _step(preflight, STEP_CONNECTIONS).state == "needs_setup"
+    assert _step(preflight, STEP_MODEL_ROUTING).state == "needs_setup"
+    assert _step(preflight, STEP_WORKSPACE_RULES).state == "needs_setup"
+    assert _step(preflight, STEP_EXECUTION_ENVIRONMENT).summary
+    assert preflight.ready_to_run is False
+    assert len(session.statements) == 3
+
+
+@pytest.mark.asyncio
+async def test_workspace_rules_facts_defaults_and_non_mapping_view() -> None:
+    with patch.object(reference_stack, "load_workspace_rules", AsyncMock(return_value=None)):
+        facts = await reference_stack._workspace_rules_facts(
+            MagicMock(),
+            _ORG_ID,
+            view_builder=MagicMock(return_value="not-a-mapping"),
+        )
+    assert facts.source_file_count == 0
+    assert facts.drift_state is None
+    assert facts.drift_detail is None
+    assert facts.compiled_digest is None
+    assert facts.author == "rules-projection"
+
+    row = SimpleNamespace(source_files="not-a-mapping")
+    view = {"drift": "bad", "compiled_artefact": "bad", "provenance": {}}
+    with patch.object(reference_stack, "load_workspace_rules", AsyncMock(return_value=row)):
+        facts = await reference_stack._workspace_rules_facts(
+            MagicMock(),
+            _ORG_ID,
+            view_builder=MagicMock(return_value=view),
+        )
+    assert facts.source_file_count == 0
+    assert facts.drift_state is None
+    assert facts.compiled_digest is None
+    assert facts.author == "rules-projection"
+
+
+@pytest.mark.asyncio
+async def test_workspace_rules_facts_extracts_drift_compiled_digest_and_author() -> None:
+    row = SimpleNamespace(source_files={"one": "two", "three": "four"})
+    view = {
+        "drift": {"state": "source_changed", "detail": "repository source changed"},
+        "compiled_artefact": {"digest": "sha256:abc"},
+        "provenance": {"author": "workspace-author"},
+    }
+    with patch.object(reference_stack, "load_workspace_rules", AsyncMock(return_value=row)):
+        facts = await reference_stack._workspace_rules_facts(
+            MagicMock(),
+            _ORG_ID,
+            view_builder=MagicMock(return_value=view),
+        )
+    assert facts.source_file_count == 2
+    assert facts.drift_state == "source_changed"
+    assert facts.drift_detail == "repository source changed"
+    assert facts.compiled_digest == "sha256:abc"
+    assert facts.author == "workspace-author"
+
+
+def test_preferred_profile_prefers_known_provider_order() -> None:
+    assert reference_stack._preferred_profile([]) is None
+    docker = _profile_row("runner_docker", "Bundled Runner (Docker)")
+    kubernetes = _profile_row("kubernetes", "Kubernetes Runner")
+    unknown = _profile_row("teleport", "Custom")
+    selected = reference_stack._preferred_profile([kubernetes, unknown, docker])
+    assert selected is docker
+
+
+@pytest.mark.asyncio
+async def test_resolve_reference_stack_run_requirements_selects_connectors_and_profile() -> None:
+    tracker = _connector_row("linear", allowed_operations=("read",), visibility="team")
+    source_host = _connector_row("github", visibility=None, include_operations=False)
+    rows = [
+        _connector_row(None, include_operations=False),
+        _connector_row("slack"),
+        tracker,
+        source_host,
+    ]
+    profile = _profile_row("runner_docker", "Bundled Runner (Docker)")
+    session = _QueueSession(_rows_result(rows), _rows_result([profile]))
+
+    requirements = await reference_stack.resolve_reference_stack_run_requirements(session, organisation_id=_ORG_ID)
+
+    assert requirements.tracker is not None
+    assert requirements.source_host is not None
+    assert requirements.tracker.instance_id == tracker.id
+    assert requirements.tracker.allowed_operations == ("read",)
+    assert requirements.tracker.visibility == "team"
+    assert requirements.source_host.instance_id == source_host.id
+    assert not requirements.source_host.allowed_operations
+    assert requirements.source_host.visibility == "org"
+    assert requirements.environment_profile_id == profile.id
+
+
+@pytest.mark.asyncio
+async def test_resolve_reference_stack_run_requirements_returns_empty_targets_when_nothing_configured() -> None:
+    session = _QueueSession(_rows_result([]), _rows_result([]))
+    requirements = await reference_stack.resolve_reference_stack_run_requirements(session, organisation_id=_ORG_ID)
+    assert requirements.tracker is None
+    assert requirements.source_host is None
+    assert requirements.environment_profile_id is None
+
+
+def test_ticket_title_from_linkage_handles_missing_and_invalid_shapes() -> None:
+    assert reference_stack._ticket_title_from_linkage(None) is None
+    assert reference_stack._ticket_title_from_linkage({"provenance": "not-a-list"}) is None
+    assert reference_stack._ticket_title_from_linkage({"provenance": [None, {"field": "other", "value": "X"}]}) is None
+    assert reference_stack._ticket_title_from_linkage({"provenance": [{"field": "ticket_title", "value": 5}]}) is None
+    assert reference_stack._ticket_title_from_linkage({"provenance": [{"field": "ticket_title", "value": "   "}]}) is None
+    title = reference_stack._ticket_title_from_linkage({"provenance": [{"field": "other"}, {"field": "ticket_title", "value": "  Add tests  "}]})
+    assert title == "Add tests"
+
+
+@pytest.mark.asyncio
+async def test_get_or_create_wizard_pipeline_returns_existing_or_creates() -> None:
+    existing = SimpleNamespace(id=uuid.uuid4())
+    session = _QueueSession(_scalar_result(existing))
+    found = await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
+    assert found is existing
+
+    created = SimpleNamespace(id=uuid.uuid4())
+    session = _QueueSession(_scalar_result(None))
+    create = AsyncMock(return_value=created)
+    with patch.object(reference_stack, "create_pipeline", create):
+        found = await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
+    assert found is created
+    assert create.await_args.kwargs["org_id"] == _ORG_ID
+    assert create.await_args.kwargs["name"] == reference_stack.WIZARD_PIPELINE_NAME
+    assert create.await_args.kwargs["account_id"] == _USER_ID
+
+
+@pytest.mark.asyncio
+async def test_create_wizard_snapshot_increments_version_and_flushes() -> None:
+    pipeline_id = uuid.uuid4()
+    profile_id = uuid.uuid4()
+    session = _QueueSession(_scalar_result(None))
+    snapshot = await reference_stack._create_wizard_snapshot(
+        session,
+        organisation_id=_ORG_ID,
+        pipeline_id=pipeline_id,
+        account_id=_USER_ID,
+        environment_profile_id=profile_id,
+    )
+    assert snapshot.snapshot_version == 1
+    assert snapshot.pipeline_id == pipeline_id
+    assert snapshot.environment_profile_id == profile_id
+    assert snapshot.graph_json == {"nodes": [], "edges": []}
+    assert snapshot.version_kind == "run"
+    assert session.added == [snapshot]
+    assert session.flushed == 1
+
+    session = _QueueSession(_scalar_result(4))
+    snapshot = await reference_stack._create_wizard_snapshot(
+        session,
+        organisation_id=_ORG_ID,
+        pipeline_id=pipeline_id,
+        account_id=_USER_ID,
+        environment_profile_id=profile_id,
+    )
+    assert snapshot.snapshot_version == 5
+
+
+@pytest.mark.asyncio
+async def test_create_wizard_run_resolves_bindings_and_returns_run_id() -> None:
+    pipeline_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+    profile_id = uuid.uuid4()
+    tracker_binding = object()
+    source_host_binding = object()
+    create_run = AsyncMock(return_value=SimpleNamespace(id=run_id))
+    with (
+        patch.object(reference_stack, "background_session", _background_factory()),
+        patch.object(
+            reference_stack,
+            "_get_or_create_wizard_pipeline",
+            AsyncMock(return_value=SimpleNamespace(id=pipeline_id)),
+        ),
+        patch.object(
+            reference_stack,
+            "_create_wizard_snapshot",
+            AsyncMock(return_value=SimpleNamespace(id=snapshot_id)),
+        ),
+        patch.object(reference_stack, "create_run", create_run),
+    ):
+        result = await reference_stack._create_wizard_run(
+            MagicMock(),
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            ticket_ref="FAR-3388",
+            ticket_kind="linear",
+            repository="acme/repo",
+            environment_profile_id=profile_id,
+            tracker_binding=tracker_binding,
+            source_host_binding=source_host_binding,
+        )
+
+    assert result == run_id
+    assert create_run.await_args.kwargs["snapshot_id"] == snapshot_id
+    assert create_run.await_args.kwargs["input_payload"] == {
+        "ticket_ref": "FAR-3388",
+        "repository": "acme/repo",
+        "first_run_wizard": True,
+    }
+    assert create_run.await_args.kwargs["work_item_refs"] == [{"kind": "linear", "ref": "FAR-3388"}]
+    resolver = create_run.await_args.kwargs["connector_binding_resolver"]
+    assert resolver(()) == (tracker_binding, source_host_binding)
+
+
+@pytest.mark.asyncio
+async def test_create_wizard_run_translates_binding_refusal_to_named_error() -> None:
+    with (
+        patch.object(reference_stack, "background_session", _background_factory()),
+        patch.object(
+            reference_stack,
+            "_get_or_create_wizard_pipeline",
+            AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4())),
+        ),
+        patch.object(
+            reference_stack,
+            "_create_wizard_snapshot",
+            AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4())),
+        ),
+        patch.object(
+            reference_stack,
+            "create_run",
+            AsyncMock(side_effect=reference_stack.UnboundSlotError(MagicMock())),
+        ),
+        pytest.raises(ReferenceStackRunRefusedError) as excinfo,
+    ):
+        await reference_stack._create_wizard_run(
+            MagicMock(),
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            ticket_ref="FAR-3388",
+            ticket_kind="linear",
+            repository="acme/repo",
+            environment_profile_id=uuid.uuid4(),
+            tracker_binding=object(),
+            source_host_binding=object(),
+        )
+    assert excinfo.value.code == "first_run.reference_stack.execution_environment_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_load_delivery_returns_the_scalar_row() -> None:
+    delivery = SimpleNamespace(first_run_id=uuid.uuid4())
+    session = _QueueSession(_scalar_result(delivery))
+    result = await reference_stack._load_delivery(
+        session,
+        organisation_id=_ORG_ID,
+        ticket_ref="FAR-3388",
+        repository="acme/repo",
+    )
+    assert result is delivery
+    assert len(session.statements) == 1
+
+
+def _policy_row() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        action="source_host.branch.create",
+        outcome="allow",
+        reason="allowed by policy",
+        policy_bundle_id="bundle-1",
+        policy_bundle_version="2026.12.1",
+        policy_bundle_digest="sha256:bundle",
+    )
+
+
+def _receipt_delivery(**overrides: Any) -> SimpleNamespace:
+    values: dict[str, Any] = {
+        "ticket_ref": "FAR-3388",
+        "repository": "acme/repo",
+        "status": "completed",
+        "first_run_id": uuid.uuid4(),
+        "branch_name": "farna/ticket/far-3388",
+        "pull_request_url": "https://github.com/acme/repo/pull/17",
+        "ticket_linkage_evidence": {"provenance": [{"field": "ticket_title", "value": "Add tests"}]},
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+@pytest.mark.asyncio
+async def test_load_receipt_refuses_missing_delivery_and_missing_snapshot() -> None:
+    session = _QueueSession(_scalar_result(None))
+    with pytest.raises(ReferenceStackRunRefusedError) as missing_delivery:
+        await reference_stack._load_receipt(
+            session,
+            run_id=uuid.uuid4(),
+            organisation_id=_ORG_ID,
+            tracker_author="linear",
+            manifest=_loader_manifest(),
+        )
+    assert missing_delivery.value.code == "first_run.reference_stack.receipt_unavailable"
+
+    session = _QueueSession(_scalar_result(_receipt_delivery()))
+    with (
+        patch.object(
+            reference_stack,
+            "load_run_binding_snapshot_in_session",
+            AsyncMock(return_value=None),
+        ),
+        pytest.raises(ReferenceStackRunRefusedError) as missing_snapshot,
+    ):
+        await reference_stack._load_receipt(
+            session,
+            run_id=uuid.uuid4(),
+            organisation_id=_ORG_ID,
+            tracker_author="linear",
+            manifest=_loader_manifest(),
+        )
+    assert missing_snapshot.value.code == "first_run.reference_stack.snapshot_missing"
+
+
+@pytest.mark.asyncio
+async def test_load_receipt_builds_identity_decisions_and_provenance() -> None:
+    run_id = uuid.uuid4()
+    delivery = _receipt_delivery()
+    policy_row = _policy_row()
+    session = _QueueSession(_scalar_result(delivery), _rows_result([policy_row]))
+    rendered = {
+        "snapshot_identity": {
+            "run_id": str(run_id),
+            "minted_at": "2026-12-28T10:00:00Z",
+            "snapshot_digest": "sha256:abc",
+        }
+    }
+    with (
+        patch.object(reference_stack, "load_run_binding_snapshot_in_session", AsyncMock(return_value=("snap",))),
+        patch.object(reference_stack, "render_binding_snapshot_payload", return_value=rendered),
+        patch.object(
+            reference_stack,
+            "read_ticket_to_pr_evidence",
+            AsyncMock(return_value={reference_stack.DEDUPE_OUTCOME_EVIDENCE_KEY: {"outcome": "deduplicated"}}),
+        ),
+    ):
+        receipt = await reference_stack._load_receipt(
+            session,
+            run_id=run_id,
+            organisation_id=_ORG_ID,
+            tracker_author="linear",
+            manifest=_loader_manifest(),
+        )
+
+    assert receipt.outcome == "deduplicated"
+    assert receipt.ticket_ref == "FAR-3388"
+    assert receipt.repository == "acme/repo"
+    assert receipt.snapshot_identity.run_id == str(run_id)
+    assert receipt.snapshot_identity.minted_at == "2026-12-28T10:00:00Z"
+    assert receipt.snapshot_identity.snapshot_digest == "sha256:abc"
+    assert len(receipt.policy_decisions) == 1
+    assert receipt.policy_decisions[0].decision_id == str(policy_row.id)
+    assert receipt.policy_decisions[0].policy_bundle_version == "2026.12.1"
+    provenance_by_field = {record.field: record for record in receipt.per_field_provenance}
+    assert provenance_by_field["ticket_title"].provenance_class == "reported"
+    assert provenance_by_field["ticket_title"].value == "Add tests"
+    assert provenance_by_field["ticket_title"].author == "linear"
+
+
+@pytest.mark.asyncio
+async def test_load_receipt_falls_back_when_identity_and_evidence_are_absent() -> None:
+    run_id = uuid.uuid4()
+    delivery = _receipt_delivery(status="created", ticket_linkage_evidence=None)
+    session = _QueueSession(_scalar_result(delivery), _rows_result([]))
+    with (
+        patch.object(reference_stack, "load_run_binding_snapshot_in_session", AsyncMock(return_value=("snap",))),
+        patch.object(reference_stack, "render_binding_snapshot_payload", return_value=None),
+        patch.object(reference_stack, "read_ticket_to_pr_evidence", AsyncMock(return_value={})),
+    ):
+        receipt = await reference_stack._load_receipt(
+            session,
+            run_id=run_id,
+            organisation_id=_ORG_ID,
+            tracker_author="linear",
+            manifest=_loader_manifest(),
+        )
+
+    assert receipt.outcome == "created"
+    assert receipt.snapshot_identity.run_id is None
+    assert receipt.snapshot_identity.minted_at is None
+    assert not receipt.snapshot_identity.snapshot_digest
+    assert not receipt.policy_decisions
+    provenance_by_field = {record.field: record for record in receipt.per_field_provenance}
+    assert provenance_by_field["ticket_title"].provenance_class == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_execute_reference_stack_run_replays_a_completed_delivery() -> None:
+    existing_run_id = uuid.uuid4()
+    existing = SimpleNamespace(status=reference_stack.DELIVERY_STATUS_COMPLETED, first_run_id=existing_run_id)
+    receipt = _receipt()
+    load_receipt = AsyncMock(return_value=receipt)
+    create = AsyncMock()
+    execute = AsyncMock()
+    with (
+        patch.object(reference_stack, "background_session", _background_factory()),
+        patch.object(reference_stack, "_load_delivery", AsyncMock(return_value=existing)) as load_delivery,
+        patch.object(reference_stack, "_create_wizard_run", create),
+        patch.object(reference_stack, "execute_governed_ticket_to_pr", execute),
+        patch.object(reference_stack, "_load_receipt", load_receipt),
+    ):
+        result = await reference_stack.execute_reference_stack_run(
+            MagicMock(),
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            ticket_ref="  FAR-3388  ",
+            ticket_kind="linear",
+            repository="  acme/repo  ",
+            base_branch="develop",
+            tracker=MagicMock(),
+            source_host=MagicMock(),
+            tracker_author="linear",
+            environment_profile_id=uuid.uuid4(),
+            tracker_binding=object(),
+            source_host_binding=object(),
+            manifest=_loader_manifest(),
+        )
+
+    assert result is receipt
+    assert load_delivery.await_args.kwargs["ticket_ref"] == "FAR-3388"
+    assert load_delivery.await_args.kwargs["repository"] == "acme/repo"
+    assert create.await_count == 0
+    assert execute.await_count == 0
+    assert load_receipt.await_args.kwargs["run_id"] == existing_run_id
+    assert load_receipt.await_args.kwargs["tracker_author"] == "linear"
+
+
+@pytest.mark.asyncio
+async def test_execute_reference_stack_run_refuses_a_pending_delivery() -> None:
+    for existing in (
+        SimpleNamespace(status="pending", first_run_id=uuid.uuid4()),
+        SimpleNamespace(status=reference_stack.DELIVERY_STATUS_COMPLETED, first_run_id=None),
+    ):
+        with (
+            patch.object(reference_stack, "background_session", _background_factory()),
+            patch.object(reference_stack, "_load_delivery", AsyncMock(return_value=existing)),
+            pytest.raises(ReferenceStackRunRefusedError) as excinfo,
+        ):
+            await reference_stack.execute_reference_stack_run(
+                MagicMock(),
+                organisation_id=_ORG_ID,
+                account_id=_USER_ID,
+                ticket_ref="FAR-3388",
+                ticket_kind="linear",
+                repository="acme/repo",
+                base_branch="main",
+                tracker=MagicMock(),
+                source_host=MagicMock(),
+                tracker_author="linear",
+                environment_profile_id=uuid.uuid4(),
+                tracker_binding=object(),
+                source_host_binding=object(),
+                manifest=_loader_manifest(),
+            )
+        assert excinfo.value.code == "first_run.reference_stack.delivery_pending"
+
+
+@pytest.mark.asyncio
+async def test_execute_reference_stack_run_creates_and_executes_a_new_run() -> None:
+    created_run_id = uuid.uuid4()
+    receipt = _receipt()
+    create = AsyncMock(return_value=created_run_id)
+    execute = AsyncMock()
+    load_receipt = AsyncMock(return_value=receipt)
+    with (
+        patch.object(reference_stack, "background_session", _background_factory()),
+        patch.object(reference_stack, "_load_delivery", AsyncMock(return_value=None)),
+        patch.object(reference_stack, "_create_wizard_run", create),
+        patch.object(reference_stack, "execute_governed_ticket_to_pr", execute),
+        patch.object(reference_stack, "_load_receipt", load_receipt),
+    ):
+        result = await reference_stack.execute_reference_stack_run(
+            MagicMock(),
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            ticket_ref=" FAR-3388 ",
+            ticket_kind="linear",
+            repository=" acme/repo ",
+            base_branch="   ",
+            tracker=MagicMock(),
+            source_host=MagicMock(),
+            tracker_author="linear",
+            environment_profile_id=uuid.uuid4(),
+            tracker_binding=object(),
+            source_host_binding=object(),
+        )
+
+    assert result is receipt
+    assert create.await_args.kwargs["ticket_ref"] == "FAR-3388"
+    assert create.await_args.kwargs["repository"] == "acme/repo"
+    assert execute.await_args.kwargs["run_id"] == created_run_id
+    assert execute.await_args.kwargs["repository"] == "acme/repo"
+    assert execute.await_args.kwargs["base_branch"] == "main"
+    assert execute.await_args.kwargs["policy_gate"] is not None
+    assert load_receipt.await_args.kwargs["run_id"] == created_run_id
+
+
+@pytest.mark.parametrize("missing_binding", ["tracker", "source_host"])
+def test_route_run_refuses_when_required_capability_binding_is_missing(missing_binding: str) -> None:
+    requirements = _requirements()
+    execute = AsyncMock()
+    tracker_binding = None if missing_binding == "tracker" else object()
+    source_host_binding = None if missing_binding == "source_host" else object()
+    with (
+        patch.object(onboarding_reference, "resolve_reference_stack_run_requirements", AsyncMock(return_value=requirements)),
+        patch.object(onboarding_reference, "build_configured_tracker_binding", return_value=tracker_binding),
+        patch.object(onboarding_reference, "build_configured_source_host_binding", return_value=source_host_binding),
+        patch.object(onboarding_reference, "execute_reference_stack_run", execute),
+        _client(_principal("admin")) as client,
+    ):
+        response = client.post(_RUN_PATH, json={"ticket_ref": "FAR-3388", "repository": "acme/repo"})
+
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "first_run.reference_stack.connection_capability_missing"
+    assert execute.await_count == 0

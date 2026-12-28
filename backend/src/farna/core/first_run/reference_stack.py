@@ -615,31 +615,37 @@ async def resolve_reference_stack_run_requirements(
     )
 
 
-def check_reference_stack_run_requirements(requirements: ReferenceStackRunRequirements) -> ResolvedConnector:
+def check_reference_stack_run_requirements(
+    requirements: ReferenceStackRunRequirements,
+) -> tuple[ResolvedConnector, ResolvedConnector, uuid.UUID]:
     """Fail closed with a named error and remedy when a required input is missing.
 
-    Returns the chosen tracker connector so the caller can name the tracker
-    actor and ticket kind without re-reading the requirements.
+    Returns the resolved tracker, source host and environment profile id so the
+    caller can name the tracker actor and ticket kind without re-reading the
+    requirements.
     """
-    if requirements.tracker is None:
+    tracker = requirements.tracker
+    if tracker is None:
         raise ReferenceStackRunRefusedError(
             code="first_run.reference_stack.tracker_connection_missing",
             message="No active ticket tracker connection is configured.",
             remedy="Open Connections and add a ticket tracker connection, then run the wizard again.",
         )
-    if requirements.source_host is None:
+    source_host = requirements.source_host
+    if source_host is None:
         raise ReferenceStackRunRefusedError(
             code="first_run.reference_stack.source_host_connection_missing",
             message="No active source host connection is configured.",
             remedy="Open Connections and add a source host connection, then run the wizard again.",
         )
-    if requirements.environment_profile_id is None:
+    environment_profile_id = requirements.environment_profile_id
+    if environment_profile_id is None:
         raise ReferenceStackRunRefusedError(
             code="first_run.reference_stack.execution_environment_missing",
             message="No runner environment profile is configured.",
             remedy="Open Runners and create or enable a runner environment profile, then run the wizard again.",
         )
-    return requirements.tracker
+    return tracker, source_host, environment_profile_id
 
 
 def parse_receipt_provenance(records: Sequence[Mapping[str, Any]]) -> list[ProvenanceRecord]:
