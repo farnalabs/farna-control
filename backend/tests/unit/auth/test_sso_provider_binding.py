@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -10,6 +10,7 @@ import pytest
 
 from farna.auth import sso
 from farna.auth.sso import SsoLinkDeniedError, SsoPrivilegedLinkDeniedError, jit_provision_user
+from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID
 from farna.settings import Settings
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -18,6 +19,9 @@ _ROW_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _KEY = f"db:{_ROW_ID}"
 _SUBJECT = "saml:https://idp.example.com:person@example.com"
 _DISCOVERY = "https://idp.example.com/.well-known/openid-configuration"
+_LAST_LOGIN = datetime(2026, 1, 10, tzinfo=UTC)
+_BEFORE = _LAST_LOGIN - timedelta(days=1)
+_AFTER = _LAST_LOGIN + timedelta(days=1)
 
 
 def _settings(**overrides: object) -> Settings:
@@ -28,11 +32,28 @@ def _env_oidc(provider_id: str, discovery_url: str = _DISCOVERY) -> str:
     return json.dumps([{"provider_id": provider_id, "client_id": "c", "client_secret": "s", "discovery_url": discovery_url}])
 
 
-def _row(row_id: uuid.UUID = _ROW_ID, provider_id: str = "corporate") -> SimpleNamespace:
-    return SimpleNamespace(id=row_id, provider_id=provider_id, discovery_url=_DISCOVERY, auto_provision=True, allowed_domains=["example.com"], default_role="runner", name="Corporate")
+def _row(row_id: uuid.UUID = _ROW_ID, provider_id: str = "corporate", *, created: datetime = _BEFORE, updated: datetime = _BEFORE) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=row_id,
+        provider_id=provider_id,
+        discovery_url=_DISCOVERY,
+        auto_provision=True,
+        allowed_domains=["example.com"],
+        default_role="runner",
+        name="Corporate",
+        created_at=created,
+        updated_at=updated,
+    )
 
 
-def _account(*, subject: str | None = _SUBJECT, key: str | None = None, admin: bool = False, break_glass: bool = False) -> SimpleNamespace:
+def _account(
+    *,
+    subject: str | None = _SUBJECT,
+    key: str | None = None,
+    admin: bool = False,
+    break_glass: bool = False,
+    last_login: datetime | None = _LAST_LOGIN,
+) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
         email="person@example.com",
@@ -41,7 +62,18 @@ def _account(*, subject: str | None = _SUBJECT, key: str | None = None, admin: b
         auth_provider="saml",
         is_system_admin=admin,
         is_break_glass=break_glass,
+        last_login=last_login,
     )
+
+
+def _organisation_counter(tenants: int) -> AsyncMock:
+    """Counts like the real query: every install also has the two reserved organisations."""
+    organisations = [SYSTEM_ORG_ID, REGISTRY_ORG_ID, *(uuid.uuid4() for _ in range(tenants))]
+
+    async def count(_session: object, *, exclude_ids: tuple[uuid.UUID, ...] = ()) -> int:
+        return len([org_id for org_id in organisations if org_id not in exclude_ids])
+
+    return AsyncMock(side_effect=count)
 
 
 async def _sign_in(
@@ -50,7 +82,7 @@ async def _sign_in(
     provider: SimpleNamespace | None = None,
     auth_provider: str = "saml",
     org_ids: frozenset[uuid.UUID] = frozenset({_ORG}),
-    org_count: int = 1,
+    tenants: int = 1,
     rows: tuple[SimpleNamespace, ...] = (),
     settings: Settings | None = None,
     membership: SimpleNamespace | None = None,
@@ -70,7 +102,8 @@ async def _sign_in(
         patch.object(sso, "create_membership", new=AsyncMock(return_value=live)),
         patch.object(sso, "get_live_for_email", new=AsyncMock(return_value=None)),
         patch.object(sso, "list_account_org_ids", new=AsyncMock(return_value=set(org_ids))),
-        patch.object(sso, "count_organisations", new=AsyncMock(return_value=org_count)),
+        patch.object(sso, "count_organisations", new=_organisation_counter(tenants)),
+        patch.object(sso, "set_rls_org", new=AsyncMock()),
         patch.object(sso, "reactivate_membership", new=AsyncMock()) as reactivate,
     ):
         await jit_provision_user(
@@ -95,7 +128,7 @@ async def test_matching_subject_from_another_provider_is_refused(admin: bool) ->
     both = frozenset({_ORG, _OTHER_ORG})
 
     with pytest.raises(SsoLinkDeniedError):
-        await _sign_in(account, provider=_row(), org_ids=both, org_count=2)
+        await _sign_in(account, provider=_row(), org_ids=both, tenants=2)
 
     assert account.sso_provider_key == original
 
@@ -104,7 +137,7 @@ async def test_matching_subject_from_another_provider_is_refused(admin: bool) ->
 async def test_privileged_account_signs_in_through_its_own_provider(break_glass: bool) -> None:
     account = _account(key=_KEY, admin=not break_glass, break_glass=break_glass)
 
-    await _sign_in(account, provider=_row(), org_count=3)
+    await _sign_in(account, provider=_row(), tenants=3)
 
     assert account.sso_provider_key == _KEY
 
@@ -118,7 +151,7 @@ async def test_legacy_admin_link_is_adopted_when_only_one_provider_could_have_ma
 
 
 @pytest.mark.parametrize(
-    ("org_count", "extra_rows", "settings_overrides"),
+    ("tenants", "extra_rows", "settings_overrides"),
     [
         (2, (), {}),
         (1, (uuid.UUID("00000000-0000-0000-0000-0000000000b2"),), {}),
@@ -127,14 +160,38 @@ async def test_legacy_admin_link_is_adopted_when_only_one_provider_could_have_ma
     ],
     ids=["second-organisation", "second-provider", "env-saml-xml", "env-saml-url"],
 )
-async def test_legacy_admin_link_is_refused_when_the_issuer_is_ambiguous(org_count: int, extra_rows: tuple[uuid.UUID, ...], settings_overrides: dict[str, object]) -> None:
+async def test_legacy_admin_link_is_refused_when_the_issuer_is_ambiguous(tenants: int, extra_rows: tuple[uuid.UUID, ...], settings_overrides: dict[str, object]) -> None:
     account = _account(admin=True)
     rows = (_row(), *(_row(row_id) for row_id in extra_rows))
 
     with pytest.raises(SsoPrivilegedLinkDeniedError):
-        await _sign_in(account, provider=_row(), rows=rows, org_count=org_count, settings=_settings(**settings_overrides))
+        await _sign_in(account, provider=_row(), rows=rows, tenants=tenants, settings=_settings(**settings_overrides))
 
     assert account.sso_provider_key is None
+
+
+@pytest.mark.parametrize(
+    ("created", "updated", "last_login"),
+    [(_AFTER, _AFTER, _LAST_LOGIN), (_BEFORE, _AFTER, _LAST_LOGIN), (_BEFORE, _BEFORE, None)],
+    ids=["created-since-last-sign-in", "changed-since-last-sign-in", "never-signed-in"],
+)
+async def test_legacy_admin_link_is_not_adopted_by_a_replaced_or_changed_provider(created: datetime, updated: datetime, last_login: datetime | None) -> None:
+    account = _account(admin=True, last_login=last_login)
+    row = _row(created=created, updated=updated)
+
+    with pytest.raises(SsoPrivilegedLinkDeniedError):
+        await _sign_in(account, provider=row, rows=(row,))
+
+    assert account.sso_provider_key is None
+
+
+async def test_revoked_link_is_not_adopted_again() -> None:
+    account = _account(key="revoked", admin=True)
+
+    with pytest.raises(SsoPrivilegedLinkDeniedError):
+        await _sign_in(account, provider=_row(), rows=(_row(),))
+
+    assert account.sso_provider_key == "revoked"
 
 
 async def test_env_entry_copied_into_the_database_counts_as_one_provider() -> None:

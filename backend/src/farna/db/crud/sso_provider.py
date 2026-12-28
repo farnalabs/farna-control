@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.auth.secret_storage import encrypt_stored_secret
 from farna.core.audit_logger import append_audit_event
+from farna.db.crud.account import revoke_privileged_sso_links
 from farna.db.crud.base import apply_updates
 from farna.db.models.sso_provider import SsoProvider
 from farna.settings import get_settings
@@ -36,6 +37,10 @@ _UPDATABLE_SSO_FIELDS = frozenset(
         "tenant_domain",
     }
 )
+
+# Fields that decide whose assertion the provider accepts. ``client_secret`` is
+# deliberately absent: rotating it does not change who authenticates users.
+_IDENTITY_TRUST_FIELDS = ("client_id", "discovery_url", "metadata_url", "metadata_xml", "entity_id")
 
 _MAX_ALLOWED_DOMAINS = 50
 _INVALID_DOMAIN_CHARS = "@/*"
@@ -96,6 +101,16 @@ def validate_allowed_domains(domains: list[str] | None) -> list[str]:
         if domain not in normalized:
             normalized.append(domain)
     return normalized
+
+
+async def _revoke_privileged_links(session: AsyncSession, provider: SsoProvider) -> dict[str, list[str]]:
+    """Revoke affected privileged links; returns the audit-payload fragment."""
+    revoked = await revoke_privileged_sso_links(session, provider_type=provider.provider_type, provider_row_id=provider.id)
+    if not revoked:
+        return {}
+    account_ids = [str(account_id) for account_id in revoked]
+    logger.warning("sso_provider.privileged_links_revoked", extra={"provider_row_id": str(provider.id), "account_ids": account_ids})
+    return {"revoked_sso_link_account_ids": account_ids}
 
 
 # Audit-record failure log message (best-effort audit — fail open, log loudly).
@@ -268,6 +283,7 @@ async def create_provider(session: AsyncSession, **config: Unpack[CreateProvider
     )
     session.add(provider)
     await session.flush()
+    revoked = await _revoke_privileged_links(session, provider)
 
     try:
         await append_audit_event(
@@ -277,7 +293,7 @@ async def create_provider(session: AsyncSession, **config: Unpack[CreateProvider
             actor_user_id=actor_user_id,
             resource_type="sso_provider",
             resource_id=provider.id,
-            payload_json={"provider_name": name},
+            payload_json={"provider_name": name, **revoked},
         )
     except asyncio.CancelledError:
         raise
@@ -337,6 +353,8 @@ async def update_provider(
         provider.client_secret = encrypted_client_secret
 
     filtered = {k: v for k, v in updates.items() if k in _UPDATABLE_SSO_FIELDS}
+    # An edit form resends unchanged values; an empty string and NULL are the same.
+    trust_changed = any(field in filtered and (filtered[field] or None) != (getattr(provider, field) or None) for field in _IDENTITY_TRUST_FIELDS)
     apply_updates(provider, filtered)
 
     await session.flush()
@@ -346,6 +364,7 @@ async def update_provider(
     # (_provider_response) read a populated `updated_at` instead of raising a
     # pydantic ValidationError -> HTTP 422 "Data validation failed.".
     await session.refresh(provider)
+    revoked = await _revoke_privileged_links(session, provider) if trust_changed else {}
 
     try:
         await append_audit_event(
@@ -355,7 +374,7 @@ async def update_provider(
             actor_user_id=actor_user_id,
             resource_type="sso_provider",
             resource_id=provider.id,
-            payload_json={"provider_name": provider.name},
+            payload_json={"provider_name": provider.name, **revoked},
         )
     except asyncio.CancelledError:
         raise
@@ -380,6 +399,7 @@ async def delete_provider(
     provider_org_id = provider.organisation_id
     provider_id_val = provider.id
 
+    revoked = await _revoke_privileged_links(session, provider)
     await session.delete(provider)
     await session.flush()
 
@@ -391,7 +411,7 @@ async def delete_provider(
             actor_user_id=actor_user_id,
             resource_type="sso_provider",
             resource_id=provider_id_val,
-            payload_json={"provider_name": provider_name},
+            payload_json={"provider_name": provider_name, **revoked},
         )
     except asyncio.CancelledError:
         raise

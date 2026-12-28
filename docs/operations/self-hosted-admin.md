@@ -205,12 +205,14 @@ not say which provider made them, and the upgrade does not guess.
 
 - A user whose memberships are all in one organisation needs to do nothing: their
   next single sign-on records the provider.
-- A system admin or break-glass account keeps single sign-on only on an install
-  with exactly one organisation (every organisation row counts, including the
-  demo organisation) and exactly one provider of that protocol (database and
-  environment-variable providers together; an `FARNA_CONTROL_OIDC_PROVIDERS` entry
-  copied into the database at boot counts once). An account that also belongs to
-  a second organisation is in the same position.
+- A system admin or break-glass account keeps single sign-on only if all of these
+  hold at its next sign-in: the install has exactly one organisation (the two
+  built-in reserved organisations do not count, the demo organisation does); there
+  is exactly one provider of that protocol (database and environment-variable
+  providers together; an `FARNA_CONTROL_OIDC_PROVIDERS` entry copied into the
+  database at boot counts once); and a database provider has not been created or
+  changed (any edit, including a rename) since the account last signed in. An
+  account that also belongs to a second organisation is in the same position.
 - Anyone else who is refused signs in with their password. If they have none, set
   one with `farna-control users reset-password <email>` (section 2.5 describes the
   `--force` and `--data-dir` options; break-glass accounts are refused).
@@ -220,13 +222,29 @@ person really uses, then record it with a database owner connection:
 
 ```sql
 UPDATE accounts
-   SET sso_provider_key = 'db:' || (SELECT id FROM sso_providers WHERE provider_id = 'your-provider-slug')
- WHERE email = 'person@example.com';
+   SET sso_provider_key = 'db:' || sso_providers.id
+  FROM sso_providers
+ WHERE sso_providers.provider_id = 'your-provider-slug'
+   AND accounts.email = 'person@example.com';
 ```
 
-For an environment-variable provider the value is `'env:saml'` or
+A mistyped slug or email updates no row (`UPDATE 0`). For an
+environment-variable provider set the value to `'env:saml'` or
 `'env:oidc:your-provider-slug'`. The identity the provider asserts must still
 match the one already stored for the account.
+
+**Changing a provider withdraws privileged links.** Editing a provider's client
+ID, discovery URL, metadata URL, metadata XML or SP entity ID (a SAML metadata
+or certificate update included) withdraws single sign-on from every system admin
+and break-glass account linked through it. So does creating or deleting a provider
+for such an account whose link predates the recorded provider. The link is marked
+`revoked`, the provider's audit event lists the accounts, and nothing re-binds it
+at sign-in: sign in with the password and restore it with the statement above.
+Rotating only the client secret changes nothing. This covers configuration stored
+in Farna Control only. Whoever controls the server behind an unchanged metadata or
+discovery URL can change what it serves without any link being withdrawn, and
+changes to environment-variable providers are not tracked, so link a privileged
+account only through a provider whose administrators you trust with that account.
 
 **Upgrade note: accounts already in two or more organisations.** A password
 user in this position cannot move to single sign-on and keeps using the

@@ -88,7 +88,8 @@ class Account(Base, TimestampMixin):
     auth_provider: Mapped[str | None] = mapped_column(String(20), nullable=True, server_default="local")
     sso_subject: Mapped[str | None] = mapped_column(String(512), nullable=True)
     # Which provider issued ``sso_subject`` (``db:<row id>`` or
-    # ``env:<protocol>[:<slug>]``). NULL = unlinked, or linked before 0409.
+    # ``env:<protocol>[:<slug>]``). NULL = unlinked, or linked before 0409;
+    # ``revoked`` = a privileged link whose provider configuration changed.
     sso_provider_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")

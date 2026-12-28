@@ -48,12 +48,15 @@ from farna.db.crud.team_membership import add_team_member, get_membership_by_tea
 from farna.db.crud.token_family import create_family
 from farna.db.models.account import Account
 from farna.db.models.invitation import Invitation
-from farna.db.models.organisation import Organisation
-from farna.db.models.sso_provider import SsoProvider
+from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
+from farna.db.models.sso_provider import SsoProvider, db_provider_key
 from farna.db.rls import set_rls_org
 from farna.settings import Settings
 
 _log = logging.getLogger(__name__)
+
+# Seeded by migration on every install; they are not tenants.
+_RESERVED_ORG_IDS = (SYSTEM_ORG_ID, REGISTRY_ORG_ID)
 
 # Default OIDC scopes requested when a provider configures none (same default
 # in every branch of the scope resolution below).
@@ -350,7 +353,7 @@ async def jit_provision_user(
     SSO callback surfaces a clean 401 rather than a 500.
     """
     org_id = await _resolve_jit_org_id(session, default_org_id)
-    provider_key = db_provider_key(sso_provider) if sso_provider is not None else env_provider_key(auth_provider, env_provider_id)
+    provider_key = db_provider_key(sso_provider.id) if sso_provider is not None else env_provider_key(auth_provider, env_provider_id)
     identity = SsoIdentity(auth_provider, sso_subject, provider_key)
 
     if sso_provider is None:
@@ -563,25 +566,33 @@ class SsoIdentity:
     provider_key: str
 
 
-def db_provider_key(provider: SsoProvider) -> str:
-    """Link identity of a DB provider: its row id, never a reusable slug or entity id."""
-    return f"db:{provider.id}"
-
-
 def env_provider_key(auth_provider: str, env_provider_id: str = "") -> str:
     """Link identity of an env-var provider (operator-configured, outside the DB)."""
     return ":".join(part for part in ("env", auth_provider, env_provider_id) if part)
 
 
-async def _configured_provider_keys(session: AsyncSession, settings: Settings, auth_provider: str) -> set[str]:
-    """Keys of every provider of this protocol visible to the bound organisation.
+async def _providers_of_protocol(session: AsyncSession, auth_provider: str, org_id: uuid.UUID) -> list[SsoProvider]:
+    """Provider rows of this protocol in *org_id* and the reserved organisations.
+
+    RLS shows one organisation at a time, and a boot-seeded row can sit in a
+    reserved one. Leaves the session scoped to *org_id*.
+    """
+    rows: list[SsoProvider] = []
+    for scope in dict.fromkeys((org_id, *_RESERVED_ORG_IDS)):
+        await set_rls_org(session, scope)
+        result = await session.execute(select(SsoProvider).where(SsoProvider.provider_type == auth_provider, SsoProvider.organisation_id == scope))
+        rows.extend(result.scalars().all())
+    await set_rls_org(session, org_id)
+    return rows
+
+
+def _configured_provider_keys(rows: list[SsoProvider], settings: Settings, auth_provider: str) -> set[str]:
+    """Keys of the DB and env-var providers of this protocol.
 
     An env OIDC entry that the boot seed copied into a DB row (same slug and
     discovery URL) is the same provider, not a second one.
     """
-    result = await session.execute(select(SsoProvider).where(SsoProvider.provider_type == auth_provider))
-    rows = result.scalars().all()
-    keys = {db_provider_key(row) for row in rows}
+    keys = {db_provider_key(row.id) for row in rows}
     if auth_provider == "oidc":
         mirrored = {(row.provider_id, row.discovery_url) for row in rows}
         keys |= {env_provider_key("oidc", entry["provider_id"]) for entry in _parse_oidc_providers(settings) if (entry["provider_id"], entry["discovery_url"]) not in mirrored}
@@ -590,28 +601,43 @@ async def _configured_provider_keys(session: AsyncSession, settings: Settings, a
     return keys
 
 
-async def _is_only_possible_issuer(session: AsyncSession, settings: Settings, identity: SsoIdentity) -> bool:
+def _unchanged_since(rows: list[SsoProvider], provider_key: str, moment: datetime | None) -> bool:
+    """Whether the DB provider behind *provider_key* predates *moment* untouched.
+
+    An env-var provider has no row (only the operator can change it).
+    """
+    row = next((r for r in rows if db_provider_key(r.id) == provider_key), None)
+    if row is None:
+        return True
+    return moment is not None and max(row.created_at, row.updated_at) <= moment
+
+
+async def _is_only_possible_issuer(session: AsyncSession, settings: Settings, account: Account, identity: SsoIdentity, org_id: uuid.UUID) -> bool:
     """Whether a link with no recorded provider can only have come from this one.
 
-    True only on a single-organisation install (so the provider read, which RLS
-    scopes to one org, is complete) with exactly one provider of the protocol.
+    True only with exactly one tenant organisation and exactly one provider of
+    the protocol, whose row has not been created or changed since the account
+    last signed in (so a replaced or repointed provider cannot adopt the link).
     """
-    if await count_organisations(session) != 1:
+    if await count_organisations(session, exclude_ids=_RESERVED_ORG_IDS) != 1:
         return False
-    return await _configured_provider_keys(session, settings, identity.auth_provider) == {identity.provider_key}
+    rows = await _providers_of_protocol(session, identity.auth_provider, org_id)
+    if _configured_provider_keys(rows, settings, identity.auth_provider) != {identity.provider_key}:
+        return False
+    return _unchanged_since(rows, identity.provider_key, account.last_login)
 
 
-async def _holds_sso_link(session: AsyncSession, settings: Settings, account: Account, identity: SsoIdentity) -> bool:
+async def _holds_sso_link(session: AsyncSession, settings: Settings, account: Account, identity: SsoIdentity, org_id: uuid.UUID) -> bool:
     """Whether *account* is already linked to this subject from this provider.
 
-    A link made before the provider was recorded is honoured only
-    when no other provider could have made it.
+    A link made before the provider was recorded is honoured only when no other
+    provider could have made it.
     """
     if account.sso_subject != identity.subject:
         return False
     if account.sso_provider_key is not None:
         return account.sso_provider_key == identity.provider_key
-    return await _is_only_possible_issuer(session, settings, identity)
+    return await _is_only_possible_issuer(session, settings, account, identity, org_id)
 
 
 async def _may_link_sso_identity(session: AsyncSession, account: Account, org_id: uuid.UUID, *, linked: bool) -> bool:
@@ -655,7 +681,7 @@ async def _upsert_sso_identity(
         # link is refused and the identity must use its local password. Every
         # account is then also subject to the FAR-3688 ownership rule below.
         privileged = bool(account.is_system_admin) or bool(account.is_break_glass)
-        linked = await _holds_sso_link(session, settings, account, identity)
+        linked = await _holds_sso_link(session, settings, account, identity, org_id)
         if privileged and not linked:
             _log.warning(
                 "sso.privileged_account_link_denied",

@@ -1,9 +1,20 @@
+import uuid
 from typing import Any
 
 from sqlalchemy import Boolean, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, OrgScoped
+
+# Value of ``accounts.sso_provider_key`` after the provider behind a privileged
+# account's link was changed. It matches no provider and, unlike NULL, is never
+# re-bound at sign-in.
+REVOKED_PROVIDER_KEY = "revoked"
+
+
+def db_provider_key(provider_row_id: uuid.UUID) -> str:
+    """Link identity of a DB provider: its row id, never a reusable slug or entity id."""
+    return f"db:{provider_row_id}"
 
 
 class SsoProvider(OrgScoped):

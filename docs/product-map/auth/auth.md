@@ -186,11 +186,17 @@ A link records its issuing provider in `accounts.sso_provider_key` (migration
 `0409_account_sso_provider_key`: `db:<sso_providers row id>` or
 `env:<protocol>[:<slug>]`), and "already linked" means same subject from that
 provider (FAR-3693). A link from before 0409 has no provider recorded: it is
-honoured only on a single-organisation install with exactly one provider of the
-protocol; otherwise the single-organisation ownership rule above re-binds it, or
+honoured only with exactly one tenant organisation (reserved organisations
+excluded) and exactly one provider of the protocol, unchanged since the account
+last signed in; otherwise the single-organisation ownership rule above re-binds it, or
 the sign-in is refused. SSO never reactivates a system-admin or break-glass
-account's deactivated membership. Proven by
-`backend/tests/unit/auth/test_sso_provider_binding.py` and
+account's deactivated membership. Changing a provider's client ID, discovery or
+metadata URL, metadata XML or SP entity ID, and creating or deleting a provider,
+mark the affected system-admin and break-glass links `revoked`
+(`db/crud/sso_provider.py`); content served behind an unchanged URL is not
+detected. Proven by
+`backend/tests/unit/auth/test_sso_provider_binding.py`,
+`backend/tests/unit/auth/test_sso_provider_binding_db.py` and
 `backend/tests/integration/test_sso_provider_binding_rls.py`.
 
 ## QA History
