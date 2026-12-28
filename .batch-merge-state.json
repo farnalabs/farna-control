@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "1d67ad6337c544fa0544834d7e9278390a0ded29",
-  "batch_head_sha": "0fea23bf1c23ce012431c95e8109d64e123a44f6",
+  "batch_head_sha": "af838d19bcffc2e1939b5b607ab89fb8ca86480c",
   "batch_id": "1798466429-919ef248",
   "branch": "batch/1798466429-919ef248",
-  "checkpointed_at": "2026-12-28T14:00:50Z",
+  "checkpointed_at": "2026-12-28T14:00:54Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 2,
       "pr_number": 4871
+    },
+    {
+      "checkpointed_at": "2026-12-28T14:00:54Z",
+      "head_sha": "af838d19bcffc2e1939b5b607ab89fb8ca86480c",
+      "included_count": 3,
+      "pending_count": 1,
+      "pr_number": 4881
     }
   ],
   "created_at": "2026-12-28T14:00:30Z",
@@ -105,13 +112,7 @@
       ],
       "number": 4871,
       "title": "feat(FAR-3647): show archived pipelines in the Pipelines list"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3652-event-exclude",
       "head_sha": "4f07801734ccb17db691e1d798365eb802a8e660",
@@ -123,7 +124,13 @@
       ],
       "number": 4881,
       "title": "feat(FAR-3652) [partial]: event_exclude_filters trigger config for manual-delivery dispatch guard"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3653-attempt-caps",
       "head_sha": "c1feced72b3bd99943392d95b7be6e31719defe3",
@@ -140,6 +147,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T14:00:50Z",
+  "updated_at": "2026-12-28T14:00:54Z",
   "version": 1
 }
