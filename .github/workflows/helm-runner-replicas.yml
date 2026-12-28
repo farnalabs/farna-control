@@ -1,5 +1,9 @@
 name: "Helm runner replicas (kind)"
 
+# Path filters list only the surfaces the three jobs execute or build. The
+# harness lives under scripts/; its files are named explicitly instead of
+# matching all of scripts/** (which triggered this expensive proof on unrelated
+# script changes). deploy/kind/** keeps the entrypoint shim.
 on:
   schedule:
     - cron: "17 5 * * 1"
@@ -8,8 +12,13 @@ on:
     branches: [main]
     paths:
       - "deploy/helm/**"
-      - "scripts/**"
       - "deploy/kind/**"
+      - "scripts/helm-runner-replicas-test.sh"
+      - "scripts/verify_helm_runner_replicas.py"
+      - "scripts/verify_helm_runner_replicas_distinct_engines.py"
+      - "scripts/helm_runner_replicas_common.py"
+      - "scripts/helm_runner_replicas_driver.py"
+      - "scripts/helm_runner_replicas_host.py"
       - "backend/Dockerfile"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
@@ -23,8 +32,13 @@ on:
     branches: [main]
     paths:
       - "deploy/helm/**"
-      - "scripts/**"
       - "deploy/kind/**"
+      - "scripts/helm-runner-replicas-test.sh"
+      - "scripts/verify_helm_runner_replicas.py"
+      - "scripts/verify_helm_runner_replicas_distinct_engines.py"
+      - "scripts/helm_runner_replicas_common.py"
+      - "scripts/helm_runner_replicas_driver.py"
+      - "scripts/helm_runner_replicas_host.py"
       - "backend/Dockerfile"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
@@ -47,10 +61,18 @@ env:
   KUBECTL_VERSION: v1.36.0
   HELM_VERSION: v3.21.4
 
+# Runner sizing: every job builds the real backend/frontend images and runs a
+# three-node kind cluster with the full chart (backend, frontend, saq-system,
+# two saq-runner pods), Postgres/Redis and at least one privileged Docker
+# engine. The proof fits ubicloud-standard-2 (2 vCPU / 8 GiB): pod memory
+# limits total about 5.25 GiB including the short-lived migration job, and the
+# observed standard-4 runtimes (8-15 min) leave large headroom under the 75-90
+# minute job timeouts. If a job starts OOMing or timing out on standard-2, move
+# only that job back to ubicloud-standard-4 and record the reason here.
 jobs:
   runner-replicas:
     name: Two-node saq-runner rehearsal
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,7 +169,7 @@ jobs:
 
   runner-tls:
     name: Two-node saq-runner TLS-engine rehearsal
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -249,7 +271,7 @@ jobs:
 
   runner-distinct-engines:
     name: Two-node distinct-engine saq-runner rehearsal
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
