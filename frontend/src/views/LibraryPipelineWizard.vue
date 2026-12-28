@@ -106,6 +106,24 @@
                 data-testid="library-wizard-description"
               />
             </div>
+
+            <div v-if="showModelBackendSelect">
+              <label for="librarypipelinewizard-field-3" class="block text-sm font-medium text-foreground mb-1">
+                {{ $t('views.LibraryPipelineWizard.model_backend') }}
+              </label>
+              <AppSelect
+                id="librarypipelinewizard-field-3"
+                v-model="selectedModelBackendId"
+                :options="modelBackendOptions"
+                option-label="label"
+                option-value="value"
+                :placeholder="$t('views.LibraryPipelineWizard.model_backend_placeholder')"
+                :label="$t('views.LibraryPipelineWizard.model_backend')"
+                aria-required="true"
+                class="w-full"
+                data-testid="library-wizard-model-backend"
+              />
+            </div>
           </div>
         </DataCard>
 
@@ -153,7 +171,7 @@
         </DataCard>
 
         <div class="flex items-center gap-3">
-          <Button :disabled="creating" class="px-6 py-2.5" @click="createPipeline" data-testid="library-wizard-create">
+          <Button :disabled="createDisabled" class="px-6 py-2.5" @click="createPipeline" data-testid="library-wizard-create">
             {{ creating ? $t('views.LibraryPipelineWizard.creating') : $t('views.LibraryPipelineWizard.create_pipeline') }}
           </Button>
           <Button variant="secondary"
@@ -174,7 +192,7 @@
           <p class="font-medium">{{ $t('views.LibraryPipelineWizard.pipeline_created') }}</p>
           <p class="text-sm mt-1">
             {{ $t('views.LibraryPipelineWizard.pipeline_ready', { name: result.name }) }}
-             <a :href="`/pipelines/${result.id}`" class="underline font-medium" data-testid="library-wizard-view-pipeline">{{ $t('views.LibraryPipelineWizard.view_pipeline') }}</a>
+             <a :href="`/pipelines/${result.id}/editor`" class="underline font-medium" data-testid="library-wizard-view-pipeline">{{ $t('views.LibraryPipelineWizard.view_pipeline') }}</a>
           </p>
         </Notice>
 
@@ -197,9 +215,11 @@ import Notice from '../components/shared/Notice.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 import OwnershipPicker from '../components/OwnershipPicker.vue'
 import type { OwnershipValue } from '../components/OwnershipPicker.vue'
 import BackLink from '../components/BackLink.vue'
+import { useCurrentUser } from '../composables/useCurrentUser'
 import { ArrowLeft } from '@lucide/vue'
 import { VueFlow } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
@@ -210,6 +230,7 @@ import { PIPELINE_NODE_MAX_WIDTH_CLASS } from '../components/pipeline/nodes/Node
 import { CANVAS_EDGE_STROKE } from '../constants/canvas'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import type { components } from '../lib/api/schema'
 
 interface LibraryPrimitive {
   id: string
@@ -228,6 +249,7 @@ interface LibraryPrimitive {
       connector_type_refs?: Array<{ connector_type: string }>
     }>
     graph_nodes?: Array<Record<string, unknown>>
+    nodes?: unknown
     edges?: Array<Record<string, unknown>>
     sub_pipeline_graph_json?: {
       nodes: Array<{ id: string; node_type?: string; label?: string }>
@@ -248,9 +270,13 @@ interface CreatePipelineResponse {
   updated_at: string
 }
 
+type ModelBackend = components['schemas']['ModelBackendResponse']
+type ModelBackendListResponse = components['schemas']['ModelBackendListResponse']
+
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+const { orgId } = useCurrentUser()
 
 const primitiveId = route.params.id as string
 const pipelineName = ref('')
@@ -259,6 +285,9 @@ const ownership = ref<OwnershipValue>({ owner_team_id: null, visibility: 'org' }
 const creating = ref(false)
 const createError = ref<string | null>(null)
 const result = ref<CreatePipelineResponse | null>(null)
+const modelBackends = ref<ModelBackend[]>([])
+const selectedModelBackendId = ref<string | null>(null)
+const templateNeedsCompanionAgent = ref(false)
 
 const templateAgents = ref<Array<{ name: string; description?: string; connector_type_refs?: Array<{ connector_type: string }> }>>([])
 
@@ -269,11 +298,51 @@ const { loading, error, data: primitive, load: reload } = useDataFetch<LibraryPr
   { immediate: true },
 )
 
+function templateReferencesAgentSteps(p: LibraryPrimitive): boolean {
+  if (p.primitive_type !== 'workflow' || !Array.isArray(p.content_json.nodes)) return false
+  return p.content_json.nodes.some((node) => {
+    if (typeof node !== 'object' || node === null) return false
+    const agent = (node as { agent?: unknown }).agent
+    return typeof agent === 'string' && agent.length > 0
+  })
+}
+
+function isUsableModelBackend(backend: ModelBackend): boolean {
+  return backend.organisation_id === orgId.value && backend.visibility !== 'team'
+    && backend.status === 'active' && backend.tier !== 'in_dev' && backend.has_credentials
+}
+
+const usableModelBackends = computed(() => modelBackends.value.filter(isUsableModelBackend))
+
+const modelBackendOptions = computed(() => usableModelBackends.value.map(backend => ({
+  value: backend.id, label: `${backend.display_name || backend.name} (${backend.provider})`,
+})))
+
+const showModelBackendSelect = computed(() => templateNeedsCompanionAgent.value && usableModelBackends.value.length > 1)
+
+const createDisabled = computed(() => creating.value || (showModelBackendSelect.value && !selectedModelBackendId.value))
+
+async function loadModelBackends(): Promise<void> {
+  try {
+    const { data, error: backendError } = await api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } })
+    if (backendError) console.warn('Failed to load model backends', backendError)
+    modelBackends.value = backendError ? [] : (data as ModelBackendListResponse).items
+  } catch (e) {
+    console.warn('Failed to load model backends', e)
+    modelBackends.value = []
+  }
+}
+
+void loadModelBackends()
+
 watch(primitive, (p) => {
   if (p) {
     templateAgents.value = p.content_json?.agents ?? []
     pipelineName.value = `${p.name}`
     pipelineDescription.value = p.description ?? ''
+    templateNeedsCompanionAgent.value = templateReferencesAgentSteps(p)
+  } else {
+    templateNeedsCompanionAgent.value = false
   }
 }, { immediate: true })
 
@@ -313,6 +382,7 @@ async function createPipeline() {
         description: pipelineDescription.value || undefined,
         owner_team_id: ownership.value.owner_team_id,
         visibility: ownership.value.visibility,
+        ...(selectedModelBackendId.value ? { model_backend_id: selectedModelBackendId.value } : {}),
       },
     })
     if (error) {
