@@ -147,3 +147,25 @@ def test_agent_pin_entries_record_agent_identity() -> None:
     canonical = f"{ORG}/{PIPELINE}/{NODE}/{VERSION}"
     assert identity["canonical"] == canonical
     assert identity["digest"] == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def test_agent_pin_entries_omit_identity_when_pipeline_lacks_org() -> None:
+    version = _version()
+    node = {"id": NODE, "node_type": "agent", "agent_prompt": "do work"}
+    source = _SnapshotSource(
+        pipeline=SimpleNamespace(id=PIPELINE, organisation_id=None, name="pipeline"),
+        nodes=[node],
+        edge_dicts=[],
+        composite_bindings=[],
+        agents=[],
+        parameter_bindings={},
+        connectors_by_id={},
+        schema_models_by_id={},
+        backends_by_id={},
+        agent_versions=[version],
+        agent_version_by_node={NODE: version},
+    )
+
+    entries = _build_agent_pin_entries(source)
+
+    assert "agent_identity" not in entries[NODE]

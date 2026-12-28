@@ -298,3 +298,17 @@ def test_agent_identities_from_snapshot_ignores_non_sequence_bindings() -> None:
     identities = agent_identities_from_snapshot(snapshot)
 
     assert identities[_NODE].agent_version == UNPINNED_AGENT_VERSION
+
+
+def test_agent_identities_from_snapshot_pin_without_version_is_unpinned() -> None:
+    snapshot = SimpleNamespace(
+        organisation_id=uuid.UUID(_ORG),
+        pipeline_id=uuid.UUID(_PIPELINE),
+        graph_json={"nodes": [{"id": _NODE}]},
+        agent_pins_json={"nodes": {_NODE: {}}},
+        connector_bindings_json=None,
+    )
+
+    identities = agent_identities_from_snapshot(snapshot)
+
+    assert identities[_NODE].agent_version == UNPINNED_AGENT_VERSION

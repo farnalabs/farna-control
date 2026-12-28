@@ -575,6 +575,17 @@ def test_derive_scope_rejects_non_mapping_capability_scope() -> None:
     assert excinfo.value.code == "github_scope_invalid"
 
 
+def test_derive_scope_deduplicates_allowed_repositories() -> None:
+    scope = derive_github_installation_scope(
+        capability_scope={"allowed_repositories": ["octo/hello", "hello"]},
+        operation="query",
+        resources=("pulls",),
+        filters={"repo": "octo/hello"},
+    )
+
+    assert scope.repositories == ("hello",)
+
+
 @pytest.mark.parametrize("repo_value", ["   ", 123])
 def test_derive_scope_rejects_blank_or_non_string_repo(repo_value: Any) -> None:
     with pytest.raises(ConnectorCredentialScopeError) as excinfo:
@@ -620,3 +631,79 @@ async def test_app_health_check_reports_unparseable_body(private_key: str) -> No
     result = await connector.health_check()
 
     assert result.ok is False
+
+
+def test_headers_without_agent_identity_omit_identity_header() -> None:
+    connector = GitHubConnector(token="ghp_fallback")
+
+    headers = connector._headers()
+
+    assert headers["Authorization"] == "Bearer ghp_fallback"
+    assert AGENT_IDENTITY_HEADER not in headers
+
+
+@pytest.mark.asyncio
+async def test_verify_scopes_fine_grained_pat_uses_accepted_permissions() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"login": "octocat"},
+            headers={"X-Accepted-GitHub-Permissions": "contents:read, contents:write, pull_requests:write"},
+        )
+
+    connector = GitHubConnector(token="github_pat_example", transport=httpx.MockTransport(handler))
+
+    assert not await connector.verify_scopes()
+
+
+@pytest.mark.asyncio
+async def test_verify_scopes_classic_pat_uses_oauth_scopes() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"login": "octocat"}, headers={"X-OAuth-Scopes": "repo, read:org"})
+
+    connector = GitHubConnector(token="ghp_fallback", transport=httpx.MockTransport(handler))
+
+    assert not await connector.verify_scopes()
+
+
+@pytest.mark.asyncio
+async def test_health_check_classic_pat_reports_ok() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"login": "octocat"}, headers={"X-OAuth-Scopes": "repo, read:org"})
+
+    connector = GitHubConnector(token="ghp_fallback", transport=httpx.MockTransport(handler))
+
+    result = await connector.health_check()
+
+    assert result.ok is True
+    assert result.detail == "octocat"
+
+
+@pytest.mark.asyncio
+async def test_health_check_fine_grained_pat_with_all_permissions_is_ok() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"login": "octocat"},
+            headers={"X-Accepted-GitHub-Permissions": "contents:read, contents:write, pull_requests:write"},
+        )
+
+    connector = GitHubConnector(token="github_pat_example", transport=httpx.MockTransport(handler))
+
+    result = await connector.health_check()
+
+    assert result.ok is True
+    assert result.detail == "octocat"
+
+
+@pytest.mark.asyncio
+async def test_health_check_fine_grained_pat_reports_missing_permissions() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"login": "octocat"}, headers={"X-Accepted-GitHub-Permissions": "contents:read"})
+
+    connector = GitHubConnector(token="github_pat_example", transport=httpx.MockTransport(handler))
+
+    result = await connector.health_check()
+
+    assert result.ok is False
+    assert "missing_scope:contents:write" in result.detail

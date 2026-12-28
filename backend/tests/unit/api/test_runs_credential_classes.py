@@ -73,3 +73,10 @@ def test_build_run_response_omits_credential_classes_without_snapshot() -> None:
     response = runs_module._build_run_response(_run())
 
     assert response.credential_classes is None
+
+
+def test_resolve_credential_classes_returns_none_when_bindings_not_a_list() -> None:
+    snapshot = _snapshot([])
+    snapshot.connector_bindings_json = {"node_id": "n1", "credential_class": CREDENTIAL_CLASS_SHORT_LIVED}
+
+    assert runs_module._resolve_credential_classes(_run(snapshot)) is None

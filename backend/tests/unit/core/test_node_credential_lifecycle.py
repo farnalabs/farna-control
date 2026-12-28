@@ -573,3 +573,24 @@ async def test_connector_node_surfaces_scope_error_envelope() -> None:
     assert artifact["status"] == "failed"
     assert artifact["error_code"] == "github_scope_unresolvable"
     assert not connector.query_calls
+
+
+@pytest.mark.asyncio
+async def test_connector_node_returns_scope_violation_before_credential_lifecycle() -> None:
+    connector = _FakeConnector(credential=_credential())
+    node = _node_def(_NODE)
+    node["capability_scope"] = {"allowed_connectors": ["other"]}
+    node_fn = make_connector_fn(node, session_factory=None)
+    set_connector_hub(_Hub(connector))
+    set_run_agent_identities({_NODE: _IDENTITY})
+    try:
+        envelope = await node_fn({"run_context": {"input": {}}})
+    finally:
+        set_connector_hub(None)
+        set_run_agent_identities(None)
+
+    artifact = envelope["artifacts"][0]
+    assert artifact["status"] == "failed"
+    assert "not allowed" in artifact["error"] or "scope" in artifact["error"].lower()
+    assert not connector.requests
+    assert not connector.query_calls
