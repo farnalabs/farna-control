@@ -1,22 +1,98 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createRouter, createWebHistory, useRoute } from 'vue-router'
+import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import { nextTick as vueNextTick, reactive } from 'vue'
+import type { components } from '../lib/api/schema'
+import type { LibraryPrimitive } from '../components/library/LibraryPrimitiveCard.vue'
+
+type LibraryPrimitiveResponse = components['schemas']['LibraryPrimitiveResponse']
+
+type LibraryPrimitiveFixture = LibraryPrimitive &
+  Pick<
+    LibraryPrimitiveResponse,
+    'organisation_id' | 'slug' | 'author' | 'version' | 'visibility' | 'created_at' | 'updated_at'
+  >
+
+interface LibraryListResponse {
+  items: LibraryPrimitiveFixture[]
+  total: number
+  page: number
+  page_size: number
+}
+
+type LibraryQuery = Record<string, unknown>
+
+interface LibraryRequestInit {
+  params?: {
+    query?: LibraryQuery
+  }
+}
+
+type LibraryGetCall = (url: string, init?: LibraryRequestInit) => Promise<LibraryListResponse>
+type LibraryMutationCall = (url: string, init?: LibraryRequestInit) => Promise<LibraryPrimitiveFixture | undefined>
+
+interface LibraryViewVm {
+  primitives: LibraryPrimitive[]
+  toggleLoading: Record<string, boolean>
+  toggleAutoUpdate: (prim: LibraryPrimitive) => Promise<void>
+  viewPrimitive: (prim: LibraryPrimitive) => void
+  viewCollection: (prim: LibraryPrimitive) => void
+  section: string
+  onFilterChange: () => void
+}
+
+function isLibraryViewVm(value: unknown): value is LibraryViewVm {
+  if (typeof value !== 'object' || value === null) return false
+  return (
+    'primitives' in value &&
+    Array.isArray(value.primitives) &&
+    'toggleLoading' in value &&
+    typeof value.toggleLoading === 'object' &&
+    value.toggleLoading !== null &&
+    'toggleAutoUpdate' in value &&
+    typeof value.toggleAutoUpdate === 'function' &&
+    'viewPrimitive' in value &&
+    typeof value.viewPrimitive === 'function' &&
+    'viewCollection' in value &&
+    typeof value.viewCollection === 'function' &&
+    'section' in value &&
+    typeof value.section === 'string' &&
+    'onFilterChange' in value &&
+    typeof value.onFilterChange === 'function'
+  )
+}
+
+function libraryVm(wrapper: { vm: unknown }): LibraryViewVm {
+  const vm = wrapper.vm
+  if (!isLibraryViewVm(vm)) {
+    throw new Error('mounted LibraryView instance does not expose the expected setup bindings')
+  }
+  return vm
+}
+
+function lastLibraryQuery(): LibraryQuery {
+  const lastCall = getMock.mock.calls.at(-1)
+  if (!lastCall) throw new Error('expected a library GET call')
+  const query = lastCall[1]?.params?.query
+  if (!query) throw new Error('expected a query on the library GET call')
+  return query
+}
 
 async function nextTick() {
   await vueNextTick()
   await flushPromises()
 }
 
-const getMock = vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 12 })
-const postMock = vi.fn()
-const patchMock = vi.fn()
+const getMock = vi.fn<LibraryGetCall>().mockResolvedValue({ items: [], total: 0, page: 1, page_size: 12 })
+const postMock = vi.fn<LibraryMutationCall>()
+const patchMock = vi.fn<LibraryMutationCall>()
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn(async (...args: unknown[]) => ({ data: await getMock(...args), error: undefined })),
-    POST: vi.fn(async (...args: unknown[]) => ({ data: await postMock(...args), error: undefined })),
-    PATCH: vi.fn(async (...args: unknown[]) => ({ data: await patchMock(...args), error: undefined })),
+    GET: vi.fn(async (url: string, init?: LibraryRequestInit) => ({ data: await getMock(url, init), error: undefined })),
+    POST: vi.fn(async (url: string, init?: LibraryRequestInit) => ({ data: await postMock(url, init), error: undefined })),
+    PATCH: vi.fn(async (url: string, init?: LibraryRequestInit) => ({ data: await patchMock(url, init), error: undefined })),
   },
 }))
 
@@ -33,7 +109,7 @@ const router = createRouter({
   ],
 })
 
-const NATIVE_ITEM = {
+const NATIVE_ITEM: LibraryPrimitiveFixture = {
   id: 'native-1',
   organisation_id: 'org-1',
   source: 'farna_control',
@@ -141,10 +217,9 @@ describe('LibraryView', () => {
     await checkboxAt(2).setValue(true) // agent
     await nextTick()
 
-    const lastCall = getMock.mock.calls.at(-1)!
-    const opts = lastCall[1] as { params: { query: Record<string, unknown> } }
-    expect(opts.params.query.primitive_types).toBe('workflow,agent')
-    expect(opts.params.query.primitive_type).toBeUndefined()
+    const query = lastLibraryQuery()
+    expect(query.primitive_types).toBe('workflow,agent')
+    expect(query.primitive_type).toBeUndefined()
   })
 
   it('reloads primitives with the search term after typing (debounced), resetting to page 1', async () => {
@@ -161,9 +236,7 @@ describe('LibraryView', () => {
     await nextTick()
     await nextTick()
 
-    let lastCall = getMock.mock.calls.at(-1)!
-    let opts = lastCall[1] as { params: { query: Record<string, unknown> } }
-    expect(opts.params.query.page).toBe(2)
+    expect(lastLibraryQuery().page).toBe(2)
 
     const searchInput = wrapper.find('[data-testid="filter-bar-search"]')
     expect(searchInput.exists()).toBe(true)
@@ -172,19 +245,15 @@ describe('LibraryView', () => {
     await searchInput.setValue('foo')
     await vueNextTick()
 
-    lastCall = getMock.mock.calls.at(-1)!
-    opts = lastCall[1] as { params: { query: Record<string, unknown> } }
-    expect(opts.params.query.search).toBeUndefined()
+    expect(lastLibraryQuery().search).toBeUndefined()
 
     vi.advanceTimersByTime(300)
     vi.useRealTimers()
     await nextTick()
     await nextTick()
 
-    lastCall = getMock.mock.calls.at(-1)!
-    opts = lastCall[1] as { params: { query: Record<string, unknown> } }
-    expect(opts.params.query.search).toBe('foo')
-    expect(opts.params.query.page).toBe(1)
+    expect(lastLibraryQuery().search).toBe('foo')
+    expect(lastLibraryQuery().page).toBe(1)
     wrapper.unmount()
   })
 
@@ -223,7 +292,7 @@ describe('LibraryView', () => {
     await nextTick()
 
     // Call the internal toggleAutoUpdate function directly
-    const vm = wrapper.vm as any
+    const vm = libraryVm(wrapper)
     await vm.toggleAutoUpdate(NATIVE_ITEM)
     await nextTick()
     await flushPromises()
@@ -248,7 +317,7 @@ describe('LibraryView', () => {
     await nextTick()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = libraryVm(wrapper)
     await vm.toggleAutoUpdate(NATIVE_ITEM)
     await nextTick()
     await flushPromises()
@@ -264,7 +333,7 @@ describe('LibraryView', () => {
     const wrapper = mount(LibraryView, { global: { plugins: [router] } })
     await nextTick()
     await nextTick()
-    const vm = wrapper.vm as any
+    const vm = libraryVm(wrapper)
 
     patchMock.mockResolvedValueOnce(undefined)
     await vm.toggleAutoUpdate(NATIVE_ITEM)
@@ -274,7 +343,7 @@ describe('LibraryView', () => {
     })
     // An undefined response body must not replace the primitive, and the
     // per-row spinner must still be cleared.
-    expect(vm.primitives.find((p: { id: string }) => p.id === 'native-1').auto_update).toBe(true)
+    expect(vm.primitives.find((p) => p.id === 'native-1')?.auto_update).toBe(true)
     expect(vm.toggleLoading['native-1']).toBe(false)
     wrapper.unmount()
   })
@@ -295,7 +364,7 @@ describe('LibraryView', () => {
 
     const pagesRequested = () =>
       getMock.mock.calls
-        .map((c: unknown[]) => (c[1] as { params?: { query?: { page?: number } } })?.params?.query?.page)
+        .map((call) => call[1]?.params?.query?.page)
         .filter((p): p is number => typeof p === 'number')
 
     await wrapper.get('[data-testid="library-next-page"]').trigger('click')
@@ -318,7 +387,7 @@ describe('LibraryView', () => {
     const wrapper = mount(LibraryView, { global: { plugins: [router] } })
     await nextTick()
     await nextTick()
-    const vm = wrapper.vm as any
+    const vm = libraryVm(wrapper)
     vm.viewPrimitive(NATIVE_ITEM)
     vm.viewCollection(collection)
     expect(router.push).toHaveBeenCalledWith({ name: 'library-pipeline-wizard', params: { id: 'native-1' } })
@@ -329,24 +398,25 @@ describe('LibraryView', () => {
 
 
 describe('LibraryView tab routing (FAR-2260)', () => {
-  type Query = Record<string, unknown>
+  type RouteQuery = RouteLocationNormalizedLoaded['query']
 
   // The suite mocks `vue-router` globally (src/__tests__/setup.ts), so the
   // component's `useRoute()` is driven by this reactive object instead of a
   // real history. Assigning `query` here is exactly what a tab-link
   // navigation, a deep link or a popstate does to the live route.
-  const currentRoute = reactive({
+  const currentRoute = reactive<RouteLocationNormalizedLoaded>({
     path: '/library',
     fullPath: '/library',
-    params: {} as Record<string, string>,
-    query: {} as Query,
+    params: {},
+    query: {},
     hash: '',
     matched: [],
     name: 'library',
+    meta: {},
     redirectedFrom: undefined,
   })
 
-  function setRoute(query: Query) {
+  function setRoute(query: RouteQuery) {
     currentRoute.path = '/library'
     currentRoute.query = query
     const search = new URLSearchParams()
@@ -357,14 +427,14 @@ describe('LibraryView tab routing (FAR-2260)', () => {
     currentRoute.fullPath = qs ? `/library?${qs}` : '/library'
   }
 
-  function callsWhere(predicate: (query: Query) => boolean): unknown[][] {
-    return getMock.mock.calls.filter((call: unknown[]) => {
-      const query = (call[1] as { params?: { query?: Query } } | undefined)?.params?.query
-      return !!query && predicate(query)
+  function callsWhere(predicate: (query: LibraryQuery) => boolean) {
+    return getMock.mock.calls.filter((call) => {
+      const query = call[1]?.params?.query
+      return query !== undefined && predicate(query)
     })
   }
 
-  async function mountAt(query: Query) {
+  async function mountAt(query: RouteQuery) {
     setRoute(query)
     const wrapper = mount(LibraryView, { global: { plugins: [router] } })
     await nextTick()
@@ -374,7 +444,7 @@ describe('LibraryView tab routing (FAR-2260)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getMock.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 12 })
-    ;(useRoute as unknown as { mockReturnValue: (route: unknown) => void }).mockReturnValue(currentRoute)
+    vi.mocked(useRoute).mockReturnValue(currentRoute)
     setRoute({})
   })
 
@@ -393,7 +463,7 @@ describe('LibraryView tab routing (FAR-2260)', () => {
     await nextTick()
 
     const collectionCalls = () => callsWhere((query) => query.primitive_type === 'library_collection').length
-    const vm = wrapper.vm as unknown as { section: string; onFilterChange: () => void }
+    const vm = libraryVm(wrapper)
     expect(vm.section).toBe('collections')
 
     const beforeFilter = collectionCalls()

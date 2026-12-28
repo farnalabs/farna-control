@@ -84,11 +84,6 @@
       "count": 28
     }
   },
-  "src/__tests__/LibraryView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 4
-    }
-  },
   "src/__tests__/ParameterPortForm.coverage.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 5
