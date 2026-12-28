@@ -271,9 +271,6 @@ async def evaluate_gate_claim_admission(
 # can never be miscounted as a hang.
 _SLOT_RELEASE_DETAIL = "Slot reconciliation: heartbeat stale past threshold; pipeline slot force-released (FAR-604)."
 
-#: The canonical error class the heartbeat-stale reset stamps (registered in
-#: ``pipeline_engine.error_codes``). Its registry ``max_attempts`` caps how many
-#: executions this sweep may grant before terminalising instead of resetting.
 _HEARTBEAT_STALE_ERROR_CODE = "harness.heartbeat_stale"
 
 # FAR-779 / FAR-812: heartbeat-stale auto-retry budget for this sweep lives in
@@ -414,19 +411,6 @@ _PARK_RUNS_SQL = text(
     "RETURNING runs.id, runs.pipeline_id, runs.organisation_id"
 )
 
-# FAR-779 / FAR-812: auto-retry heartbeat-stale runs instead of terminal-failing
-# them immediately. When claim_count <= retry_budget
-# (settings.heartbeat_stale_retry_budget) AND the execution attempt count is
-# below the heartbeat-stale class's registry execution cap (max_attempts,
-# resolved via the shared class-cap helper), the run is reset to pending
-# (clearing dispatched_at/dispatcher/heartbeat_at) so dispatcher_reconcile
-# re-dispatches it on its next 60s tick. When claim_count > budget or the class
-# cap is spent, the run is terminal-failed — it has been claimed or executed
-# past what the sweep may grant.
-# FAR-1649 qa iteration 2 (finding 5): the UPDATE's WHERE excludes durably
-# node-STARTED rows (first_node_dispatched) from the RETRY-RESET arm only — see
-# the SQL comment below; over-budget or cap-spent node-started rows are still
-# terminal-failed here so their pipeline slot is released promptly.
 _RECONCILE_RUNS_SQL = text(
     "UPDATE runs SET "
     "status = CASE "
@@ -447,27 +431,12 @@ _RECONCILE_RUNS_SQL = text(
     "AND cancellation_requested = false "
     "AND COALESCE(heartbeat_at, started_at, created_at) "
     "    < now() - (:stale_seconds * interval '1 second') "
-    # FAR-1649 qa iteration 2 (finding 5): the node-started exclusion applies
-    # to the RETRY-RESET arm only (claim_count <= budget and cap not spent).
-    # The retry reset clears ``dispatched_at``, which would admit the row to
-    # the reconcile re-dispatch legs and RE-EXECUTE the started node (side
-    # effects can duplicate) — so an in-budget node-started row is left
-    # ``running`` for the in-process watchdogs and the reconcile age gate's
-    # truthful ``run.no_progress`` (the generic stale-heartbeat leg of the
-    # reconcile predicate carries the SAME exclusion so nothing re-dispatches it
-    # in between). The terminal-fail arm (claim_count > budget or cap spent)
-    # still collects the row: terminal-fail re-executes nothing, and skipping
-    # it there only delays the pipeline-slot release until the age gate
-    # collects the same row much later. A NULL phase = no durable node-start
-    # evidence (legacy rows) and stays fully eligible for both arms.
     "AND (claim_count > :retry_budget "
     "     OR (:attempt_cap IS NOT NULL AND COALESCE(execution_attempt_count, 0) >= :attempt_cap) "
     "     OR dispatch_phase IS NULL "
     "     OR dispatch_phase <> :first_node_phase) "
     "RETURNING id, organisation_id, pipeline_id, claim_count, execution_attempt_count"
 ).bindparams(
-    # Explicit type: ``:attempt_cap IS NULL`` gives asyncpg no type to infer
-    # for the bind parameter.
     bindparam("attempt_cap", type_=Integer),
 )
 

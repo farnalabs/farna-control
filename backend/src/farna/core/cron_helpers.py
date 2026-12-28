@@ -6017,7 +6017,6 @@ def _nodeless_early_detect_predicate(
 
 def _class_attempt_cap(code: str | None) -> int | None:
     """The registry's per-class execution cap for *code*, legacy aliases resolved."""
-    # Re-exported by executor, which does not list the name in its __all__.
     from farna.core.pipeline_engine.executor import _failure_class_attempt_cap  # type: ignore[attr-defined]
 
     return _failure_class_attempt_cap(code)
@@ -6032,7 +6031,6 @@ def _spent_class_attempt_cap(code: str | None, execution_attempt_count: int) -> 
     counts executions STARTED, so a two-attempt cap is spent at two and refuses
     a third execution.
     """
-    # Re-exported by executor, which does not list the name in its __all__.
     from farna.core.pipeline_engine.executor import _attempt_cap_reached  # type: ignore[attr-defined]
 
     cap = _class_attempt_cap(code)

@@ -44,10 +44,12 @@ class ErrorCodeSpec:
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
     non-retryable is never re-enabled by also carrying a cap. Presentation,
     notification and analytics code continue to read ``retryable`` alone. The
-    cap is enforced by the executor retry paths (``pipeline_engine.retry_policy``),
-    the worker handoff re-run gate, the heartbeat-stale slot-reconciliation reset
-    and the dispatcher-reconcile re-enqueue backstop, all through the one shared
-    rule ``cron_helpers._spent_class_attempt_cap``. The watchdog retry path
+    executor retry paths enforce the cap directly through
+    ``pipeline_engine.retry_policy`` (``_failure_class_attempt_cap`` /
+    ``_attempt_cap_reached``); the worker handoff re-run gate, the
+    heartbeat-stale slot-reconciliation reset and the dispatcher-reconcile
+    re-enqueue backstop enforce it through the shared rule
+    ``cron_helpers._spent_class_attempt_cap``. The watchdog retry path
     (``_can_retry_after_policy``) does not consult it; direct terminalisation
     writers grant no retry, so the cap does not apply to them.
     """
