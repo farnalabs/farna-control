@@ -224,11 +224,6 @@
       "count": 1
     }
   },
-  "src/__tests__/breadcrumbs.url.coverage.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 4
-    }
-  },
   "src/__tests__/dispatchDisplay.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
