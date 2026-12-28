@@ -1,22 +1,72 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
+import type { components } from '@/lib/api/schema'
+import type { ChatMessage, ChatSession } from '../types/assistant'
 import { useAssistantStore } from '../composables/useAssistantStore'
 import { useAssistantTabsStore } from '../composables/useAssistantTabsStore'
-import { api } from '@/lib/api/client'
+
+type AssistantSessionResponse = components['schemas']['AssistantSessionResponse']
+type ProblemDetail = components['schemas']['ProblemDetail']
+
+interface ApiMockEnvelope {
+  data?: unknown
+  error?: ProblemDetail | null
+  response?: { status?: number }
+}
+
+interface ApiMockInit {
+  params?: { path?: Record<string, string> }
+  body?: unknown
+}
+
+type ApiMockCall = (url: string, init?: ApiMockInit) => Promise<ApiMockEnvelope>
+
+const { postMock, getMock, patchMock, deleteMock } = vi.hoisted(() => ({
+  postMock: vi.fn<ApiMockCall>(),
+  getMock: vi.fn<ApiMockCall>(),
+  patchMock: vi.fn<ApiMockCall>(),
+  deleteMock: vi.fn<ApiMockCall>(),
+}))
 
 vi.mock('@/lib/api/client', () => ({
   getAccessToken: vi.fn(() => 'mock-token'),
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer mock-token' })),
   api: {
-    POST: vi.fn(() => Promise.resolve({ error: null, data: { id: 'session-new', session_number: 1 } })),
-    GET: vi.fn(() => Promise.resolve({ error: null, data: { items: [] } })),
-    PATCH: vi.fn(() => Promise.resolve({ error: null, data: {} })),
-    DELETE: vi.fn(() => Promise.resolve({ error: null, data: {} })),
+    POST: postMock,
+    GET: getMock,
+    PATCH: patchMock,
+    DELETE: deleteMock,
   },
 }))
 
+const NEW_SESSION: AssistantSessionResponse = {
+  id: 'session-new',
+  account_id: 'user-1',
+  name: null,
+  session_number: 1,
+  provider: 'anthropic',
+  model: 'claude-sonnet-4-20250514',
+  context_window_tokens: 200000,
+  system_prompt_hash: null,
+  message_count: 0,
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-01T00:00:00.000Z',
+}
 
-function makeSession(id: string, name: string) {
+const EXISTING_SESSION: AssistantSessionResponse = {
+  ...NEW_SESSION,
+  id: 'session-1',
+  name: 'Alpha',
+}
+
+const CREATE_SESSION_PROBLEM: ProblemDetail = {
+  type: 'urn:problem:modulo:internal_error',
+  title: 'Internal Error',
+  status: 500,
+  detail: 'boom',
+}
+
+function makeSession(id: string, name: string): ChatSession {
   return {
     id,
     user_id: 'user-1',
@@ -32,6 +82,20 @@ function makeSession(id: string, name: string) {
   }
 }
 
+function makeUserMessage(sessionId: string, content: string): ChatMessage {
+  return {
+    id: 'm1',
+    session_id: sessionId,
+    role: 'user',
+    content,
+    tool_calls_json: null,
+    tool_results_json: null,
+    token_count: null,
+    parent_id: null,
+    created_at: new Date().toISOString(),
+  }
+}
+
 function seedStoredTabs(entries: Array<[string, string]>) {
   localStorage.setItem(
     'assistant-only-tabs',
@@ -39,10 +103,22 @@ function seedStoredTabs(entries: Array<[string, string]>) {
   )
 }
 
+function readStoredTabs(): unknown[] {
+  const parsed: unknown = JSON.parse(localStorage.getItem('assistant-only-tabs') ?? '[]')
+  if (!Array.isArray(parsed)) {
+    throw new Error('assistant-only-tabs in localStorage is not a JSON array')
+  }
+  return parsed
+}
+
 beforeEach(() => {
   localStorage.clear()
   setActivePinia(createPinia())
   vi.restoreAllMocks()
+  postMock.mockResolvedValue({ error: null, data: NEW_SESSION })
+  getMock.mockResolvedValue({ error: null, data: { items: [] } })
+  patchMock.mockResolvedValue({ error: null, data: {} })
+  deleteMock.mockResolvedValue({ error: null, data: {} })
 })
 
 describe('useAssistantTabsStore', () => {
@@ -68,9 +144,9 @@ describe('useAssistantTabsStore', () => {
     expect(seeded[0].sessionId).toBe('session-1')
 
     await new Promise(resolve => setTimeout(resolve, 0))
-    const stored = JSON.parse(localStorage.getItem('assistant-only-tabs') || '[]')
+    const stored = readStoredTabs()
     expect(stored).toHaveLength(1)
-    expect(stored[0].sessionId).toBe('session-1')
+    expect(stored[0]).toMatchObject({ sessionId: 'session-1' })
 
     setActivePinia(createPinia())
     const store2 = useAssistantStore()
@@ -99,7 +175,7 @@ describe('useAssistantTabsStore', () => {
     expect(tabs.tabs).toHaveLength(1)
     const originalTabId = tabs.tabs[0].tabId
 
-    ;(api.POST as any).mockResolvedValueOnce({ error: null, data: { id: 'session-1', session_number: 1 } })
+    postMock.mockResolvedValueOnce({ error: null, data: EXISTING_SESSION })
     await tabs.addTab()
     expect(tabs.tabs).toHaveLength(1)
     expect(tabs.tabs[0].sessionId).toBe('session-1')
@@ -150,7 +226,7 @@ describe('useAssistantTabsStore', () => {
     store.activeSessionId = 'session-1'
     const tabs = useAssistantTabsStore()
     tabs.reconcile()
-    const loadSessionSpy = vi.spyOn(store, 'loadSession').mockResolvedValue(undefined as never)
+    const loadSessionSpy = vi.spyOn(store, 'loadSession').mockResolvedValue(undefined)
     tabs.closeTab('t1')
     expect(tabs.tabs).toHaveLength(1)
     expect(tabs.tabs[0].sessionId).toBe('session-2')
@@ -162,7 +238,7 @@ describe('useAssistantTabsStore', () => {
     const store = useAssistantStore()
     store.sessions = [makeSession('session-1', 'Alpha')]
     store.activeSessionId = 'session-1'
-    store.messages = [{ id: 'm1', session_id: 'session-1', role: 'user', content: 'hi', tool_calls_json: null, tool_results_json: null, token_count: null, parent_id: null, created_at: new Date().toISOString() }]
+    store.messages = [makeUserMessage('session-1', 'hi')]
     const tabs = useAssistantTabsStore()
     tabs.reconcile()
     tabs.closeTab('t1')
@@ -197,8 +273,8 @@ describe('useAssistantTabsStore', () => {
     const tab = tabs.tabs[0]
     expect(Object.keys(tab).sort()).toEqual(['sessionId', 'tabId'])
     await new Promise(resolve => setTimeout(resolve, 0))
-    const stored = JSON.parse(localStorage.getItem('assistant-only-tabs') || '[]')
-    expect(stored[0].title).toBeUndefined()
+    const stored = readStoredTabs()
+    expect(stored[0]).not.toHaveProperty('title')
   })
 
   it('parseStoredTabs resets to empty when stored JSON is not an array', () => {
@@ -243,7 +319,7 @@ describe('useAssistantTabsStore', () => {
 
   it('addTab returns null and adds no tab when session creation fails', async () => {
     const tabs = useAssistantTabsStore()
-    vi.mocked(api.POST).mockResolvedValueOnce({ error: { detail: 'boom' }, data: null } as never)
+    postMock.mockResolvedValueOnce({ error: CREATE_SESSION_PROBLEM, data: null })
     const session = await tabs.addTab()
     expect(session).toBeNull()
     expect(tabs.tabs).toHaveLength(0)
@@ -266,19 +342,9 @@ describe('useAssistantTabsStore', () => {
   it('reconcile treats a non-array sessions value as no live sessions and clears an unmatched active session', () => {
     seedStoredTabs([['t1', 'session-1']])
     const store = useAssistantStore()
-    store.sessions = null as unknown as ReturnType<typeof makeSession>[]
+    Reflect.set(store, 'sessions', null)
     store.activeSessionId = 'session-1'
-    store.messages = [{
-      id: 'm1',
-      session_id: 'session-1',
-      role: 'user',
-      content: 'hi',
-      tool_calls_json: null,
-      tool_results_json: null,
-      token_count: null,
-      parent_id: null,
-      created_at: new Date().toISOString(),
-    }]
+    store.messages = [makeUserMessage('session-1', 'hi')]
     const tabs = useAssistantTabsStore()
     tabs.reconcile()
     expect(tabs.tabs).toHaveLength(0)
