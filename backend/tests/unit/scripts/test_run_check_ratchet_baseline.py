@@ -529,7 +529,7 @@ def test_parse_coverage_gate_exclude_patterns_reads_a_literal_list():
     ids=["missing", "non-literal", "non-string", "bare-string", "duplicate", "syntax-error"],
 )
 def test_parse_coverage_gate_exclude_patterns_fails_safe_to_empty(text):
-    assert mod._parse_coverage_gate_exclude_patterns(text, source="gate") == frozenset()
+    assert not mod._parse_coverage_gate_exclude_patterns(text, source="gate")
 
 
 @pytest.mark.parametrize(
@@ -544,6 +544,17 @@ def test_parse_coverage_gate_exclude_patterns_fails_safe_to_empty(text):
         ("deploy/../secrets/**", None),
         ("deploy//kind/**", None),
         ("/deploy/kind/**", None),
+    ],
+    ids=[
+        "exact-glob",
+        "subpath-glob",
+        "bare-prefix",
+        "same-glob",
+        "subpath-without-glob",
+        "unrelated",
+        "traversal",
+        "empty-segment",
+        "absolute",
     ],
 )
 def test_gate_pattern_subsuming_is_conservative(pattern, expected):
