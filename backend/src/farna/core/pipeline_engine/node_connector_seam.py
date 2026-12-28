@@ -37,7 +37,7 @@ from dataclasses import is_dataclass as _dc_is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
-from pathlib import Path
+from pathlib import PurePath
 from typing import Any, cast
 from uuid import UUID
 
@@ -275,7 +275,9 @@ def _dispatch_result_to_state(value: Any) -> Any:
         return _dispatch_result_to_state(value.value)
     if isinstance(value, (datetime, date)):
         return value.isoformat()
-    if isinstance(value, (UUID, Path, Decimal)):
+    if isinstance(value, PurePath):
+        return value.as_posix()
+    if isinstance(value, (UUID, Decimal)):
         return str(value)
     return value
 
