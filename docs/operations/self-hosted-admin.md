@@ -153,6 +153,11 @@ service, break-glass and demo accounts. When an install has no system admin, the
 command remains the recovery path. `farna-control users list` shows a
 `system_admin` column so you can confirm the state.
 
+An organisation admin who is not a system admin cannot reset the password of,
+change the role of, deactivate or reactivate a system admin account (`403`), and
+SCIM cannot modify one (see the
+[SCIM provisioning guide](../scim/provisioning.md#protected-accounts)).
+
 The flag is read from the JWT at login, so the operator's **current** access
 token still carries the previous value until the next sign-in or token refresh:
 login mints the token from the account row, and the refresh endpoint re-reads
@@ -162,6 +167,54 @@ If `FARNA_CONTROL_USERS` is set — the common Docker / bootstrap case — the
 command refuses before writing anything; pass `--force` to proceed, exactly as
 with `users add` and `users reset-password`. Add `--data-dir <dir>` when the
 launcher data dir is not the default.
+
+### 2.6 Invitations and Accounts Shared Between Organisations
+
+An account is shared by every organisation it belongs to, and so is its password.
+
+**Accepting an invitation.** A new person chooses a password. Someone who
+already has an account must show it is theirs: enter its current password on the
+accept page, or accept while signed in as that account. Otherwise the request is
+refused (`403`), and repeated wrong passwords count towards the same lockout as
+sign-in. An existing single sign-on or SCIM account cannot accept an invitation
+at all (`409`), and another organisation's single sign-on refuses it too (see
+below). Another organisation can add it through its own SCIM provisioning, as long
+as the account has no local password; the user then signs in as before and
+switches organisation. A local account that has no password can only accept while
+signed in as it. "Signed in" means a current browser session: a signed-out or revoked session
+does not count.
+
+**Linking single sign-on to an existing account.** A sign-in through an
+organisation's provider links to (or relinks) an existing account only when every
+membership of that account, removed ones included, is in the provider's
+organisation. An account that also belongs elsewhere keeps working with the
+identity already linked to it, but cannot be linked to a new one. An account with
+no memberships is only accepted with its already linked identity. Privileged
+accounts (system admin, break-glass) additionally need that identity to be linked
+already. A refused sign-in shows the generic sign-in failure, is recorded as
+`sso_link_refused` in the provider organisation's audit log, and leaves any
+pending invitation unused. Such a user signs in the way they did before.
+
+**Upgrade note: accounts already in two or more organisations.** A password
+user in this position cannot move to single sign-on and keeps using the
+password. A single sign-on user stays with the provider linked last before the
+upgrade and can no longer switch to another organisation's provider. There is no
+route that unlinks an identity, so if that provider stops asserting the same
+identity (a new subject, provider slug or SAML entity id), a system admin who
+belongs to one of the user's organisations has to reset the password so that the
+user can sign in with it.
+
+**Resetting passwords.** An organisation admin can reset the password of an
+account that belongs only to their organisation. Once the account has a
+membership in any other organisation (including a removed one), only a system
+admin can reset it (`403` otherwise). In the same way, only a system admin can
+use "create user" to set a password on a passwordless account that already
+exists.
+
+**If a member has no password and cannot accept an invitation,** an admin who is
+allowed to reset their password does so; they then enter that temporary password
+on the accept page. An account with no memberships at all can be set up by a
+system admin.
 
 ---
 

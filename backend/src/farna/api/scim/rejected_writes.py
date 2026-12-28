@@ -44,6 +44,7 @@ import logging
 import secrets
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
@@ -240,6 +241,7 @@ async def _notify(session: AsyncSession, org_id: uuid.UUID) -> None:
     an old warning that was dismissed, or a notification that failed to send,
     does not silence the next one.
     """
+    failure: str | None = None
     try:
         async with session.begin_nested():
             if await has_undismissed_notification(session, org_id=org_id, category=NOTIFICATION_CATEGORY):
@@ -258,7 +260,10 @@ async def _notify(session: AsyncSession, org_id: uuid.UUID) -> None:
             )
     except Exception as exc:
         # The savepoint keeps the record itself, which matters more.
-        _log.error("scim.rejected_write.notify_failed organisation_id=%s error=%s", org_id, type(exc).__name__)
+        failure = type(exc).__name__
+    if failure is not None:
+        # Outside the handler so no traceback, and so no SQL parameters, is logged.
+        _log.error("scim.rejected_write.notify_failed organisation_id=%s error=%s", org_id, failure)
 
 
 async def _persist(scope: Scope, org_id: uuid.UUID, write: RejectedWrite) -> None:
@@ -305,6 +310,7 @@ async def _record(
         if not _surface_write_due(slot):
             return
         _surface_in_flight.add(slot)
+    failure: str | None = None
     try:
         await asyncio.wait_for(_persist(scope, org_id, write), _RECORD_TIMEOUT_SECONDS)
         if slot is not None:
@@ -313,10 +319,12 @@ async def _record(
     except Exception as exc:
         # The provider must still get its own answer. Only the error type is
         # logged: database error text carries the statement's parameters.
-        _log.error("scim.rejected_write.record_failed %s", json.dumps({**context, "error": type(exc).__name__}))
+        failure = type(exc).__name__
     finally:
         if slot is not None:
             _surface_in_flight.discard(slot)
+    if failure is not None:
+        _log.error("scim.rejected_write.record_failed %s", json.dumps({**context, "error": failure}))
 
 
 async def _buffer_body(receive: Receive) -> tuple[bytes, Receive]:
@@ -341,6 +349,41 @@ async def _buffer_body(receive: Receive) -> tuple[bytes, Receive]:
     return bytes(body), replay
 
 
+def _inspectable(scope: Scope, buffered: bytes) -> tuple[bytes | None, bytes | None]:
+    """``(body to inspect, fingerprint)``; an oversized body has only the second."""
+    if len(buffered) <= MAX_INSPECTED_BYTES:
+        return buffered, None
+    # The same prefix and declared length identify a retry of this body.
+    return None, Headers(scope=scope).get("content-length", "").encode() + buffered[:MAX_INSPECTED_BYTES]
+
+
+class _HeldErrorResponse:
+    """A ``send`` that holds an error response back until it has been recorded."""
+
+    def __init__(self, send: Send, record: Callable[[int, bytes], Awaitable[None]]) -> None:
+        self.status_code = 0
+        self._send = send
+        self._record = record
+        self._held: list[Message] = []
+        self._body = bytearray()
+
+    async def __call__(self, message: Message) -> None:
+        if message["type"] == "http.response.start":
+            self.status_code = message["status"]
+        if self.status_code < 400:
+            await self._send(message)
+            return
+        self._held.append(message)
+        if message["type"] != "http.response.body":
+            return
+        self._body.extend(message.get("body", b"")[:_MAX_ERROR_BYTES])
+        if message.get("more_body", False):
+            return
+        await self._record(self.status_code, bytes(self._body))
+        for pending in self._held:
+            await self._send(pending)
+
+
 class ScimRejectedWriteMiddleware:
     """Pure ASGI middleware recording failed SCIM User and Group writes."""
 
@@ -356,37 +399,16 @@ class ScimRejectedWriteMiddleware:
             await self.app(scope, receive, send)
             return
         buffered, replay = await _buffer_body(receive)
-        request_body: bytes | None = buffered
-        fingerprint: bytes | None = None
-        if len(buffered) > MAX_INSPECTED_BYTES:
-            # The same prefix and declared length identify a retry of this body.
-            request_body = None
-            fingerprint = Headers(scope=scope).get("content-length", "").encode() + buffered[:MAX_INSPECTED_BYTES]
-        held: list[Message] = []
-        response_body = bytearray()
-        status_code = 0
+        request_body, fingerprint = _inspectable(scope, buffered)
 
-        async def capture(message: Message) -> None:
-            nonlocal status_code
-            if message["type"] == "http.response.start":
-                status_code = message["status"]
-            if status_code < 400:
-                await send(message)
-                return
-            held.append(message)
-            if message["type"] != "http.response.body":
-                return
-            response_body.extend(message.get("body", b"")[:_MAX_ERROR_BYTES])
-            if message.get("more_body", False):
-                return
-            await _record(scope, org_id, request_body, status_code, bytes(response_body), fingerprint)
-            for pending in held:
-                await send(pending)
+        async def record(status_code: int, response_body: bytes) -> None:
+            await _record(scope, org_id, request_body, status_code, response_body, fingerprint)
 
+        capture = _HeldErrorResponse(send, record)
         try:
             await self.app(scope, replay, capture)
         except Exception:
             # No response was produced; the server will answer 500.
-            if status_code == 0:
-                await _record(scope, org_id, request_body, 500, b"", fingerprint)
+            if capture.status_code == 0:
+                await record(500, b"")
             raise

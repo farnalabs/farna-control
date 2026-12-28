@@ -550,6 +550,21 @@ def test_structural_credential_and_tokenized_url_redaction() -> None:
     assert redact_ci_text("teamcity", "teamcity.build.id=42") == "teamcity.build.id=42"
 
 
+def test_credential_assignment_quoted_values_preserve_exact_redaction() -> None:
+    cases = [
+        ('DB_PASSWORD="it\'s secret"', "DB_PASSWORD=[REDACTED]"),
+        ("API_TOKEN='say \"hi\" now'", "API_TOKEN=[REDACTED]"),
+        ('MY_SECRET=""', "MY_SECRET=[REDACTED]"),
+        ("MY_SECRET=''", "MY_SECRET=[REDACTED]"),
+        ('MY_SECRET="unterminated', "MY_SECRET=[REDACTED]"),
+        ("MY_SECRET=\"abc def'", "MY_SECRET=[REDACTED] def'"),
+        ("MY_SECRET=\"abc\" MY_TOKEN='x y'", "MY_SECRET=[REDACTED] MY_TOKEN=[REDACTED]"),
+        ('MY_SECRET="line1\nline2"', 'MY_SECRET=[REDACTED]\nline2"'),
+    ]
+    for raw, expected in cases:
+        assert redact_ci_text("generic", raw) == expected
+
+
 @pytest.mark.parametrize(
     ("connector_id", "line", "secret"),
     [

@@ -4,9 +4,9 @@
     <Notice v-else :variant="openCount > 0 ? 'warning' : 'info'" :title="$t('components.ScimRejectedWritesPanel.title', { count: openCount })">
       <p class="mt-1">{{ $t('components.ScimRejectedWritesPanel.advice') }}</p>
       <ErrorAlert v-if="ackError" class="mt-2" :message="ackError" />
-      <p v-if="skipped > 0" class="mt-2 text-xs" role="status" data-testid="scim-sync-skipped">
+      <output v-if="skipped > 0" class="mt-2 block text-xs" data-testid="scim-sync-skipped">
         {{ $t('components.ScimRejectedWritesPanel.skipped', { count: skipped }) }}
-      </p>
+      </output>
       <ul class="mt-2 space-y-2">
         <li v-for="item in items" :key="item.id" class="flex flex-wrap items-start justify-between gap-2" data-testid="scim-sync-item">
           <div class="min-w-0">
@@ -42,6 +42,7 @@
       :title="$t('components.ScimRejectedWritesPanel.confirmTitle', { count: openItems.length })"
       :description="$t('components.ScimRejectedWritesPanel.confirmAdvice')"
       :confirm-text="$t('components.ScimRejectedWritesPanel.acknowledgeShown', { count: openItems.length })"
+      cancel-test-id="scim-sync-cancel"
       confirm-test-id="scim-sync-confirm"
       @confirm="acknowledgeShown"
     />
@@ -51,11 +52,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useApi } from '../composables/useApi'
 import { useDataFetch } from '../composables/useDataFetch'
 import { formatApiError } from '../lib/api/formatError'
 import { formatDateShortWithTime } from '../lib/formatDate'
-import type { components } from '../lib/api/client'
+import { api, type components } from '../lib/api/client'
 import Button from './ui/Button.vue'
 import ErrorAlert from './shared/ErrorAlert.vue'
 import FormDialog from './shared/FormDialog.vue'
@@ -63,16 +63,15 @@ import Notice from './shared/Notice.vue'
 
 type RejectedWrite = components['schemas']['ScimRejectedWriteResponse']
 type RejectedWriteList = components['schemas']['ScimRejectedWriteListResponse']
+type BulkAcknowledgeResult = components['schemas']['BulkAcknowledgeResponse']
+type ApiResult<T> = { data?: T; error?: unknown }
 
-const BASE_URL = '/api/v1/admin/scim/rejected-writes'
-
-const { get, post } = useApi()
 const { t } = useI18n()
 
 const showHistory = ref(false)
 
 const { data, error, load } = useDataFetch(
-  () => get<RejectedWriteList>(showHistory.value ? `${BASE_URL}?include_acknowledged=true` : BASE_URL).then(d => ({ data: d })),
+  () => api.GET('/api/v1/admin/scim/rejected-writes', showHistory.value ? { params: { query: { include_acknowledged: true } } } : {}),
   { initialValue: { items: [], total: 0, open_count: 0, acknowledged_count: 0 } as RejectedWriteList },
 )
 
@@ -90,7 +89,8 @@ const showConfirm = ref(false)
 function heading(item: RejectedWrite): string {
   if (item.kind !== 'resource') return t(`components.ScimRejectedWritesPanel.kind.${item.kind}`)
   const name = item.resource_name || item.user_name || item.display_name || item.external_id || item.resource_id || '—'
-  return `${t(`components.ScimRejectedWritesPanel.resource.${item.resource_type}`)}: ${name}`
+  const resourceType = t(`components.ScimRejectedWritesPanel.resource.${item.resource_type}`)
+  return `${resourceType}: ${name}`
 }
 
 function summary(item: RejectedWrite): string {
@@ -102,28 +102,37 @@ function summary(item: RejectedWrite): string {
   return `${failure} ${t('components.ScimRejectedWritesPanel.acknowledged', { when: formatDateShortWithTime(item.acknowledged_at) })}`
 }
 
-async function submit(url: string, body: unknown) {
+async function submit<T>(request: () => Promise<ApiResult<T>>): Promise<T | undefined> {
   busy.value = true
   ackError.value = ''
   skipped.value = 0
+  let result: T | undefined
   try {
-    const result = await post<{ skipped?: number }>(url, body)
-    skipped.value = result?.skipped ?? 0
+    const { data: body, error: failure } = await request()
+    if (failure) ackError.value = formatApiError(failure)
+    else result = body
   } catch (err) {
     ackError.value = formatApiError(err)
   }
   // Reload either way: a 409 means the warning changed since it was read.
   await load()
   busy.value = false
+  return result
 }
 
 function acknowledge(item: RejectedWrite) {
-  return submit(`${BASE_URL}/${item.id}/acknowledge`, { revision: item.revision })
+  return submit(() => api.POST('/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge', {
+    params: { path: { write_id: item.id } },
+    body: { revision: item.revision },
+  }))
 }
 
-function acknowledgeShown() {
+async function acknowledgeShown() {
   showConfirm.value = false
-  return submit(`${BASE_URL}/acknowledge`, { items: openItems.value.map(({ id, revision }) => ({ id, revision })) })
+  const result = await submit<BulkAcknowledgeResult>(() => api.POST('/api/v1/admin/scim/rejected-writes/acknowledge', {
+    body: { items: openItems.value.map(({ id, revision }) => ({ id, revision })) },
+  }))
+  skipped.value = result?.skipped ?? 0
 }
 
 async function toggleHistory() {

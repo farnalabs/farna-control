@@ -18,6 +18,7 @@ const completedRun = {
   child_runs_count: 0,
   aggregate_cost_usd: '0',
   gate_fired: false,
+  execution_attempt_count: 0,
   run_classification: null as Record<string, unknown> | null,
 }
 

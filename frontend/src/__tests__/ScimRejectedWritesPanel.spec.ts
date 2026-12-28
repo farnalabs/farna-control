@@ -4,14 +4,16 @@ import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
 
 const { mockGet, mockPost } = vi.hoisted(() => ({ mockGet: vi.fn(), mockPost: vi.fn() }))
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => ({ get: mockGet, post: mockPost }),
+vi.mock('../lib/api/client', () => ({
+  api: { GET: mockGet, POST: mockPost },
 }))
 
 import ScimRejectedWritesPanel from '../components/ScimRejectedWritesPanel.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 
 const BASE_URL = '/api/v1/admin/scim/rejected-writes'
+const ONE_URL = `${BASE_URL}/{write_id}/acknowledge`
+const WITH_HISTORY = { params: { query: { include_acknowledged: true } } }
 
 function item(overrides: Record<string, unknown> = {}) {
   return {
@@ -37,7 +39,7 @@ function item(overrides: Record<string, unknown> = {}) {
 }
 
 function list(items: unknown[], openCount = items.length, acknowledgedCount = 0) {
-  return { items, total: openCount, open_count: openCount, acknowledged_count: acknowledgedCount }
+  return { data: { items, total: openCount, open_count: openCount, acknowledged_count: acknowledgedCount } }
 }
 
 async function mountPanel() {
@@ -60,7 +62,7 @@ describe('ScimRejectedWritesPanel', () => {
 
     const wrapper = await mountPanel()
 
-    expect(mockGet).toHaveBeenCalledWith(BASE_URL)
+    expect(mockGet).toHaveBeenCalledWith(BASE_URL, {})
     expect(wrapper.find('[data-testid="scim-sync-panel"]').exists()).toBe(false)
   })
 
@@ -103,7 +105,7 @@ describe('ScimRejectedWritesPanel', () => {
     await wrapper.find('[data-testid="scim-sync-acknowledge"]').trigger('click')
     await flushPromises()
 
-    expect(mockPost).toHaveBeenCalledWith(`${BASE_URL}/w-1/acknowledge`, { revision: 2 })
+    expect(mockPost).toHaveBeenCalledWith(ONE_URL, { params: { path: { write_id: 'w-1' } }, body: { revision: 2 } })
     expect(wrapper.find('[data-testid="scim-sync-panel"]').exists()).toBe(false)
   })
 
@@ -147,10 +149,12 @@ describe('ScimRejectedWritesPanel', () => {
     await flushPromises()
 
     expect(mockPost).toHaveBeenCalledWith(`${BASE_URL}/acknowledge`, {
-      items: [
-        { id: 'w-1', revision: 2 },
-        { id: 'w-2', revision: 5 },
-      ],
+      body: {
+        items: [
+          { id: 'w-1', revision: 2 },
+          { id: 'w-2', revision: 5 },
+        ],
+      },
     })
   })
 
@@ -161,6 +165,7 @@ describe('ScimRejectedWritesPanel', () => {
 
     await wrapper.find('[data-testid="scim-sync-acknowledge-all"]').trigger('click')
     expect(dialog().props('open')).toBe(true)
+    expect(dialog().props('cancelTestId')).toBe('scim-sync-cancel')
     dialog().vm.$emit('update:open', false)
     await flushPromises()
 
@@ -170,7 +175,7 @@ describe('ScimRejectedWritesPanel', () => {
 
   it('says how many warnings were skipped because they changed', async () => {
     mockGet.mockResolvedValue(list([item(), item({ id: 'w-2' })]))
-    mockPost.mockResolvedValue({ acknowledged: 1, skipped: 1 })
+    mockPost.mockResolvedValue({ data: { acknowledged: 1, skipped: 1 } })
     const wrapper = await mountPanel()
 
     wrapper.findComponent(FormDialog).vm.$emit('confirm')
@@ -181,14 +186,16 @@ describe('ScimRejectedWritesPanel', () => {
 
   it('shows and hides checked warnings, even when none are open', async () => {
     const checked = item({ acknowledged_at: '2026-12-27T12:00:00Z' })
-    mockGet.mockImplementation((url: string) => Promise.resolve(url === BASE_URL ? list([], 0, 1) : { ...list([checked], 0, 1), total: 1 }))
+    mockGet.mockImplementation((_url: string, options: { params?: unknown }) =>
+      Promise.resolve(options.params ? { data: { ...list([checked], 0, 1).data, total: 1 } } : list([], 0, 1)),
+    )
     const wrapper = await mountPanel()
     const toggle = () => wrapper.find('[data-testid="scim-sync-history"]')
 
     await toggle().trigger('click')
     await flushPromises()
 
-    expect(mockGet).toHaveBeenLastCalledWith(`${BASE_URL}?include_acknowledged=true`)
+    expect(mockGet).toHaveBeenLastCalledWith(BASE_URL, WITH_HISTORY)
     expect(wrapper.find('[data-testid="scim-sync-item"]').text()).toContain('Marked as checked on')
     expect(wrapper.find('[data-testid="scim-sync-acknowledge"]').exists()).toBe(false)
 
@@ -208,6 +215,17 @@ describe('ScimRejectedWritesPanel', () => {
 
     expect(wrapper.text()).toContain('This warning changed')
     expect(wrapper.findAll('[data-testid="scim-sync-item"]')).toHaveLength(1)
+  })
+
+  it('shows the reason the server refused an acknowledgement', async () => {
+    mockGet.mockResolvedValue(list([item()]))
+    mockPost.mockResolvedValue({ error: { detail: 'This warning changed or was already acknowledged.' } })
+    const wrapper = await mountPanel()
+
+    await wrapper.find('[data-testid="scim-sync-acknowledge"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('already acknowledged')
   })
 
   it('surfaces a failure to load instead of looking clean', async () => {

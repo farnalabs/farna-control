@@ -5,7 +5,7 @@ adr: [ADR 047 (live-role re-read)]
 code:
   - backend/src/farna/api/routes/scim.py
   - backend/src/farna/api/routes/admin_scim_sync.py
-  - backend/src/farna/db/migrations/versions/0407_scim_rejected_writes.py
+  - backend/src/farna/db/migrations/versions/0408_scim_rejected_writes.py
   - backend/src/farna/api/scim/
   - backend/src/farna/auth/scim_auth.py
   - backend/src/farna/db/crud/scim.py

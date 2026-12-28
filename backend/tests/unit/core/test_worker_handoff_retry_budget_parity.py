@@ -16,7 +16,9 @@ panel (``{"on": [], "max_retries": 0}``, the shape ``retry_budget`` documents as
 unbounded number of re-executions, one per worker restart.
 
 These tests pin the parity: the same row + the same policy must get the same
-verdict from both paths.
+verdict from both paths while the worker-loss class execution cap is unspent.
+The handback additionally refuses once ``harness.worker_lost`` has spent its
+two-execution registry cap.
 """
 
 from __future__ import annotations
@@ -61,11 +63,14 @@ class TestExplicitBudgetWithoutEventCoverage:
         assert "budget" in reason
 
     def test_configured_retries_refuse_at_the_shared_ceiling(self) -> None:
-        """``max_retries: 2`` authorises three executions (1 + 2)."""
-        within, _ = _node_started_policy_allows(_row(retry_policy={"max_retries": 2}, execution_attempt_count=2))
+        """``max_retries: 2`` authorises three executions (1 + 2); the class cap binds sooner."""
+        within, _ = _node_started_policy_allows(_row(retry_policy={"max_retries": 2}, execution_attempt_count=1))
+        capped, cap_reason = _node_started_policy_allows(_row(retry_policy={"max_retries": 2}, execution_attempt_count=2))
         at_ceiling, reason = _node_started_policy_allows(_row(retry_policy={"max_retries": 2}, execution_attempt_count=3))
 
         assert within is True
+        assert capped is False
+        assert "attempt cap" in cap_reason
         assert at_ceiling is False
         assert "budget" in reason
 
@@ -96,7 +101,7 @@ class TestParityWithTheSiblingBudgetPath:
         [
             ({"max_retries": 0}, 0),
             ({"max_retries": 0}, 1),
-            ({"max_retries": 2}, 2),
+            ({"max_retries": 2}, 1),
             ({"max_retries": 2}, 3),
             ({"on": []}, 0),
             ({"on": []}, 1),
@@ -153,9 +158,57 @@ class TestExistingContractsUnchanged:
     def test_covered_policy_budget_boundary_is_unchanged(self) -> None:
         covered = {"on": ["failure"], "max_retries": 3}
 
-        within, _ = _node_started_policy_allows(_row(retry_policy=covered, execution_attempt_count=3))
+        within, _ = _node_started_policy_allows(_row(retry_policy=covered, execution_attempt_count=1))
+        capped, cap_reason = _node_started_policy_allows(_row(retry_policy=covered, execution_attempt_count=3))
         over, reason = _node_started_policy_allows(_row(retry_policy=covered, execution_attempt_count=4))
 
         assert within is True
+        assert capped is False
+        assert "attempt cap" in cap_reason
         assert over is False
         assert "budget" in reason
+
+
+class TestWorkerLostClassAttemptCap:
+    """The worker-loss registry cap refuses a re-run once its executions are spent."""
+
+    def test_node_started_gate_refuses_at_the_class_cap_with_budget_left(self) -> None:
+        ok, reason = _node_started_policy_allows(
+            _row(retry_policy={"on": ["failure"], "max_retries": 5}, execution_attempt_count=2),
+        )
+
+        assert ok is False
+        assert "attempt cap" in reason
+
+    def test_node_started_gate_allows_within_the_class_cap(self) -> None:
+        ok, reason = _node_started_policy_allows(
+            _row(retry_policy={"on": ["failure"], "max_retries": 5}, execution_attempt_count=1),
+        )
+
+        assert ok is True
+        assert reason == ""
+
+    def test_node_started_gate_refuses_at_the_class_cap_without_a_policy(self) -> None:
+        ok, reason = _node_started_policy_allows(_row(retry_policy={}, execution_attempt_count=2))
+
+        assert ok is False
+        assert "attempt cap" in reason
+
+    def test_handback_decision_terminalises_a_node_started_row_at_the_class_cap(self) -> None:
+        decision = _handback_decision(
+            _row(retry_policy={"on": ["failure"], "max_retries": 5}, execution_attempt_count=2),
+            {"nodes": [{"id": "n1"}]},
+        )
+
+        assert decision.may_requeue is False
+        assert "attempt cap" in decision.reason
+        assert decision.node_start_safe is False
+
+    def test_handback_decision_terminalises_a_zero_node_row_at_the_class_cap(self) -> None:
+        decision = _handback_decision(
+            _row(dispatch_phase="claimed", retry_policy={}, execution_attempt_count=2),
+            {},
+        )
+
+        assert decision.may_requeue is False
+        assert "attempt cap" in decision.reason

@@ -119,6 +119,7 @@ async def _seed_run(
     dispatched_at: datetime | None,
     dispatcher: str | None,
     error_code: str | None,
+    execution_attempt_count: int = 0,
 ) -> uuid.UUID:
     run_id = uuid.uuid4()
     created_at = datetime.now(UTC) - timedelta(minutes=_OLD_MINUTES)
@@ -127,9 +128,11 @@ async def _seed_run(
             text(
                 "INSERT INTO runs (id, organisation_id, pipeline_id, snapshot_id, account_id, "
                 "trigger_type, status, input_hash, langgraph_thread_id, run_number, claim_count, "
-                "dispatcher, heartbeat_at, dispatched_at, error_code, created_at, started_at) "
+                "dispatcher, heartbeat_at, dispatched_at, error_code, execution_attempt_count, "
+                "created_at, started_at) "
                 "VALUES (:id, :oid, :pid, :sid, :uid, 'manual', :status, 'hash', :thread, :rn, "
-                ":claims, :dispatcher, :heartbeat_at, :dispatched_at, :error_code, :created_at, :created_at)",
+                ":claims, :dispatcher, :heartbeat_at, :dispatched_at, :error_code, :exec_count, "
+                ":created_at, :created_at)",
             ),
             {
                 "id": str(run_id),
@@ -145,6 +148,7 @@ async def _seed_run(
                 "heartbeat_at": heartbeat_at,
                 "dispatched_at": dispatched_at,
                 "error_code": error_code,
+                "exec_count": execution_attempt_count,
                 "created_at": created_at,
             },
         )
@@ -292,6 +296,44 @@ async def test_heartbeat_stale_reset_run_is_not_never_dispatched(
     # effects).
     assert after_sweep["dispatched_at"] is None
     assert await _run_matches_re_dispatch_predicate(db_engine, run_id)
+
+
+async def test_heartbeat_stale_run_at_class_attempt_cap_is_terminal_failed(
+    db_engine: AsyncEngine,
+    far1623_env: _Env,
+) -> None:
+    """The heartbeat-stale class cap terminal-fails a stale run at two executions.
+
+    The real UPDATE must route a row whose durable ``execution_attempt_count``
+    has reached the ``harness.heartbeat_stale`` registry cap (2) to the
+    terminal-fail arm instead of resetting it to pending, even though its
+    ``claim_count`` is within the retry budget.
+    """
+    stale = datetime.now(UTC) - timedelta(minutes=_OLD_MINUTES)
+    run_id = await _seed_run(
+        db_engine,
+        far1623_env,
+        status="running",
+        claim_count=1,
+        run_number=1,
+        heartbeat_at=stale,
+        dispatched_at=stale,
+        dispatcher="saq",
+        error_code="harness.heartbeat_stale",
+        execution_attempt_count=2,
+    )
+
+    with patch(
+        "farna.core.run_admission._sweep_org_ids",
+        new=AsyncMock(return_value=[far1623_env.org_id]),
+    ):
+        reset = await reconcile_pipeline_slots(db_engine, stale_seconds=_STALE_SECONDS)
+
+    assert reset["released"] == 1
+    assert reset["retried"] == 0
+    after = await _fetch_run(db_engine, run_id)
+    assert after["status"] == "failed"
+    assert after["error_code"] == "harness.heartbeat_stale"
 
 
 async def test_genuinely_never_dispatched_run_still_fails(

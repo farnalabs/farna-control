@@ -1060,6 +1060,7 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
         "dispatch_phase": _str_or_none(getattr(run, "dispatch_phase", None)),
         "claim_count": _int_or_none(getattr(run, "claim_count", None)),
         "enqueue_failed_at": _iso_or_none(getattr(run, "enqueue_failed_at", None)),
+        "execution_attempt_count": _int_or_none(getattr(run, "execution_attempt_count", None)) or 0,
         "capacity": capacity,
         "warnings_count": warnings_count,
         # FAR-147: legacy agent verdict (read-only, does not affect work_intact)
@@ -1499,6 +1500,7 @@ class RunResponse(BaseModel):
     dispatch_phase: str | None = None
     claim_count: int | None = None
     enqueue_failed_at: datetime | None = None
+    execution_attempt_count: int = 0
     work_item_refs: list[dict[str, Any]] | None = None
     child_runs: list[dict[str, Any]] | None = None
     capacity: dict[str, Any] | None = None
@@ -1837,6 +1839,7 @@ def _build_run_response(
         dispatch_phase=_str_or_none(getattr(run, "dispatch_phase", None)),
         claim_count=_int_or_none(getattr(run, "claim_count", None)),
         enqueue_failed_at=_dt_or_none(getattr(run, "enqueue_failed_at", None)),
+        execution_attempt_count=_int_or_none(getattr(run, "execution_attempt_count", None)) or 0,
         work_item_refs=ctx.work_item_refs,
         child_runs=ctx.child_runs,
         capacity=ctx.capacity,
@@ -1873,6 +1876,12 @@ def deployment_drain_http(exc: DeploymentDrainError) -> HTTPException:
     than that some organisation is paused (the drain carries no org).
     """
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+def drain_or_mismatch_http(exc: SnapshotPipelineMismatchError | DeploymentDrainError) -> HTTPException:
+    if isinstance(exc, DeploymentDrainError):
+        return deployment_drain_http(exc)
+    return snapshot_mismatch_http(exc)
 
 
 def triggers_paused_http(exc: TriggersPausedError) -> HTTPException:
@@ -2023,8 +2032,8 @@ async def trigger_run(
         )
         raise pipeline_not_runnable_http(exc) from None
 
-    except DeploymentDrainError as exc:
-        raise deployment_drain_http(exc) from None
+    except (SnapshotPipelineMismatchError, DeploymentDrainError) as exc:
+        raise drain_or_mismatch_http(exc) from None
 
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None

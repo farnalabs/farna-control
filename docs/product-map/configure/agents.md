@@ -11,8 +11,11 @@ code:
   - frontend/src/composables/useAgentResources.ts
   - frontend/src/router/index.ts
   - frontend/src/config/navigation.ts
+  - frontend/src/components/runs/RunAgentProvenance.vue
+  - frontend/src/views/RunDetailView.vue
   - backend/src/farna/api/routes/agents.py
   - backend/src/farna/api/routes/agent_versions.py
+  - backend/src/farna/api/routes/runs.py
 unit-tests:
   - frontend/src/__tests__/agentsNavigationScaffold.spec.ts
   - frontend/src/__tests__/AgentSnippetsView.spec.ts
@@ -22,10 +25,14 @@ unit-tests:
   - frontend/src/__tests__/agentResourceEditors.spec.ts
   - frontend/src/__tests__/useAgentDisplay.spec.ts
   - frontend/src/__tests__/useAgentInheritance.spec.ts
+  - frontend/src/__tests__/RunAgentProvenance.spec.ts
+  - frontend/src/__tests__/RunDetailAgentProvenance.spec.ts
   - frontend/src/__tests__/CommandPalette.spec.ts
   - frontend/tests/e2e/agents-management.spec.ts
+  - frontend/tests/e2e/run-detail-agent-provenance.spec.ts
   - backend/tests/unit/api/test_farna_agents_api.py
   - backend/tests/unit/api/test_agents_endpoint.py
+  - backend/tests/unit/api/test_runs_agent_provenance.py
 status: partial
 ---
 
@@ -41,7 +48,10 @@ their live `/pipelines` parent so cancelling or following the breadcrumb never
 bounces a normal-mode user to the Dashboard. FAR-3527 part A delivers the
 management UIs for `/agents`, `/agents/:id` and `/agents/:id/versions`, while
 FAR-3526 delivers the `/agents/snippets` snippet library (folders, tags, search,
-plain-text source viewer and editor, delete guard). The four routes
+plain-text source viewer and editor, delete guard). FAR-3530 delivers the
+dispatched agent pin provenance on the run detail page: the pinned agent version,
+resolved and bundle digests, harness, model, effective runner environment profile
+and the separate derived, observed and agent-reported blocks. The four routes
 (`/agents`, `/agents/snippets`, `/agents/:id`, `/agents/:id/versions`) remain
 `visibility: unreleased` (dev-mode only); `/agents/new` and `/agents/:id/edit`
 stay live.
@@ -80,15 +90,26 @@ stay live.
       (`backend/tests/unit/api/test_farna_agents_api.py`,
       `backend/tests/unit/api/test_agents_endpoint.py`)
       <!-- behaviour: agents-05 | tests: backend/tests/unit/api/test_farna_agents_api.py::test_agent_version_parent_version_no_and_agent_metadata, backend/tests/unit/api/test_agents_endpoint.py::test_agent_response_coerces_version_metadata_types -->
-- [ ] Snippet library list, search, folder navigation, editor and delete flows
-      delivered by FAR-3526 (`frontend/src/__tests__/AgentSnippetsView.spec.ts`)
-      <!-- behaviour: agents-06 | tests: none -->
+- [x] The `/agents/snippets` snippet library lists snippets with folder
+      navigation and folder creation, debounced search and tag filter chips
+      backed by URL query state, renders the latest version as escaped
+      plain-text source, creates and edits snippets with folder and tag
+      assignment (adding a version only when the body changed), and deletes
+      snippets through a dialog that surfaces a referenced-snippet usage conflict
+      (`frontend/src/views/agents/AgentSnippetsView.vue`,
+      `frontend/src/__tests__/AgentSnippetsView.spec.ts`)
+      <!-- behaviour: agents-06 | tests: frontend/src/__tests__/AgentSnippetsView.spec.ts::loads snippets and renders source as escaped plain text, frontend/src/__tests__/AgentSnippetsView.spec.ts::supports search query state and creates a snippet from the editor, frontend/src/__tests__/AgentSnippetsView.spec.ts::shows the empty folder state when a folder filter matches no snippets, frontend/src/__tests__/AgentSnippetsView.spec.ts::creates a folder and refreshes the folder list, frontend/src/__tests__/AgentSnippetsView.spec.ts::does not create a new version when the edited body is unchanged, frontend/src/__tests__/AgentSnippetsView.spec.ts::blocks deletion with the server usage conflict and keeps the snippet, frontend/src/__tests__/AgentSnippetsView.spec.ts::removes a deleted snippet and announces success -->
 - [ ] Pipeline node picker selects an exact published agent version and runner
       profile
       <!-- behaviour: agents-07 | tests: none -->
-- [ ] Run detail shows dispatched agent version, resolved digest and runner
-      provenance
-      <!-- behaviour: agents-08 | tests: none -->
+- [x] Run detail renders the dispatched agent pin provenance: the pinned agent
+      version number and id, resolved and bundle digests, harness, model class
+      and model id, bootstrapper requirement and effective runner environment
+      profile id, scope and digest, with the derived, observed and
+      agent-reported blocks kept distinct and the observed bootstrap failure code
+      and stage shown (`frontend/src/components/runs/RunAgentProvenance.vue`,
+      `frontend/src/views/RunDetailView.vue`)
+      <!-- behaviour: agents-08 | tests: frontend/src/__tests__/RunDetailAgentProvenance.spec.ts::renders the dispatched with provenance card from run detail, frontend/src/__tests__/RunAgentProvenance.spec.ts::renders derived observed and reported provenance in separate blocks, frontend/src/__tests__/RunAgentProvenance.spec.ts::never styles agent reported output as observed, backend/tests/unit/api/test_runs_agent_provenance.py::test_build_run_response_exposes_agent_provenance_when_snapshot_has_pins -->
 - [x] Agent editor and detail show an inheritance view: Based on the exact parent
       version, inherited versus changed or added lists with text and icon labels,
       a pinned-version notice, a parent-newer notice whose explicit update action
@@ -125,10 +146,8 @@ stay live.
 
 ## Known Gaps
 
-- Snippet library list, search, folder navigation, editor and delete flows are
-  delivered by FAR-3526.
-- Pipeline node picker pinned-version selection and run-detail provenance are not
-  part of the management UI slices.
+- Pipeline node picker pinned-version selection of an exact published agent
+  version and runner profile is not part of the management UI slices.
 - The secret reference picker accepts validated `secretref://` references and
   inherits known environment keys; no REST endpoint lists vault key names, so a
   live vault key catalogue is not shown in the UI.

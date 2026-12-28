@@ -504,6 +504,161 @@ def test_sonar_issue_baseline_malformed_fails_closed(text):
 
 
 # ---------------------------------------------------------------------------
+# Sonar coverage exclusions: base-revision measurement-boundary mirror
+# ---------------------------------------------------------------------------
+def _gate_with_excludes(*patterns: str) -> str:
+    return _GATE_BASE + f"_EXCLUDE_PATTERNS = {list(patterns)!r}\n"
+
+
+def test_parse_coverage_gate_exclude_patterns_reads_a_literal_list():
+    text = _gate_with_excludes("deploy/**", "packaging/**", "docs/**")
+
+    assert mod._parse_coverage_gate_exclude_patterns(text, source="gate") == frozenset({"deploy/**", "packaging/**", "docs/**"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "_OTHER = ['deploy/**']\n",
+        "_EXCLUDE_PATTERNS = compute()\n",
+        "_EXCLUDE_PATTERNS = [1, 2]\n",
+        "_EXCLUDE_PATTERNS = 'deploy/**'\n",
+        "_EXCLUDE_PATTERNS = ['a']\n_EXCLUDE_PATTERNS = ['b']\n",
+        "this is not ::: python\n",
+    ],
+    ids=["missing", "non-literal", "non-string", "bare-string", "duplicate", "syntax-error"],
+)
+def test_parse_coverage_gate_exclude_patterns_fails_safe_to_empty(text):
+    assert not mod._parse_coverage_gate_exclude_patterns(text, source="gate")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("packaging/**", "packaging/**"),
+        ("deploy/kind/**", "deploy/**"),
+        ("deploy", "deploy/**"),
+        ("deploy/**", "deploy/**"),
+        ("docs/examples", "docs/**"),
+        ("mystery/**", None),
+        ("deploy/../secrets/**", None),
+        ("deploy//kind/**", None),
+        ("/deploy/kind/**", None),
+    ],
+    ids=[
+        "exact-glob",
+        "subpath-glob",
+        "bare-prefix",
+        "same-glob",
+        "subpath-without-glob",
+        "unrelated",
+        "traversal",
+        "empty-segment",
+        "absolute",
+    ],
+)
+def test_gate_pattern_subsuming_is_conservative(pattern, expected):
+    gate_patterns = frozenset({"deploy/**", "packaging/**", "docs/**"})
+
+    assert mod._gate_pattern_subsuming(pattern, gate_patterns) == expected
+
+
+def test_end_to_end_sonar_exclusion_mirroring_base_gate_is_allowed_with_evidence(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, "scripts/run_coverage_gate.py", _gate_with_excludes("deploy/**", "packaging/**", "docs/**"))
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**\n")
+    _commit_all(repo, "base: coverage gate excludes and sonar exclusions")
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**,deploy/kind/**,packaging/**,docs/examples/**\n")
+    _commit_all(repo, "mirror measurement-boundary exclusions in sonar coverage scope")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ALLOWED deploy/kind/** via scripts/run_coverage_gate.py _EXCLUDE_PATTERNS deploy/**" in proc.stderr
+    assert "ALLOWED packaging/** via scripts/run_coverage_gate.py _EXCLUDE_PATTERNS packaging/**" in proc.stderr
+    assert "ALLOWED docs/examples/** via scripts/run_coverage_gate.py _EXCLUDE_PATTERNS docs/**" in proc.stderr
+    assert "none of the checked ratchets is loosened" in proc.stderr
+
+
+def test_end_to_end_unrelated_sonar_exclusion_still_fails(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, "scripts/run_coverage_gate.py", _gate_with_excludes("deploy/**", "packaging/**", "docs/**"))
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**\n")
+    _commit_all(repo, "base: coverage gate excludes and sonar exclusions")
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**,mystery/**\n")
+    _commit_all(repo, "add an unrelated sonar exclusion")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[sonar-coverage-exclusions]" in proc.stderr
+    assert "ADDED mystery/**" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["deploy/../secrets/**", "deploy//kind/**", "/deploy/kind/**"],
+    ids=["traversal", "empty-segment", "absolute"],
+)
+def test_end_to_end_malformed_sonar_exclusion_is_not_exempt(tmp_path, pattern):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, "scripts/run_coverage_gate.py", _gate_with_excludes("deploy/**"))
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**\n")
+    _commit_all(repo, "base: coverage gate excludes and sonar exclusions")
+    _write_file(repo, "sonar-project.properties", f"sonar.coverage.exclusions=tests/**,{pattern}\n")
+    _commit_all(repo, "add a malformed or escaping sonar exclusion")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[sonar-coverage-exclusions]" in proc.stderr
+    assert f"ADDED {pattern}" in proc.stderr
+
+
+def test_end_to_end_sonar_exemption_comes_from_the_base_gate_not_the_working_tree(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, "scripts/run_coverage_gate.py", _gate_with_excludes("tests/**"))
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**\n")
+    _commit_all(repo, "base: coverage gate excludes only tests")
+    _write_file(repo, "scripts/run_coverage_gate.py", _gate_with_excludes("tests/**", "mystery/**"))
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**,mystery/**\n")
+    _commit_all(repo, "widen the gate and sonar together in the working tree")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[sonar-coverage-exclusions]" in proc.stderr
+    assert "ADDED mystery/**" in proc.stderr
+
+
+def test_end_to_end_missing_base_coverage_gate_exempts_nothing(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path, omit="scripts/run_coverage_gate.py")
+    _write_file(repo, "scripts/run_coverage_gate.py", _gate_with_excludes("deploy/**"))
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**,deploy/kind/**\n")
+    _commit_all(repo, "add the gate and a sonar exclusion in the same change")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[sonar-coverage-exclusions]" in proc.stderr
+    assert "ADDED deploy/kind/**" in proc.stderr
+
+
+def test_end_to_end_unparseable_base_coverage_gate_exempts_nothing(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, "scripts/run_coverage_gate.py", _GATE_BASE + "_EXCLUDE_PATTERNS = compute()\n")
+    _commit_all(repo, "base: non-literal gate excludes")
+    _write_file(repo, "sonar-project.properties", "sonar.coverage.exclusions=tests/**,deploy/kind/**\n")
+    _commit_all(repo, "add a sonar exclusion against an unparseable gate")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[sonar-coverage-exclusions]" in proc.stderr
+    assert "ADDED deploy/kind/**" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
 # Duplicate-predicate pair semantics
 # ---------------------------------------------------------------------------
 def test_duplicate_predicate_shrinking_a_group_passes():

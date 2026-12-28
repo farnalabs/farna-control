@@ -4,8 +4,8 @@ Adds ``scim_rejected_writes`` (FAR-3656): one coalesced row per organisation,
 resource and method for a SCIM write that was answered with an error, with
 org-isolation RLS and the application role grants.
 
-Revision ID: 0407_scim_rejected_writes
-Revises: 0406_break_glass_function_ownership
+Revision ID: 0408_scim_rejected_writes
+Revises: 0407_runs_family_child_owner_unresolved
 Create Date: 2026-12-28
 """
 
@@ -14,8 +14,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0407_scim_rejected_writes"
-down_revision: str | None = "0406_break_glass_function_ownership"
+revision: str = "0408_scim_rejected_writes"
+down_revision: str | None = "0407_runs_family_child_owner_unresolved"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
