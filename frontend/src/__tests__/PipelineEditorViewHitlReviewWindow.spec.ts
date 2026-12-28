@@ -25,6 +25,14 @@ vi.mock('../lib/api/client', async () =>
 import { api } from '../lib/api/client'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
 import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
+import {
+  makeEditorVmGuard,
+  requireEditorVm,
+  type FlowEdgeFixture,
+  type PipelineFixture,
+  type RawEdgeFixture,
+} from './helpers/pipelineEditorFixtures'
+import type { CanvasEdgeClickEvent } from '../views/pipelineEditorTypes'
 
 const WINDOW_INPUT = '[data-testid="pipeline-editor-hitl-review-window"]'
 const SAVE_ERROR = '[data-testid="pipeline-editor-save-error"]'
@@ -49,6 +57,32 @@ async function mountEditor() {
   return wrapper
 }
 
+// The editor's script-setup bindings this spec drives directly.
+//
+// `PipelineEditorView` is a `<script setup>` component whose `defineExpose`
+// carries only a subset of the setup bindings, so the wrapper's instance type
+// does not declare the graph state and handlers below. They are declared here
+// instead of casting the instance, and `editorVm` checks the mounted instance
+// carries them before handing it back.
+interface HitlReviewWindowEditorVm {
+  rawEdges: RawEdgeFixture[]
+  flowEdges: FlowEdgeFixture[]
+  pipeline: PipelineFixture | null | undefined
+  ownerlessGateAdvisory: boolean
+  hitlReviewWindowInput: string | number | null
+  onEdgeClick: (event: CanvasEdgeClickEvent) => void
+  updateHitlReviewWindow: () => Promise<void>
+}
+
+const isHitlReviewWindowEditorVm = makeEditorVmGuard<HitlReviewWindowEditorVm>({
+  keys: ['rawEdges', 'flowEdges', 'pipeline', 'ownerlessGateAdvisory', 'hitlReviewWindowInput'],
+  functions: ['onEdgeClick', 'updateHitlReviewWindow'],
+})
+
+function editorVm(wrapper: { vm: unknown }): HitlReviewWindowEditorVm {
+  return requireEditorVm(wrapper, isHitlReviewWindowEditorVm)
+}
+
 function windowPatchBodies(): unknown[] {
   return vi
     .mocked(api.PATCH)
@@ -66,7 +100,7 @@ function graphPatchBodies(): unknown[] {
     .map((c) => (c[1] as { body?: Record<string, unknown> }).body)
 }
 
-function edgeFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function edgeFixture(overrides: Partial<RawEdgeFixture> = {}): RawEdgeFixture {
   return {
     id: 'edge-1',
     source_node_id: 'node-1',
@@ -83,9 +117,9 @@ function edgeFixture(overrides: Record<string, unknown> = {}): Record<string, un
   }
 }
 
-async function mountWithEdge(edge: Record<string, unknown>) {
+async function mountWithEdge(edge: RawEdgeFixture) {
   const wrapper = await mountEditor()
-  const vm = wrapper.vm as any
+  const vm = editorVm(wrapper)
   vm.rawEdges = [edge]
   vm.flowEdges = [{
     id: edge.id,
@@ -277,14 +311,14 @@ describe('PipelineEditorView - ownerless-gate advisory', () => {
 
   it('does not advise before an edge is selected', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.ownerlessGateAdvisory).toBe(false)
     wrapper.unmount()
   })
 
   it('clears a nullish input and still saves when no pipeline is loaded', async () => {
     const wrapper = await mountEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     // A nullish input resolves through the ''-fallback to an explicit clear.
     vm.hitlReviewWindowInput = null
