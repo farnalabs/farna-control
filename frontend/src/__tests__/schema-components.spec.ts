@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { nextTick, type ComponentPublicInstance } from 'vue'
 import SchemaFieldEditor from '../components/schema/SchemaFieldEditor.vue'
 import Input from '../components/ui/Input.vue'
 import SchemaEditorForm from '../components/schema/SchemaEditorForm.vue'
@@ -8,6 +8,29 @@ import SchemaJsonPreview from '../components/schema/SchemaJsonPreview.vue'
 import SchemaVersionHistory from '../components/schema/SchemaVersionHistory.vue'
 import SchemaEditorSidebar from '../components/schema/SchemaEditorSidebar.vue'
 import type { SchemaField } from '../utils/schema-definition'
+
+interface SchemaEditorFormSetup {
+  removeField: (index: number) => void
+  moveField: (index: number, delta: number) => void
+}
+
+function hasSchemaEditorFormSetup(
+  vm: ComponentPublicInstance,
+): vm is ComponentPublicInstance & SchemaEditorFormSetup {
+  return (
+    'removeField' in vm &&
+    typeof vm.removeField === 'function' &&
+    'moveField' in vm &&
+    typeof vm.moveField === 'function'
+  )
+}
+
+function schemaEditorFormSetup(vm: ComponentPublicInstance): SchemaEditorFormSetup {
+  if (!hasSchemaEditorFormSetup(vm)) {
+    throw new Error('SchemaEditorForm setup methods are not exposed on the component instance')
+  }
+  return vm
+}
 
 const baseField: SchemaField = {
   _key: 1,
@@ -235,7 +258,7 @@ describe('SchemaEditorForm', () => {
         },
       },
     })
-    const vm = wrapper.vm as any
+    const vm = schemaEditorFormSetup(wrapper.vm)
     vm.removeField(0)
     await nextTick()
     expect(wrapper.emitted('update:fields')![0][0]).toEqual([])
@@ -260,7 +283,7 @@ describe('SchemaEditorForm', () => {
         },
       },
     })
-    const vm = wrapper.vm as any
+    const vm = schemaEditorFormSetup(wrapper.vm)
     vm.moveField(1, -1)
     await nextTick()
     const moved = wrapper.emitted('update:fields')![0][0] as SchemaField[]
