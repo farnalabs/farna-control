@@ -167,7 +167,7 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # (116 = 114 + 2).
 # Migration 0399 adds the ten Farna Agents tables (snippets/versions/tags and
 # agent versions/children), all org-scoped with RLS (126 = 116 + 10).
-# Migration 0406 adds ``scim_rejected_writes``, org-scoped with RLS (127 = 126 + 1).
+# Migration 0407 adds ``scim_rejected_writes``, org-scoped with RLS (127 = 126 + 1).
 _EXPECTED_TENANT_TABLE_COUNT = 127
 
 # The exception list is now only the two deliberate global-asset catalogues.

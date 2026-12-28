@@ -858,7 +858,7 @@ def test_remove_mode_migration_metadata_and_gate() -> None:
     assert module.down_revision == "0394_agent_bundle_grants"
     assert not classify_file(_REMOVE_MODE_MIGRATION_PATH)
     assert classify_stop(_REMOVE_MODE_MIGRATION_PATH) is None
-    assert assert_single_linear_head(script_directory()) == "0406_scim_rejected_writes"
+    assert assert_single_linear_head(script_directory()) == "0407_scim_rejected_writes"
 
 
 async def test_remove_mode_columns_accept_null_payloads_and_reject_missing_include_payloads(db: AsyncEngine) -> None:
