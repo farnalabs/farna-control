@@ -1822,6 +1822,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
+    {
+        "path": "/api/v1/connectors",
+        "method": "post",
+        "operation_id": "create_connector_endpoint_api_v1_connectors_post",
+    },
 )
 
 
@@ -1888,6 +1893,21 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "state": "disabled",
     "message": ("Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown"),
     "advisories": [],
+}
+
+_CONNECTOR_RESPONSE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-0000000000d1",
+    "organisation_id": "00000000-0000-0000-0000-000000000001",
+    "name": "Contract Roundtrip Connector",
+    "connector_type_id": "github",
+    "has_credentials": True,
+    "config_json": {},
+    "allowed_operations": [],
+    "status": "active",
+    "visibility": "org",
+    "tier": "native",
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z",
 }
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
@@ -3079,6 +3099,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/connectors/types": {
         "items": [{"id": "github", "display_name": "Github"}],
     },
+    "/api/v1/connectors": _CONNECTOR_RESPONSE_SAMPLE,
+    "post /api/v1/connectors": _CONNECTOR_RESPONSE_SAMPLE,
     "/api/v1/model-backends/presets": {
         "items": [
             {

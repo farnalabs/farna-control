@@ -297,7 +297,6 @@
     "post /api/v1/auth/saml/acs/{provider_id}",
     "post /api/v1/auth/ws-token",
     "post /api/v1/composite-templates/detect-params",
-    "post /api/v1/connectors",
     "post /api/v1/determination/compare",
     "post /api/v1/determination/draft",
     "post /api/v1/determination/rerun",

@@ -348,6 +348,7 @@ async def _do_get_run_with_gate(
                         PipelineSnapshot.snapshot_version,
                         PipelineSnapshot.agent_pins_json,
                         PipelineSnapshot.environment_profile_pins_json,
+                        PipelineSnapshot.connector_bindings_json,
                     )
                 )
             )
