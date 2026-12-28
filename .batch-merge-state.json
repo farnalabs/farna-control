@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "7359738fdaa32144614c2434931926e0738a8de2",
-  "batch_head_sha": "28cb442f027124162181aaed8730ff80f371cedd",
+  "batch_head_sha": "b3ad7638a194ca3be7b2a04be9a7272c61fe9de8",
   "batch_id": "1798461025-16e4a46e",
   "branch": "batch/1798461025-16e4a46e",
-  "checkpointed_at": "2026-12-28T12:31:15Z",
+  "checkpointed_at": "2026-12-28T12:31:20Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -69,6 +69,13 @@
       "included_count": 9,
       "pending_count": 3,
       "pr_number": 4878
+    },
+    {
+      "checkpointed_at": "2026-12-28T12:31:20Z",
+      "head_sha": "b3ad7638a194ca3be7b2a04be9a7272c61fe9de8",
+      "included_count": 10,
+      "pending_count": 2,
+      "pr_number": 4879
     }
   ],
   "created_at": "2026-12-28T12:30:26Z",
@@ -218,13 +225,7 @@
       ],
       "number": 4878,
       "title": "fix(deploy): skip backup acknowledgement gate in migration rehearsal"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "test/far-3239-okta-group-recordings",
       "head_sha": "58b253e7d28c696d245728b097377dd13b89c80a",
@@ -236,7 +237,13 @@
       ],
       "number": 4879,
       "title": "test(FAR-3239) [partial]: add real Okta group change recordings"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3652-event-exclude",
       "head_sha": "b40c658b5ecda7b4e6ee7d86f8d4bfb1765937f9",
@@ -266,6 +273,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T12:31:15Z",
+  "updated_at": "2026-12-28T12:31:20Z",
   "version": 1
 }
