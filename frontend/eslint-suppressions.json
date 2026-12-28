@@ -24,11 +24,6 @@
       "count": 10
     }
   },
-  "src/__tests__/AdminErrorsView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
-    }
-  },
   "src/__tests__/AdminOrgSettingsView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 9

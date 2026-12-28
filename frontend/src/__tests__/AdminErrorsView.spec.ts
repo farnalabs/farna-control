@@ -70,6 +70,7 @@ vi.mock('vue-router', async () => {
 
 import AdminErrorsView from '../views/AdminErrorsView.vue'
 import { api } from '../lib/api/client'
+import type { FetchErrorGroupsParams } from '../lib/api/errors'
 
 function mountView() {
   return mount(AdminErrorsView, {
@@ -564,7 +565,7 @@ describe('AdminErrorsView', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = wrapper.vm as typeof wrapper.vm & { formatStarvationAge: (minutes: number) => string }
     expect(vm.formatStarvationAge(30)).toContain('30')
     expect(vm.formatStarvationAge(60)).toContain('60')
     expect(vm.formatStarvationAge(119)).toContain('119')
@@ -576,7 +577,7 @@ describe('AdminErrorsView', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as any
+    const vm = wrapper.vm as typeof wrapper.vm & { formatStarvationAge: (minutes: number) => string }
     expect(vm.formatStarvationAge(120)).toContain('2')
     expect(vm.formatStarvationAge(180)).toContain('3')
     expect(vm.formatStarvationAge(780)).toContain('13')
@@ -605,7 +606,7 @@ describe('AdminErrorsView', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as unknown as { buildParams: () => any; filterLevel: string; filterStatus: string; filterSource: string; filterEnvironment: string; filterSearch: string }
+    const vm = wrapper.vm as typeof wrapper.vm & { buildParams: () => FetchErrorGroupsParams; filterLevel: string; filterStatus: string; filterSource: string; filterEnvironment: string; filterSearch: string }
     vm.filterLevel = 'error'
     vm.filterStatus = 'new'
     vm.filterSource = 'backend'
