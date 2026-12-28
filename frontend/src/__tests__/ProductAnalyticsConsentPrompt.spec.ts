@@ -1,9 +1,33 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { mount } from '@vue/test-utils'
+import type { components } from '../lib/api/schema'
 import ProductAnalyticsConsentPrompt from '../components/product-analytics/ProductAnalyticsConsentPrompt.vue'
 import { useProductAnalyticsStore } from '../stores/productAnalyticsStore'
-import { api } from '../lib/api/client'
+
+type ConsentResponse = components['schemas']['ConsentResponse']
+type LevelUpdateResponse = components['schemas']['LevelUpdateResponse']
+
+interface ApiResponseFixture {
+  data?: unknown
+  error?: unknown
+}
+
+type ApiClientCall = (url: string, init?: unknown) => Promise<ApiResponseFixture>
+
+const { apiGetMock, apiPostMock, apiPutMock } = vi.hoisted(() => ({
+  apiGetMock: vi.fn<ApiClientCall>(),
+  apiPostMock: vi.fn<ApiClientCall>(),
+  apiPutMock: vi.fn<ApiClientCall>(),
+}))
+
+vi.mock('../lib/api/client', () => ({
+  api: {
+    GET: apiGetMock,
+    POST: apiPostMock,
+    PUT: apiPutMock,
+  },
+}))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -20,7 +44,7 @@ vi.mock('primevue/button', () => ({
 }))
 
 // Real flat wire shape returned by the backend (ConsentResponse).
-const flatConsent = {
+const flatConsent: ConsentResponse = {
   level: 'off',
   prompted: null,
   prompted_at: null,
@@ -30,14 +54,14 @@ const flatConsent = {
   prompt_eligible: true,
 }
 
-function mockGet(data: unknown = flatConsent) {
-  return vi.spyOn(api as any, 'GET').mockResolvedValue({ data, error: undefined } as never)
+function mockGet(data: ConsentResponse = flatConsent) {
+  return apiGetMock.mockResolvedValue({ data, error: undefined })
 }
-function mockPost(data: unknown = flatConsent) {
-  return vi.spyOn(api as any, 'POST').mockResolvedValue({ data, error: undefined } as never)
+function mockPost(data: ConsentResponse = flatConsent) {
+  return apiPostMock.mockResolvedValue({ data, error: undefined })
 }
-function mockPut(data: unknown = { level: 'all', level_changed_at: null }) {
-  return vi.spyOn(api as any, 'PUT').mockResolvedValue({ data, error: undefined } as never)
+function mockPut(data: LevelUpdateResponse = { level: 'all', level_changed_at: null }) {
+  return apiPutMock.mockResolvedValue({ data, error: undefined })
 }
 
 type ConsentOverrides = {
@@ -55,7 +79,8 @@ function setupConsentStore(overrides: ConsentOverrides = {}): ReturnType<typeof 
 describe('ProductAnalyticsConsentPrompt', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
-    vi.restoreAllMocks()
+    vi.clearAllMocks()
+    apiGetMock.mockResolvedValue({ data: flatConsent, error: undefined })
   })
 
   // Eligibility is backend-driven via consent.prompt_eligible (the backend owns
@@ -86,7 +111,7 @@ describe('ProductAnalyticsConsentPrompt', () => {
     ['accept', 'product-analytics-accept'],
     ['decline', 'product-analytics-decline'],
     ['dismiss', 'product-analytics-dismiss'],
-  ])('calls submitConsent with %s on %s button click', async (action, testid) => {
+  ])('calls submitConsent with %s on %s button click', async (action: string, testid: string) => {
     const store = setupConsentStore()
     const submitSpy = vi.spyOn(store, 'submitConsent').mockResolvedValue(true)
 
@@ -130,10 +155,10 @@ describe('ProductAnalyticsConsentPrompt', () => {
     })
 
     it('surfaces an API error from GET as store.error', async () => {
-      vi.spyOn(api as any, 'GET').mockResolvedValue({
+      apiGetMock.mockResolvedValue({
         data: undefined,
         error: { detail: 'boom' },
-      } as never)
+      })
       const store = useProductAnalyticsStore()
       const ok = await store.fetchConsent()
       expect(ok).toBe(false)
