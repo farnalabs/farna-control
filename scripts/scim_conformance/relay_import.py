@@ -26,13 +26,14 @@ _HEX32 = re.compile(r"(?:(?<=%22)|(?<![0-9a-f]))[0-9a-f]{32}(?![0-9a-f])", re.IG
 _OKTA_ID = re.compile(r"00u[0-9A-Za-z]{17}(?![0-9A-Za-z])")
 _EMAIL_DOMAIN = re.compile(r"(@|%40)((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})")
 _ORIGIN = re.compile(r"https?://[A-Za-z0-9.-]+(?::\d+)?")
+_BUILD_SHA = re.compile(r"[0-9a-f]{40}")
 
 _FORBIDDEN_TEXT = {
     "tailnet hostname": re.compile(r"\.ts\.net|tail[0-9a-f]{6}", re.IGNORECASE),
     "Microsoft tenant domain": re.compile(r"onmicrosoft", re.IGNORECASE),
     "real product or company domain": re.compile(r"farna|modulo", re.IGNORECASE),
     "IPv4 address": re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"),
-    "bearer token": re.compile(r"bearer\s+[A-Za-z0-9._~+/-]{8,}", re.IGNORECASE),
+    "bearer token": re.compile(r"bearer\s+[A-Za-z0-9._~+/\-]{8,}", re.IGNORECASE),
     "relay or platform header": re.compile(r"x-forwarded|tailscale-|fly-request-id|x-request-id", re.IGNORECASE),
 }
 
@@ -163,6 +164,8 @@ def import_relay_log(
     current_expectations: Iterable[str] = (),
 ) -> int:
     """Write one anonymised fixture and return its transaction count."""
+    if not _BUILD_SHA.fullmatch(build_sha):
+        raise FixtureError(f"build_sha must be a 40-character lowercase hex SHA: {build_sha!r}")
     transactions = load_relay_log(source, since=since, until=until)
     if not transactions:
         raise FixtureError(f"no exchanges in {source} match the requested time window")

@@ -159,10 +159,11 @@ def test_entra_recreate_after_delete_reuses_the_deleted_resource_id(scim_app: Te
 
     delete_index = next(i for i, t in enumerate(transactions) if t["request"]["method"] == "DELETE")
     deleted_id = transactions[delete_index]["request"]["path"].rsplit("/", 1)[-1]
+    create_index = next(i for i in range(delete_index) if transactions[i]["request"]["method"] == "POST" and json.loads(transactions[i]["response"]["body"] or "{}").get("id") == deleted_id)
     recreate = next(i for i in range(delete_index, len(transactions)) if transactions[i]["request"]["method"] == "POST")
     assert responses[delete_index].status == 204
     assert responses[recreate].status == 201
     assert json.loads(transactions[recreate]["response"]["body"])["id"] == deleted_id
-    replayed_delete_id = json.loads(responses[recreate].body)["id"]
-    created_ids = [json.loads(r.body)["id"] for t, r in zip(transactions[:delete_index], responses, strict=False) if t["request"]["method"] == "POST"]
-    assert replayed_delete_id == created_ids[-1]
+    replayed_deleted_id = json.loads(responses[create_index].body)["id"]
+    replayed_recreate_id = json.loads(responses[recreate].body)["id"]
+    assert replayed_recreate_id == replayed_deleted_id

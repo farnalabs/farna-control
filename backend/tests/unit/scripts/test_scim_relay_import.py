@@ -17,6 +17,7 @@ from scim_conformance.relay_import import (
     RESPONSE_HEADERS,
     anonymise_text,
     find_forbidden,
+    import_relay_log,
     load_relay_log,
 )
 
@@ -220,6 +221,16 @@ def test_import_relay_fails_loudly_on_bad_input(tmp_path: Path, line: str, extra
     out = tmp_path / "fixture.json"
 
     assert main(_import_args(_write_log(tmp_path, line), out, *extra)) == 3
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("build_sha", ["", "not-a-sha", "A" * 40])
+def test_import_relay_log_rejects_a_build_sha_that_is_not_full_hex(tmp_path: Path, build_sha: str) -> None:
+    log = _write_log(tmp_path, json.dumps(_exchange("2026-01-01T00:00:00+00:00")))
+    out = tmp_path / "fixture.json"
+
+    with pytest.raises(FixtureError, match="build_sha"):
+        import_relay_log(log, out, scenario="sample", tenant="okta-dev", build_sha=build_sha)
     assert not out.exists()
 
 
