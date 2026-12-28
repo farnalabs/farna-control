@@ -210,7 +210,9 @@ class _PlanStub:
 
 class TestAuditEvidenceEntitlement:
     async def test_an_entitled_plan_is_allowed(self) -> None:
-        await compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, True))
+        result = await compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, True))
+
+        assert result is None
 
     async def test_a_plan_without_the_entitlement_is_refused(self) -> None:
         with pytest.raises(ProblemException) as caught:
