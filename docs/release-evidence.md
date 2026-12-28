@@ -86,7 +86,7 @@ Flags:
   run whose state is not `enforced`, with the product's recorded reason.
 - **Waivers** — every licence-gate waiver and baseline (`licence_gate_waivers`,
   FAR-2935) with its owner identity, reason and expiry, and whether it is
-  expired at the manifest's creation time.
+  expired at build time.
 - **Sign-off** — the signer identity, the rule policy applied, the second
   approver when one is named, whether any commit in the range carries one of
   the signer's emails (`authored_in_window` / `authored_refs`) and
@@ -105,9 +105,10 @@ or the key file the native launcher mints
 
 Every string in the release manifest (commit subjects, identities, refs,
 waiver and skipped-check reasons, sign-off history, gaps) is scrubbed of
-credential-shaped values BEFORE signing, using the existing evidence redaction
-sentinel (`[REDACTED]`) and credential scrubber. Keys are not treated as
-credential names, so manifest schema keys are preserved. The stored ref,
+credential-shaped values BEFORE signing, using the shared credential scrubber
+(`farna.credential_redaction.scrub_credentials`), which masks credential-shaped
+values; keys are not treated as credential names, so manifest schema keys are
+preserved. The stored ref,
 identity and detail columns of `release_evidence_records` are scrubbed the same
 way. The bundled `run-record.json` bytes are the exact bytes the collector
 hashes for the release manifest, matching the bytes the single-run evidence
@@ -220,7 +221,7 @@ not the same as tampered). The command exits `0` for `VALID` and `1` for
 The operator UI's compliance evidence index (`/admin/compliance/evidence-index`,
 `frontend/src/views/ComplianceEvidenceIndexView.vue`) renders the artifact rows
 and coverage from this endpoint; it does not yet render the `releases` rows or a
-pack download action. That UI surface is tracked separately.
+pack download action. That UI surface is out of scope for this deliverable.
 
 ## The honest boundary — what is real and what is a gap
 

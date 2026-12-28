@@ -7379,7 +7379,7 @@ async def _seed_release_evidence_pack(db_engine: Any, org_id: uuid.UUID) -> uuid
             text(
                 "INSERT INTO release_evidence_records (id, organisation_id, from_ref, to_ref, head_sha, outcome, "
                 "detail, policy, signer_identity, commit_shas, tickets, run_count, pack_size, pack_zip) "
-                "VALUES (:id, :oid, 'v0.1.0', 'v0.2.0', :head, 'signed', 'contract round-trip', 'single_admin', "
+                "VALUES (:id, :oid, 'v0.1.0', 'v0.2.0', :head, 'signed', 'contract round-trip', 'refuse_author', "
                 "'integration-test@example.com', '[]'::jsonb, '[]'::jsonb, 0, :size, :pack)",
             ),
             {"id": str(record_id), "oid": str(org_id), "head": "a" * 40, "size": len(pack), "pack": pack},

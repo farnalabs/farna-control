@@ -114,8 +114,8 @@ GET /api/v1/compliance/evidence-index
   `GET /api/v1/compliance/release-evidence/{release_id}/pack` (`audit.manage`
   plus the `audit_evidence` entitlement). The operator UI already renders the
   compliance evidence index (`/admin/compliance/evidence-index`); rendering the
-  release rows and a pack download action there is not part of this deliverable
-  and is tracked separately.
+  release rows and a pack download action there is out of scope for this
+  deliverable.
 
 ### What it contains
 
