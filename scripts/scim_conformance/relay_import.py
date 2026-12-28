@@ -33,7 +33,7 @@ _FORBIDDEN_TEXT = {
     "Microsoft tenant domain": re.compile(r"onmicrosoft", re.IGNORECASE),
     "real product or company domain": re.compile(r"farna|modulo", re.IGNORECASE),
     "IPv4 address": re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"),
-    "bearer token": re.compile(r"bearer\s+[A-Za-z0-9._~+/\-]{8,}", re.IGNORECASE),
+    "bearer token": re.compile(r"bearer\s+[A-Z0-9._~+/\-]{8,}", re.IGNORECASE),
     "relay or platform header": re.compile(r"x-forwarded|tailscale-|fly-request-id|x-request-id", re.IGNORECASE),
 }
 
