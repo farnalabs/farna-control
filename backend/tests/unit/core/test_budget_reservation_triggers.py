@@ -133,6 +133,55 @@ async def test_ongoing_top_up_budget_refusal_records_event_and_skips() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ongoing_top_up_budget_refusal_without_outcome_still_logs() -> None:
+    from datetime import UTC, datetime
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=MagicMock())
+    trigger = SimpleNamespace(id=_TRIGGER_ID, pipeline_id=_PIPELINE_ID, config_json={})
+    with (
+        patch.object(cron_helpers, "_log_ongoing_event", new=AsyncMock()) as ongoing_event,
+        patch("farna.db.crud.run.create_run", new=AsyncMock(side_effect=_budget_error())),
+    ):
+        created = await cron_helpers._create_ongoing_runs(
+            session,
+            trigger,
+            trigger_id=_TRIGGER_ID,
+            org_id=_ORG_ID,
+            pipeline_id=_PIPELINE_ID,
+            snapshot_id=uuid.uuid4(),
+            config={},
+            now=datetime(2026, 12, 28, 10, 0, tzinfo=UTC),
+            to_create=2,
+            redis_client=None,
+            outcome=None,
+        )
+
+    assert not created
+    ongoing_event.assert_awaited_once()
+    assert ongoing_event.await_args.kwargs["result"] == "spend_limit_reached"
+
+
+@pytest.mark.asyncio
+async def test_sweep_with_nothing_to_release_records_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    begin_cm = MagicMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+    factory = MagicMock(return_value=session)
+    monkeypatch.setattr(cron_helpers, "_open_system_factory", MagicMock(return_value=factory))
+    monkeypatch.setattr(cron_helpers, "release_abandoned_budget_reservations", AsyncMock(return_value=0))
+    summary: dict[str, object] = {}
+
+    await cron_helpers._sweep_budget_reservations(summary)
+
+    assert summary["budget_reservations_released"] == 0
+
+
+@pytest.mark.asyncio
 async def test_sweep_releases_abandoned_reservations(monkeypatch: pytest.MonkeyPatch) -> None:
     session = MagicMock()
     session.__aenter__ = AsyncMock(return_value=session)
