@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
   "batch_head_sha": "594f2b8b37b583496446307957d648759fcbc74b",
   "batch_id": "1798427066-69fb1396",
@@ -183,7 +183,7 @@
       "ruff"
     ]
   },
-  "dispatched_at": "2026-12-28T03:05:10Z",
+  "dispatched_at": "2026-12-28T03:33:20Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -216,37 +216,6 @@
       "title": "fix(FAR-1706): land post-merge governance posture follow-ups"
     }
   ],
-  "failed_at": "2026-12-28T03:32:38Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161464811421,
-      "name": "Validation: backend lint"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161475496120,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161464811421,
-        "name": "Validation: backend lint"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161475496120,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52214176449
-  },
   "included": [
     {
       "head_ref": "sonarqube/code-smells-3",
@@ -302,8 +271,10 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52214176449
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -321,25 +292,8 @@
     }
   ],
   "repair_commit": "594f2b8b37b583496446307957d648759fcbc74b",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend lint"
-        ],
-        "key": "job:Validation: backend lint",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend lint"
-    ],
-    "run_id": 52214176449
-  },
-  "run_id": 52214176449,
-  "updated_at": "2026-12-28T03:33:17Z",
-  "validation_conclusion": "failure",
+  "run_id": 52217705094,
+  "updated_at": "2026-12-28T03:33:51Z",
   "validation_pr_number": 4851,
   "version": 1
 }
