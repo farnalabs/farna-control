@@ -1,0 +1,1234 @@
+{
+  "schema": "scim-conformance/replay-report/v1",
+  "note": "one entry per fixture, each produced by `scim_conformance replay --assert-status --report` against the same install, paced at one request per 1.5 s to stay under the SCIM rate limit. front-door was replayed with no token. The replayer drops recorded Authorization headers, so the wrong-token and non-ASCII-token transactions are replayed with no token and their match only shows a 401.",
+  "reports": [
+    {
+      "fixture": "front-door.json",
+      "base_url": "https://scim.example.com",
+      "results": [
+        {
+          "name": "frontdoor.users.no-token",
+          "recorded_status": 401,
+          "replayed_status": 401,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.service-provider-config.no-token",
+          "recorded_status": 401,
+          "replayed_status": 401,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.schemas.no-token",
+          "recorded_status": 401,
+          "replayed_status": 401,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.resource-types.no-token",
+          "recorded_status": 401,
+          "replayed_status": 401,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.users.wrong-token",
+          "recorded_status": 401,
+          "replayed_status": 401,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.users.non-ascii-token",
+          "recorded_status": 401,
+          "replayed_status": 401,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.bare-scim",
+          "recorded_status": 308,
+          "replayed_status": 308,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.scim-slash",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.scim-v2",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.scim-unknown",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "frontdoor.scim-dotted",
+          "recorded_status": 401,
+          "replayed_status": 401,
+          "matches": true,
+          "error": null
+        }
+      ],
+      "exit_code": 0,
+      "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+      "replayed_at": "2026-12-28T07:49:50.041735Z",
+      "token_supplied": false
+    },
+    {
+      "fixture": "discovery.json",
+      "base_url": "https://scim.example.com",
+      "results": [
+        {
+          "name": "service-provider-config",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "schemas",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "resource-types",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        }
+      ],
+      "exit_code": 0,
+      "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+      "replayed_at": "2026-12-28T07:49:55.319812Z",
+      "token_supplied": true
+    },
+    {
+      "fixture": "discovery-truth-probes.json",
+      "base_url": "https://scim.example.com",
+      "results": [
+        {
+          "name": "users.create.d1",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "probe.bulk",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "probe.sort.ascending",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "probe.etag.patch-with-bogus-if-match",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "probe.etag.get-after",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "probe.change-password",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "probe.schema-by-id",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "probe.resource-type-by-id",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "probe.post-search",
+          "recorded_status": 501,
+          "replayed_status": 501,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.d1",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.get.d1",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        }
+      ],
+      "exit_code": 0,
+      "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+      "replayed_at": "2026-12-28T07:50:14.690982Z",
+      "token_supplied": true
+    },
+    {
+      "fixture": "lifecycle.json",
+      "base_url": "https://scim.example.com",
+      "results": [
+        {
+          "name": "users.create.l1",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.get.created",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.patch.deactivate",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.get.after-deactivate",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "deactivated.list[userName eq \"<u>\"]",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "deactivated.list[userName eq \"<u>\" and active eq false]",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "deactivated.list[userName eq \"<u>\" and active eq true]",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "deactivated.list[userName co \"e7b1ab23-l1\" and active eq false]",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.patch.reactivate",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.get.after-reactivate",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.delete",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.get.after-delete",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.filter.after-delete",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.recreate-same-external-id-and-username",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.get.recreated",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.filter.recreated",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.recreated",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.get.recreated",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        }
+      ],
+      "exit_code": 0,
+      "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+      "replayed_at": "2026-12-28T07:50:46.186045Z",
+      "token_supplied": true
+    },
+    {
+      "fixture": "filter-conformance.json",
+      "base_url": "https://scim.example.com",
+      "results": [
+        {
+          "name": "users.create.f1",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.create.f2",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.create.f3",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "groups.create.fg1",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "groups.create.fg2",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.userName-eq",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.id-eq",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.externalId-eq",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.userName-co",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.emails.value-eq",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.userName-eq-and-active",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "setup.deactivate.f3",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.userName-eq-and-active.deactivated-excluded",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.userName-eq.no-match",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.groups.displayName-eq",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.groups.id-eq",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.groups.externalId-eq",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.unsupported.name.givenName-sw",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.unsupported.meta.lastModified-gt",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.users.unsupported.userName-gt",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.groups.unsupported.name.givenName-sw",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.groups.unsupported.meta.lastModified-gt",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "filter.groups.unsupported.userName-gt",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "page.start1-count2",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "page.start3-count2",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "page.start4-count2",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "page.count100",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "page.count101",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "page.count1000",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "page.count0",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "page.startIndex0",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.group",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.group",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.user",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.user",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.user",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.get.group",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.get.group",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        }
+      ],
+      "exit_code": 0,
+      "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+      "replayed_at": "2026-12-28T07:51:52.998869Z",
+      "token_supplied": true
+    },
+    {
+      "fixture": "patch-conformance.json",
+      "base_url": "https://scim.example.com",
+      "results": [
+        {
+          "name": "users.create.p1",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.create.p2",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "users.create.p3",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "groups.create.pg",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.okta.patch",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.okta.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.okta-undo.patch",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.okta-undo.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.entra.patch",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.entra.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.entra-undo.patch",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.entra-undo.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.entra-string.patch",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.entra-string.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.entra-string-undo.patch",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.entra-string-undo.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.before-unknown-path",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.unknown-path.nickName",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.unknown-path.nickName.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.unknown-path.name.nickName",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "user.unknown-path.name.nickName.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.add",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.add.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.remove",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.remove.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.Add",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.Add.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.Remove",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.Remove.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.ADD",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.ADD.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.REMOVE",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.REMOVE.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.before-merge",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.merge",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.verb.merge.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-add",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-add.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-remove-selector",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-remove-selector.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.setup-before-replace",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.setup-before-replace.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-replace",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-replace.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-add-with-display",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-add-with-display.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-replace-with-display",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.member-replace-with-display.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.pathless-rename-own-id",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.pathless-rename-own-id.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.pathless-rename-other-id",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "group.pathless-rename-other-id.get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.group",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.user",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.user",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.user",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.get.group",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        }
+      ],
+      "exit_code": 0,
+      "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+      "replayed_at": "2026-12-28T07:53:38.965490Z",
+      "token_supplied": true
+    },
+    {
+      "fixture": "media-and-errors.json",
+      "base_url": "https://scim.example.com",
+      "results": [
+        {
+          "name": "users.create.e1",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "groups.create.eg",
+          "recorded_status": 201,
+          "replayed_status": 201,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "media.post-text-plain",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "media.post-text-plain.not-created",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.409.duplicate-username",
+          "recorded_status": 409,
+          "replayed_status": 409,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.409.duplicate-group-name",
+          "recorded_status": 409,
+          "replayed_status": 409,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.404.get-unknown-user",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.404.get-unknown-group",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.400.malformed-user-id",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.405.wrong-method",
+          "recorded_status": 405,
+          "replayed_status": 405,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.400.malformed-json",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.400.missing-userName",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "atomicity.pre-get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.404.patch-unknown-user",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.404.delete-unknown-user",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "atomicity.refused.invalid-path",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "atomicity.post-get",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.400.invalidSyntax.patch-verb",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.400.invalidFilter",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "error.400.invalidValue.unknown-member",
+          "recorded_status": 400,
+          "replayed_status": 400,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.group",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "cleanup.delete.user",
+          "recorded_status": 204,
+          "replayed_status": 204,
+          "matches": true,
+          "error": null
+        }
+      ],
+      "exit_code": 0,
+      "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+      "replayed_at": "2026-12-28T07:54:18.817273Z",
+      "token_supplied": true
+    },
+    {
+      "fixture": "break-glass.json",
+      "base_url": "https://scim.example.com",
+      "results": [
+        {
+          "name": "break-glass.list-all-users",
+          "recorded_status": 200,
+          "replayed_status": 200,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "break-glass.get",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "break-glass.patch-deactivate",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        },
+        {
+          "name": "break-glass.delete",
+          "recorded_status": 404,
+          "replayed_status": 404,
+          "matches": true,
+          "error": null
+        }
+      ],
+      "exit_code": 0,
+      "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+      "replayed_at": "2026-12-28T07:54:26.489431Z",
+      "token_supplied": true
+    }
+  ]
+}
