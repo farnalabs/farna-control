@@ -102,6 +102,20 @@
           :dismiss-icon="true"
           class="mb-4"
         />
+        <!-- FAR-3647: archived pipelines are hidden by default (the list request
+             carries no include_archived parameter). This is the only way back to
+             them from the list page, so it sits above the loading/error/empty/
+             table branches rather than inside the table branch — an empty or
+             failed list must not strand the user with the toggle unreachable. -->
+        <div class="mb-4 flex items-center">
+          <Checkbox
+            :model-value="showArchived"
+            :label="$t('views.PipelineListView.show_archived')"
+            class="flex items-center gap-2 text-sm"
+            data-testid="pipeline-list-show-archived"
+            @update:model-value="onToggleShowArchived"
+          />
+        </div>
         <div v-if="loading || !foldersReady">
           <!-- Reserve the mobile folder-filter row and the breadcrumb row that the
                real content renders above the table, so the table does not drop
@@ -182,6 +196,18 @@
             @root-click="onSelectFolder(null)"
           />
           <h2 v-else class="mb-4 text-base font-semibold text-foreground">{{ $t('views.PipelineListView.all_pipelines') }}</h2>
+          <!-- FAR-3647: the list is one page (page_size 100) and the folder
+               badges are derived from those loaded rows, so when the
+               archived-inclusive response reports more rows than the page
+               returned say so rather than presenting the counts as complete.
+               Only surfaced in archived mode so the default list is unchanged. -->
+          <p
+            v-if="archivedListTruncated"
+            class="mb-2 text-xs text-muted-foreground"
+            data-testid="pipeline-list-truncated-note"
+          >
+            {{ $t('views.PipelineListView.showing_first_loaded_of_total', { loaded: allPipelines.length, total: pipelinesResp.total }) }}
+          </p>
           <!-- Table / Tree view -->
           <DataCard padding="none" class="rounded-lg border border-border overflow-hidden">
             <p id="pipeline-list-table-scroll-instructions" class="sr-only">
@@ -245,8 +271,9 @@
                   <tr
                     v-else-if="row.type === 'pipeline'"
                     class="transition-colors hover:bg-muted/30"
+                    :class="{ 'bg-muted/10': isArchived(row.data as PipelineItem) }"
                     :data-testid="`pipeline-tree-row-${(row.data as PipelineItem).id}`"
-                    draggable="true"
+                    :draggable="!isArchived(row.data as PipelineItem)"
                     @dragstart="onPipelineDragStart(row.data as PipelineItem, $event)"
                     @dragover.prevent
                     @drop="onPipelineDrop(row.data as PipelineItem, $event)"
@@ -255,9 +282,21 @@
                       <span class="flex min-w-0 items-center gap-1.5">
                         <router-link
                           :to="`/pipelines/${(row.data as PipelineItem).id}/editor`"
-                          class="min-w-0 truncate font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          class="min-w-0 truncate font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          :class="isArchived(row.data as PipelineItem) ? 'text-muted-foreground' : 'text-foreground'"
                           data-testid="pipeline-tree-link"
                         >{{ (row.data as PipelineItem).name }}</router-link>
+                        <!-- FAR-3647: an archived row is only ever returned when the
+                             Show archived toggle is on, and it renders with a muted
+                             badge and row tint so it is never mistaken for an active
+                             pipeline. It supersedes the Paused badge: an archived
+                             pipeline is dormant regardless of its pause state, and
+                             unarchiving lands it Paused (which then shows below). -->
+                        <span
+                          v-if="isArchived(row.data as PipelineItem)"
+                          class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                          data-testid="pipeline-list-archived-badge"
+                        >{{ $t('views.PipelineListView.archived') }}</span>
                         <!-- FAR-1530: Paused is a first-class visible state (unlike archived,
                              which hides the row) — badge it so a paused pipeline is never
                              mistaken for a running one. Mirrors the editor's Archived badge.
@@ -266,7 +305,7 @@
                              reaches neither screen readers nor touch. Text colour is
                              --warning-text (WCAG AA), never text-warning. -->
                         <span
-                          v-if="isPaused(row.data as PipelineItem)"
+                          v-else-if="isPaused(row.data as PipelineItem)"
                           class="shrink-0 rounded bg-warning/20 px-1.5 py-0.5 text-[10px] font-medium text-warning-text"
                           data-testid="pipeline-list-paused-badge"
                           :title="pausedBadgeHelp(row.data as PipelineItem)"
@@ -436,6 +475,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import CardTable from '../components/ui/CardTable.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import DataCard from '../components/ui/DataCard.vue'
 import Field from '../components/ui/Field.vue'
 import FolderBreadcrumbs from '../components/ui/FolderBreadcrumbs.vue'
@@ -522,11 +562,24 @@ const TOGGLE_REQUEST_TIMEOUT_MS = 30000
 
 const selectedFolderId = ref<string | null>(null)
 
+// FAR-3647: archived pipelines (archived_at set) are hidden by the API unless
+// the list request opts in. The toggle defaults to OFF, which keeps the list
+// request and every count byte-identical to before — include_archived is only
+// sent when the user asks for archived rows.
+const showArchived = ref(false)
+
+function isArchived(p: PipelineItem): boolean {
+  return Boolean(p.archived_at)
+}
+
 const { loading, error, data: pipelinesResp, load: loadPipelines } = useDataFetch<PipelineListResponse>(
   async () => {
     const params: PipelinesQuery = { page_size: 100 }
     if (selectedFolderId.value) {
       params.folder_id = selectedFolderId.value
+    }
+    if (showArchived.value) {
+      params.include_archived = true
     }
     const response = await api.GET('/api/v1/pipelines', { params: { query: params } })
     return { data: response.data as unknown as PipelineListResponse | undefined, error: response.error }
@@ -535,6 +588,15 @@ const { loading, error, data: pipelinesResp, load: loadPipelines } = useDataFetc
 )
 
 const allPipelines = computed(() => pipelinesResp.value?.items ?? [])
+
+// The list request is a single page (page_size 100) and the folder badges are
+// derived client-side from those loaded rows, so when the archived-inclusive
+// response reports more rows than the page returned the folder badges are
+// partial. Surface that rather than presenting them as complete. Only in
+// archived mode, so the default list is unchanged.
+const archivedListTruncated = computed(
+  () => showArchived.value && pipelinesResp.value.total > allPipelines.value.length,
+)
 
 const foldersList = ref<FolderItem[]>([])
 const folderError = ref<string | null>(null)
@@ -618,6 +680,10 @@ const totalPipelineCount = ref(0)
 const folderPipelineCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const p of allPipelines.value) {
+    // FAR-3647: the folder badges are ACTIVE counts. Archived rows never
+    // inflate them; with the toggle off the API never returns an archived row
+    // anyway, so this only bites when the user asked for archived rows.
+    if (showArchived.value && isArchived(p)) continue
     if (p.folder_id) {
       counts[p.folder_id] = (counts[p.folder_id] || 0) + 1
     }
@@ -628,7 +694,14 @@ const folderPipelineCounts = computed(() => {
 
 async function loadTotalCount() {
   try {
-    const response = await api.GET('/api/v1/pipelines', { params: { query: { page_size: 1 } } })
+    // The All-pipelines badge is the server total (page_size 1). In archived
+    // mode it must match the scope of the archived-inclusive list beside it —
+    // never a silently active-only figure next to archived rows.
+    const query: PipelinesQuery = { page_size: 1 }
+    if (showArchived.value) {
+      query.include_archived = true
+    }
+    const response = await api.GET('/api/v1/pipelines', { params: { query } })
     if (response.data) {
       totalPipelineCount.value = (response.data as { total?: number }).total ?? 0
     }
@@ -712,6 +785,15 @@ function onSelectFolder(folderId: string | null) {
   selectedFolderId.value = folderId
   void loadPipelines()
   void loadFolders()
+  void loadTotalCount()
+}
+
+function onToggleShowArchived(next: boolean) {
+  showArchived.value = next
+  // Re-issue the list (and the All-pipelines total badge) under the new
+  // include_archived scope, keeping the current folder filter. The folder list
+  // itself does not change with the toggle.
+  void loadPipelines()
   void loadTotalCount()
 }
 
@@ -904,9 +986,13 @@ function isFolderExpanded(folderId: string): boolean {
   return expandedFolders.value.has(folderId) || folderId === selectedFolderId.value
 }
 
+// The displayed folder-row count stays an ACTIVE count in archived mode:
+// archived rows never inflate it (toggle off already means the API returned
+// none, so this is a no-op there).
 const pipelineFolderCount = computed(() => {
   const count = new Map<string, number>()
   for (const p of filteredPipelines.value) {
+    if (showArchived.value && isArchived(p)) continue
     if (p.folder_id) {
       count.set(p.folder_id, (count.get(p.folder_id) || 0) + 1)
     }
@@ -919,15 +1005,18 @@ const treeRows = computed<TreeRow[]>(() => {
   const sortedFolders = [...foldersList.value].sort((a, b) => a.name.localeCompare(b.name))
 
   for (const folder of sortedFolders) {
-    const pipelineCount = pipelineFolderCount.value.get(folder.id) || 0
-    if (pipelineCount === 0) continue
+    // A folder renders when it holds ANY row in the current view — including
+    // archived rows when the toggle is on — even when its active count (the
+    // displayed badge) is zero. Gating on the active count would hide an
+    // archived-only folder and make its archived rows unreachable.
+    const folderPipelines = filteredPipelines.value
+      .filter(p => p.folder_id === folder.id)
+      .sort((a, b) => a.name.localeCompare(b.name))
+    if (folderPipelines.length === 0) continue
 
     rows.push({ type: 'folder', depth: 0, data: folder })
 
     if (isFolderExpanded(folder.id)) {
-      const folderPipelines = filteredPipelines.value
-        .filter(p => p.folder_id === folder.id)
-        .sort((a, b) => a.name.localeCompare(b.name))
       for (const p of folderPipelines) {
         rows.push({ type: 'pipeline', depth: 1, data: p })
       }
@@ -986,6 +1075,17 @@ interface ActionMenuItem {
 const actionMenuItems = computed<ActionMenuItem[]>(() => {
   const p = actionMenuPipeline.value
   if (!p) return []
+  // FAR-3647: an archived pipeline is dormant. The only actions that make
+  // sense on an archived row are opening it (the editor still loads) and
+  // unarchiving it (the same permission-gated endpoint as before). Rename,
+  // Archive, Pause/Resume, Move to folder and Delete stay hidden until the
+  // pipeline is active again.
+  if (isArchived(p)) {
+    return [
+      { label: t('views.PipelineListView.open_in_editor'), command: () => router.push(`/pipelines/${p.id}/editor`) },
+      { label: t('views.PipelineListView.unarchive'), command: () => handleUnarchive(p) },
+    ]
+  }
   const circuitBreakerBlocked = p.run_enabled === false && p.run_disabled_reason === 'circuit_breaker'
   return [
     { label: t('views.PipelineListView.runs'), command: () => router.push({ name: 'runs-list', query: { pipeline_id: p.id } }) },
@@ -994,9 +1094,7 @@ const actionMenuItems = computed<ActionMenuItem[]>(() => {
       command: () => router.push({ path: '/variants/compare', query: { pipeline_id: p.id } }),
     },
     { label: t('views.PipelineListView.rename'), command: () => openRename(p) },
-    ...(!p.archived_at
-      ? [{ label: t('views.PipelineListView.archive'), command: () => handleArchive(p) }]
-      : [{ label: t('views.PipelineListView.unarchive'), command: () => handleUnarchive(p) }]),
+    { label: t('views.PipelineListView.archive'), command: () => handleArchive(p) },
     ...(p.run_enabled === false
       ? [{
           label: t('views.PipelineListView.resume'),
@@ -1095,13 +1193,29 @@ async function handleArchive(p: PipelineItem) {
   }
 }
 
+// FAR-3647: unarchive returns the pipeline in its new state — archived_at
+// cleared and Paused (run_enabled=false), because the backend lands an
+// unarchived pipeline paused so a dormant pipeline never surprise-fires.
+// Overlay that returned row on the reloaded list so the row renders Paused
+// from the response the action produced, even if the list read raced it.
+function applyReturnedPipeline(returned: Partial<PipelineItem> & { id: string }) {
+  const current = pipelinesResp.value
+  pipelinesResp.value = {
+    ...current,
+    items: current.items.map((item): PipelineItem => (item.id === returned.id ? { ...item, ...returned } : item)),
+  }
+}
+
 async function handleUnarchive(p: PipelineItem) {
   actionError.value = null
   try {
-    throwOnError(await withTimeout(api.POST('/api/v1/pipelines/{pipeline_id}/unarchive', {
+    const returned = throwOnError(await withTimeout(api.POST('/api/v1/pipelines/{pipeline_id}/unarchive', {
       params: { path: { pipeline_id: p.id } },
     }), TOGGLE_REQUEST_TIMEOUT_MS, 'Unarchive pipeline'))
     await loadPipelines()
+    if (returned?.id) {
+      applyReturnedPipeline(returned)
+    }
   } catch (e) {
     actionError.value = formatApiError(e)
   }
