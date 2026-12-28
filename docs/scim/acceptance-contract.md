@@ -1,6 +1,6 @@
 # SCIM 2.0 acceptance contract (FAR-3218)
 
-Status: **frozen contract, live capture blocked** (see [baseline.md](baseline.md)).
+Status: **frozen contract, no criterion passed yet** (see [baseline.md](baseline.md)).
 
 This document is the acceptance contract for the SCIM 2.0 conformance epic
 (FAR-3217). It exists because the unit and BDD suites are green while genuine
