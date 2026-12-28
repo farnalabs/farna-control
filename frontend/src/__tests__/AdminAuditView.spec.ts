@@ -23,6 +23,14 @@ vi.mock('../lib/api/client', () => ({
 import AdminAuditView from '../views/AdminAuditView.vue'
 import StateTabs from '../components/shared/StateTabs.vue'
 import { api, getAccessToken } from '../lib/api/client'
+import type { paths } from '../lib/api/schema'
+
+type AuditListQuery = NonNullable<paths['/api/v1/admin/audit']['get']['parameters']['query']>
+type AuditListCall = [url: string, init?: { params?: { query?: AuditListQuery } }]
+
+function isAuditListCall(call: unknown[]): call is AuditListCall {
+  return call[0] === '/api/v1/admin/audit'
+}
 
 const auditEvent = (id: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -271,8 +279,8 @@ describe('AdminAuditView — pagination', () => {
     const wrapper = await mountLoaded()
     const prev = () => wrapper.find('[data-testid="admin-audit-previous"]')
     const queryCursors = () => (api.GET as Mock).mock.calls
-      .filter((c: unknown[]) => c[0] === '/api/v1/admin/audit')
-      .map((c: any[]) => c[1].params.query.cursor)
+      .filter(isAuditListCall)
+      .map((c) => c[1]?.params?.query?.cursor)
     expect(prev().attributes('disabled')).toBeDefined()
 
     await wrapper.find('[data-testid="admin-audit-next"]').trigger('click')

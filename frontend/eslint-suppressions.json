@@ -9,11 +9,6 @@
       "count": 11
     }
   },
-  "src/__tests__/AdminAuditView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/AdminCostBreakdownView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 21
