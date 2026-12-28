@@ -46,7 +46,7 @@ def test_revision_continues_the_single_linear_head() -> None:
     assert module.revision == "0405_observability_alert_trigger"
     assert module.down_revision == "0404_observation_capture_redaction"
     head = assert_single_linear_head(script_directory())
-    assert head == "0405_observability_alert_trigger"
+    assert head == "0406_break_glass_function_ownership"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:
