@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "2fd785e6b386dd8a461fdd5fb309ecb459aeb0be",
-  "batch_head_sha": "88a13407caa8f2688195b64f5290fc12c72f3be6",
+  "batch_head_sha": "e187d77dd16d4d4b966965708e34b5cb07a25d12",
   "batch_id": "1798471829-326d9d94",
   "branch": "batch/1798471829-326d9d94",
-  "checkpointed_at": "2026-12-28T15:30:46Z",
+  "checkpointed_at": "2026-12-28T15:30:50Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 2,
       "pr_number": 4893
+    },
+    {
+      "checkpointed_at": "2026-12-28T15:30:50Z",
+      "head_sha": "e187d77dd16d4d4b966965708e34b5cb07a25d12",
+      "included_count": 2,
+      "pending_count": 1,
+      "pr_number": 4894
     }
   ],
   "created_at": "2026-12-28T15:30:29Z",
@@ -78,13 +85,7 @@
       ],
       "number": 4893,
       "title": "fix(FAR-3690): refuse another pipeline's snapshot when saving a variant group"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3670-pr-gate",
       "head_sha": "8f63683b97e90920da9f9f1de6a4d97e3902beda",
@@ -97,7 +98,13 @@
       ],
       "number": 4894,
       "title": "ci(tests): run the ADR 070 RLS gate on the PR tier"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "sonarqube/code-smells-9",
       "head_sha": "e4684ba9f22dac0cf75ebf039b2afbfc830c9eb4",
@@ -114,6 +121,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T15:30:46Z",
+  "updated_at": "2026-12-28T15:30:50Z",
   "version": 1
 }
