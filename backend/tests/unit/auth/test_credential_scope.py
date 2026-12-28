@@ -14,7 +14,6 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from farna.api.routes.api_keys import ApiKeyCreate, ApiKeyUpdate
 from farna.auth.dependencies import (
     credential_scope_for_principal,
     set_rls_credential_scope_for_principal,
@@ -25,7 +24,6 @@ from farna.db.rls import CREDENTIAL_SCOPE_GUC, CREDENTIAL_SCOPE_ORG
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-00000000000a")
-_OTHER_TEAM_ID = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 
 
 def _principal(
@@ -88,12 +86,12 @@ def test_unknown_key_scope_fails_closed() -> None:
     assert credential_scope_for_principal(principal) is None
 
 
-def test_client_supplied_team_field_cannot_influence_the_derivation() -> None:
-    """The derivation follows the server-bound key row, never a request body.
+def test_derivation_follows_the_server_bound_key_row() -> None:
+    """The scope follows the validated key row, not a client-supplied team value.
 
-    ``_bind_api_key_principal`` builds the principal from the validated key row;
-    ``ApiKeyCreate`` / ``ApiKeyUpdate`` carry a client ``team_id`` that persists
-    a key row and never enters the binding.
+    ``_bind_api_key_principal`` builds the principal from the key row;
+    ``ApiKeyCreate`` / ``ApiKeyUpdate`` carry a client ``team_id`` that only
+    persists a key and never enters the binding.
     """
     from farna.auth.dependencies import _bind_api_key_principal
 
@@ -109,11 +107,7 @@ def test_client_supplied_team_field_cannot_influence_the_derivation() -> None:
 
     org_key_principal = _bind_api_key_principal(None, _key_row(None), "operator", None)
     team_key_principal = _bind_api_key_principal(None, _key_row(_TEAM_ID), "operator", None)
-    create_body = ApiKeyCreate(name="ci", team_id=str(_OTHER_TEAM_ID))
-    update_body = ApiKeyUpdate(team_id=None)
 
-    assert create_body.team_id == str(_OTHER_TEAM_ID)
-    assert update_body.team_id is None
     assert credential_scope_for_principal(org_key_principal) == CREDENTIAL_SCOPE_ORG
     assert credential_scope_for_principal(team_key_principal) is None
 

@@ -27,8 +27,7 @@ from pathlib import Path
 
 from tests.unit._source_scan import iter_source_text
 
-# The app import builds the database engine at import time; keep this file
-# runnable standalone like the other app-importing architecture tests.
+# App import needs these env defaults so this test runs standalone.
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://localhost/test")
 os.environ.setdefault("SECRET_KEY", "a" * 32)
 os.environ.setdefault("FERNET_KEY", "a" * 32)

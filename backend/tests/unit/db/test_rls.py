@@ -275,9 +275,6 @@ class TestCheckoutResetListener:
             # survive a pool checkout, or a later request sharing the connection
             # would inherit a four-table widening.
             "app.bootstrap_context",
-            # ADR 070 §5: the org-scoped-credential arm must never survive a pool
-            # checkout, or a later request sharing the connection would inherit
-            # org-wide visibility.
             "app.credential_scope",
         ):
             assert any(f"set_config('{config_name}'" in sql for sql in executed_sql)
@@ -589,7 +586,6 @@ class TestSetRlsCredentialScope:
         assert call_args is not None
         assert str(call_args[0][0]) == "SELECT set_config(:name, :scope, true)"
         assert call_args[0][1] == {"name": CREDENTIAL_SCOPE_GUC, "scope": CREDENTIAL_SCOPE_ORG}
-        # The GUC name is the constant the checkout reset also clears.
         assert CREDENTIAL_SCOPE_GUC in _RLS_CONFIG_NAMES
         assert CREDENTIAL_SCOPE_GUC == "app.credential_scope"
 

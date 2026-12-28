@@ -72,10 +72,7 @@ async def _cleanup(db_engine: AsyncEngine, seed: _AuditSeed) -> None:
     org = str(seed.org_id)
     accounts = [str(seed.account_a), str(seed.account_b)]
     async with db_engine.connect() as conn, conn.begin():
-        # ``audit_events`` is append-only (a BEFORE DELETE trigger rejects a
-        # plain DELETE). Teardown runs as the superuser test role and switches
-        # the transaction to replica mode so the seeded rows can be removed;
-        # SET LOCAL reverts at commit.
+        # session_replication_role=replica lets teardown delete append-only rows
         await conn.execute(text("SET LOCAL session_replication_role = replica"))
         for statement in (
             "DELETE FROM audit_events WHERE organisation_id = :org",
@@ -114,8 +111,6 @@ async def test_list_audit_events_is_team_blind_under_a_team_guc(
         assert str(audit_seed.event_a) in ids
         assert str(audit_seed.event_b) in ids
 
-        # The team clause was widened (execution_context=true) BEFORE the event
-        # read and restored AFTER it — the observable proof of team-blindness.
         widen_index = _index_of(recorded.sql, "set_config('app.execution_context', 'true', true)")
         read_index = _index_of(recorded.sql, "FROM audit_events")
         restore_index = _index_of(recorded.sql, "set_config('app.execution_context', :exec_ctx, true)")

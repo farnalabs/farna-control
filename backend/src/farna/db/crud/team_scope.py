@@ -218,6 +218,10 @@ async def team_blind_org_scope(session: AsyncSession, org_id: uuid.UUID) -> Asyn
     Off Postgres there is no team RLS policy (the tenant filter scopes by org
     only), so reads are already team-blind and nothing is issued - there is no
     widen to bound, and no reachable cross-tenant grant.
+
+    If the wrapped block raises, the caller's rollback discards the LOCAL widen.
+    The helper still attempts the restore; a restore failure on the aborted
+    transaction is logged and the block's original error propagates.
     """
     if await _resolve_dialect(session) != "postgresql":
         yield
