@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "b245a45051351ab07282e7b649f58dc374b47e9a",
-  "batch_head_sha": "0c240f9507c9f0c6e50c9613ed0b62abe5bb8f07",
+  "batch_head_sha": "63c2317e1b9b263870e61d29b9b1a784cb805ceb",
   "batch_id": "1798480826-ca9c59c9",
   "branch": "batch/1798480826-ca9c59c9",
-  "checkpointed_at": "2026-12-28T18:00:43Z",
+  "checkpointed_at": "2026-12-28T18:00:46Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 1,
       "pr_number": 4903
+    },
+    {
+      "checkpointed_at": "2026-12-28T18:00:46Z",
+      "head_sha": "63c2317e1b9b263870e61d29b9b1a784cb805ceb",
+      "included_count": 2,
+      "pending_count": 0,
+      "pr_number": 4908
     }
   ],
   "created_at": "2026-12-28T18:00:26Z",
@@ -117,13 +124,7 @@
       ],
       "number": 4903,
       "title": "feat(FAR-3653) [partial]: watchdog class cap and execution attempt count on runs"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3697-drop-doks",
       "head_sha": "c5bf7afa1e05e14d6058410be5d47b0f6b671f43",
@@ -140,8 +141,13 @@
       "title": "fix(FAR-3697): drop DOKS from managed conformance rotation"
     }
   ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T18:00:43Z",
+  "updated_at": "2026-12-28T18:00:46Z",
   "version": 1
 }
