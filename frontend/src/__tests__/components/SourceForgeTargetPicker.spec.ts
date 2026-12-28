@@ -140,6 +140,39 @@ describe('SourceForgeTargetPicker', () => {
     ])
   })
 
+  it('uses the descriptor terminology prop over the provider default', async () => {
+    standardApi({
+      pullRequests: listResponse('github', [{ number: 7, title: 'Fix bug', target_branch: 'main' }]),
+    })
+    const wrapper = mountPicker({
+      goal: 'review_pr',
+      terminology: { repository: 'project', pull_request: 'merge request', review: 'approval' },
+    })
+    await settle()
+
+    expect(wrapper.text()).toContain('Choose the project')
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    expect(wrapper.text()).toContain('Merge request')
+  })
+
+  it('never emits a complete review target when the declared capabilities lack review support', async () => {
+    standardApi({
+      pullRequests: listResponse('github', [{ number: 7, title: 'Fix bug', target_branch: 'main' }]),
+    })
+    const wrapper = mountPicker({
+      goal: 'review_pr',
+      capabilities: ['list_repositories', 'list_branches', 'list_pull_requests', 'get_pull_request'],
+    })
+    await settle()
+
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(false)
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([null])
+  })
+
   it('requires a workspace context before listing Bitbucket repositories', async () => {
     standardApi({ repositories: listResponse('bitbucket', [{ id: 'bt', name: 'team/app', default_branch: 'master' }]) })
     const wrapper = mountPicker({ provider: 'bitbucket' })

@@ -144,4 +144,22 @@ describe('SourceLocalWorkspace', () => {
       { kind: 'local', workspaceFolderId: '11111111-1111-1111-1111-111111111111', readOnly: false, folderName: 'App code' },
     ])
   })
+
+  it('emits restore-settled after the capability load concludes so a pending restore can resolve', async () => {
+    getMock.mockResolvedValue({ data: capability([folder()]), error: undefined })
+    const wrapper = mountWorkspace({
+      initialSelection: {
+        kind: 'local',
+        workspaceFolderId: '11111111-1111-1111-1111-111111111111',
+        readOnly: false,
+        folderName: 'App code',
+      },
+    })
+    await settle()
+
+    expect(wrapper.emitted('restore-settled')).toHaveLength(1)
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { kind: 'local', workspaceFolderId: '11111111-1111-1111-1111-111111111111', readOnly: false, folderName: 'App code' },
+    ])
+  })
 })

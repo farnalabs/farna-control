@@ -28,14 +28,17 @@
         :goal="goal"
         :initial-selection="initialForgeSelection"
         @connected="handleConnected"
+        @restore-settled="settleRestore"
       />
       <SourceForgeTargetPicker
-        v-if="connected"
+        v-if="connected && connectedGoalSupported"
         :key="connected.connectorId"
         :connector-id="connected.connectorId"
         :provider="connected.provider"
         :goal="goal"
         :initial-target="initialTargetForConnector(connected.connectorId)"
+        :terminology="connected.terminology"
+        :capabilities="connected.capabilities"
         @update:value="forgeTarget = $event"
       />
     </template>
@@ -44,6 +47,7 @@
       v-else
       :initial-selection="initialLocalSelection"
       @update:value="localValue = $event"
+      @restore-settled="settleRestore"
     />
   </section>
 </template>
@@ -56,6 +60,7 @@ import SourceForgeConnection from './SourceForgeConnection.vue'
 import SourceForgeTargetPicker from './SourceForgeTargetPicker.vue'
 import SourceLocalWorkspace from './SourceLocalWorkspace.vue'
 import {
+  goalSupportedByCapabilities,
   goalUsesPullRequest,
   isForgeSelectionComplete,
   isLocalSelectionComplete,
@@ -84,10 +89,20 @@ const { t } = useI18n()
 
 type SourceKind = 'forge' | 'local'
 
-const sourceKind = ref<SourceKind>(props.initialSelection?.kind === 'local' ? 'local' : 'forge')
+// Captured at setup: a binding parent writes an emitted null back into
+// `initialSelection`, so the restore source must not be read from props after
+// mount. Restored owner/repository/ref/PR survive that write-back and a
+// remount (the Change setup path).
+const restoredSelection = props.initialSelection
+
+const sourceKind = ref<SourceKind>(restoredSelection?.kind === 'local' ? 'local' : 'forge')
 const connected = ref<SourceConnectedEvent | null>(null)
 const forgeTarget = ref<SourceForgeTarget | null>(null)
 const localValue = ref<OnboardingLocalSourceSelection | null>(null)
+// A restored selection is pending until its connector/folder is re-verified.
+// Do not emit update:selection(null) while pending: that would wipe the
+// parent's stored selection before the async restore can complete.
+const restorePending = ref(restoredSelection !== null)
 
 const kindOptions = computed<RadioOption<SourceKind>[]>(() => [
   {
@@ -104,15 +119,18 @@ const kindOptions = computed<RadioOption<SourceKind>[]>(() => [
   },
 ])
 
-const initialForgeSelection = computed<OnboardingForgeSourceSelection | null>(() => (
-  props.initialSelection?.kind === 'forge' ? props.initialSelection : null
-))
-const initialLocalSelection = computed<OnboardingLocalSourceSelection | null>(() => (
-  props.initialSelection?.kind === 'local' ? props.initialSelection : null
-))
+const initialForgeSelection: OnboardingForgeSourceSelection | null =
+  restoredSelection?.kind === 'forge' ? restoredSelection : null
+const initialLocalSelection: OnboardingLocalSourceSelection | null =
+  restoredSelection?.kind === 'local' ? restoredSelection : null
+
+const connectedGoalSupported = computed(() => {
+  const current = connected.value
+  return current !== null && goalSupportedByCapabilities(current.capabilities, props.goal)
+})
 
 function initialTargetForConnector(connectorId: string): SourceForgeTarget | null {
-  const initial = props.initialSelection
+  const initial = restoredSelection
   if (!initial || initial.kind !== 'forge' || initial.connectorId !== connectorId) return null
   return {
     owner: initial.owner,
@@ -129,6 +147,7 @@ const selection = computed<OnboardingSourceSelection | null>(() => {
   const connection = connected.value
   const target = forgeTarget.value
   if (!connection || !target) return null
+  if (!goalSupportedByCapabilities(connection.capabilities, props.goal)) return null
   const candidate: OnboardingForgeSourceSelection = {
     kind: 'forge',
     connectorId: connection.connectorId,
@@ -142,11 +161,30 @@ const selection = computed<OnboardingSourceSelection | null>(() => {
   return isForgeSelectionComplete(candidate, props.goal) ? candidate : null
 })
 
+function settleRestore(): void {
+  if (!restorePending.value) return
+  restorePending.value = false
+  if (selection.value === null) {
+    emit('update:selection', null)
+    emit('update:ready', false)
+  }
+}
+
 watch(
   selection,
   next => {
-    emit('update:selection', next)
-    emit('update:ready', next !== null)
+    if (next !== null) {
+      restorePending.value = false
+      emit('update:selection', next)
+      emit('update:ready', true)
+      return
+    }
+    if (restorePending.value) {
+      emit('update:ready', false)
+      return
+    }
+    emit('update:selection', null)
+    emit('update:ready', false)
   },
   { immediate: true },
 )
@@ -163,9 +201,10 @@ watch(sourceKind, (kind) => {
   if (kind === 'local') {
     connected.value = null
     forgeTarget.value = null
-    return
+  } else {
+    localValue.value = null
   }
-  localValue.value = null
+  settleRestore()
 })
 </script>
 

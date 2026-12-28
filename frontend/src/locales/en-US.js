@@ -6565,8 +6565,8 @@ export default {
           "workspace": "Workspace"
         },
         "scope": {
-          "heading": "Least-privilege scopes for this job",
-          "note": "Grant only these scopes for the selected job. The forge connection must also pass the connection check.",
+          "heading": "Pipeline job capabilities (least privilege)",
+          "note": "These are Farna Control pipeline capability names for the selected job, not forge token scopes. Grant the forge token scopes listed below.",
           "repository_read": "Read the {repository}",
           "contents_write": "Write files on a branch",
           "branch_create": "Create branches",
@@ -6575,9 +6575,21 @@ export default {
           "pr_create": "Open a {pullRequest}",
           "pr_review": "Post the {review} on a {pullRequest}"
         },
+        "token_scopes": {
+          "heading": "{provider} token scopes required to connect",
+          "github_note": "Classic personal access tokens need repo and read:org. Fine-grained tokens need contents:read, contents:write and pull_requests:write.",
+          "gitlab_note": "Grant api, or grant both read_api and write_repository; the connection check verifies all three scopes are covered.",
+          "gitea_note": "The Gitea connection check verifies these token scopes.",
+          "bitbucket_note": "Use an app password or OAuth token with repository and pull request read/write access; the connection check verifies the authenticated user.",
+          "azure_repos_note": "Use a personal access token with Code read and write; the connection check also verifies your profile."
+        },
+        "unsupported": {
+          "title": "This forge cannot run the selected job",
+          "message": "{provider} does not declare the capabilities this job requires: {capabilities}. Choose another forge to continue."
+        },
         "errors": {
           "missing_access": "The token cannot access this source. Check that it has access to the repository or workspace.",
-          "missing_scope": "The token is missing required scopes for this forge. Grant the least-privilege scopes shown for this job and try again.",
+          "missing_scope": "The token is missing required scopes for this forge. Grant the forge token scopes shown for this connection and try again.",
           "rate_limited": "The forge is rate limiting requests. Wait a moment and try again.",
           "not_found": "The repository, branch or pull request could not be found. Check the values and try again.",
           "unsupported": "This forge does not support the requested operation.",
@@ -6585,6 +6597,7 @@ export default {
           "invalid_credentials": "The forge rejected these credentials. Check the token and try again.",
           "unreachable": "The forge could not be reached. Check the API base URL and network, then try again.",
           "invalid_input": "The connection details are not valid. Check the values and try again.",
+          "already_exists": "A connector with this name already exists. Select the existing connection from the list, or reload the list to refresh it.",
           "provider_error": "The forge request failed. Try again or check the connection."
         },
         "connection": {

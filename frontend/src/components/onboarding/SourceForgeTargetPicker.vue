@@ -19,55 +19,23 @@
     </div>
 
     <template v-if="mode === 'manual'">
-      <div v-if="ownerRequired" class="space-y-1">
-        <label :for="`${idPrefix}-manual-owner`" class="block text-sm font-medium">{{ ownerNoun }}</label>
-        <Input
-          :id="`${idPrefix}-manual-owner`"
-          v-model="manualOwner"
-          type="text"
-          class="w-full min-h-11 rounded-lg border border-input bg-background px-3 py-2 text-sm"
-          :placeholder="$t('components.onboarding.OnboardingSourceStep.picker.owner_placeholder', { noun: ownerNoun.toLowerCase() })"
-          data-testid="first-run-wizard-source-manual-owner"
-        />
-      </div>
-      <div class="space-y-1">
-        <label :for="`${idPrefix}-manual-repository`" class="block text-sm font-medium">{{ repositoryNoun }}</label>
-        <Input
-          :id="`${idPrefix}-manual-repository`"
-          v-model="manualRepository"
-          type="text"
-          class="w-full min-h-11 rounded-lg border border-input bg-background px-3 py-2 text-sm"
-          :placeholder="$t('components.onboarding.OnboardingSourceStep.picker.repository_placeholder', { repository: repositoryNounLower })"
-          data-testid="first-run-wizard-source-manual-repository"
-        />
-      </div>
-      <div class="space-y-1">
-        <label :for="`${idPrefix}-manual-ref`" class="block text-sm font-medium">
-          {{ $t('components.onboarding.OnboardingSourceStep.picker.ref_label') }}
-        </label>
-        <Input
-          :id="`${idPrefix}-manual-ref`"
-          v-model="manualRef"
-          type="text"
-          class="w-full min-h-11 rounded-lg border border-input bg-background px-3 py-2 text-sm"
-          :placeholder="$t('components.onboarding.OnboardingSourceStep.picker.ref_placeholder')"
-          data-testid="first-run-wizard-source-manual-ref"
-        />
-      </div>
-      <div v-if="usesPullRequest" class="space-y-1">
-        <label :for="`${idPrefix}-manual-pr`" class="block text-sm font-medium">
-          {{ $t('components.onboarding.OnboardingSourceStep.picker.pull_request_number_label', { pullRequest: pullRequestNoun }) }}
-        </label>
-        <Input
-          :id="`${idPrefix}-manual-pr`"
-          v-model="manualPrNumber"
-          type="text"
-          inputmode="numeric"
-          class="w-full min-h-11 rounded-lg border border-input bg-background px-3 py-2 text-sm"
-          :placeholder="$t('components.onboarding.OnboardingSourceStep.picker.pull_request_number_placeholder')"
-          data-testid="first-run-wizard-source-manual-pr"
-        />
-      </div>
+      <SourceForgeTargetManualForm
+        :id-prefix="idPrefix"
+        :owner-required="ownerRequired"
+        :owner-noun="ownerNoun"
+        :repository-noun="repositoryNoun"
+        :repository-noun-lower="repositoryNounLower"
+        :pull-request-noun="pullRequestNoun"
+        :uses-pull-request="usesPullRequest"
+        :owner="manualOwner"
+        :repository="manualRepository"
+        :branch-ref="manualRef"
+        :pull-request-number="manualPrNumber"
+        @update:owner="manualOwner = $event"
+        @update:repository="manualRepository = $event"
+        @update:branch-ref="manualRef = $event"
+        @update:pull-request-number="manualPrNumber = $event"
+      />
     </template>
 
     <template v-else>
@@ -135,7 +103,7 @@
         </template>
       </ErrorAlert>
       <EmptyState
-        v-else-if="repositoriesLoaded && repositories.length === 0"
+        v-else-if="repositoriesLoaded && repoOptions.length === 0"
         variant="bare"
         :title="$t('components.onboarding.OnboardingSourceStep.picker.empty_repositories_title', { repository: repositoryNounLower })"
         :description="$t('components.onboarding.OnboardingSourceStep.picker.empty_repositories_description')"
@@ -153,7 +121,7 @@
         </Button>
       </EmptyState>
 
-      <div v-if="!repoLoading && !repoError && repositories.length > 0" class="space-y-1">
+      <div v-if="!repoLoading && !repoError && repoOptions.length > 0" class="space-y-1">
         <label :for="`${idPrefix}-repository`" class="block text-sm font-medium">{{ repositoryNoun }}</label>
         <AppSelect
           :aria-label="repositoryNoun"
@@ -168,7 +136,7 @@
         />
       </div>
 
-      <template v-if="selectedRepository !== null">
+      <template v-if="hasSelectedRepository">
         <div class="space-y-1">
           <label :for="`${idPrefix}-ref`" class="block text-sm font-medium">
             {{ $t('components.onboarding.OnboardingSourceStep.picker.ref_label') }}
@@ -301,37 +269,39 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, type components } from '@/lib/api/client'
 import AppSelect from '../shared/AppSelect.vue'
 import Button from '../ui/Button.vue'
 import EmptyState from '../shared/EmptyState.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Input from '../ui/Input.vue'
+import SourceForgeTargetManualForm from './SourceForgeTargetManualForm.vue'
 import {
-  classifySourceError,
-  goalUsesPullRequest,
+  CODE_SOURCE_PROVIDER_PROFILES,
   ownerContextNoun,
-  parseRepositoryItem,
-  providerNeedsContextOwnerForListing,
-  providerRequiresOwner,
+  terminologyKey,
+  type CodeSourceCapability,
   type CodeSourceProviderId,
+  type CodeSourceTerminology,
   type SourceErrorKind,
   type SourceForgeTarget,
 } from '../../composables/onboardingSourceSelection'
+import { useSourceForgeTargetPicker } from '../../composables/useSourceForgeTargetPicker'
 import type { FirstRunGoal } from '../../stores/onboardingFirstRun'
-
-type CodeSourceListItem = components['schemas']['CodeSourceListItem']
 
 const props = withDefaults(defineProps<{
   connectorId: string
   provider: CodeSourceProviderId
   goal?: FirstRunGoal
   initialTarget?: SourceForgeTarget | null
+  terminology?: CodeSourceTerminology | null
+  capabilities?: readonly CodeSourceCapability[] | null
 }>(), {
   goal: 'find_bug',
   initialTarget: null,
+  terminology: null,
+  capabilities: null,
 })
 
 const emit = defineEmits<{
@@ -341,20 +311,16 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const idPrefix = 'first-run-wizard-source'
 
-const usesPullRequest = computed(() => goalUsesPullRequest(props.goal))
-const needsOwnerContext = computed(() => providerNeedsContextOwnerForListing(props.provider))
-const ownerRequired = computed(() => providerRequiresOwner(props.provider))
+const profile = computed(() => CODE_SOURCE_PROVIDER_PROFILES[props.provider])
+const resolvedTerminology = computed<CodeSourceTerminology>(() => props.terminology ?? profile.value.terminology)
+const resolvedCapabilities = computed<readonly CodeSourceCapability[]>(() => props.capabilities ?? profile.value.capabilities)
 
-const repositoryNoun = computed(() => (
-  props.provider === 'gitlab'
-    ? t('components.onboarding.OnboardingSourceStep.terminology.project')
-    : t('components.onboarding.OnboardingSourceStep.terminology.repository')
+const repositoryNoun = computed(() => t(
+  `components.onboarding.OnboardingSourceStep.terminology.${terminologyKey(resolvedTerminology.value.repository, 'repository')}`,
 ))
 const repositoryNounLower = computed(() => repositoryNoun.value.toLowerCase())
-const pullRequestNoun = computed(() => (
-  props.provider === 'gitlab'
-    ? t('components.onboarding.OnboardingSourceStep.terminology.merge_request')
-    : t('components.onboarding.OnboardingSourceStep.terminology.pull_request')
+const pullRequestNoun = computed(() => t(
+  `components.onboarding.OnboardingSourceStep.terminology.${terminologyKey(resolvedTerminology.value.pull_request, 'pull_request')}`,
 ))
 const ownerNoun = computed(() => {
   const noun = ownerContextNoun(props.provider)
@@ -363,340 +329,59 @@ const ownerNoun = computed(() => {
   return t('components.onboarding.OnboardingSourceStep.terminology.owner')
 })
 
-const mode = ref<'pick' | 'manual'>(props.initialTarget ? 'manual' : 'pick')
-
-const ownerContext = ref(props.initialTarget?.owner ?? '')
-const repositories = ref<CodeSourceListItem[]>([])
-const repositoriesLoaded = ref(false)
-const repoLoading = ref(false)
-const repoError = ref<SourceErrorKind | null>(null)
-const selectedRepoKey = ref<string | null>(null)
-
-const branches = ref<CodeSourceListItem[]>([])
-const branchesLoaded = ref(false)
-const branchLoading = ref(false)
-const branchError = ref<SourceErrorKind | null>(null)
-const selectedRef = ref('')
-const branchManual = ref(false)
-const manualSelectedRef = ref('')
-
-const pullRequests = ref<CodeSourceListItem[]>([])
-const pullRequestsLoaded = ref(false)
-const prLoading = ref(false)
-const prError = ref<SourceErrorKind | null>(null)
-const selectedPrNumber = ref<string | null>(null)
-
-const manualOwner = ref(props.initialTarget?.owner ?? '')
-const manualRepository = ref(props.initialTarget?.repository ?? '')
-const manualRef = ref(props.initialTarget?.ref ?? 'main')
-const manualPrNumber = ref(props.initialTarget?.pullRequestNumber ?? '')
-
-interface SelectedRepository {
-  owner: string | null
-  repository: string
-  defaultBranch: string | null
-}
-
-const selectedRepository = ref<SelectedRepository | null>(null)
-
-const repoOptions = computed(() => repositories.value.map((item, index) => ({
-  value: String(index),
-  label: item.name ?? String(item.id ?? index),
-})))
-const branchOptions = computed(() => branches.value
-  .map(branch => branch.name)
-  .filter((name): name is string => typeof name === 'string' && name.length > 0)
-  .map(name => ({ value: name, label: name })))
-const prOptions = computed(() => pullRequests.value
-  .filter(item => item.number !== null && item.number !== undefined)
-  .map(item => ({
-    value: String(item.number),
-    label: `#${String(item.number)} ${item.title ?? ''}`.trim(),
-  })))
-
-function manualTarget(): SourceForgeTarget | null {
-  const owner = ownerRequired.value ? manualOwner.value.trim() : ''
-  const repository = manualRepository.value.trim()
-  const ref = manualRef.value.trim()
-  const number = usesPullRequest.value ? manualPrNumber.value.trim() : ''
-  if (!repository || !ref) return null
-  if (ownerRequired.value && !owner) return null
-  if (usesPullRequest.value && !number) return null
-  return {
-    owner: owner || null,
-    repository,
-    ref,
-    pullRequestNumber: usesPullRequest.value ? number : null,
-  }
-}
-
-function pickedTarget(): SourceForgeTarget | null {
-  const selected = selectedRepository.value
-  if (!selected) return null
-  const ref = branchManual.value ? manualSelectedRef.value.trim() : selectedRef.value.trim()
-  const number = usesPullRequest.value ? (selectedPrNumber.value ?? '').trim() : ''
-  if (!ref) return null
-  if (ownerRequired.value && !selected.owner) return null
-  if (usesPullRequest.value && !number) return null
-  return {
-    owner: selected.owner,
-    repository: selected.repository,
-    ref,
-    pullRequestNumber: usesPullRequest.value ? number : null,
-  }
-}
-
-const target = computed<SourceForgeTarget | null>(() => (
-  mode.value === 'manual' ? manualTarget() : pickedTarget()
-))
+const {
+  mode,
+  ownerContext,
+  repositoriesLoaded,
+  repoLoading,
+  repoError,
+  selectedRepoKey,
+  branchesLoaded,
+  branchLoading,
+  branchError,
+  selectedRef,
+  branchManual,
+  manualSelectedRef,
+  pullRequestsLoaded,
+  prLoading,
+  prError,
+  selectedPrNumber,
+  manualOwner,
+  manualRepository,
+  manualRef,
+  manualPrNumber,
+  usesPullRequest,
+  needsOwnerContext,
+  ownerRequired,
+  repoOptions,
+  branchOptions,
+  prOptions,
+  target,
+  hasSelectedRepository,
+  loadRepositories,
+  selectRepository,
+  loadBranches,
+  selectBranch,
+  loadPullRequests,
+  selectPullRequest,
+  toggleMode,
+  openPullRequestFallback,
+  startInitialLoad,
+} = useSourceForgeTargetPicker({
+  connectorId: () => props.connectorId,
+  provider: () => props.provider,
+  goal: () => props.goal,
+  initialTarget: () => props.initialTarget,
+  capabilities: () => resolvedCapabilities.value,
+})
 
 watch(target, next => emit('update:value', next), { immediate: true })
-
-let reposToken = 0
-let branchesToken = 0
-let prToken = 0
 
 function errorMessage(kind: SourceErrorKind): string {
   return t(`components.onboarding.OnboardingSourceStep.errors.${kind}`)
 }
 
-function resetRepositorySelection(): void {
-  selectedRepoKey.value = null
-  selectedRepository.value = null
-  branches.value = []
-  branchesLoaded.value = false
-  branchError.value = null
-  selectedRef.value = ''
-  branchManual.value = false
-  manualSelectedRef.value = ''
-  pullRequests.value = []
-  pullRequestsLoaded.value = false
-  prError.value = null
-  selectedPrNumber.value = null
-}
-
-async function loadRepositories(): Promise<void> {
-  if (needsOwnerContext.value && !ownerContext.value.trim()) return
-  const token = ++reposToken
-  repoLoading.value = true
-  repoError.value = null
-  repositoriesLoaded.value = false
-  repositories.value = []
-  resetRepositorySelection()
-  try {
-    const owner = ownerContext.value.trim()
-    const { data, error, response } = await api.GET('/api/v1/connectors/{connector_id}/code-source/repositories', {
-      params: {
-        path: { connector_id: props.connectorId },
-        query: { limit: 100, ...(owner ? { owner } : {}) },
-      },
-    })
-    if (token !== reposToken) return
-    if (error || !data) {
-      repoError.value = classifySourceError(error, response?.status, 'list')
-      return
-    }
-    repositories.value = data.items ?? []
-    repositoriesLoaded.value = true
-  } catch (error: unknown) {
-    if (token !== reposToken) return
-    repoError.value = classifySourceError(error, undefined, 'list')
-  } finally {
-    if (token === reposToken) repoLoading.value = false
-  }
-}
-
-function selectRepository(value: unknown): void {
-  const key = String(value)
-  const index = Number.parseInt(key, 10)
-  const item = Number.isNaN(index) ? undefined : repositories.value[index]
-  selectedRepoKey.value = key
-  if (!item) {
-    selectedRepository.value = null
-    return
-  }
-  const parsed = parseRepositoryItem(props.provider, item.name, ownerContext.value)
-  if (!parsed) {
-    selectedRepository.value = null
-    return
-  }
-  selectedRepository.value = {
-    owner: parsed.owner,
-    repository: parsed.repository,
-    defaultBranch: item.default_branch ?? null,
-  }
-  branches.value = []
-  branchesLoaded.value = false
-  branchError.value = null
-  selectedRef.value = ''
-  branchManual.value = false
-  manualSelectedRef.value = ''
-  pullRequests.value = []
-  pullRequestsLoaded.value = false
-  prError.value = null
-  selectedPrNumber.value = null
-  void loadBranches()
-  if (usesPullRequest.value) void loadPullRequests()
-}
-
-async function loadBranches(): Promise<void> {
-  const selected = selectedRepository.value
-  if (!selected) return
-  const token = ++branchesToken
-  branchLoading.value = true
-  branchError.value = null
-  branchesLoaded.value = false
-  branches.value = []
-  try {
-    const owner = selected.owner ?? ''
-    const { data, error, response } = await api.GET('/api/v1/connectors/{connector_id}/code-source/branches', {
-      params: {
-        path: { connector_id: props.connectorId },
-        query: {
-          repository: selected.repository,
-          limit: 100,
-          ...(owner ? { owner } : {}),
-        },
-      },
-    })
-    if (token !== branchesToken) return
-    if (error || !data) {
-      branchError.value = classifySourceError(error, response?.status, 'list')
-      branchManual.value = true
-      manualSelectedRef.value = selected.defaultBranch ?? ''
-      selectedRef.value = ''
-      return
-    }
-    branches.value = data.items ?? []
-    branchesLoaded.value = true
-    const names = branchOptions.value.map(option => option.value)
-    if (names.length === 0) {
-      branchManual.value = true
-      manualSelectedRef.value = selected.defaultBranch ?? ''
-      selectedRef.value = ''
-      return
-    }
-    if (selected.defaultBranch && names.includes(selected.defaultBranch)) {
-      branchManual.value = false
-      selectedRef.value = selected.defaultBranch
-    } else if (selected.defaultBranch) {
-      branchManual.value = true
-      manualSelectedRef.value = selected.defaultBranch
-      selectedRef.value = ''
-    } else {
-      branchManual.value = false
-      selectedRef.value = names[0]
-    }
-  } catch (error: unknown) {
-    if (token !== branchesToken) return
-    branchError.value = classifySourceError(error, undefined, 'list')
-    branchManual.value = true
-    manualSelectedRef.value = selected.defaultBranch ?? ''
-  } finally {
-    if (token === branchesToken) branchLoading.value = false
-  }
-}
-
-function selectBranch(value: unknown): void {
-  selectedRef.value = String(value)
-}
-
-async function loadPullRequests(): Promise<void> {
-  const selected = selectedRepository.value
-  if (!selected || !usesPullRequest.value) return
-  const token = ++prToken
-  prLoading.value = true
-  prError.value = null
-  pullRequestsLoaded.value = false
-  pullRequests.value = []
-  selectedPrNumber.value = null
-  try {
-    const owner = selected.owner ?? ''
-    const { data, error, response } = await api.GET('/api/v1/connectors/{connector_id}/code-source/pull-requests', {
-      params: {
-        path: { connector_id: props.connectorId },
-        query: {
-          repository: selected.repository,
-          limit: 100,
-          ...(owner ? { owner } : {}),
-        },
-      },
-    })
-    if (token !== prToken) return
-    if (error || !data) {
-      prError.value = classifySourceError(error, response?.status, 'list')
-      return
-    }
-    pullRequests.value = data.items ?? []
-    pullRequestsLoaded.value = true
-  } catch (error: unknown) {
-    if (token !== prToken) return
-    prError.value = classifySourceError(error, undefined, 'list')
-  } finally {
-    if (token === prToken) prLoading.value = false
-  }
-}
-
-function selectPullRequest(value: unknown): void {
-  selectedPrNumber.value = String(value)
-  const match = pullRequests.value.find(item => String(item.number) === String(value))
-  const targetBranch = match?.target_branch ?? null
-  if (targetBranch) {
-    selectedRef.value = targetBranch
-    branchManual.value = false
-    if (!branchOptions.value.some(option => option.value === targetBranch)) {
-      manualSelectedRef.value = targetBranch
-      branchManual.value = true
-    }
-  }
-}
-
-function preferredRef(selected: SelectedRepository): string {
-  return selectedRef.value || manualSelectedRef.value || selected.defaultBranch || 'main'
-}
-
-function prefillManualFromSelection(): void {
-  const selected = selectedRepository.value
-  if (!selected) return
-  manualOwner.value = selected.owner ?? manualOwner.value
-  manualRepository.value = selected.repository
-  manualRef.value = preferredRef(selected)
-  if (usesPullRequest.value) manualPrNumber.value = selectedPrNumber.value ?? manualPrNumber.value
-}
-
-function toggleMode(): void {
-  if (mode.value === 'pick') {
-    prefillManualFromSelection()
-    mode.value = 'manual'
-    return
-  }
-  mode.value = 'pick'
-  if (!repositoriesLoaded.value) void loadRepositories()
-}
-
-function openPullRequestFallback(): void {
-  prefillManualFromSelection()
-  mode.value = 'manual'
-}
-
 onMounted(() => {
-  if (mode.value === 'pick' && !needsOwnerContext.value) void loadRepositories()
-})
-
-watch(
-  () => props.connectorId,
-  () => {
-    repositories.value = []
-    repositoriesLoaded.value = false
-    repoError.value = null
-    resetRepositorySelection()
-    if (mode.value === 'pick' && !needsOwnerContext.value) void loadRepositories()
-  },
-)
-
-onBeforeUnmount(() => {
-  reposToken += 1
-  branchesToken += 1
-  prToken += 1
+  startInitialLoad()
 })
 </script>

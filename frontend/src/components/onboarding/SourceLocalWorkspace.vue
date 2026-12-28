@@ -52,6 +52,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:value', value: OnboardingLocalSourceSelection | null): void
+  (e: 'restore-settled'): void
 }>()
 
 const {
@@ -92,7 +93,8 @@ function retry(): void {
   void load()
 }
 
-onMounted(() => {
-  void ensureLoaded()
+onMounted(async () => {
+  await ensureLoaded()
+  emit('restore-settled')
 })
 </script>

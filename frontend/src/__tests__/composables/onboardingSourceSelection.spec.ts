@@ -1,19 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import {
   CODE_SOURCE_PROVIDER_IDS,
+  CODE_SOURCE_PROVIDER_PROFILES,
+  GOAL_REQUIRED_CAPABILITIES,
   JOB_LEAST_PRIVILEGE_SCOPES,
   classifyHealthFailure,
   classifySourceError,
+  goalRequiredCapabilities,
+  goalSupportedByCapabilities,
   goalUsesPullRequest,
   isCodeSourceProviderId,
   isForgeSelectionComplete,
   isLocalSelectionComplete,
   jobKindForGoal,
+  missingCapabilitiesForGoal,
   ownerContextNoun,
   parseRepositoryItem,
   providerNeedsContextOwnerForListing,
   providerRequiresOwner,
   scopesForGoal,
+  terminologyKey,
 } from '../../composables/onboardingSourceSelection'
 
 describe('onboardingSourceSelection contract', () => {
@@ -112,6 +118,48 @@ describe('onboardingSourceSelection contract', () => {
     expect(classifySourceError({ code: 'missing_scope' }, undefined)).toBe('missing_scope')
     expect(classifySourceError({ code: 42 }, undefined)).toBe('provider_error')
     expect(classifySourceError({ status: 404, detail: 'gone' }, undefined)).toBe('not_found')
+    expect(classifySourceError({ detail: 'Connector cannot be created — a constraint violation occurred' }, 409, 'connect')).toBe('already_exists')
+    expect(classifySourceError({ detail: 'duplicate name' }, undefined)).toBe('already_exists')
+    expect(classifySourceError({ detail: 'row already exists' }, undefined)).toBe('already_exists')
+  })
+
+  it('mirrors the declared capability matrix, terminology and forge token scopes', () => {
+    expect(Object.keys(CODE_SOURCE_PROVIDER_PROFILES)).toEqual([...CODE_SOURCE_PROVIDER_IDS])
+    const allCapabilities = GOAL_REQUIRED_CAPABILITIES['find-and-fix']
+    expect(CODE_SOURCE_PROVIDER_PROFILES.github.capabilities).toContain('post_pull_request_review')
+    expect(CODE_SOURCE_PROVIDER_PROFILES.azure_repos.capabilities).not.toContain('post_pull_request_review')
+    expect(CODE_SOURCE_PROVIDER_PROFILES.azure_repos.capabilities).not.toContain('tracker_read')
+    expect(CODE_SOURCE_PROVIDER_PROFILES.github.capabilities).toContain('tracker_read')
+    expect(CODE_SOURCE_PROVIDER_PROFILES.github.terminology).toEqual({ repository: 'repository', pull_request: 'pull request', review: 'review' })
+    expect(CODE_SOURCE_PROVIDER_PROFILES.gitlab.terminology).toEqual({ repository: 'project', pull_request: 'merge request', review: 'approval' })
+    expect(CODE_SOURCE_PROVIDER_PROFILES.azure_repos.terminology.review).toBe('approval')
+    expect(CODE_SOURCE_PROVIDER_PROFILES.github.requiredTokenScopes).toEqual(['repo', 'read:org', 'contents:read', 'contents:write', 'pull_requests:write'])
+    expect(CODE_SOURCE_PROVIDER_PROFILES.gitlab.requiredTokenScopes).toEqual(['read_api', 'write_repository', 'api'])
+    expect(CODE_SOURCE_PROVIDER_PROFILES.gitea.requiredTokenScopes).toEqual(['read:user', 'read:repository', 'write:repository'])
+    expect(CODE_SOURCE_PROVIDER_PROFILES.bitbucket.requiredTokenScopes).toContain('repository:write')
+    expect(CODE_SOURCE_PROVIDER_PROFILES.azure_repos.requiredTokenScopes).toContain('vso.code_write')
+    expect(allCapabilities.every(capability => CODE_SOURCE_PROVIDER_PROFILES.github.capabilities.includes(capability))).toBe(true)
+  })
+
+  it('gates goals on declared capabilities per provider', () => {
+    expect(goalRequiredCapabilities('review_pr')).toEqual(GOAL_REQUIRED_CAPABILITIES['review-a-pr'])
+    expect(goalRequiredCapabilities('find_bug')).toEqual(GOAL_REQUIRED_CAPABILITIES['find-and-fix'])
+    expect(goalSupportedByCapabilities(CODE_SOURCE_PROVIDER_PROFILES.github.capabilities, 'review_pr')).toBe(true)
+    expect(goalSupportedByCapabilities(CODE_SOURCE_PROVIDER_PROFILES.azure_repos.capabilities, 'review_pr')).toBe(false)
+    expect(missingCapabilitiesForGoal(CODE_SOURCE_PROVIDER_PROFILES.azure_repos.capabilities, 'review_pr')).toEqual(['post_pull_request_review'])
+    expect(goalSupportedByCapabilities(CODE_SOURCE_PROVIDER_PROFILES.azure_repos.capabilities, 'find_bug')).toBe(true)
+    expect(goalSupportedByCapabilities(CODE_SOURCE_PROVIDER_PROFILES.azure_repos.capabilities, 'deliver_ticket')).toBe(true)
+    expect(goalSupportedByCapabilities(['list_repositories'], 'find_bug')).toBe(false)
+    expect(goalSupportedByCapabilities([], 'review_pr')).toBe(false)
+  })
+
+  it('maps descriptor terminology values onto locale keys with a safe fallback', () => {
+    expect(terminologyKey('project', 'repository')).toBe('project')
+    expect(terminologyKey('merge request', 'pull_request')).toBe('merge_request')
+    expect(terminologyKey('Approval', 'review')).toBe('approval')
+    expect(terminologyKey('pull request', 'pull_request')).toBe('pull_request')
+    expect(terminologyKey('unexpected value', 'repository')).toBe('repository')
+    expect(terminologyKey(null, 'pull_request')).toBe('pull_request')
   })
 
   it('treats a connect 403 as a role refusal and keeps scope errors distinct', () => {

@@ -261,27 +261,60 @@ credential-free captured source selection for the goal flow (FAR-3588):
   selection.
 - `frontend/src/components/onboarding/SourceForgeConnection.vue` guides a forge
   connection for the validated providers only (`github`, `gitlab`, `gitea`,
-  `bitbucket`, `azure_repos`). It shows the selected goal's least-privilege scope
-  list mirroring `allowed_scopes_for` in
-  `backend/src/farna/core/onboarding_jobs/contracts.py`, reuses an existing
-  active org-visible connector with credentials only after an explicit choice
-  (never auto-binding one), discloses that a new connector is saved with
-  `visibility: 'org'`, creates it through `POST /api/v1/connectors`, and runs the
-  credential connection test through `GET /api/v1/connectors/{id}/health`
-  followed by the FAR-3565 code-source descriptor
-  (`GET /api/v1/connectors/{id}/code-source`). A 403 role refusal on connect
-  shows a secret-free ask-admin state and clears the token input; tokens are
-  never emitted, stored in the selection or placed in URLs/logs.
-- `frontend/src/components/onboarding/SourceForgeTargetPicker.vue` lists
-  repositories/projects, branches and open pull/merge requests through the
-  FAR-3565 bounded code-source endpoints. It offers a manual
-  owner/repository/ref fallback for every provider and a manual
-  owner/repository/PR-number fallback for Review a PR, maps upstream failures to
-  typed localized errors (`missing_access`, `missing_scope`, `rate_limited`,
-  `not_found`, `unsupported`, `invalid_credentials`, `unreachable`,
-  `invalid_input`, `provider_error`; a connect 403 is `role_refused`),
-  and uses native terminology per forge (project/merge request/approval for
-  GitLab, approval for Azure Repos; pull request/review elsewhere).
+  `bitbucket`, `azure_repos`). Its logic lives in
+  `frontend/src/composables/useSourceForgeConnection.ts`; the scope guidance,
+  connect form and connection feedback are the child components
+  `SourceForgeScopeSummary.vue`, `SourceForgeConnectForm.vue` and
+  `SourceForgeConnectionFeedback.vue`. It shows the selected goal's logical
+  pipeline job capability names (mirroring `allowed_scopes_for` in
+  `backend/src/farna/core/onboarding_jobs/contracts.py`) clearly separated from
+  a second list of the forge's own token scopes the connection check requires
+  (GitHub classic `repo`/`read:org` or fine-grained
+  `contents:read`/`contents:write`/`pull_requests:write`; GitLab `api` or
+  `read_api`+`write_repository`; Gitea `read:user`/`read:repository`/`write:repository`;
+  Bitbucket repository and pull request read/write; Azure Repos PAT profile and
+  code scopes), so the UI never presents logical capability names as grantable
+  forge scopes. It reuses an existing active org-visible connector with
+  credentials only after an explicit choice (never auto-binding one), discloses
+  that a new connector is saved with `visibility: 'org'`, creates it through
+  `POST /api/v1/connectors`, and runs the credential connection test through
+  `GET /api/v1/connectors/{id}/health` followed by the FAR-3565 code-source
+  descriptor (`GET /api/v1/connectors/{id}/code-source`). The descriptor's
+  declared `capabilities` and native `terminology` drive the UI (no hardcoded
+  provider branches for nouns or owner rules): the target picker receives them
+  as props, scope labels use the descriptor nouns, and a goal/provider
+  combination whose declared capabilities omit a required capability (for
+  example Azure Repos for Review a PR, which excludes
+  `post_pull_request_review`) renders an unsupported-capability notice instead
+  of the job scopes/form and never emits a complete selection. A failed
+  post-create health check leaves the created connector selected as the pending
+  rotation target: the corrected retry updates its credentials with
+  `PATCH /api/v1/connectors/{id}` rather than POSTing the fixed
+  `Onboarding <provider>` name again, and a 409 name collision is classified as
+  `already_exists` with its own message. Connection testing, success and error
+  feedback (with Retry and Change) render outside the connector-list loading or
+  error gate, so a failed initial list load cannot hide connection feedback. A
+  403 role refusal on connect shows a secret-free ask-admin state and clears the
+  token input; tokens are never emitted, stored in the selection or placed in
+  URLs/logs.
+- `frontend/src/components/onboarding/SourceForgeTargetPicker.vue` (logic in
+  `frontend/src/composables/useSourceForgeTargetPicker.ts`, manual fields in
+  `SourceForgeTargetManualForm.vue`) lists repositories/projects, branches and
+  open pull/merge requests through the FAR-3565 bounded code-source endpoints.
+  It offers a manual owner/repository/ref fallback for every provider and a
+  manual owner/repository/PR-number fallback for Review a PR, maps upstream
+  failures to typed localized errors (`missing_access`, `missing_scope`,
+  `rate_limited`, `not_found`, `unsupported`, `invalid_credentials`,
+  `unreachable`, `invalid_input`, `already_exists`, `provider_error`; a connect
+  403 is `role_refused`), and renders the provider's native terminology from the
+  descriptor (or the declarative provider profile before connection). Owner
+  fields and repository parsing are driven by the profile's `owner.kind`
+  (owner/workspace/project/none) rather than per-provider branches.
+- Restored selections: `OnboardingSourceStep.vue` captures `initialSelection` at
+  setup and holds the `update:selection` null emit while a restored selection is
+  pending (until the connector/folder restore settles or the selection resolves
+  to non-null), so a binding parent that writes emitted values back — and the
+  Change setup remount path — cannot wipe the restored owner/repository/ref/PR.
 - `frontend/src/components/onboarding/SourceLocalWorkspace.vue` is the
   first-class local workspace option: it states the host-machine meaning
   honestly, renders the shared FAR-3557 selector and capability endpoint
@@ -309,14 +342,24 @@ credential-free captured source selection for the goal flow (FAR-3588):
 
 - 2026-12-28: **FAR-3566 onboarding source step**: added the reusable
   `OnboardingSourceStep` with the guided forge connection (validated forges,
-  job least-privilege scopes, explicit reuse/org-visible disclosure, connection
+  pipeline job capability names separated from the forge token scopes the
+  connection check requires, explicit reuse/org-visible disclosure, connection
   test, secret-free ask-admin state), the repository/branch/PR picker with
   manual fallbacks and typed localized errors, the first-class local workspace
   option using the FAR-3557 selector/capability contract, the captured-selection
   contract and `selectedSource` store state, and the live non-gating wiring in
-  `FirstRunWizardActionScreen`/`FirstRunWizardModal`. No backend route was added;
-  the existing connector, FAR-3565 code-source and FAR-3557 capability routes are
-  reused.
+  `FirstRunWizardActionScreen`/`FirstRunWizardModal`. Pre-PR review fixes:
+  connection feedback renders outside the connector-list error/loading gate;
+  a failed post-create health check turns the corrected retry into a credential
+  rotation (`PATCH /api/v1/connectors/{id}`) and 409 is classified as
+  `already_exists`; restored selections are captured at setup and never wiped by
+  the immediate null emit while restore is pending (including remount); the
+  FAR-3565 descriptor's declared capabilities and terminology drive the picker,
+  scope labels and goal/provider gating (Azure Repos cannot run Review a PR and
+  emits no selection); and the large connection/picker components were split
+  into child components and composables under the 400-line guideline. No backend
+  route was added; the existing connector, FAR-3565 code-source and FAR-3557
+  capability routes are reused.
 - 2026-12-25: **FAR-3569 outcome-first result and next steps**: added the reusable
   `OnboardingOutcomeResult` and `OnboardingNextSteps` components on the live
   first-run result surface, the pure `onboardingOutcome.ts` derivations, the
