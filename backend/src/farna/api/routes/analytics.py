@@ -457,6 +457,7 @@ class AnalyticsExportItem(BaseModel):
     # benign". Carried so the raw-facts export reproduces the failure-rate
     # figures the analytics surfaces report (which exclude benign rows).
     benign: bool | None = None
+    alert_provider: str | None = None
     created_at: str
 
 

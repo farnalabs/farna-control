@@ -77,6 +77,7 @@ async def write_paused_trigger_event(
         organisation_id=org_id,
         trigger_id=trigger.id,
         trigger_type=trigger_type,
+        alert_provider=getattr(trigger, "alert_provider", None),
         raw_payload_hash=sha256_hex(raw_body),
         validation_result="paused",
     )

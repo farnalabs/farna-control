@@ -120,7 +120,6 @@ class _AuthContext:
 
 @pytest.fixture(autouse=True)
 def _stub_governance_posture(monkeypatch: pytest.MonkeyPatch) -> None:
-    """FAR-1706: the mocked session cannot serve the frozen binding-snapshot read."""
     import farna.api.mcp_tools.runs as mcp_runs
 
     async def _stub(session: Any, run: Any, org_id: Any) -> None:

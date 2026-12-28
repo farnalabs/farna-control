@@ -1,10 +1,3 @@
-/**
- * Presentation helpers for the per-run governance-posture record.
- *
- * The posture record is a per-field set of ProvenanceRecord entries. Every
- * field keeps its own provenance class and qualifier; no aggregate projection
- * collapses a class.
- */
 import type { components } from '@/lib/api/schema'
 import { buildFieldProvenanceRows, type FieldProvenanceRecord, type FieldProvenanceRow } from '../../lib/fieldProvenance'
 

@@ -2576,6 +2576,7 @@ export default {
       "trigger_ongoing": "Ongoing",
       "trigger_correction": "Correction",
       "trigger_rerun": "Rerun",
+      "trigger_observability_alert": "Observability Alert",
     },
     "AuthCallbackView": {
       "signing_in": "Signing you in..."
@@ -5258,6 +5259,7 @@ export default {
       "polling": "Polling",
       "agent_signal": "Agent Signal",
       "manual": "Manual",
+      "observability_alert": "Observability Alert",
       "type_label": "Type",
       "url": "URL",
       "url_placeholder": "https://example.com/webhook",
@@ -5273,6 +5275,7 @@ export default {
       "input_template_placeholder": "{'{'} \"key\": \"value\" {'}'}",
       "connector_instance_id": "Connector Instance ID",
       "connector_instance_id_placeholder": "uuid",
+      "connector_instance_id_required": "Connector Instance ID is required for observability alert triggers.",
       "query": "Query",
       "query_placeholder": "SELECT * FROM table WHERE status = 'pending'",
       "poll_interval_seconds": "Poll Interval (seconds)",
@@ -5378,6 +5381,7 @@ export default {
       "cron": "Cron",
       "polling": "Polling",
       "ongoing": "Ongoing",
+      "observability_alert": "Observability Alert",
       "result": "Result",
       "accepted": "Accepted",
       "passed": "Passed",
@@ -7378,6 +7382,7 @@ export default {
       "ongoing": "Ongoing",
       "correction": "Correction",
       "slack_app_mention": "Slack Mention",
+      "observability_alert": "Observability Alert",
       "rerun": "Rerun"
     },
     "heartbeat": {

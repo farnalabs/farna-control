@@ -86,9 +86,13 @@ from farna.core.exceptions import (
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
 )
-from farna.core.governance_posture import serialize_governance_posture
+from farna.core.governance_posture import (
+    REASON_POSTURE_NOT_SUPPLIED,
+    REASON_POSTURE_READ_FAILED,
+    serialize_governance_posture,
+)
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
+from farna.core.run_field_provenance import agent_pins_malformed, canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.run import WorkItemRefsRequiredError
@@ -435,12 +439,12 @@ async def _load_run_for_status(s: AsyncSession, rid: uuid.UUID, org_id: uuid.UUI
     return run
 
 
-async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[str, Any]:
+async def _load_governance_posture(s: AsyncSession, run: Run, org_id: uuid.UUID) -> dict[str, Any]:
     from farna.binding_snapshot import load_run_binding_snapshot_in_session
     from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 
-    snapshot: Any = None
-    binding_snapshot: Any = None
+    snapshot: PipelineSnapshot | None = None
+    binding_snapshot: dict[str, Any] | None = None
     read_failed = False
     try:
         async with s.begin_nested():
@@ -479,7 +483,8 @@ async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[
         run,
         agent_provenance=serialize_run_agent_provenance(snapshot, run=run),
         binding_snapshot=binding_snapshot,
-        source_read_failed=read_failed,
+        agent_pins_malformed=agent_pins_malformed(snapshot),
+        source_unavailable_reason=REASON_POSTURE_READ_FAILED if read_failed else None,
     )
 
 
@@ -502,7 +507,7 @@ def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None)
         # FAR-3410 / PROV-04: the per-field provenance table on the MCP run
         # surface mirrors the REST detail and signed evidence record.
         "field_provenance": serialize_run_field_provenance(run),
-        "governance_posture": (serialize_governance_posture(run, source_read_failed=True) if governance_posture is None else governance_posture),
+        "governance_posture": (serialize_governance_posture(run, source_unavailable_reason=REASON_POSTURE_NOT_SUPPLIED) if governance_posture is None else governance_posture),
         "created_at": run.created_at.isoformat(),
         # FAR-1862: the dispatch-state columns dispatcher_reconcile's recovery
         # decisions are computed from. Present on the BASE response (not only

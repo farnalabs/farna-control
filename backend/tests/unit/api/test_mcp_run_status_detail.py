@@ -324,7 +324,6 @@ class TestGetRunStatusImplParity(_McpCtx):
         assert "nodes" not in result
 
     async def test_base_read_carries_the_governance_posture(self) -> None:
-        """FAR-1706: the MCP run surface carries the shared governance posture."""
         result = await self._call(_run_row(), _blobs(markers=None), detail=False)
 
         posture = result["governance_posture"]

@@ -101,7 +101,7 @@ from farna.core.pipeline_engine.recovery import (
 )
 from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
-from farna.core.run_field_provenance import RunAgentProvenance, build_run_agent_provenance, build_run_field_provenance, canonicalize_run_error_code
+from farna.core.run_field_provenance import RunAgentProvenance, agent_pins_malformed, build_run_agent_provenance, build_run_field_provenance, canonicalize_run_error_code
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
@@ -1473,8 +1473,6 @@ class RunResponse(BaseModel):
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
     agent_provenance: RunAgentProvenance | None = None
-    # Read-time per-field governance posture from the frozen snapshot pins and
-    # binding snapshot; null on non-historical responses (like binding_snapshot).
     governance_posture: RunGovernancePosture | None = None
     # SNAP-02: the immutable mint-time binding snapshot rendered for this
     # historical read (slot adapter identity/capabilities, model identity with
@@ -1769,8 +1767,18 @@ def _build_run_response(
 
     snapshot_id, snapshot_version = _resolve_snapshot_display(run)
     input_payload = _resolve_masked_input_payload(run)
-    agent_provenance = build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json)
-    governance_posture = build_governance_posture(run, agent_provenance=agent_provenance, binding_snapshot=binding_snapshot) if historical_read else None
+    attached_snapshot = _attached_snapshot(run)
+    agent_provenance = build_run_agent_provenance(attached_snapshot, run=run, telemetry=telemetry, outputs=outputs_json)
+    governance_posture = (
+        build_governance_posture(
+            run,
+            agent_provenance=agent_provenance,
+            binding_snapshot=binding_snapshot,
+            agent_pins_malformed=agent_pins_malformed(attached_snapshot),
+        )
+        if historical_read
+        else None
+    )
 
     return RunResponse(
         run_id=run.id,
