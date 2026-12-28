@@ -3119,3 +3119,143 @@ def test_summary_reports_coverage_from_the_job_result_and_never_empties_failed_j
         if COVERAGE_ADVISORY_VAR in env_blob or COVERAGE_ADVISORY_VAR in run:
             violations.append("  the summary still consults the advisory variable - advisory belongs in the coverage job, not the summary")
     assert not violations, "merge-validate.yml summary can empty failed_jobs or hide a coverage failure (FAR-3314):\n" + "\n".join(violations)
+
+
+# ---------------------------------------------------------------------------
+# FAR-3675: runtime-cost trigger trims keep their exact job-level gates
+# ---------------------------------------------------------------------------
+
+
+def _split_top_level_arms(condition: str, operator: str) -> list[str]:
+    """Split an Actions ``if:`` expression on a top-level boolean operator.
+
+    Arms inside parentheses or string literals stay intact, so
+    ``startsWith(github.event.label.name || '', 'changelog:')`` remains one arm.
+    """
+    arms: list[str] = []
+    depth = 0
+    in_string = False
+    start = 0
+    index = 0
+    while index < len(condition):
+        char = condition[index]
+        if char == "'":
+            in_string = not in_string
+        elif not in_string and char == "(":
+            depth += 1
+        elif not in_string and char == ")":
+            depth -= 1
+        elif not in_string and depth == 0 and condition.startswith(operator, index):
+            arms.append(" ".join(condition[start:index].split()))
+            index += len(operator)
+            start = index
+            continue
+        index += 1
+    arms.append(" ".join(condition[start:].split()))
+    return arms
+
+
+def _workflow_job_condition(workflow_filename: str, job_name: str) -> str:
+    job = _job_named(_load_yaml(WORKFLOWS / workflow_filename), job_name)
+    condition = job.get("if")
+    assert isinstance(condition, str), f"{workflow_filename}: job {job_name!r} lost its job-level `if:` gate"
+    assert condition.strip(), f"{workflow_filename}: job {job_name!r} has a blank job-level `if:` gate"
+    return _one_line(condition)
+
+
+def test_prove_the_fix_job_gate_runs_on_body_edits_and_base_retargets_only() -> None:
+    """A title-only edit must not allocate a runner; body edits and base retargets must.
+
+    The ``Proves:`` marker is read from the PR body, so dropping the body arm
+    would skip the gate on the only edit that can fix it (FAR-3675).
+    """
+    condition = _workflow_job_condition("prove-the-fix.yml", "Prove the fix marker")
+    arms = set(_split_top_level_arms(condition, "||"))
+    expected = {
+        "github.event_name != 'pull_request'",
+        "github.event.action != 'edited'",
+        "github.event.changes.body != null",
+        "github.event.changes.base != null",
+    }
+    assert arms == expected, f"prove-the-fix.yml job gate arms changed: got {sorted(arms)}, expected {sorted(expected)}"
+    assert "changes.title" not in condition, "a title-only edit must keep being skipped without a runner"
+
+
+def test_duplicate_delivery_guard_job_gate_skips_body_only_edits() -> None:
+    """The guard compares titles and base; a body-only edit must not start a runner."""
+    condition = _workflow_job_condition("duplicate-delivery-guard.yml", "duplicate-delivery-guard")
+    arms = set(_split_top_level_arms(condition, "||"))
+    expected = {
+        "github.event.action != 'edited'",
+        "github.event.changes.title != null",
+        "github.event.changes.base != null",
+    }
+    assert arms == expected, f"duplicate-delivery-guard.yml job gate arms changed: got {sorted(arms)}, expected {sorted(expected)}"
+    assert "changes.body" not in condition, "a body-only edit cannot change the ticket title or base and must stay skipped"
+
+
+CHANGELOG_CLASSIFY_MANAGED_LABELS = (
+    "db: migrations",
+    "risk: high",
+    "area: backend",
+    "area: frontend",
+    "area: ci",
+    "area: docs",
+)
+
+
+def test_changelog_classify_job_gate_allowlists_only_the_labels_it_consumes() -> None:
+    """Only the labels the workflow reads may start a runner.
+
+    ``changelog:*`` changes the gate verdict and ``fast-lane:test-infra`` the
+    classifier's live-label check. The path-derived managed labels are
+    human-facing only and the workflow's own label sync adds/removes them, so
+    allowlisting them re-entered the workflow for a second full run (FAR-3675).
+    """
+    condition = _workflow_job_condition("changelog-classify.yml", "Changelog classification")
+    top_level = _split_top_level_arms(condition, "&&")
+    assert len(top_level) == 2, f"changelog-classify.yml job gate shape changed: {condition!r}"
+    assert top_level[0] == "github.event_name == 'pull_request'", f"changelog-classify.yml job gate must run only on pull_request, got {top_level[0]!r}"
+    group = top_level[1]
+    assert group.startswith("("), f"changelog-classify.yml job gate label group is not parenthesised: {group!r}"
+    assert group.endswith(")"), f"changelog-classify.yml job gate label group is not parenthesised: {group!r}"
+    arms = set(_split_top_level_arms(group[1:-1].strip(), "||"))
+    expected = {
+        "github.event.action != 'labeled' && github.event.action != 'unlabeled'",
+        "startsWith(github.event.label.name || '', 'changelog:')",
+        "github.event.label.name == 'fast-lane:test-infra'",
+    }
+    assert arms == expected, f"changelog-classify.yml job gate arms changed: got {sorted(arms)}, expected {sorted(expected)}"
+    for label in CHANGELOG_CLASSIFY_MANAGED_LABELS:
+        assert label not in condition, f"{label!r} is a path-derived managed label added by this workflow's own label sync; allowlisting it starts a redundant second run"
+
+
+WINDOWS_IMPORT_SMOKE_PULL_REQUEST_PATHS = (
+    "backend/src/**",
+    "backend/pyproject.toml",
+    "backend/uv.lock",
+    "backend/tests/__init__.py",
+    "backend/tests/_transport_strict.py",
+    "backend/tests/conftest.py",
+    "backend/tests/quarantine_plugin.py",
+    "backend/tests/helpers/**",
+    "backend/tests/unit/__init__.py",
+    "backend/tests/unit/_e2b_sandbox_bridge.py",
+    "backend/tests/unit/conftest.py",
+    "backend/tests/unit/launcher/__init__.py",
+    "backend/tests/unit/launcher/conftest.py",
+    "backend/tests/unit/launcher/test_launcher_shared.py",
+    "backend/tests/unit/launcher/test_supervisor_windows_supervision.py",
+    ".github/workflows/windows-import-smoke.yml",
+)
+
+
+def test_windows_import_smoke_pull_request_paths_are_the_narrowed_surface() -> None:
+    """Pin the narrowed path surface (FAR-3675) so the broad backend/** filter cannot return silently."""
+    workflow = _load_yaml(WORKFLOWS / "windows-import-smoke.yml")
+    pull_request = _on_block(workflow).get("pull_request")
+    assert isinstance(pull_request, dict), "windows-import-smoke.yml must trigger on pull_request"
+    paths = pull_request.get("paths")
+    assert isinstance(paths, list), "windows-import-smoke.yml pull_request must declare a paths list"
+    assert set(paths) == set(WINDOWS_IMPORT_SMOKE_PULL_REQUEST_PATHS), f"windows-import-smoke.yml pull_request.paths changed: extra={sorted(set(paths) - set(WINDOWS_IMPORT_SMOKE_PULL_REQUEST_PATHS))}, missing={sorted(set(WINDOWS_IMPORT_SMOKE_PULL_REQUEST_PATHS) - set(paths))}"
+    assert "backend/**" not in paths, "the broad backend/** filter wakes a Windows runner for test-only and docs-only PRs"

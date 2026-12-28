@@ -71,3 +71,28 @@ def test_gate0_covers_bundled_boot_critical_directories() -> None:
     ]
     uncovered = [path for path in critical_dirs if not _covered(patterns, path)]
     assert not uncovered, f"Gate 0 always-run filter lost directory coverage for: {uncovered}"
+
+
+def test_gate0_covers_launcher_boot_runtime_db_modules() -> None:
+    """Every db module the launcher boot/upgrade proof imports at runtime.
+
+    FAR-3675 narrowed ``backend/src/farna/db/**`` to a hand-picked subset that
+    dropped modules the launcher imports (``bootstrap``, ``bootstrap_role``,
+    ``health_checks``, ``plain_dump``, ``rls``, ``models/**``), so a regression
+    in one of them would not trigger Gate 0. This pin fails if the pattern is
+    narrowed again without covering every module the boot path imports.
+    """
+    patterns = _load_patterns()
+    runtime_db_modules = [
+        "backend/src/farna/db/alignment.py",
+        "backend/src/farna/db/bootstrap.py",
+        "backend/src/farna/db/bootstrap_role.py",
+        "backend/src/farna/db/health_checks.py",
+        "backend/src/farna/db/plain_dump.py",
+        "backend/src/farna/db/rls.py",
+        "backend/src/farna/db/url_utils.py",
+        "backend/src/farna/db/models/model_backend.py",
+        "backend/src/farna/db/models/organisation.py",
+    ]
+    uncovered = [path for path in runtime_db_modules if not _covered(patterns, path)]
+    assert not uncovered, f"Gate 0 always-run filter no longer covers db modules the launcher boots with: {uncovered}. Restore backend/src/farna/db/** in {_PATHS_FILE}."

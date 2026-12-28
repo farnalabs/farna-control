@@ -145,27 +145,22 @@ jobs:
     # FAR-3675: the workflow still listens for every `labeled`/`unlabeled` PR
     # event (GitHub cannot filter those by label name in the trigger), but only
     # the labels this workflow actually consumes need to start a runner:
-    # `changelog:*` changes the changelog gate's verdict,
+    # `changelog:*` changes the changelog gate's verdict and
     # `fast-lane:test-infra` changes the classifier's live-label check
-    # (scripts/fast_lane_classify.py check_label_live), and the managed labels
-    # below can be removed by hand and re-added by the path-derived label sync.
-    # Every other label change is a no-op for this workflow — in particular the
-    # path-derived labels this workflow's own label sync adds/removes, which
-    # otherwise re-entered the workflow for a second full run.
+    # (scripts/fast_lane_classify.py check_label_live). Every other label change
+    # is a no-op for this workflow — in particular the path-derived managed
+    # labels (`db: migrations`, `risk: high`, `area: *`) that this workflow's
+    # own label sync adds/removes: they are human-facing only, and running for
+    # them would re-enter the workflow for a second full run per synced label.
     # Opened/synchronize/reopened always run (all three can change the
     # changed-path classification), so the gate, the fast-lane signal and the
-    # label sync are unchanged.
+    # label sync are unchanged; a managed label removed by hand is reconciled by
+    # the next such run.
     if: >-
       github.event_name == 'pull_request' &&
       (github.event.action != 'labeled' && github.event.action != 'unlabeled' ||
        startsWith(github.event.label.name || '', 'changelog:') ||
-       github.event.label.name == 'fast-lane:test-infra' ||
-       github.event.label.name == 'db: migrations' ||
-       github.event.label.name == 'risk: high' ||
-       github.event.label.name == 'area: backend' ||
-       github.event.label.name == 'area: frontend' ||
-       github.event.label.name == 'area: ci' ||
-       github.event.label.name == 'area: docs')
+       github.event.label.name == 'fast-lane:test-infra')
     runs-on: ubicloud-standard-2
     env:
       CHECK_NAME: "changelog-classified"

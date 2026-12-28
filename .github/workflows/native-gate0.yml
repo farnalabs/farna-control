@@ -26,11 +26,7 @@ on:
     paths:
       # MUST stay in sync with .github/native-gate0-paths.txt (asserted below).
       - ".github/native-gate0-paths.txt"
-      - "backend/src/farna/db/__init__.py"
-      - "backend/src/farna/db/alignment.py"
-      - "backend/src/farna/db/migrations/**"
-      - "backend/src/farna/db/settings_resolver.py"
-      - "backend/src/farna/db/url_utils.py"
+      - "backend/src/farna/db/**"
       - "backend/src/farna/settings.py"
       - "backend/src/farna/api/main.py"
       - "deploy/fly/**"
