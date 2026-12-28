@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import AssistantChat from '../components/assistant/AssistantChat.vue'
 import { useAssistantStore } from '../composables/useAssistantStore'
+import type { ChatSession } from '../types/assistant'
 
 vi.mock('@/lib/api/client', () => ({
   getAccessToken: vi.fn(() => 'mock-token'),
@@ -702,7 +703,20 @@ describe('AssistantChat — deleteCurrentSession loads first session', () => {
   it('loads the first remaining session after deleting the current one', async () => {
     const store = useAssistantStore()
     store.activeSessionId = 'session-1'
-    store.sessions = [{ id: 'session-2', name: 'Session 2' } as any]
+    const session: ChatSession = {
+      id: 'session-2',
+      user_id: 'user-1',
+      name: 'Session 2',
+      session_number: 2,
+      provider: 'opencode',
+      model: 'test-model',
+      context_window_tokens: 0,
+      system_prompt_hash: null,
+      message_count: 0,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    }
+    store.sessions = [session]
     const loadSpy = vi.spyOn(store, 'loadSession').mockResolvedValue(undefined as never)
     const wrapper = mountChat(false)
     await wrapper.find('.assistant-input').setValue('/delete')
