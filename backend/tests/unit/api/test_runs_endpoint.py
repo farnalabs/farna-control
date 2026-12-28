@@ -1378,7 +1378,8 @@ def test_execution_attempt_count_contract_matches_generated_frontend_schema() ->
     assert props["execution_attempt_count"]["type"] == "integer"
 
     schema_ts = (repo_root / "frontend" / "src" / "lib" / "api" / "schema.ts").read_text(encoding="utf-8")
-    assert "execution_attempt_count: number;" in schema_ts
+    resp_block = schema_ts.split("/** RunResponse */", 1)[1].split("\n        };", 1)[0]
+    assert "execution_attempt_count: number;" in resp_block
 
 
 def test_cancel_reason_contract_matches_generated_frontend_schema() -> None:

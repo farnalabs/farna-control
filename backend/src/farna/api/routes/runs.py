@@ -1500,7 +1500,6 @@ class RunResponse(BaseModel):
     dispatch_phase: str | None = None
     claim_count: int | None = None
     enqueue_failed_at: datetime | None = None
-    # Execution attempts started for this run (runs.execution_attempt_count).
     execution_attempt_count: int = 0
     work_item_refs: list[dict[str, Any]] | None = None
     child_runs: list[dict[str, Any]] | None = None
