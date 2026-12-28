@@ -573,6 +573,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "delete",
         "operation_id": "remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete",
     },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/polling",
+        "method": "patch",
+        "operation_id": "update_polling_config_api_v1_triggers__trigger_id__polling_patch",
+        "seed": "polling_trigger",
+        "request_json": {"poll_interval_seconds": 120},
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/ongoing",
+        "method": "patch",
+        "operation_id": "update_ongoing_config_api_v1_triggers__trigger_id__ongoing_patch",
+        "seed": "ongoing_trigger",
+        "request_json": {"scan_interval_seconds": 120},
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -2341,6 +2355,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "input_template": None,
     },
+    "/api/v1/triggers/{trigger_id}/polling": {"id": "00000000-0000-0000-0000-000000000010", "active": True},
+    "/api/v1/triggers/{trigger_id}/ongoing": {"id": "00000000-0000-0000-0000-000000000010", "active": True},
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
@@ -6037,6 +6053,9 @@ async def _seed_tier_backend_mapping_install(
     return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
 
 
+_TRIGGER_CONFIG_SEEDS = {"polling_trigger": "polling", "ongoing_trigger": "ongoing"}
+
+
 async def _seed_minimal_pipeline(
     db_engine: Any,
     org_id: uuid.UUID,
@@ -6075,6 +6094,7 @@ async def _seed_webhook_trigger(
     db_engine: Any,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
+    trigger_type: str = "webhook",
 ) -> str:
     """Seed a runnable pipeline + an HMAC-protected webhook trigger.
 
@@ -6087,18 +6107,20 @@ async def _seed_webhook_trigger(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind) VALUES (:id, :oid, :pid, :name, 'webhook', true, 1, (:config)::jsonb, :uid, 'run')",
+                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind, daily_spend_limit) VALUES (:id, :oid, :pid, :name, :trigger_type, true, 1, (:config)::jsonb, :uid, 'run', :spend_limit)",
             ),
             {
                 "id": str(trigger_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "name": f"contract-webhook-{trigger_id.hex[:8]}",
+                "trigger_type": trigger_type,
+                "spend_limit": 5 if trigger_type == "ongoing" else None,
                 "config": json.dumps({"hmac_secret": _WEBHOOK_HMAC_SECRET}),
                 "uid": str(account_id),
             },
         )
-    return url.replace("{trigger_id}", str(trigger_id))
+    return url.replace("{trigger_id}", str(trigger_id)).replace("{pipeline_id}", str(pipeline_id))
 
 
 async def _seed_observability_alert_create(
@@ -6372,6 +6394,8 @@ async def test_live_response_matches_openapi_and_generated_type(
             **(request_json or {}),
             "config_json": {"connector_instance_id": connector_instance_id},
         }
+    elif sample.get("seed") in _TRIGGER_CONFIG_SEEDS:
+        url = await _seed_webhook_trigger(url, db_engine, org_id, account_id, _TRIGGER_CONFIG_SEEDS[sample["seed"]])
     elif sample.get("seed") == "refresh_session":
         # The refresh credential is the httpOnly cookie a real password login
         # mints; log in through the same API so the client carries that cookie.

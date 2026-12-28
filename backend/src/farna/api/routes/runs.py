@@ -2023,6 +2023,9 @@ async def trigger_run(
         )
         raise pipeline_not_runnable_http(exc) from None
 
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
+
     except DeploymentDrainError as exc:
         raise deployment_drain_http(exc) from None
 

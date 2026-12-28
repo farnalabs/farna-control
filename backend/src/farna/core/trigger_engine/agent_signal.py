@@ -278,19 +278,13 @@ async def _process_trigger(
     # that supplied no type) keep the value verbatim. A splittable type that
     # yields no contract output OMITS the key (never embeds None) so the child
     # pipeline's /io never surfaces runtime telemetry.
-    input_payload: dict[str, Any] = {
-        "source_run_id": str(source_run_id),
-        "source_pipeline_id": str_source_pipeline_id,
-        "source_node_id": completed_node_id,
-    }
-    if node_output is not None:
-        resolved_node_output = _resolve_child_node_output(
-            node_output,
-            node_type,
-            node_id=completed_node_id,
-        )
-        if resolved_node_output is not None:
-            input_payload["node_output"] = resolved_node_output
+    input_payload = _build_signal_payload(
+        source_run_id=source_run_id,
+        str_source_pipeline_id=str_source_pipeline_id,
+        completed_node_id=completed_node_id,
+        node_output=node_output,
+        node_type=node_type,
+    )
 
     # Resolve snapshot ID from trigger config (pinned, or latest on pipeline).
     snapshot_id, snapshot_skip = await _resolve_snapshot_id(session, trigger, org_id)
@@ -396,6 +390,30 @@ async def _process_trigger(
             "status": "fired",
         }
     ]
+
+
+def _build_signal_payload(
+    *,
+    source_run_id: uuid.UUID,
+    str_source_pipeline_id: str,
+    completed_node_id: str,
+    node_output: dict[str, Any] | None,
+    node_type: str | None,
+) -> dict[str, Any]:
+    input_payload: dict[str, Any] = {
+        "source_run_id": str(source_run_id),
+        "source_pipeline_id": str_source_pipeline_id,
+        "source_node_id": completed_node_id,
+    }
+    if node_output is not None:
+        resolved_node_output = _resolve_child_node_output(
+            node_output,
+            node_type,
+            node_id=completed_node_id,
+        )
+        if resolved_node_output is not None:
+            input_payload["node_output"] = resolved_node_output
+    return input_payload
 
 
 async def _resolve_snapshot_id(

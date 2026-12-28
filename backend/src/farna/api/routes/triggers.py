@@ -30,7 +30,7 @@ from farna.api.constants import (
     MSG_PIPELINE_NOT_FOUND,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     deny_break_glass_mint,
@@ -75,6 +75,7 @@ from farna.core.exceptions import (
     OrgDeletedError,
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
     TriggersPausedError,
 )
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
@@ -1508,13 +1509,7 @@ async def _apply_trigger_config_update(
     trigger.config_json = _encrypt_trigger_config_secrets(merged, settings.fernet_key, settings.fernet_key_old)
 
 
-async def _apply_trigger_update(
-    session: AsyncSession,
-    settings: Settings,
-    trigger: Trigger,
-    req: TriggerUpdate,
-) -> tuple[bool, bool]:
-    """Mutate a trigger per the update; returns (ongoing_scan_interval_changed, prev_active)."""
+async def _require_update_snapshot_pin(session: AsyncSession, trigger: Trigger, req: TriggerUpdate) -> None:
     if req.config_json is not None:
         await require_snapshot_pin(
             session,
@@ -1522,6 +1517,16 @@ async def _apply_trigger_update(
             pipeline_id=trigger.pipeline_id,
             org_id=trigger.organisation_id,
         )
+
+
+async def _apply_trigger_update(
+    session: AsyncSession,
+    settings: Settings,
+    trigger: Trigger,
+    req: TriggerUpdate,
+) -> tuple[bool, bool]:
+    """Mutate a trigger per the update; returns (ongoing_scan_interval_changed, prev_active)."""
+    await _require_update_snapshot_pin(session, trigger, req)
 
     cron_changed = req.cron_expression is not None or req.cron_timezone is not None
     if cron_changed:
@@ -1988,6 +1993,8 @@ async def test_trigger(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except DeploymentDrainError as exc:
         # The deployment drain (a TriggersPausedError subclass) refuses at the
         # create_run choke point. This route's in-body generic arm must not
