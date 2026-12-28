@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac",
-  "batch_head_sha": "16fd8a6c5ea6e8ee78c90f9603ad30014a474c50",
+  "batch_head_sha": "0bd1f08a082a7c6aee121fdee1919fb006451529",
   "batch_id": "1798423295-66eebe36",
   "branch": "batch/1798423295-66eebe36",
-  "checkpointed_at": "2026-12-28T02:02:07Z",
+  "checkpointed_at": "2026-12-28T02:02:11Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -41,6 +41,13 @@
       "included_count": 5,
       "pending_count": 7,
       "pr_number": 4838
+    },
+    {
+      "checkpointed_at": "2026-12-28T02:02:11Z",
+      "head_sha": "0bd1f08a082a7c6aee121fdee1919fb006451529",
+      "included_count": 6,
+      "pending_count": 6,
+      "pr_number": 4839
     }
   ],
   "created_at": "2026-12-28T02:01:36Z",
@@ -155,13 +162,7 @@
       ],
       "number": 4838,
       "title": "fix(FAR-366) [partial]: code_smells - core SonarCloud findings"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "sonarqube/code-smells-2",
       "head_sha": "1b9777072672a5a6ace9dfa45fab1f3daca35537",
@@ -173,7 +174,13 @@
       ],
       "number": 4839,
       "title": "fix(FAR-366) [partial]: code_smells - api SonarCloud findings"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3293-next3",
       "head_sha": "c4b227377cb5ee8e8afb599d69a76e7b69a4894a",
@@ -249,6 +256,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T02:02:07Z",
+  "updated_at": "2026-12-28T02:02:11Z",
   "version": 1
 }
