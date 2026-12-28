@@ -311,7 +311,6 @@
     "post /api/v1/errors/notification-rules",
     "post /api/v1/errors/session-key",
     "post /api/v1/external-agents",
-    "post /api/v1/feedback/inbox/{record_id}/review",
     "post /api/v1/libraries",
     "post /api/v1/libraries/admin/abuse-reports/{report_id}/resolve",
     "post /api/v1/libraries/collections",
