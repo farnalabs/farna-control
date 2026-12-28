@@ -79,6 +79,7 @@ from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 # Deprecated private aliases — kept importable so legacy patch targets and
 # callers referencing the underscore names keep working (M5 public-API fix).
 from farna.core.trigger_engine import (  # noqa: F401
+    BudgetReservationHTTPError,
     CiFailureCoalescedError,
     ConcurrentRunLimitError,
     DuplicateWebhookError,
@@ -360,11 +361,19 @@ _RATE_LIMIT_REFUSAL_ERROR_DETAIL = "Pipeline rate limit reached — delivery not
 # transaction).
 _REQUIRED_REFS_REFUSAL_VALIDATION_RESULT = "required_refs_missing"
 _REQUIRED_REFS_REFUSAL_ERROR_DETAIL = "Required work-item refs missing — delivery not executed"
+_BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT = "spend_limit_reached"
+_BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceeded — delivery not executed"
+
+
+def _budget_refusal_error_detail(exc: BudgetReservationHTTPError) -> str:
+    payload = exc.detail_payload
+    detail = payload.get("detail")
+    return detail if isinstance(detail, str) else _BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL
 
 
 async def _record_rejected_delivery(
     *,
-    kind: Literal["backpressure", "busy", "concurrency", "rate_limited", "required_refs_missing"],
+    kind: Literal["backpressure", "busy", "concurrency", "rate_limited", "required_refs_missing", "budget_reservation"],
     trigger_id: uuid.UUID,
     org_id: uuid.UUID | None,
     raw_body: bytes | None = None,
@@ -491,6 +500,19 @@ async def _record_rejected_delivery(
             trigger_type="webhook",
             validation_result=_REQUIRED_REFS_REFUSAL_VALIDATION_RESULT,
             error_detail=_REQUIRED_REFS_REFUSAL_ERROR_DETAIL,
+            payload_hash=payload_hash,
+            source_event_id=source_event_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            alert_provider=alert_provider,
+        )
+    elif kind == "budget_reservation":
+        await _record_refused_delivery(
+            trigger_id=trigger_id,
+            org_id=org_id,
+            trigger_type="webhook",
+            validation_result=_BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
+            error_detail=reason or _BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
             payload_hash=payload_hash,
             source_event_id=source_event_id,
             raw_body=raw_body,
@@ -1811,6 +1833,17 @@ async def receive_webhook(
         )
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None
+    except BudgetReservationHTTPError as exc:
+        await _record_rejected_delivery(
+            kind="budget_reservation",
+            trigger_id=trigger_id,
+            org_id=state.org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            reason=_budget_refusal_error_detail(exc),
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
+        )
+        raise
     except Exception as exc:
         await _raise_unexpected_delivery_error(
             exc,
@@ -2166,6 +2199,16 @@ async def _run_tracker_intake(
         ) from exc
     except PipelineNotRunnableError as exc:
         raise pipeline_not_runnable_http(exc) from None
+    except BudgetReservationHTTPError as exc:
+        await _record_rejected_delivery(
+            kind="budget_reservation",
+            trigger_id=trigger_id,
+            org_id=state.org_id,
+            raw_body=raw_body,
+            raw_payload=state.raw_payload or {},
+            reason=_budget_refusal_error_detail(exc),
+        )
+        raise
     except SnapshotLockNotAvailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

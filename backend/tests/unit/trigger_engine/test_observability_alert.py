@@ -1109,3 +1109,41 @@ async def test_handle_required_refs_missing_maps_to_422(stubbed_snapshot: AsyncM
     assert exc_info.value.status_code == 422
     create_run.assert_awaited_once()
     assert any(entry.get("result") == "required_refs_missing" for entry in logged)
+
+
+async def test_handle_budget_reservation_refusal_maps_to_structured_409(stubbed_snapshot: AsyncMock) -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    trigger = _trigger()
+    exc = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+    patches, logged, _create_run = _patch_engine(trigger, create_run_side_effect=exc)
+    payload = _sentry_payload()
+
+    with _PatchStack(patches), pytest.raises(BudgetReservationHTTPError) as exc_info:
+        await handle_observability_alert(
+            AsyncMock(),
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            provider="sentry",
+            raw_body=json.dumps(payload).encode(),
+            raw_payload=payload,
+            headers={},
+            create_snapshot=stubbed_snapshot,
+            pre_authenticated=True,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail_payload["error"] == "budget.reservation_exceeded"
+    assert any(entry.get("result") == "spend_limit_reached" for entry in logged)

@@ -101,6 +101,12 @@ from farna.core.trigger_streak import (
 )
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import apply_background_grant
+from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_EVENT_RESULT,
+    BUDGET_RESERVATION_SKIP_REASON,
+    BudgetReservationExceededError,
+    release_abandoned_budget_reservations,
+)
 from farna.db.crud.run import CAPACITY_MARKERS
 from farna.db.models.organisation import SYSTEM_ORG_ID
 from farna.db.models.run import (
@@ -2124,6 +2130,11 @@ async def _fire_cron_trigger_in_session(
         await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
         await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
         return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
+    except BudgetReservationExceededError as exc:
+        _log.info("cron trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
+        await _log_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
 
     event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=run.id)
     values: dict[str, Any] = {"last_fired_at": datetime.now(UTC)}
@@ -2289,6 +2300,11 @@ async def _fire_cron_work_selector(
             await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
             await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
             return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
+        except BudgetReservationExceededError as exc:
+            _log.info("cron work-selector trigger %s refused — budget reservation exceeded (%s)", trigger.id, exc.scope)
+            await _log_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
 
         first_run_id = uuid.UUID(run_ids[0]) if run_ids else None
         event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=first_run_id)
@@ -2478,6 +2494,10 @@ async def _run_poll_fire(
         _log.warning("polling trigger %s refused — %s", trigger_id, exc)
         await _log_poll_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
         return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
+    except BudgetReservationExceededError as exc:
+        _log.info("polling trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+        return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
 
     event = await _log_poll_event(
         session,
@@ -3010,6 +3030,10 @@ async def _create_ongoing_runs(
         await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
         await _bump_ongoing_failure(session, redis_client, trigger_id, org_id=org_id)
         _ongoing_outcome_update(outcome, {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON})
+    except BudgetReservationExceededError as exc:
+        _log.info("ongoing trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
+        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+        _ongoing_outcome_update(outcome, {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)})
 
     if created:
         await session.execute(update(Trigger).where(Trigger.id == trigger_id).values(last_fired_at=now))
@@ -11288,11 +11312,26 @@ async def _sweep_schema_enforcement_facts(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.enforcement_sweep_failed", exc_info=True)
 
 
+async def _sweep_budget_reservations(summary: dict[str, Any]) -> None:
+    try:
+        async with _open_system_factory()() as session, session.begin():
+            released = await release_abandoned_budget_reservations(session)
+        summary["budget_reservations_released"] = released
+        if released:
+            _log.info("dispatcher_reconcile.budget_reservations_released", extra={"released": released})
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["budget_reservations_released"] = 0
+        _log.warning("dispatcher_reconcile.budget_reservation_sweep_failed", exc_info=True)
+
+
 async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates each arm
     redis_client: AsyncRedis, summary: dict[str, Any]
 ) -> None:
     """FAR-189/FAR-190 compensating sweeps + the healthz stats write (best-effort)."""
     await _sweep_classification_counts(summary)
+    await _sweep_budget_reservations(summary)
     await _sweep_workspace_input_drift(summary)
     await _sweep_delivery_streaks(redis_client, summary)
     await _sweep_capacity_alerts(redis_client, summary)

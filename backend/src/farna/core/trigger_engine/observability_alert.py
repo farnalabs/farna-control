@@ -21,6 +21,7 @@ from farna.core.exceptions import RateLimitConflictError
 from farna.core.run_admission import evaluate_backpressure
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.trigger_engine import (
+    BudgetReservationHTTPError,
     PipelineBackpressureError,
     PipelineRateLimitError,
     TriggerEngine,
@@ -33,6 +34,7 @@ from farna.core.trigger_engine import (
     sha256_hex,
 )
 from farna.core.wire_keys import DATADOG_PROVIDER, SENTRY_PROVIDER
+from farna.db.crud.daily_run_count import BUDGET_RESERVATION_EVENT_RESULT, BudgetReservationExceededError
 from farna.db.crud.run import WorkItemRefsRequiredError, create_run
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
@@ -454,6 +456,17 @@ async def _create_accept_run(
             trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
         )
         raise WorkItemRefsRequiredHTTPError(trigger.pipeline_id) from exc
+    except BudgetReservationExceededError as exc:
+        await engine._log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            payload_hash=dedup_hash,
+            result=BUDGET_RESERVATION_EVENT_RESULT,
+            error_detail=exc.event_detail(),
+            trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
+        )
+        raise BudgetReservationHTTPError(dict(exc.detail)) from exc
 
 
 async def handle_observability_alert(

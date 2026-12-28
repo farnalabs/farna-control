@@ -49,6 +49,7 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import (
     _org_deleted_http,
+    budget_reservation_http,
     drain_or_mismatch_http,
     pipeline_not_runnable_http,
     triggers_paused_http,
@@ -93,6 +94,7 @@ from farna.core.trigger_streak import (
 )
 from farna.core.trigger_validation import require_snapshot_pin, validate_ongoing_config, validate_trigger_config_keys
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import create_run
@@ -2004,6 +2006,9 @@ async def test_trigger(
         # create_run choke point. This route's in-body generic arm must not
         # convert that typed refusal to a 500 before @handle_db_errors sees it.
         raise drain_or_mismatch_http(exc) from None
+    except BudgetReservationExceededError as exc:
+        _log.warning("triggers.test_trigger budget_reservation_exceeded scope=%s", exc.scope)
+        raise budget_reservation_http(exc) from None
     except TriggersPausedError as exc:
         # The org-wide pause kill-switch reaches the same choke point; map it
         # here for the same reason.

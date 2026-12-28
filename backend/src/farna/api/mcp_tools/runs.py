@@ -97,6 +97,7 @@ from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.run_field_provenance import agent_pins_malformed, canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run import WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -378,6 +379,9 @@ async def trigger_pipeline(
         return {"error": "deployment_drain", "detail": str(exc)}
     except OrgDeletedError as exc:
         return _org_deleted_error_response(exc)
+    except BudgetReservationExceededError as exc:
+        _log.warning("trigger_pipeline refused — budget reservation exceeded scope=%s", exc.scope)
+        return dict(exc.detail)
     except PipelineNotRunnableError as exc:
         # FAR-1528: a disabled pipeline must never return the generic tool
         # error — surface the refusing lifecycle state as a structured,

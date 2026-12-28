@@ -705,3 +705,46 @@ async def test_resolve_signing_secret_gaaaa_prefixed_plaintext_accepted() -> Non
     )
 
     assert resolved == tricky_plaintext
+
+
+async def test_handle_app_mention_budget_reservation_refusal_maps_to_structured_409() -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    trigger = _make_trigger()
+    session = _make_session(trigger=trigger)
+    payload = _app_mention_payload()
+    body = _body(payload)
+    ts = str(int(time.time()))
+    sig = _slack_sig(body, _SIGNING_SECRET, ts)
+    exc = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+
+    with (
+        patch("farna.core.trigger_engine.slack_app_mention.create_run", new=AsyncMock(side_effect=exc)),
+        pytest.raises(BudgetReservationHTTPError) as raised,
+    ):
+        await handle_app_mention(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=body,
+            raw_payload=payload,
+            slack_signature=sig,
+            slack_timestamp=ts,
+            snapshot_id=_SNAP,
+        )
+
+    assert raised.value.status_code == 409
+    assert raised.value.detail_payload["error"] == "budget.reservation_exceeded"
+    assert any(getattr(c[0][0], "validation_result", None) == "spend_limit_reached" for c in session.add.call_args_list)

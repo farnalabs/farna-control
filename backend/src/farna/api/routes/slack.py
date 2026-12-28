@@ -55,6 +55,7 @@ from farna.core.exceptions import (
 )
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.trigger_engine import (
+    BudgetReservationHTTPError,
     DuplicateWebhookError,
     PipelineRateLimitError,
     TriggerBusyError,
@@ -97,6 +98,8 @@ _CODE_SLACK_RECEIVE_EVENT = "slack.receive_event"
 # change. Mirrors the webhook receive path's constants exactly.
 _RATE_LIMIT_REFUSAL_VALIDATION_RESULT = "rate_limited"
 _RATE_LIMIT_REFUSAL_ERROR_DETAIL = "Pipeline rate limit reached — delivery not executed"
+_BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT = "spend_limit_reached"
+_BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceeded — delivery not executed"
 
 
 _log = logging.getLogger(__name__)
@@ -712,6 +715,20 @@ async def receive_slack_event(
     except SnapshotPipelineMismatchError as exc:
         await _record_slack_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
         raise snapshot_mismatch_http(exc) from None
+    except BudgetReservationHTTPError as exc:
+        assert org_id is not None
+        detail = exc.detail_payload.get("detail")
+        await _record_refused_delivery(
+            trigger_id=trigger_id,
+            org_id=org_id,
+            trigger_type="slack_app_mention",
+            validation_result=_BUDGET_RESERVATION_REFUSAL_VALIDATION_RESULT,
+            error_detail=detail if isinstance(detail, str) else _BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+            payload_hash=sha256_hex(raw_body),
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
+        raise
     except ProgrammingError:
         _log.exception(_CODE_SLACK_RECEIVE_EVENT)
         raise HTTPException(

@@ -37,6 +37,7 @@ from farna.core.exceptions import (
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
+from farna.db.crud.daily_run_count import reserve_run_budget, settle_run_budget
 from farna.db.crud.notifications import create_notification
 from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
 from farna.db.crud.organisation import get_organisation
@@ -2599,6 +2600,12 @@ async def create_run(
         thread_id=opts.thread_id,
         owner_team_id=opts.owner_team_id,
     )
+    await reserve_run_budget(
+        session,
+        org_id=org_id,
+        team_id=identity.owner_team_id,
+        run_id=run_id,
+    )
     # FAR-1141 / ADR-042: the run executes its FROZEN snapshot, so the origin
     # classification reads THAT snapshot's graph.
     execution_origin, capture_payload, graph_json, environment_profile_id, model_backend_pins_json = await _read_snapshot_capture_source(
@@ -2668,6 +2675,8 @@ async def create_run(
         interception=interception,
         canonical_refs=identity.work_item_refs,
     )
+    if run.status in TERMINAL_STATUSES:
+        await _release_reservation_for_terminal_run(session, run)
     return run
 
 
@@ -3689,6 +3698,46 @@ async def _write_unclassified_classification(session: AsyncSession, run: Run) ->
         _log.exception("classification.marker_fallback_failed run=%s", run.id)
 
 
+def _reservation_actual_usd(value: object) -> Decimal | None:
+    if isinstance(value, Decimal):
+        return value if value.is_finite() and value >= 0 else None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float, str)):
+        try:
+            parsed = Decimal(str(value))
+        except (ArithmeticError, ValueError):
+            return None
+        return parsed if parsed.is_finite() and parsed >= 0 else None
+    return None
+
+
+async def _settle_reservation_best_effort(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+    actual_usd: Decimal | None,
+) -> None:
+    try:
+        async with session.begin_nested():
+            await settle_run_budget(session, run_id=run_id, actual_usd=actual_usd)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("run_budget.release_failed run=%s", run_id, exc_info=True)
+
+
+async def _release_reservation_for_terminal_run(session: AsyncSession, run: Run) -> None:
+    run_id = getattr(run, "id", None)
+    if not isinstance(run_id, uuid.UUID):
+        return
+    await _settle_reservation_best_effort(
+        session,
+        run_id=run_id,
+        actual_usd=_reservation_actual_usd(getattr(run, "total_cost_usd", None)),
+    )
+
+
 async def _classify_terminal_run(session: AsyncSession, run: Run) -> None:
     """Terminal-write hooks: run-outcome classification (FAR-189) + the
     one-PR-per-run delivery-contract enforcement (FAR-1274).
@@ -3708,6 +3757,7 @@ async def _classify_terminal_run(session: AsyncSession, run: Run) -> None:
     gets the guarantee, and a caller that stubs out classification (tests)
     stubs the whole terminal-hook pair.
     """
+    await _release_reservation_for_terminal_run(session, run)
     try:
         from farna.core.pipeline_engine.classify import classify_and_persist_run
 
@@ -5900,6 +5950,8 @@ async def cancel_run(
     )
     row = result.fetchone()
     if row:
+        cancelled_id = uuid.UUID(str(row[0]))
         _log.warning("CRUD cancelled run %s with error_code=%s", run_id, error_code)
-        return uuid.UUID(str(row[0]))
+        await _settle_reservation_best_effort(session, run_id=cancelled_id, actual_usd=None)
+        return cancelled_id
     return None

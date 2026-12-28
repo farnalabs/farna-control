@@ -522,6 +522,39 @@ def test_rerun_deployment_drain_returns_typed_409(client: TestClient) -> None:
     assert "Deployment drain" in resp.json()["detail"]
 
 
+def test_rerun_budget_reservation_exceeded_returns_structured_409(client: TestClient) -> None:
+    from datetime import date
+
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    source_run = _make_source_run()
+    exc = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=source_run),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run", side_effect=exc),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.set_rls_user_context"),
+    ):
+        resp = client.post(f"/api/v1/runs/{_SOURCE_RUN_ID}/rerun", json={})
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert "scope=organisation" in body["detail"]
+    assert "limit=2.000000" in body["detail"]
+    assert "day=2026-12-28" in body["detail"]
+
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------

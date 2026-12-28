@@ -186,7 +186,6 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
 - [x] The verification canary (`cost_controller/probe.py`, spec §4.7) and system
       config are unit-covered alongside the gate itself
       <!-- behaviour: costs-16 | tests: backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_ok_when_total_matches_sum, backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_mismatch_when_total_differs, backend/tests/unit/core/cost_controller/test_cost_probe.py::test_evaluate_run_excludes_non_billable_components -->
-
 ## Known Gaps
 
 - **`model` export granularity is per cost-component, not per model-backend
@@ -284,3 +283,9 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
   error matrix now patches `get_cost_export_rows`. The residual narrowing gap
   ("model granularity is per cost-component, not per model-backend identifier")
   is tracked in Known Gaps above.
+- 2026-12-28: **FAR-3613 budget reservation at admission** - org and team daily
+  spend limits now also reserve an estimated amount atomically when a run is
+  admitted, refuse with structured `budget.reservation_exceeded` (409 on REST,
+  structured error on MCP, `spend_limit_reached` TriggerEvent skip on trigger
+  paths), release or settle the reservation at terminal state, and sweep
+  terminal/missing-run reservations in the dispatcher reconcile pass.

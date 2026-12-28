@@ -111,6 +111,7 @@ from farna.core.run_teardown import revoke_run_credentials_in_session
 from farna.core.secret_patterns import mask_secret_values_in_text
 from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.node_observation import observe_node
 from farna.db.crud.observability import get_otel_config
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
@@ -1865,6 +1866,13 @@ def pipeline_not_runnable_http(exc: PipelineNotRunnableError) -> HTTPException:
     )
 
 
+def budget_reservation_http(exc: BudgetReservationExceededError) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=dict(exc.detail),
+    )
+
+
 def deployment_drain_http(exc: DeploymentDrainError) -> HTTPException:
     """Map a deployment-drain refusal to its own 409 response.
 
@@ -2035,6 +2043,10 @@ async def trigger_run(
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None
 
+    except BudgetReservationExceededError as exc:
+        _log.warning("runs.trigger_run budget_reservation_exceeded scope=%s", exc.scope)
+        raise budget_reservation_http(exc) from None
+
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: snapshot mint refuses an unresolvable / deleted / team-mismatched
         # node environment profile. A client-fixable binding fault is 422 and the
@@ -2169,6 +2181,10 @@ async def trigger_rerun(
 
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None
+
+    except BudgetReservationExceededError as exc:
+        _log.warning("runs.trigger_rerun budget_reservation_exceeded scope=%s", exc.scope)
+        raise budget_reservation_http(exc) from None
 
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the rerun copied the source payload server-side and

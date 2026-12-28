@@ -96,6 +96,7 @@ from farna.core.trigger_engine.tracker_intake import (
     authenticate_tracker_delivery,
     map_tracker_event,
 )
+from farna.db.crud.daily_run_count import BUDGET_RESERVATION_EVENT_RESULT, BudgetReservationExceededError
 from farna.db.crud.pipeline_snapshot_versioning import (
     resolve_snapshot_for_channel,
 )
@@ -268,6 +269,12 @@ class WorkItemRefsRequiredHTTPError(HTTPException):
             detail={"error": "work_item_refs_required", "pipeline_id": str(pipeline_id)},
         )
         self.pipeline_id = pipeline_id
+
+
+class BudgetReservationHTTPError(HTTPException):
+    def __init__(self, detail: dict[str, Any]) -> None:
+        super().__init__(status_code=409, detail=detail)
+        self.detail_payload = detail
 
 
 # ---------------------------------------------------------------------------
@@ -1526,6 +1533,16 @@ class TriggerEngine:
                     reason=str(exc),
                 )
                 raise WorkItemRefsRequiredHTTPError(trigger.pipeline_id) from exc
+            except BudgetReservationExceededError as exc:
+                await self._log_tracker_refusal(
+                    session,
+                    trigger=trigger,
+                    org_id=org_id,
+                    payload_hash=tracker_event.raw_payload_hash,
+                    result=BUDGET_RESERVATION_EVENT_RESULT,
+                    reason=exc.event_detail(),
+                )
+                raise BudgetReservationHTTPError(dict(exc.detail)) from exc
 
             trigger_event = await self._log_event(
                 session,
@@ -2621,6 +2638,16 @@ class TriggerEngine:
                 rate_limit.max_triggers,
                 rate_limit.window_seconds,
             ) from exc
+        except BudgetReservationExceededError as exc:
+            await self._log_event(
+                session,
+                trigger=delivery.trigger,
+                org_id=delivery.org_id,
+                payload_hash=payload_hash,
+                result=BUDGET_RESERVATION_EVENT_RESULT,
+                error_detail=exc.event_detail(),
+            )
+            raise BudgetReservationHTTPError(dict(exc.detail)) from exc
         except WorkItemRefsRequiredError as exc:
             # FAR-794 slice 2b: a required-refs pipeline refused a delivery that
             # supplied no work-item refs. The delivery is REJECT-and-retry, not

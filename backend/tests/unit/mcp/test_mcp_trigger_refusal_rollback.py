@@ -281,3 +281,38 @@ async def test_mcp_session_warns_and_still_yields_when_user_context_is_invalid(
     finally:
         ms._ctx_user_id.reset(token)
     assert "mcp.session_user_context_failed" in caplog.text
+
+
+class TestTriggerBudgetReservationRefusal(_Ctx):
+    async def test_budget_refusal_returns_structured_error_and_rolls_back_snapshot(
+        self,
+        sqlite_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        exc = BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+        create_run = AsyncMock(side_effect=exc)
+        with ExitStack() as stack:
+            for patcher in _patches(sqlite_factory, create_run):
+                stack.enter_context(patcher)
+            result = await trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+
+        assert result["error"] == "budget.reservation_exceeded"
+        assert result["scope"] == "organisation"
+        assert result["limit_usd"] == "2.000000"
+        assert result["reserved_usd"] == "1.000000"
+        assert result["day"] == "2026-12-28"
+        snapshots, pins = await _committed_row_counts(sqlite_factory)
+        assert snapshots == 0
+        assert pins == 0

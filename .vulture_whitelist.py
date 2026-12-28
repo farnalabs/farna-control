@@ -499,4 +499,6 @@ __all__ = [
     "_rename_object_name",
     "_trigger_type_setter",
     "_trigger_type_expression",
+    "settled_at",
+    "settled_usd",
 ]

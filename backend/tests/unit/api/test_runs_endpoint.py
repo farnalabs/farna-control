@@ -40,6 +40,7 @@ from farna.core.pipeline_engine.recovery import (
     GuardrailOverrideRequiredError,
 )
 from farna.core.rate_limiter import TokenBucketRegistry
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
@@ -4246,3 +4247,51 @@ def test_run_detail_field_provenance_unavailable_when_classification_absent(clie
     assert records["run_classification.delivered_pr_urls"]["provenance_class"] == "unavailable"
     assert records["total_cost_usd"]["provenance_class"] == "derived"
     assert records["total_cost_usd"]["method"] == "cost_components_sum"
+
+
+def _budget_exc() -> BudgetReservationExceededError:
+    from datetime import date
+
+    return BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+
+
+def test_trigger_run_budget_reservation_exceeded_returns_structured_409(client: TestClient) -> None:
+    pipeline = _make_pipeline()
+
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch("farna.api.services.run_application.create_run", side_effect=_budget_exc()),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert "scope=organisation" in body["detail"]
+    assert "limit=2.000000" in body["detail"]
+    assert "reserved=1.000000" in body["detail"]
+    assert "day=2026-12-28" in body["detail"]
+
+
+def test_budget_reservation_http_helper_maps_to_structured_409() -> None:
+    http_exc = runs_module.budget_reservation_http(_budget_exc())
+
+    assert http_exc.status_code == 409
+    assert isinstance(http_exc.detail, dict)
+    assert http_exc.detail["error"] == "budget.reservation_exceeded"

@@ -2145,3 +2145,50 @@ async def test_refuse_snapshot_mismatch_without_org_records_nothing() -> None:
 
     assert excinfo.value.status_code == 409
     record.assert_not_awaited()
+
+
+def test_receive_webhook_budget_reservation_refusal_records_event_after_unwind(client: TestClient) -> None:
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+
+    session = _make_mock_session()
+    begin_cm = session.begin.return_value
+    detail = {
+        "error": "budget.reservation_exceeded",
+        "scope": "organisation",
+        "limit_usd": "2.000000",
+        "detail": "budget reservation exceeded: scope=organisation limit=2.000000",
+    }
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_db_session] = override_session
+    try:
+        with (
+            patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock) as m,
+            patch("farna.api.routes.webhooks._record_refused_delivery", new_callable=AsyncMock) as record,
+            patch("farna.api.routes.webhooks.set_rls_org"),
+        ):
+            m.side_effect = BudgetReservationHTTPError(detail)
+            resp = client.post(
+                f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+                json={"event": "test"},
+                headers={"X-Farna-Control-Timestamp": "1700000000"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
+
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert "scope=organisation" in body["detail"]
+    aexit = begin_cm.__aexit__
+    assert aexit.await_args.args[0] is BudgetReservationHTTPError
+    record.assert_awaited_once()
+    kwargs = record.await_args.kwargs
+    assert kwargs["trigger_id"] == _TRIGGER_ID
+    assert kwargs["org_id"] == _ORG_ID
+    assert kwargs["trigger_type"] == "webhook"
+    assert kwargs["validation_result"] == "spend_limit_reached"
+    assert "scope=organisation" in kwargs["error_detail"]
+    assert kwargs["raw_payload"] == {"event": "test"}

@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.auth.secret_storage import SecretStorageError
 from farna.core.exceptions import RateLimitConflictError
 from farna.core.trigger_engine import (
+    BudgetReservationHTTPError,
     DuplicateWebhookError,
     PipelineRateLimitError,
     TriggerEngine,
@@ -53,6 +54,7 @@ from farna.core.trigger_engine import (
     _warn_unrecognised_config_keys,
     verify_timestamp,
 )
+from farna.db.crud.daily_run_count import BUDGET_RESERVATION_EVENT_RESULT, BudgetReservationExceededError
 from farna.db.crud.run import create_run
 from farna.db.models.run import Run
 from farna.db.models.trigger_event import TriggerEvent
@@ -410,10 +412,20 @@ async def _create_run(
         )
         raise PipelineRateLimitError(
             pipeline_id,
-            exc.rate_limit_key,
+            rate_limit_key,
             max_triggers if max_triggers is not None else 0,
             window_seconds if window_seconds is not None else 0,
         ) from exc
+    except BudgetReservationExceededError as exc:
+        await engine._log_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            payload_hash=dedup_hash,
+            result=BUDGET_RESERVATION_EVENT_RESULT,
+            error_detail=exc.event_detail(),
+        )
+        raise BudgetReservationHTTPError(dict(exc.detail)) from exc
 
 
 async def handle_app_mention(
