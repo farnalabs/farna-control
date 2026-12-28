@@ -713,10 +713,10 @@ jobs:
     # pass it and keeps the integration deferral) runs them here because the
     # runner has Docker, instead of waiting for the composed-branch validation.
     # Cost: only matching PRs pay the two modules plus a testcontainers Postgres
-    # boot and migration chain (measured locally on dev-1: 116 tests in 1m30s
-    # with a warm image; no extra runner allocation - same job). The 25-minute
-    # job timeout and 900s selector budget cover that suite on the 2-vCPU
-    # runner; unrelated PRs are unchanged.
+    # boot and migration chain (measured locally: 116 tests in 1m30s with a
+    # warm image; no extra runner allocation - same job). The 25-minute job
+    # timeout and 900s selector budget cover that suite on the 2-vCPU runner;
+    # unrelated PRs are unchanged.
     #
     # `!= 'false'` (not `== 'true'`) is the fail-open form used throughout this
     # workflow: an absent or unparseable output must RUN the gate, never skip it.
