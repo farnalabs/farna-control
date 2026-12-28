@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { h } from 'vue'
+import { h, type Component } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
@@ -62,6 +62,9 @@ import { usePlanStore } from '../stores/planStore'
 import { isDispatchedRun } from '../utils/runUtils'
 import { layoutNodes } from '../utils/graph-layout'
 import enUS from '../locales/en-US.js'
+import { isPlainRecord, type EditorNode } from '../views/pipelineEditorTypes'
+import type { CanvasNodeProjection } from '../types/pipeline-graph-projection'
+import { makeEditorVmGuard, requireEditorVm } from './helpers/pipelineEditorFixtures'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -71,6 +74,36 @@ const router = createRouter({
     { path: '/library', name: 'library', component: { template: '<div />' } },
   ],
 })
+
+interface DispatchDisplayVm {
+  nodeTypeLabel(nodeType: string | undefined): string
+  nodeTypeBadgeClass(nodeType: string | undefined): string
+  convertBackendNode(node: EditorNode): CanvasNodeProjection
+  nodeTypes: Record<string, Component>
+}
+
+const isDispatchDisplayVm = makeEditorVmGuard<DispatchDisplayVm>({
+  keys: ['nodeTypes'],
+  functions: ['nodeTypeLabel', 'nodeTypeBadgeClass', 'convertBackendNode'],
+})
+
+function dispatchDisplayVm(wrapper: { vm: unknown }): DispatchDisplayVm {
+  return requireEditorVm(wrapper, isDispatchDisplayVm)
+}
+
+function localeString(path: string): string {
+  let current: unknown = enUS
+  for (const segment of path.split('.')) {
+    if (!isPlainRecord(current)) {
+      throw new Error(`locale path "${path}" is not a nested section at "${segment}"`)
+    }
+    current = current[segment]
+  }
+  if (typeof current !== 'string') {
+    throw new Error(`locale path "${path}" is missing or not a string`)
+  }
+  return current
+}
 
 function mountEditor() {
   const pinia = createPinia()
@@ -93,7 +126,7 @@ function mountEditor() {
 beforeEach(async () => {
   vi.clearAllMocks()
   const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => { params: Record<string, string> })()
+  const route = useRoute()
   route.params = { id: 'test-pipeline-id' }
 })
 
@@ -116,12 +149,11 @@ describe('isDispatchedRun (run provenance predicate)', () => {
 
 describe('locale keys for dispatch provenance and node type', () => {
   it('carries every key the dispatch surfaces render', () => {
-    const messages = enUS as Record<string, Record<string, any>>
-    expect(messages.common.execution_origin.dispatched).toBe('Dispatched')
-    expect(typeof messages.common.execution_origin.dispatched_hint).toBe('string')
-    expect(messages.views.PipelineEditorView.node_dispatch_label).toBe('Dispatch')
-    expect(messages.views.PipelineEditorView.node_dispatch_badge).toBe('DISPATCH')
-    expect(messages.views.CompositeEditorView.node_dispatch_badge).toBe('DISPATCH')
+    expect(localeString('common.execution_origin.dispatched')).toBe('Dispatched')
+    expect(localeString('common.execution_origin.dispatched_hint').length).toBeGreaterThan(0)
+    expect(localeString('views.PipelineEditorView.node_dispatch_label')).toBe('Dispatch')
+    expect(localeString('views.PipelineEditorView.node_dispatch_badge')).toBe('DISPATCH')
+    expect(localeString('views.CompositeEditorView.node_dispatch_badge')).toBe('DISPATCH')
   })
 })
 
@@ -138,7 +170,7 @@ describe('PipelineEditorView dispatch node-type recognition', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = dispatchDisplayVm(wrapper)
 
     // Label: dispatch must not fall through to the generic agent label.
     expect(vm.nodeTypeLabel('dispatch')).toBe('Dispatch')
@@ -179,7 +211,7 @@ describe('PipelineEditorView dispatch canvas template (FAR-1141)', () => {
           VueFlow: {
             name: 'VueFlow',
             props: ['nodes', 'edges', 'nodeTypes'],
-            render(this: { nodeTypes: Record<string, any> }) {
+            render(this: { nodeTypes: Record<string, Component> }) {
               const dispatch = this.nodeTypes.dispatch
               return h('div', [
                 h(dispatch, { id: 'd1', data: { label: 'Fire job', description: '', node_type: 'dispatch' } }),
