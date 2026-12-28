@@ -141,6 +141,7 @@ FIRE_JOB_TTL = 300
 # Advisory-lock SQL and paused-trigger skip log message (S1192). Pure aliases.
 _SQL_TRY_ADVISORY_LOCK = "SELECT pg_try_advisory_xact_lock(:key1, :key2)"
 _LOG_TRIGGERS_PAUSED_SKIP = "triggers.paused.skip trigger=%s org=%s"
+_SNAPSHOT_PIPELINE_MISSING_DETAIL = "Pipeline not found when trying to auto-create snapshot"
 # FAR-1528 companion: the pipeline-state gate refusal (archived / soft-deleted
 # pipeline) seen by a per-item fire job. Same quiet, typed-skip treatment as
 # the pause race backstop above — logged, never raised out of the job.
@@ -1720,7 +1721,7 @@ async def _auto_create_snapshot(
             trigger=trigger,
             org_id=org_id,
             result="no_pipeline",
-            error_detail="Pipeline not found when trying to auto-create snapshot",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
         )
         # Finding 2 (review PR #982): record the attempt (skip-not-defer)
         # so the catch-up scan does not re-fire a pipeline-missing epoch
@@ -2029,7 +2030,7 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
     backpressured, bp_reason = await evaluate_backpressure(session, pipeline_id=pipeline_id)
     if backpressured:
         return trigger, await _backpressure_skip(session, trigger, org_id, bp_reason)
-    skip = await _cron_spend_gate_skip(session, trigger, org_id)
+    skip = await _cron_snapshot_pin_skip(session, trigger, org_id) or await _cron_spend_gate_skip(session, trigger, org_id)
     if skip is not None:
         return trigger, skip
     return trigger, None
@@ -2037,6 +2038,25 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
 
 def _has_malformed_snapshot_pin(trigger: Any) -> bool:
     return bool((trigger.config_json or {}).get("snapshot_id")) and _resolve_snapshot_id(trigger, {}) is None
+
+
+async def _cron_snapshot_pin_skip(session: AsyncSession, trigger: Any, org_id: uuid.UUID) -> dict[str, Any] | None:
+    from sqlalchemy import update
+
+    from farna.db.models.trigger import Trigger
+
+    if not _has_malformed_snapshot_pin(trigger):
+        return None
+    pinned = trigger.config_json["snapshot_id"]
+    await _log_event(
+        session,
+        trigger=trigger,
+        org_id=org_id,
+        result="no_pipeline",
+        error_detail=f"Invalid snapshot_id pinned in cron trigger config: {pinned!r}",
+    )
+    await session.execute(update(Trigger).where(Trigger.id == trigger.id).values(last_fired_at=datetime.now(UTC)))
+    return {"status": "skipped", "reason": "invalid_pinned_snapshot"}
 
 
 async def _fire_cron_trigger_in_session(
@@ -2060,17 +2080,6 @@ async def _fire_cron_trigger_in_session(
         return skip
     if trigger is None:
         return {"status": "skipped", "reason": "trigger_inactive_or_missing"}
-    if _has_malformed_snapshot_pin(trigger):
-        pinned = trigger.config_json["snapshot_id"]
-        await _log_event(
-            session,
-            trigger=trigger,
-            org_id=org_id,
-            result="no_pipeline",
-            error_detail=f"Invalid snapshot_id pinned in cron trigger config: {pinned!r}",
-        )
-        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
-        return {"status": "skipped", "reason": "invalid_pinned_snapshot"}
 
     # FAR-2931: a cron trigger may carry a ``work_selector`` — select work from a
     # tracker through the user's own query and create a run per item, up to a WIP
@@ -2432,7 +2441,7 @@ async def _snapshot_live_graph_for_poll(
             trigger=trigger,
             org_id=org_id,
             result="no_pipeline",
-            error_detail="Pipeline not found when trying to auto-create snapshot",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
         )
         return None
     return new_snapshot.id
@@ -3172,7 +3181,7 @@ async def _resolve_ongoing_snapshot(
             trigger=trigger,
             org_id=org_id,
             result="no_pipeline",
-            error_detail="Pipeline not found when trying to auto-create snapshot",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
         )
         await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
         return None, {"status": "skipped", "reason": "pipeline_not_found"}
