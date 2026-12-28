@@ -355,7 +355,7 @@ def inventory_path() -> Path:
 def write_components_inventory(path: Path, manifest: VersionManifest | None = None) -> None:
     """Write the generated inventory artifact to *path*."""
     try:
-        path.write_text(render_components_inventory(manifest), encoding="utf-8")
+        path.write_text(render_components_inventory(manifest), encoding="utf-8")  # NOSONAR S2083 - operator-supplied local CLI output path; not untrusted input
     except OSError as exc:
         raise ComponentsInventoryError(f"cannot write components inventory {path}: {exc}") from exc
 
