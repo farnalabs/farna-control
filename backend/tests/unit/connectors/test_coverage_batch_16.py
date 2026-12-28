@@ -377,9 +377,9 @@ def test_security_request_error_variants() -> None:
 async def test_github_logs_redirects_and_errors() -> None:
     runner = GitHubActionsCIRunner("gh_secret")
     respx.get("https://api.github.com/repos/o/r/actions/runs/1/logs").mock(return_value=httpx.Response(202, headers={"location": "https://logs.example.test/a"}))
-    respx.get("https://logs.example.test/a").mock(return_value=httpx.Response(200, text="a\nb"))
+    respx.get("https://logs.example.test/a").mock(return_value=httpx.Response(200, text="a\nb\nc\nd\n"))
     logs = await runner.get_run_logs("o/r/1", cursor="2")
-    assert logs.lines == ["a", "b"]
+    assert logs.lines == ["c", "d"]
     assert logs.next_cursor == "4"
     with pytest.raises(ValueError, match="Invalid run_id"):
         await runner.get_run_logs("bad")
