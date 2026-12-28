@@ -41,18 +41,28 @@ steps to one governed ticket-to-PR run:
 organisation's real connected state together with each step's honest state
 (`ready`, `needs_setup`, `unavailable`), a remedy when setup is needed, and
 per-field provenance whose observed, derived, reported and unavailable classes
-stay distinct. The Beta reference stack tuple is `python-uv-pytest`; the
-manifest marks it `not_yet_supported`, so the preflight reports that status and
-its packaging shape (`Linux amd64, Docker Engine, Compose v2, one host, one
-runner`) rather than claiming support.
+stay distinct. Connections require an organisation-visible tracker and source
+host whose capability probe satisfies the required capabilities; a
+team-private row never reads as ready. Execution environment readiness agrees
+with `ready_to_run` (a not-ready or unverified runner never reads ready and
+never sets `ready_to_run`). The Beta reference stack tuple is
+`python-uv-pytest`; the manifest marks it `not_yet_supported`, so the preflight
+reports that status and its packaging shape (`Linux amd64, Docker Engine,
+Compose v2, one host, one runner`) rather than claiming support.
 
-`POST /api/v1/onboarding/reference-stack/run` starts one governed
-ticket-to-PR run against the real tracker and source-host connections. A
-missing connection or environment profile is refused with HTTP 409 carrying a
-typed error code and remedy, and a repeat submission returns the existing run
-and receipt without starting another run. The receipt carries the run's
-snapshot identity, its policy decisions and the per-field provenance of the
-recorded facts.
+`POST /api/v1/onboarding/reference-stack/run` validates and trims the ticket
+reference, repository and base branch before any write (blank or unusable
+input is refused with HTTP 422 and creates no pipeline, snapshot or run) and
+starts one governed ticket-to-PR run against the real tracker and source-host
+connections. A missing connection or environment profile, a team-private
+connector or environment profile (the wizard pipeline is organisation-owned),
+an inactive model backend or a not-ready runner environment is refused with
+HTTP 409 carrying a typed error code and remedy. Identical requests serialise
+on a Postgres advisory lock so concurrent duplicates create one run, and a
+repeat submission returns the existing run and receipt without starting another
+run. The receipt carries the run's snapshot identity, its policy decisions and
+the per-field provenance of the recorded facts, labelling the outcome with the
+method that actually produced it.
 
 ## Behaviors
 
@@ -73,3 +83,9 @@ recorded facts.
 - 2026-12-28: Added the first-run wizard preflight and governed run endpoints,
   the buyer-facing setup surface with provenance-labelled receipt, the copy
   architecture check and the product-map entry.
+- 2026-12-28: Enforced the shared team-visibility predicates on connector and
+  environment-profile selection, aligned preflight readiness with run
+  enforcement (including model routing and a ready execution environment),
+  validated and trimmed run inputs before any write, serialised duplicate runs
+  on a Postgres advisory lock and widened the copy check to every backend,
+  component, composable and refusal surface.

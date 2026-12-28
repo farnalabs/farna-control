@@ -1,17 +1,21 @@
 """Architecture check: first-run wizard buyer copy carries no excluded terms.
 
-The first-run wizard's locale block, Vue template, manifest feature entry and
-backend response copy are buyer-facing. Excluded internal terms never appear in
-them, and the negative control proves the scanner catches an injected term.
+The first-run wizard's locale block, Vue template and composable, manifest
+feature entry and backend response copy are buyer-facing. Excluded internal
+terms never appear in them, and the negative control proves the scanner catches
+an injected term on the locale, template, preflight, refusal and provenance
+surfaces.
 """
 
 from __future__ import annotations
 
+import ast
 import uuid
 from pathlib import Path
 
 import pytest
 
+from farna.api.routes import onboarding_reference
 from farna.core.first_run.readiness import RunnerReadiness
 from farna.core.first_run.reference_stack_wizard import (
     STEP_LABELS,
@@ -19,9 +23,11 @@ from farna.core.first_run.reference_stack_wizard import (
     ExecutionEnvironmentFacts,
     ModelRoutingFacts,
     ReferenceStackPolicyDecision,
+    ReferenceStackReceipt,
     ReferenceStackRunRefusedError,
     ReferenceStackRunRequirements,
     ReferenceStackSnapshotIdentity,
+    ResolvedConnector,
     WorkspaceRulesFacts,
     build_receipt_provenance,
     build_reference_stack_preflight,
@@ -33,8 +39,32 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 LOCALE_PATH = REPO_ROOT / "frontend" / "src" / "locales" / "en-US.js"
 LOCALE_BLOCK_NAME = "ReferenceStackWizard"
 VUE_PATH = REPO_ROOT / "frontend" / "src" / "components" / "onboarding" / "ReferenceStackWizard.vue"
+COMPOSABLE_PATH = REPO_ROOT / "frontend" / "src" / "composables" / "useReferenceStackWizard.ts"
 MANIFEST_PATH = REPO_ROOT / "frontend" / "src" / "manifest.yaml"
 MANIFEST_FEATURE_MARKER = "    feat-core-first-run-wizard:\n"
+ROUTE_MODULE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "api" / "routes" / "onboarding_reference.py"
+WIZARD_MODULE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "core" / "first_run" / "reference_stack_wizard.py"
+
+REFUSAL_CODES = (
+    "first_run.reference_stack.tracker_connection_missing",
+    "first_run.reference_stack.source_host_connection_missing",
+    "first_run.reference_stack.tracker_connection_team_private",
+    "first_run.reference_stack.source_host_connection_team_private",
+    "first_run.reference_stack.connection_capability_missing",
+    "first_run.reference_stack.model_routing_missing",
+    "first_run.reference_stack.execution_environment_missing",
+    "first_run.reference_stack.execution_environment_team_private",
+    "first_run.reference_stack.execution_environment_not_ready",
+    "first_run.reference_stack.execution_environment_unavailable",
+    "first_run.reference_stack.tracker_connection_unsupported",
+    "first_run.reference_stack.source_host_connection_unsupported",
+    "first_run.reference_stack.connection_missing",
+    "first_run.reference_stack.connection_credentials_invalid",
+    "first_run.reference_stack.delivery_pending",
+    "first_run.reference_stack.receipt_unavailable",
+    "first_run.reference_stack.snapshot_missing",
+    "first_run.reference_stack.invalid_input",
+)
 
 
 def _locale_block() -> str:
@@ -77,6 +107,19 @@ def _manifest_feature_copy() -> str:
     start = text.index(MANIFEST_FEATURE_MARKER)
     end = text.find("\n    feat-", start + len(MANIFEST_FEATURE_MARKER))
     return text[start:] if end == -1 else text[start:end]
+
+
+def _module_string_literals(path: Path) -> str:
+    """Every non-docstring string literal in a Python module (buyer copy included)."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docstring_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            body = getattr(node, "body", [])
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+                docstring_ids.add(id(body[0].value))
+    values = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_ids]
+    return "\n".join(values)
 
 
 def _preflight_copy(variant: str) -> str:
@@ -122,6 +165,28 @@ def _preflight_copy(variant: str) -> str:
             ),
             **common,
         )
+    elif variant == "degraded":
+        preflight = build_reference_stack_preflight(
+            connections=ConnectionsFacts(tracker_connectors=("jira",), source_host_connectors=("gitlab",)),
+            model_routing=ModelRoutingFacts(active_backends=("Primary",), inactive_backends=()),
+            workspace_rules=WorkspaceRulesFacts(
+                source_file_count=3,
+                drift_state=None,
+                drift_detail=None,
+                compiled_digest="sha256:" + "a" * 64,
+                author="python-workspace-rules",
+            ),
+            execution_environment=ExecutionEnvironmentFacts(
+                profile_name="Kubernetes Runner",
+                readiness=RunnerReadiness(
+                    state="not_ready",
+                    runner="Kubernetes Runner",
+                    reason="The image is missing.",
+                    fix="Set the image on the Runners page.",
+                ),
+            ),
+            **common,
+        )
     else:
         preflight = build_reference_stack_preflight(
             connections=ConnectionsFacts(tracker_connectors=("linear",), source_host_connectors=()),
@@ -142,15 +207,57 @@ def _preflight_copy(variant: str) -> str:
     return preflight.model_dump_json()
 
 
-def _refusal_copy() -> str:
-    parts: list[str] = []
-    missing_variants = (
-        ReferenceStackRunRequirements(tracker=None, source_host=None, environment_profile_id=None),
-        ReferenceStackRunRequirements(tracker=None, source_host=None, environment_profile_id=uuid.uuid4()),
+def _connector(kind: str) -> ResolvedConnector:
+    return ResolvedConnector(
+        instance_id=uuid.uuid4(),
+        connector_type_id=kind,
+        allowed_operations=("read", "write"),
+        visibility="org",
     )
-    for requirements in missing_variants:
+
+
+def _refusal_copy() -> str:
+    tracker = _connector("linear")
+    source_host = _connector("github")
+    profile_id = uuid.uuid4()
+
+    def requirements(**overrides: object) -> ReferenceStackRunRequirements:
+        values: dict[str, object] = {
+            "tracker": tracker,
+            "source_host": source_host,
+            "environment_profile_id": profile_id,
+            "active_model_backends": ("Primary",),
+            "environment_ready": True,
+        }
+        values.update(overrides)
+        return ReferenceStackRunRequirements(**values)
+
+    refusal_variants = (
+        requirements(tracker=None),
+        requirements(tracker=None, tracker_team_private=True),
+        requirements(tracker=None, tracker_capability_missing=True),
+        requirements(source_host=None),
+        requirements(source_host=None, source_host_team_private=True),
+        requirements(source_host=None, source_host_capability_missing=True),
+        requirements(active_model_backends=()),
+        requirements(environment_profile_id=None),
+        requirements(environment_profile_id=None, environment_profile_team_private=True),
+        requirements(environment_ready=False),
+    )
+    parts: list[str] = []
+    for variant in refusal_variants:
         with pytest.raises(ReferenceStackRunRefusedError) as excinfo:
-            check_reference_stack_run_requirements(requirements)
+            check_reference_stack_run_requirements(variant)
+        parts.append(f"{excinfo.value.code} {excinfo.value.message} {excinfo.value.remedy}")
+
+    class _UnsupportedRow:
+        connector_type_id = "not-supported"
+        allowed_operations = ("read", "write")
+        visibility = "org"
+
+    for builder in (onboarding_reference._build_tracker_port, onboarding_reference._build_source_host_port):
+        with pytest.raises(ReferenceStackRunRefusedError) as excinfo:
+            builder(_UnsupportedRow(), object())
         parts.append(f"{excinfo.value.code} {excinfo.value.message} {excinfo.value.remedy}")
     return "\n".join(parts)
 
@@ -176,6 +283,7 @@ def _receipt_provenance_copy() -> str:
         run_id=uuid.uuid4(),
         ticket_ref="FAR-123",
         outcome="created",
+        outcome_method="ticket_to_pr.dedupe_lookup",
         branch_name="agent/far-123",
         pull_request_url="https://github.com/acme/repo/pull/1",
         ticket_title="Add a feature",
@@ -187,6 +295,7 @@ def _receipt_provenance_copy() -> str:
         run_id=uuid.uuid4(),
         ticket_ref="FAR-123",
         outcome="deduplicated",
+        outcome_method="ticket_to_pr.delivery_status",
         branch_name="agent/far-123",
         pull_request_url=None,
         ticket_title=None,
@@ -194,17 +303,35 @@ def _receipt_provenance_copy() -> str:
         snapshot_identity=ReferenceStackSnapshotIdentity(run_id=None, minted_at=None, snapshot_digest="sha256:" + "f" * 64),
         policy_decisions=[],
     )
-    return "\n".join(record.model_dump_json() for record in (*complete, *sparse))
+    receipt = ReferenceStackReceipt(
+        outcome="created",
+        ticket_ref="FAR-123",
+        repository="acme/repo",
+        stack_tuple="python-uv-pytest",
+        snapshot_identity=snapshot,
+        policy_decisions=decisions,
+        per_field_provenance=complete,
+    )
+    return "\n".join(
+        [
+            *(record.model_dump_json() for record in (*complete, *sparse)),
+            receipt.model_dump_json(),
+        ]
+    )
 
 
 def _copy_surfaces() -> dict[str, str]:
     return {
         "locale:ReferenceStackWizard": _locale_block(),
-        "frontend:ReferenceStackWizard.vue template": _vue_template(),
+        "frontend:ReferenceStackWizard.vue": VUE_PATH.read_text(encoding="utf-8"),
+        "frontend:useReferenceStackWizard.ts": COMPOSABLE_PATH.read_text(encoding="utf-8"),
         "manifest:feat-core-first-run-wizard": _manifest_feature_copy(),
+        "backend:routes/onboarding_reference.py strings": _module_string_literals(ROUTE_MODULE_PATH),
+        "backend:core/first_run/reference_stack_wizard.py strings": _module_string_literals(WIZARD_MODULE_PATH),
         "backend:preflight ready copy": _preflight_copy("ready"),
         "backend:preflight empty copy": _preflight_copy("empty"),
         "backend:preflight incomplete copy": _preflight_copy("incomplete"),
+        "backend:preflight degraded copy": _preflight_copy("degraded"),
         "backend:refusal copy": _refusal_copy(),
         "backend:receipt provenance copy": _receipt_provenance_copy(),
         "backend:step labels": "\n".join(STEP_LABELS.values()),
@@ -220,10 +347,19 @@ def test_first_run_wizard_copy_carries_no_excluded_buyer_term() -> None:
     assert not offenders, "the first-run wizard copy surface uses excluded terms:\n" + "\n".join(offenders)
 
 
+def test_first_run_wizard_copy_scans_every_refusal_code_and_error_string() -> None:
+    backend_copy = _module_string_literals(ROUTE_MODULE_PATH) + "\n" + _module_string_literals(WIZARD_MODULE_PATH)
+    for code in REFUSAL_CODES:
+        assert code in backend_copy, f"refusal code {code} is missing from the scanned backend copy"
+    assert "The setup steps could not be loaded." in _locale_block()
+
+
 def test_first_run_wizard_copy_detector_flags_injected_excluded_terms() -> None:
     assert find_excluded_terms(_locale_block() + '\n"Injected": "The adapter binds this port."')
     assert find_excluded_terms(_vue_template() + "<p>The control plane runs a policy decision point.</p>")
     assert find_excluded_terms(_preflight_copy("ready") + " The conformance kit ships with a software factory.")
+    assert find_excluded_terms(_refusal_copy() + " Reconnect the adapter through the control plane.")
+    assert find_excluded_terms(_receipt_provenance_copy() + " Carries a binding on this port.")
     assert len(EXCLUDED_BUYER_TERMS) >= 10
 
 

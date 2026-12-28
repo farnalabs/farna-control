@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ReferenceStackWizard from '../../components/onboarding/ReferenceStackWizard.vue'
+import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 
 const apiMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -145,6 +146,7 @@ describe('ReferenceStackWizard', () => {
     expect(items[1].get('[data-testid="reference-stack-step-remedy"]').text()).toContain('Configure a model backend')
     expect(items[0].find('[data-testid="reference-stack-step-remedy"]').exists()).toBe(false)
     expect(items[0].findAll('[data-testid="run-field-provenance-row"]')).toHaveLength(1)
+    expect(items[0].get('[data-testid="reference-stack-step-provenance-summary"]').text()).toBeTruthy()
     expect(wrapper.get('[data-testid="reference-stack-announcement"]').text()).toBe('The five setup steps are shown.')
   })
 
@@ -158,6 +160,7 @@ describe('ReferenceStackWizard', () => {
     await settle()
 
     expect(wrapper.get('[data-testid="reference-stack-wizard-load-error"]').text()).toContain('Preflight unavailable')
+    expect(wrapper.findComponent(ErrorAlert).exists()).toBe(true)
 
     await wrapper.get('[data-testid="reference-stack-wizard-retry"]').trigger('click')
     await settle()
@@ -228,6 +231,7 @@ describe('ReferenceStackWizard', () => {
     await settle()
 
     expect(wrapper.get('[data-testid="reference-stack-run-error"]').text()).toContain('Connect your repository host first.')
+    expect(wrapper.findComponent(ErrorAlert).exists()).toBe(true)
 
     await wrapper.get('[data-testid="reference-stack-run-retry"]').trigger('click')
     await settle()

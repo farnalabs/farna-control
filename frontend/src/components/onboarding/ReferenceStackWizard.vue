@@ -16,12 +16,14 @@
       {{ $t('components.onboarding.ReferenceStackWizard.loading') }}
     </p>
 
-    <div v-if="loadError" class="space-y-2" role="alert" data-testid="reference-stack-wizard-load-error">
-      <p class="text-sm text-destructive">{{ loadError }}</p>
-      <Button type="button" variant="secondary" data-testid="reference-stack-wizard-retry" @click="loadSteps">
-        {{ $t('components.onboarding.ReferenceStackWizard.retry') }}
-      </Button>
-    </div>
+    <ErrorAlert
+      v-if="loadError"
+      class="space-y-2"
+      data-testid="reference-stack-wizard-load-error"
+      :message="loadError"
+      :on-retry="loadSteps"
+      retry-test-id="reference-stack-wizard-retry"
+    />
 
     <ol
       v-if="steps.length > 0"
@@ -50,7 +52,7 @@
           {{ $t('components.onboarding.ReferenceStackWizard.remedy_label', { remedy: step.remedy }) }}
         </p>
         <details v-if="(step.provenance ?? []).length > 0" class="text-xs" data-testid="reference-stack-step-provenance">
-          <summary class="cursor-pointer text-muted-foreground">{{ $t('components.onboarding.ReferenceStackWizard.provenance_label') }}</summary>
+          <summary class="cursor-pointer text-muted-foreground" data-testid="reference-stack-step-provenance-summary">{{ $t('components.onboarding.ReferenceStackWizard.provenance_label') }}</summary>
           <RunFieldProvenance :records="step.provenance" />
         </details>
       </li>
@@ -109,12 +111,14 @@
           {{ $t('components.onboarding.ReferenceStackWizard.run_blocked') }}
         </p>
       </div>
-      <div v-if="runError" class="space-y-2" role="alert" data-testid="reference-stack-run-error">
-        <p class="text-sm text-destructive">{{ runError }}</p>
-        <Button type="button" variant="secondary" :disabled="running" data-testid="reference-stack-run-retry" @click="handleRun">
-          {{ $t('components.onboarding.ReferenceStackWizard.retry') }}
-        </Button>
-      </div>
+      <ErrorAlert
+        v-if="runError"
+        class="space-y-2"
+        data-testid="reference-stack-run-error"
+        :message="runError"
+        :on-retry="handleRun"
+        retry-test-id="reference-stack-run-retry"
+      />
     </div>
 
     <div v-if="receipt" class="space-y-3 rounded-lg border bg-muted/20 p-3" data-testid="reference-stack-receipt">
@@ -172,6 +176,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '../ui/Button.vue'
+import ErrorAlert from '../shared/ErrorAlert.vue'
 import Input from '../ui/Input.vue'
 import RunFieldProvenance from '../runs/RunFieldProvenance.vue'
 import { useReferenceStackWizard } from '../../composables/useReferenceStackWizard'

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable, Sequence
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -73,6 +74,59 @@ def _snapshot_binding_identifier(
     return identifier
 
 
+def connector_team_mismatch_rows(
+    rows: Iterable[ConnectorInstance],
+    *,
+    pipeline_owner_team_id: uuid.UUID | None,
+) -> list[ConnectorInstance]:
+    """Return the connector rows whose team visibility mismatches the pipeline owner."""
+    return [row for row in rows if connector_team_mismatch(row.visibility, row.owner_team_id, pipeline_owner_team_id)]
+
+
+async def load_active_connector_rows(
+    *,
+    organisation_id: uuid.UUID,
+    connector_ids: Sequence[uuid.UUID],
+    engine: AsyncEngine | None = None,
+    session_factory: async_sessionmaker[Any] | None = None,
+) -> list[ConnectorInstance]:
+    """Load the named active connector rows for one organisation."""
+    async with background_session(organisation_id, engine=engine, session_factory=session_factory) as session:
+        rows = (
+            (
+                await session.execute(
+                    select(ConnectorInstance).where(
+                        ConnectorInstance.organisation_id == organisation_id,
+                        ConnectorInstance.id.in_(list(connector_ids)),
+                        ConnectorInstance.status == "active",
+                        ConnectorInstance.deleted_at.is_(None),
+                    ),
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return list(rows)
+
+
+async def initialise_connector_hub(
+    stack: AsyncExitStack,
+    *,
+    organisation_id: uuid.UUID,
+    engine: AsyncEngine,
+    rows: Sequence[ConnectorInstance],
+) -> tuple[ConnectorHub, dict[Any, Any]]:
+    """Initialise one connector hub over the named connector rows."""
+    async with background_session(organisation_id, engine=engine) as secret_session:
+        secrets_backend = create_secrets_backend(
+            fernet_key=get_settings().fernet_key,
+            session=secret_session,
+        )
+        hub = await stack.enter_async_context(ConnectorHub(secrets_backend=secrets_backend, org_id=str(organisation_id)))
+        await hub.initialise(list(rows))
+    return hub, dict(getattr(hub, "skipped", {}) or {})
+
+
 async def _load_connector_rows(
     session_factory: async_sessionmaker[Any],
     *,
@@ -84,20 +138,12 @@ async def _load_connector_rows(
         config.tracker_connector_instance_id,
         config.source_host_connector_instance_id,
     ]
+    rows = await load_active_connector_rows(
+        organisation_id=organisation_id,
+        connector_ids=connector_ids,
+        session_factory=session_factory,
+    )
     async with background_session(organisation_id, session_factory=session_factory) as session:
-        rows = (
-            (
-                await session.execute(
-                    select(ConnectorInstance).where(
-                        ConnectorInstance.organisation_id == organisation_id,
-                        ConnectorInstance.id.in_(connector_ids),
-                        ConnectorInstance.status == "active",
-                    ),
-                )
-            )
-            .scalars()
-            .all()
-        )
         pipeline_row = (
             await session.execute(
                 select(Pipeline.id, Pipeline.owner_team_id)
@@ -127,11 +173,12 @@ async def _load_connector_rows(
             error_code="ticket_to_pr.pipeline_unavailable",
         )
     pipeline_owner_team_id = pipeline_row.owner_team_id
-    for row in rows:
-        if connector_team_mismatch(row.visibility, row.owner_team_id, pipeline_owner_team_id):
-            raise TicketToPrBindingError(
-                f"ticket_to_pr connector {row.id} is team-private (owner team {row.owner_team_id}) and is not usable by pipeline owner team {pipeline_owner_team_id}",
-            )
+    mismatched_rows = connector_team_mismatch_rows(rows, pipeline_owner_team_id=pipeline_owner_team_id)
+    if mismatched_rows:
+        row = mismatched_rows[0]
+        raise TicketToPrBindingError(
+            f"ticket_to_pr connector {row.id} is team-private (owner team {row.owner_team_id}) and is not usable by pipeline owner team {pipeline_owner_team_id}",
+        )
     by_id = {row.id: row for row in rows}
     tracker_row = by_id.get(config.tracker_connector_instance_id)
     source_host_row = by_id.get(config.source_host_connector_instance_id)
@@ -182,7 +229,7 @@ async def _load_connector_rows(
     )
 
 
-def _assemble_tracker_adapter(binding_identifier: str, connector: Any, row: ConnectorInstance) -> Any:
+def assemble_tracker_adapter(binding_identifier: str, connector: Any, row: ConnectorInstance) -> Any:
     builders = {
         BETA_TRACKER_BINDING: build_tracker_adapter,
         JIRA_TRACKER_BINDING: build_jira_tracker_adapter,
@@ -196,7 +243,7 @@ def _assemble_tracker_adapter(binding_identifier: str, connector: Any, row: Conn
     )
 
 
-def _assemble_source_host_adapter(binding_identifier: str, connector: Any, row: ConnectorInstance) -> Any:
+def assemble_source_host_adapter(binding_identifier: str, connector: Any, row: ConnectorInstance) -> Any:
     builders = {
         BETA_SOURCE_HOST_BINDING: build_source_host_adapter,
         GITLAB_SOURCE_HOST_BINDING: build_gitlab_source_host_adapter,
@@ -228,21 +275,19 @@ async def execute_ticket_to_pr_trigger_delivery(
     )
     rows = [tracker_row, source_host_row]
     async with AsyncExitStack() as stack:
-        async with background_session(organisation_id, engine=engine) as secret_session:
-            secrets_backend = create_secrets_backend(
-                fernet_key=get_settings().fernet_key,
-                session=secret_session,
-            )
-            hub = await stack.enter_async_context(ConnectorHub(secrets_backend=secrets_backend, org_id=str(organisation_id)))
-            await hub.initialise(rows)
-        skipped = dict(getattr(hub, "skipped", {}) or {})
+        hub, skipped = await initialise_connector_hub(
+            stack,
+            organisation_id=organisation_id,
+            engine=engine,
+            rows=rows,
+        )
         for row in rows:
             if row.id in skipped:
                 raise TicketToPrBindingError(
                     f"ticket_to_pr connector {row.id} could not be initialised ({skipped[row.id]})",
                 )
-        tracker_adapter = _assemble_tracker_adapter(tracker_binding, hub.get(tracker_row.id), tracker_row)
-        source_host_adapter = _assemble_source_host_adapter(source_host_binding, hub.get(source_host_row.id), source_host_row)
+        tracker_adapter = assemble_tracker_adapter(tracker_binding, hub.get(tracker_row.id), tracker_row)
+        source_host_adapter = assemble_source_host_adapter(source_host_binding, hub.get(source_host_row.id), source_host_row)
         return await execute_governed_ticket_to_pr(
             factory,
             organisation_id=organisation_id,
@@ -257,5 +302,10 @@ async def execute_ticket_to_pr_trigger_delivery(
 
 __all__ = [
     "TicketToPrBindingError",
+    "assemble_source_host_adapter",
+    "assemble_tracker_adapter",
+    "connector_team_mismatch_rows",
     "execute_ticket_to_pr_trigger_delivery",
+    "initialise_connector_hub",
+    "load_active_connector_rows",
 ]

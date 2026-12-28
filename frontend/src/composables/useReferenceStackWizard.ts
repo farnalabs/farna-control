@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { api, type components } from '@/lib/api/client'
 import { formatApiError } from '@/lib/api/formatError'
+import i18n from '../i18n'
 
 export type ReferenceStackPreflight = components['schemas']['ReferenceStackPreflight']
 export type ReferenceStackReceipt = components['schemas']['ReferenceStackReceipt']
@@ -9,7 +10,11 @@ export type ReferenceStackStep = components['schemas']['ReferenceStackStep']
 
 const PREFLIGHT_URL = '/api/v1/onboarding/reference-stack'
 const RUN_URL = '/api/v1/onboarding/reference-stack/run'
-const EMPTY_DATA_ERROR = 'The setup steps could not be loaded. Try again.'
+const EMPTY_DATA_ERROR_KEY = 'components.onboarding.ReferenceStackWizard.empty_data_error'
+
+function emptyDataError(): string {
+  return i18n.global.t(EMPTY_DATA_ERROR_KEY)
+}
 
 /**
  * First-run wizard over the Beta reference stack (WIZ-01, WIZ-02).
@@ -54,7 +59,7 @@ export function useReferenceStackWizard() {
         return null
       }
       if (!res.data) {
-        loadError.value = EMPTY_DATA_ERROR
+        loadError.value = emptyDataError()
         return null
       }
       preflight.value = res.data
@@ -87,7 +92,7 @@ export function useReferenceStackWizard() {
         return null
       }
       if (!res.data) {
-        runError.value = EMPTY_DATA_ERROR
+        runError.value = emptyDataError()
         return null
       }
       receipt.value = res.data

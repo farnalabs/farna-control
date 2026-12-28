@@ -17,6 +17,7 @@ proves:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Generator
@@ -35,6 +36,7 @@ import farna.connectors.github as github_connectors
 import farna.connectors.linear as linear_connectors
 import farna.connectors.ticket_tracker.github as github_ticket_tracker_connectors
 from farna.auth.jwt import create_access_token
+from farna.core.first_run import reference_stack_wizard as reference_stack
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
@@ -100,6 +102,16 @@ async def _seed_org(db_engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
     return org_id, account_id
 
 
+async def _seed_team(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    team_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("INSERT INTO teams (id, organisation_id, name, account_id, notification_endpoints, settings) VALUES (:id, :oid, :name, :aid, '[]'::jsonb, '{}'::jsonb)"),
+            {"id": str(team_id), "oid": str(org_id), "name": f"wizard-team-{team_id.hex[:8]}", "aid": str(account_id)},
+        )
+    return team_id
+
+
 async def _seed_connector(
     db_engine: AsyncEngine,
     org_id: uuid.UUID,
@@ -107,12 +119,18 @@ async def _seed_connector(
     *,
     connector_type_id: str,
     token: str,
+    visibility: str = "org",
+    owner_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     connector_id = uuid.uuid4()
     ciphertext = Fernet(get_settings().fernet_key.encode()).encrypt(json.dumps({"token": token}).encode())
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status) VALUES (:id, :oid, :name, :ctype, :aid, :cred, '{}'::json, '[]'::json, 'active')"),
+            text(
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, "
+                "credentials_ciphertext, config_json, allowed_operations, status, visibility, owner_team_id) "
+                "VALUES (:id, :oid, :name, :ctype, :aid, :cred, '{}'::json, '[]'::json, 'active', :visibility, :owner_team_id)"
+            ),
             {
                 "id": str(connector_id),
                 "oid": str(org_id),
@@ -120,17 +138,33 @@ async def _seed_connector(
                 "ctype": connector_type_id,
                 "aid": str(account_id),
                 "cred": ciphertext,
+                "visibility": visibility,
+                "owner_team_id": str(owner_team_id) if owner_team_id is not None else None,
             },
         )
     return connector_id
 
 
-async def _seed_env_profile(db_engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+async def _seed_env_profile(
+    db_engine: AsyncEngine,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    *,
+    visibility: str = "org",
+    owner_team_id: uuid.UUID | None = None,
+) -> uuid.UUID:
     profile_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :aid)"),
-            {"id": str(profile_id), "oid": str(org_id), "name": f"wizard-profile-{profile_id.hex[:8]}", "aid": str(account_id)},
+            text("INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id, visibility, owner_team_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :aid, :visibility, :owner_team_id)"),
+            {
+                "id": str(profile_id),
+                "oid": str(org_id),
+                "name": f"wizard-profile-{profile_id.hex[:8]}",
+                "aid": str(account_id),
+                "visibility": visibility,
+                "owner_team_id": str(owner_team_id) if owner_team_id is not None else None,
+            },
         )
     return profile_id
 
@@ -252,6 +286,13 @@ async def _seed_ready_org(db_engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]
     return org_id, account_id
 
 
+@contextmanager
+def _runner_ready() -> Generator[None, None, None]:
+    """Configure the E2B runner provider so the execution environment reads ready."""
+    with patch.object(reference_stack, "configured_runner_providers", return_value=("e2b",)):
+        yield
+
+
 async def _counts_for_org(db_engine: AsyncEngine, org_id: uuid.UUID) -> tuple[int, int, int]:
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session, session.begin():
@@ -269,22 +310,25 @@ async def test_wizard_preflight_and_governed_run_produce_one_receipt_with_proven
     org_id, account_id = await _seed_ready_org(db_engine)
     headers = _headers(org_id, account_id)
     try:
-        preflight_response = await integration_client.get(_PREFLIGHT_PATH, headers=headers)
+        with _runner_ready():
+            preflight_response = await integration_client.get(_PREFLIGHT_PATH, headers=headers)
         assert preflight_response.status_code == 200, preflight_response.text
         preflight = preflight_response.json()
         assert preflight["stack_tuple"] == "python-uv-pytest"
         assert preflight["stack_status"] == "not_yet_supported"
+        assert preflight["packaging_shape"] == "Linux amd64, Docker Engine, Compose v2, one host, one runner"
         assert preflight["ready_to_run"] is True
         steps = {step["key"]: step for step in preflight["steps"]}
         assert list(steps) == [_CONNECTIONS, _MODEL_ROUTING, _WORKSPACE_RULES, _EXECUTION_ENVIRONMENT, _COMPONENTS]
         assert steps[_CONNECTIONS]["state"] == "ready"
         assert steps[_MODEL_ROUTING]["state"] == "ready"
         assert steps[_WORKSPACE_RULES]["remedy"] is not None
-        assert steps[_EXECUTION_ENVIRONMENT]["remedy"] is not None
+        assert steps[_EXECUTION_ENVIRONMENT]["state"] == "ready"
+        assert steps[_EXECUTION_ENVIRONMENT]["remedy"] is None
         assert steps[_COMPONENTS]["remedy"] is not None
         assert not find_excluded_terms(preflight_response.text)
 
-        with _provider_wire() as wire:
+        with _runner_ready(), _provider_wire() as wire:
             first = await integration_client.post(
                 _RUN_PATH,
                 headers=headers,
@@ -384,7 +428,8 @@ async def test_wizard_run_refuses_a_missing_connection_without_creating_a_run(
     org_id, account_id = await _seed_org(db_engine)
     headers = _headers(org_id, account_id)
     try:
-        preflight_response = await integration_client.get(_PREFLIGHT_PATH, headers=headers)
+        with _runner_ready():
+            preflight_response = await integration_client.get(_PREFLIGHT_PATH, headers=headers)
         assert preflight_response.status_code == 200, preflight_response.text
         preflight = preflight_response.json()
         assert preflight["ready_to_run"] is False
@@ -393,17 +438,179 @@ async def test_wizard_run_refuses_a_missing_connection_without_creating_a_run(
         assert steps[_CONNECTIONS]["remedy"] is not None
         assert steps[_MODEL_ROUTING]["state"] == "needs_setup"
 
-        response = await integration_client.post(
-            _RUN_PATH,
-            headers=headers,
-            json={"ticket_ref": _TICKET_REF, "repository": _REPO},
-        )
+        with _runner_ready():
+            response = await integration_client.post(
+                _RUN_PATH,
+                headers=headers,
+                json={"ticket_ref": _TICKET_REF, "repository": _REPO},
+            )
         assert response.status_code == 409, response.text
         problem = response.json()
         assert problem["code"] == "first_run.reference_stack.tracker_connection_missing"
         assert "Open Connections" in problem["detail"]
-        runs, deliveries, _pipelines = await _counts_for_org(db_engine, org_id)
+        runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
         assert runs == 0
         assert deliveries == 0
+        assert pipelines == 0
+    finally:
+        await _cleanup(db_engine, org_id)
+
+
+async def test_wizard_run_refuses_a_missing_execution_environment_without_creating_a_run(
+    db_engine: AsyncEngine,
+    integration_client: AsyncClient,
+) -> None:
+    org_id, account_id = await _seed_org(db_engine)
+    await _seed_connector(db_engine, org_id, account_id, connector_type_id="linear", token=_LINEAR_TOKEN)
+    await _seed_connector(db_engine, org_id, account_id, connector_type_id="github", token=_GITHUB_TOKEN)
+    await _seed_model_backend(db_engine, org_id, account_id)
+    headers = _headers(org_id, account_id)
+    try:
+        with _runner_ready():
+            preflight_response = await integration_client.get(_PREFLIGHT_PATH, headers=headers)
+        assert preflight_response.status_code == 200, preflight_response.text
+        preflight = preflight_response.json()
+        assert preflight["ready_to_run"] is False
+        steps = {step["key"]: step for step in preflight["steps"]}
+        assert steps[_EXECUTION_ENVIRONMENT]["state"] == "needs_setup"
+        assert steps[_EXECUTION_ENVIRONMENT]["remedy"] is not None
+
+        with _runner_ready():
+            response = await integration_client.post(
+                _RUN_PATH,
+                headers=headers,
+                json={"ticket_ref": _TICKET_REF, "repository": _REPO},
+            )
+        assert response.status_code == 409, response.text
+        problem = response.json()
+        assert problem["code"] == "first_run.reference_stack.execution_environment_missing"
+        assert "Runners" in problem["detail"]
+        runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
+        assert runs == 0
+        assert deliveries == 0
+        assert pipelines == 0
+    finally:
+        await _cleanup(db_engine, org_id)
+
+
+async def test_wizard_run_refuses_whitespace_and_invalid_inputs_without_creating_rows(
+    db_engine: AsyncEngine,
+    integration_client: AsyncClient,
+) -> None:
+    org_id, account_id = await _seed_ready_org(db_engine)
+    headers = _headers(org_id, account_id)
+    try:
+        payloads = (
+            {"ticket_ref": "   ", "repository": _REPO},
+            {"ticket_ref": _TICKET_REF, "repository": "   "},
+            {"ticket_ref": _TICKET_REF, "repository": _REPO, "base_branch": "   "},
+            {"ticket_ref": "a/../b", "repository": _REPO},
+        )
+        for payload in payloads:
+            response = await integration_client.post(_RUN_PATH, headers=headers, json=payload)
+            assert response.status_code == 422, response.text
+        runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
+        assert runs == 0
+        assert deliveries == 0
+        assert pipelines == 0
+    finally:
+        await _cleanup(db_engine, org_id)
+
+
+async def test_wizard_run_concurrent_duplicates_yield_one_run_and_the_same_receipt(
+    db_engine: AsyncEngine,
+    integration_client: AsyncClient,
+) -> None:
+    org_id, account_id = await _seed_ready_org(db_engine)
+    headers = _headers(org_id, account_id)
+    payload = {"ticket_ref": _TICKET_REF, "repository": _REPO, "base_branch": "main"}
+    try:
+        with _runner_ready(), _provider_wire() as wire:
+            first, second = await asyncio.gather(
+                integration_client.post(_RUN_PATH, headers=headers, json=payload),
+                integration_client.post(_RUN_PATH, headers=headers, json=payload),
+            )
+        assert first.status_code == 200, first.text
+        assert second.status_code == 200, second.text
+        assert first.json() == second.json()
+        assert wire["pull_request_creates"] == 1
+        assert wire["branch_ref_creates"] == 1
+        assert wire["branch_commit_creates"] == 1
+        runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
+        assert runs == 1
+        assert deliveries == 1
+        assert pipelines == 1
+    finally:
+        await _cleanup(db_engine, org_id)
+
+
+@pytest.mark.parametrize(
+    ("private_slot", "expected_preflight_step", "expected_code"),
+    [
+        ("tracker", _CONNECTIONS, "first_run.reference_stack.tracker_connection_team_private"),
+        ("source_host", _CONNECTIONS, "first_run.reference_stack.source_host_connection_team_private"),
+        ("environment", _EXECUTION_ENVIRONMENT, "first_run.reference_stack.execution_environment_team_private"),
+    ],
+)
+async def test_wizard_refuses_team_private_resources_and_preflight_marks_needs_setup(
+    db_engine: AsyncEngine,
+    integration_client: AsyncClient,
+    private_slot: str,
+    expected_preflight_step: str,
+    expected_code: str,
+) -> None:
+    org_id, account_id = await _seed_org(db_engine)
+    team_id = await _seed_team(db_engine, org_id, account_id)
+    await _seed_connector(
+        db_engine,
+        org_id,
+        account_id,
+        connector_type_id="linear",
+        token=_LINEAR_TOKEN,
+        visibility="team" if private_slot == "tracker" else "org",
+        owner_team_id=team_id if private_slot == "tracker" else None,
+    )
+    await _seed_connector(
+        db_engine,
+        org_id,
+        account_id,
+        connector_type_id="github",
+        token=_GITHUB_TOKEN,
+        visibility="team" if private_slot == "source_host" else "org",
+        owner_team_id=team_id if private_slot == "source_host" else None,
+    )
+    await _seed_env_profile(
+        db_engine,
+        org_id,
+        account_id,
+        visibility="team" if private_slot == "environment" else "org",
+        owner_team_id=team_id if private_slot == "environment" else None,
+    )
+    await _seed_model_backend(db_engine, org_id, account_id)
+    headers = _headers(org_id, account_id)
+    try:
+        with _runner_ready():
+            preflight_response = await integration_client.get(_PREFLIGHT_PATH, headers=headers)
+        assert preflight_response.status_code == 200, preflight_response.text
+        preflight = preflight_response.json()
+        assert preflight["ready_to_run"] is False
+        steps = {step["key"]: step for step in preflight["steps"]}
+        assert steps[expected_preflight_step]["state"] == "needs_setup"
+        assert steps[expected_preflight_step]["remedy"] is not None
+
+        with _runner_ready():
+            response = await integration_client.post(
+                _RUN_PATH,
+                headers=headers,
+                json={"ticket_ref": _TICKET_REF, "repository": _REPO},
+            )
+        assert response.status_code == 409, response.text
+        problem = response.json()
+        assert problem["code"] == expected_code
+        assert problem["detail"]
+        runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
+        assert runs == 0
+        assert deliveries == 0
+        assert pipelines == 0
     finally:
         await _cleanup(db_engine, org_id)

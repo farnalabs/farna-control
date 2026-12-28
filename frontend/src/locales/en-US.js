@@ -6722,6 +6722,7 @@ export default {
         "remedy_label": "Next step: {remedy}",
         "provenance_label": "Evidence and provenance",
         "loading": "Checking the reference stack setup steps...",
+        "empty_data_error": "The setup steps could not be loaded. Try again.",
         "retry": "Try again",
         "ticket_ref_label": "Ticket reference",
         "ticket_ref_placeholder": "FAR-123",

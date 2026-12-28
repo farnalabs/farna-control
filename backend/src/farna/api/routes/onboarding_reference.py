@@ -26,20 +26,23 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import _get_engine, get_db_session, require_permission, require_permission_any_credential
+from farna.api.services.ticket_to_pr_delivery import (
+    assemble_source_host_adapter,
+    assemble_tracker_adapter,
+    connector_team_mismatch_rows,
+    initialise_connector_hub,
+    load_active_connector_rows,
+)
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.composition_root.source_host import build_gitlab_source_host_adapter, build_source_host_adapter
-from farna.composition_root.tracker import build_jira_tracker_adapter, build_tracker_adapter
 from farna.composition_root.workspace_rules import build_workspace_rules_view
 from farna.core.audit_coverage import audited
 from farna.core.bundled_runner.health_probe import docker_engine_configured
-from farna.core.connector_hub import ConnectorHub
 from farna.core.first_run.reference_stack_wizard import (
     ReferenceStackPreflight,
     ReferenceStackReceipt,
@@ -49,11 +52,10 @@ from farna.core.first_run.reference_stack_wizard import (
     load_reference_stack_preflight,
     resolve_reference_stack_run_requirements,
 )
-from farna.core.secrets_backend import create_secrets_backend
-from farna.db.background import background_session
+from farna.core.ticket_to_pr.service import TicketToPrInputError, branch_name_for_ticket
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.rls import set_rls_org, set_rls_user_context
-from farna.settings import get_settings
+from farna.reference_bindings import SOURCE_HOST_BINDING_IDENTIFIERS, TRACKER_BINDING_IDENTIFIERS
 from farna.tracker_source_host_bindings import (
     build_configured_source_host_binding,
     build_configured_tracker_binding,
@@ -63,10 +65,6 @@ router = APIRouter(prefix="/api/v1/onboarding", tags=["onboarding"])
 
 _PIPELINE_CREATE_PERMISSION = "pipeline.create"
 _REFERENCE_STACK_READ_PERMISSION = "pipeline.list"
-_TRACKER_TYPE_LINEAR = "linear"
-_TRACKER_TYPE_JIRA = "jira"
-_SOURCE_HOST_TYPE_GITHUB = "github"
-_SOURCE_HOST_TYPE_GITLAB = "gitlab"
 
 
 class ReferenceStackRunRequest(BaseModel):
@@ -75,6 +73,38 @@ class ReferenceStackRunRequest(BaseModel):
     ticket_ref: str = Field(min_length=1, max_length=255)
     repository: str = Field(min_length=1, max_length=255)
     base_branch: str = Field(default="main", min_length=1, max_length=64)
+
+    @field_validator("ticket_ref")
+    @classmethod
+    def _strip_ticket_ref(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("ticket_ref must not be blank")
+        try:
+            branch_name_for_ticket(stripped)
+        except TicketToPrInputError as exc:
+            raise ValueError("ticket_ref is not a usable ticket reference") from exc
+        return stripped
+
+    @field_validator("repository")
+    @classmethod
+    def _strip_repository(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("repository must not be blank")
+        if any(char.isspace() for char in stripped):
+            raise ValueError("repository must not contain whitespace")
+        return stripped
+
+    @field_validator("base_branch")
+    @classmethod
+    def _strip_base_branch(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("base_branch must not be blank")
+        if any(char.isspace() for char in stripped):
+            raise ValueError("base_branch must not contain whitespace")
+        return stripped
 
 
 def _refused_http_error(exc: ReferenceStackRunRefusedError) -> HTTPException:
@@ -103,50 +133,31 @@ async def get_reference_stack_preflight(
         )
 
 
+def _normalised_connector_type(row: ConnectorInstance) -> str:
+    raw = row.connector_type_id
+    return raw.strip().lower() if isinstance(raw, str) else ""
+
+
 def _build_tracker_port(row: ConnectorInstance, connector: Any) -> Any:
-    kind = row.connector_type_id.strip().lower() if isinstance(row.connector_type_id, str) else ""
-    if kind == _TRACKER_TYPE_LINEAR:
-        return build_tracker_adapter(
-            connector,
-            allowed_operations=row.allowed_operations,
-            visibility=row.visibility,
-            connector_type_id=row.connector_type_id,
+    kind = _normalised_connector_type(row)
+    if kind not in TRACKER_BINDING_IDENTIFIERS:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.tracker_connection_unsupported",
+            message=f"The connected ticket tracker ({row.connector_type_id}) is not a supported tracker.",
+            remedy="Reconnect a supported ticket tracker on the Connections page, then run the wizard again.",
         )
-    if kind == _TRACKER_TYPE_JIRA:
-        return build_jira_tracker_adapter(
-            connector,
-            allowed_operations=row.allowed_operations,
-            visibility=row.visibility,
-            connector_type_id=row.connector_type_id,
-        )
-    raise ReferenceStackRunRefusedError(
-        code="first_run.reference_stack.tracker_connection_unsupported",
-        message=f"The connected ticket tracker ({row.connector_type_id}) is not a supported tracker.",
-        remedy="Reconnect a supported ticket tracker on the Connections page, then run the wizard again.",
-    )
+    return assemble_tracker_adapter(kind, connector, row)
 
 
 def _build_source_host_port(row: ConnectorInstance, connector: Any) -> Any:
-    kind = row.connector_type_id.strip().lower() if isinstance(row.connector_type_id, str) else ""
-    if kind == _SOURCE_HOST_TYPE_GITHUB:
-        return build_source_host_adapter(
-            connector,
-            allowed_operations=row.allowed_operations,
-            visibility=row.visibility,
-            connector_type_id=row.connector_type_id,
+    kind = _normalised_connector_type(row)
+    if kind not in SOURCE_HOST_BINDING_IDENTIFIERS:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.source_host_connection_unsupported",
+            message=f"The connected source host ({row.connector_type_id}) is not a supported source host.",
+            remedy="Reconnect a supported source host on the Connections page, then run the wizard again.",
         )
-    if kind == _SOURCE_HOST_TYPE_GITLAB:
-        return build_gitlab_source_host_adapter(
-            connector,
-            allowed_operations=row.allowed_operations,
-            visibility=row.visibility,
-            connector_type_id=row.connector_type_id,
-        )
-    raise ReferenceStackRunRefusedError(
-        code="first_run.reference_stack.source_host_connection_unsupported",
-        message=f"The connected source host ({row.connector_type_id}) is not a supported source host.",
-        remedy="Reconnect a supported source host on the Connections page, then run the wizard again.",
-    )
+    return assemble_source_host_adapter(kind, connector, row)
 
 
 async def resolve_ticket_to_pr_ports(
@@ -160,25 +171,15 @@ async def resolve_ticket_to_pr_ports(
 
     The connector rows are read fresh inside a tenant-scoped background session
     and initialised through the connector hub, which decrypts the stored
-    credentials once at run start. A missing, inactive or unopenable connection
-    fails closed with a named error and remedy rather than falling back to an
-    ungoverned path.
+    credentials once at run start. A missing, inactive, team-private or
+    unopenable connection fails closed with a named error and remedy rather
+    than falling back to an ungoverned path.
     """
-    async with background_session(organisation_id, engine=engine) as session:
-        rows = (
-            (
-                await session.execute(
-                    select(ConnectorInstance).where(
-                        ConnectorInstance.organisation_id == organisation_id,
-                        ConnectorInstance.id.in_([tracker_connector_id, source_host_connector_id]),
-                        ConnectorInstance.status == "active",
-                        ConnectorInstance.deleted_at.is_(None),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+    rows = await load_active_connector_rows(
+        organisation_id=organisation_id,
+        connector_ids=[tracker_connector_id, source_host_connector_id],
+        engine=engine,
+    )
     by_id = {row.id: row for row in rows}
     tracker_row = by_id.get(tracker_connector_id)
     source_host_row = by_id.get(source_host_connector_id)
@@ -188,15 +189,25 @@ async def resolve_ticket_to_pr_ports(
             message="A required tracker or source host connection is no longer active.",
             remedy="Open Connections and reconnect the ticket tracker and source host, then run the wizard again.",
         )
+    if connector_team_mismatch_rows([tracker_row], pipeline_owner_team_id=None):
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.tracker_connection_team_private",
+            message="The only active ticket tracker connection is team-private and cannot be used by the organisation-wide wizard.",
+            remedy="Open Connections and add an organisation-wide ticket tracker connection, then run the wizard again.",
+        )
+    if connector_team_mismatch_rows([source_host_row], pipeline_owner_team_id=None):
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.source_host_connection_team_private",
+            message="The only active source host connection is team-private and cannot be used by the organisation-wide wizard.",
+            remedy="Open Connections and add an organisation-wide source host connection, then run the wizard again.",
+        )
     async with AsyncExitStack() as stack:
-        async with background_session(organisation_id, engine=engine) as secret_session:
-            secrets_backend = create_secrets_backend(
-                fernet_key=get_settings().fernet_key,
-                session=secret_session,
-            )
-            hub = await stack.enter_async_context(ConnectorHub(secrets_backend=secrets_backend, org_id=str(organisation_id)))
-            await hub.initialise([tracker_row, source_host_row])
-        skipped = dict(getattr(hub, "skipped", {}) or {})
+        hub, skipped = await initialise_connector_hub(
+            stack,
+            organisation_id=organisation_id,
+            engine=engine,
+            rows=[tracker_row, source_host_row],
+        )
         for row in (tracker_row, source_host_row):
             if row.id in skipped:
                 raise ReferenceStackRunRefusedError(
@@ -221,6 +232,7 @@ async def run_reference_stack_endpoint(
     principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
 ) -> ReferenceStackReceipt:
     """Execute or replay the one governed ticket-to-PR run and return its receipt."""
+    engine_configured = await asyncio.to_thread(docker_engine_configured)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -228,6 +240,7 @@ async def run_reference_stack_endpoint(
             requirements = await resolve_reference_stack_run_requirements(
                 session,
                 organisation_id=principal.organisation_id,
+                engine_configured=engine_configured,
             )
             tracker_choice, source_host_choice, environment_profile_id = check_reference_stack_run_requirements(requirements)
             tracker_binding = build_configured_tracker_binding(tracker_choice.connector_type_id, tracker_choice.surface())

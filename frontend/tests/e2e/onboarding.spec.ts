@@ -4,6 +4,7 @@ import { capturePageFixture, captureScreen, prepareCapturePage } from './setup/c
 import type { Page, Route } from '@playwright/test'
 
 const FIRST_RUN_URL = '**/api/v1/onboarding/first-run'
+const REFERENCE_STACK_URL = /\/api\/v1\/onboarding\/reference-stack(?:\?.*)?$/
 const PRESETS_URL = '**/api/v1/model-backends/presets'
 const MODEL_BACKENDS_URL = /\/api\/v1\/model-backends(?:\?.*)?$/
 const MODEL_BACKEND_HEALTH_URL = /\/api\/v1\/model-backends\/[^/]+\/health-check(?:\?.*)?$/
@@ -110,6 +111,15 @@ function fulfilJson(route: Route, body: unknown) {
 
 async function stubFirstRunChrome(page: Page, readiness: Record<string, unknown>): Promise<void> {
   await page.route(FIRST_RUN_URL, (route) => fulfilJson(route, readiness))
+  await page.route(REFERENCE_STACK_URL, (route) =>
+    fulfilJson(route, {
+      stack_tuple: 'python-uv-pytest',
+      stack_status: 'not_yet_supported',
+      packaging_shape: 'Linux amd64, Docker Engine, Compose v2, one host, one runner',
+      ready_to_run: false,
+      steps: [],
+    }),
+  )
   await page.route(PRESETS_URL, (route) =>
     fulfilJson(route, { items: [], base_url_providers: [] }),
   )

@@ -2145,6 +2145,9 @@ elements:
       - testid: reference-stack-step-provenance
         type: element
         dynamic_testid: false
+      - testid: reference-stack-step-provenance-summary
+        type: element
+        dynamic_testid: false
       - testid: reference-stack-announcement
         type: element
         dynamic_testid: false

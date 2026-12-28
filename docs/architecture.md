@@ -1854,15 +1854,24 @@ reported and unavailable classes stay distinct. The manifest marks
 and the packaging shape (`Linux amd64, Docker Engine, Compose v2, one host, one
 runner`) rather than claiming support.
 
-`POST /api/v1/onboarding/reference-stack/run` creates the wizard pipeline and
-its snapshot, starts one governed ticket-to-PR run through the existing
-tracker and source-host connections, and returns a receipt carrying the run's
-snapshot identity, its recorded policy decisions and per-field provenance. A
-missing connection or environment profile is refused with HTTP 409 carrying a
-typed error code and remedy; a repeat submission returns the existing run and
+`POST /api/v1/onboarding/reference-stack/run` validates and trims its ticket
+reference, repository and base branch at the request boundary (HTTP 422 on
+blank or unusable input, before any row is written), creates the wizard
+pipeline and its snapshot, starts one governed ticket-to-PR run through the
+existing tracker and source-host connections, and returns a receipt carrying
+the run's snapshot identity, its recorded policy decisions and per-field
+provenance. A missing connection or environment profile, a team-private
+connection or environment profile (the wizard pipeline is organisation-owned,
+so the shared team-visibility predicates refuse a team-private resource), an
+inactive model backend or a not-ready runner environment is refused with HTTP
+409 carrying a typed error code and remedy. The preflight's `ready_to_run`
+gates on the same connection, model-routing and execution-environment step
+states, and concurrent duplicate submissions serialise on a Postgres advisory
+lock so a repeat or racing submission returns the single existing run and
 receipt without starting another run. The copy check
-(`backend/tests/architecture/test_first_run_wizard_copy.py`) fails when any
-buyer-facing wizard copy carries an excluded buyer term.
+(`backend/tests/architecture/test_first_run_wizard_copy.py`) scans the
+buyer-facing locale, component, composable, manifest and backend refusal and
+provenance copy, and fails when any carries an excluded buyer term.
 
 ### Boundary exceptions
 
