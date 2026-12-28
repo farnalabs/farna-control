@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 from langchain_core.messages import HumanMessage
@@ -35,12 +36,14 @@ from farna.core.onboarding_jobs.find_and_fix import (
     FindFixInputError,
     FindFixOutcome,
     FindFixValidationError,
+    _is_generated_artifact,
     _is_repo_relative_path,
+    _target_label,
     _validate_command,
     execute_find_and_fix_job,
     parse_find_fix_input,
 )
-from farna.core.onboarding_jobs.idempotency import OPERATIONS, OperationRecord
+from farna.core.onboarding_jobs.idempotency import OPERATIONS, OperationRecord, operation_key
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pricing import get_pricing
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
@@ -74,6 +77,7 @@ _SCRUBBED_ENV_KEYS = (
 def _scrubbed_command_env() -> dict[str, str]:
     env = {key: os.environ[key] for key in _SCRUBBED_ENV_KEYS if key in os.environ}
     env["HOME"] = tempfile.gettempdir()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 
@@ -100,6 +104,9 @@ class _LocalCodeSourceAdapter:
         cursor: str | None = None,
     ) -> CodeSourceList:
         del ref, repository, owner, cursor
+        return await asyncio.to_thread(self._list_files_sync, subfolder, limit)
+
+    def _list_files_sync(self, subfolder: str | None, limit: int) -> CodeSourceList:
         base = validate_path_within_root(self._root / subfolder, self._root) if subfolder else self._root
         items: list[dict[str, Any]] = []
         for path in sorted(base.rglob("*")):
@@ -122,6 +129,9 @@ class _LocalCodeSourceAdapter:
         owner: str | None = None,
     ) -> dict[str, Any]:
         del ref, repository, owner
+        return await asyncio.to_thread(self._read_file_sync, path)
+
+    def _read_file_sync(self, path: str) -> dict[str, Any]:
         target = validate_path_within_root(self._root / path, self._root)
         return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
 
@@ -231,7 +241,7 @@ class _LocalGitSandbox:
             if " -> " in raw:
                 raw = raw.split(" -> ", 1)[1]
             raw = raw.strip().strip('"')
-            if _is_repo_relative_path(raw) and raw not in paths:
+            if _is_repo_relative_path(raw) and not _is_generated_artifact(raw) and raw not in paths:
                 paths.append(raw)
         return paths
 
@@ -558,6 +568,16 @@ async def load_find_fix_operation_records(*, run_id: str, org_id: uuid.UUID, ses
     return operation_records_from_stored_outputs(outputs)
 
 
+async def _replay_recorded_outcome(request: FindFixInput, records: tuple[OperationRecord, ...]) -> FindFixOutcome:
+    adapter = cast(Any, SimpleNamespace(provider=request.source.provider))
+    sandbox = cast(Any, SimpleNamespace(worktree_path=None))
+
+    async def _unexpected_agent(_context: FindFixContext) -> dict[str, Any]:
+        raise FindFixError("recorded recovery unexpectedly invoked the agent", error_code="find_fix_recovery_error")
+
+    return await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=_unexpected_agent, records=records)
+
+
 async def run_find_and_fix_onboarding_job(
     *,
     run_id: str,
@@ -572,6 +592,9 @@ async def run_find_and_fix_onboarding_job(
 ) -> FindFixOutcome:
     request = build_find_fix_input(run_id=run_id, input_payload=input_payload, policy=policy)
     effective_records = tuple(records) if records is not None else await load_find_fix_operation_records(run_id=run_id, org_id=org_id, session_factory=session_factory)
+    pr_key = operation_key(job=JobKind.FIND_AND_FIX, target=_target_label(request.source), operation="pr.create", run_id=request.run_id)
+    if any(record.key == pr_key and record.operation == "pr.create" for record in effective_records):
+        return await _replay_recorded_outcome(request, effective_records)
     adapter = await resolve_code_source_adapter(request, org_id=org_id, session_factory=session_factory, connector_hub=connector_hub)
     sandbox = await resolve_find_fix_sandbox(request, org_id=org_id, session_factory=session_factory)
     run_agent = await resolve_find_fix_agent(

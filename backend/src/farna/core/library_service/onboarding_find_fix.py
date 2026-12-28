@@ -74,7 +74,6 @@ FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
         "credential_scopes": {
             "type": "array",
             "minItems": 4,
-            "uniqueItems": True,
             "items": {"type": "string", "enum": _CREDENTIAL_SCOPE_VALUES},
             "allOf": [{"contains": {"const": scope}} for scope in _CORE_SCOPE_VALUES],
             "description": "Least-privilege scopes granted to the job for this run.",
@@ -82,7 +81,6 @@ FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
         "allowed_paths": {
             "type": "array",
             "maxItems": 20,
-            "uniqueItems": True,
             "items": {"type": "string", "minLength": 1},
             "description": "Optional repository-relative path prefixes the job may change.",
         },

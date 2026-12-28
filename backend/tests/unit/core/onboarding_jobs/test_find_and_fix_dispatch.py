@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator
 
 from farna.connectors.code_source import CodeSource, CodeSourceNotFoundError, CodeSourceProvider
 from farna.core.library_service import onboarding_find_fix
+from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
 from farna.core.onboarding_jobs.contracts import CredentialScopeError, JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.find_and_fix import (
     CommandObservation,
@@ -35,8 +36,9 @@ from farna.core.onboarding_jobs.find_and_fix_runtime import (
     resolve_code_source_adapter,
     resolve_find_fix_agent,
     resolve_find_fix_sandbox,
+    run_find_and_fix_onboarding_job,
 )
-from farna.core.onboarding_jobs.idempotency import OperationRecord
+from farna.core.onboarding_jobs.idempotency import OperationRecord, operation_key
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.workspace_paths import WorkspacePathValidationError
@@ -926,7 +928,7 @@ async def test_local_git_sandbox_git_failures(monkeypatch: pytest.MonkeyPatch, t
         await sandbox.prepare(branch="onboarding/x", base_ref="main")
 
     async def _changed_ok(*args: str, **kwargs: Any) -> tuple[int, str, str]:
-        return 0, 'R  old.py -> new.py\n\n?? "quoted file.py"\n?? ../bad\n?? new.py\n?? \n', ""
+        return 0, 'R  old.py -> new.py\n\n?? "quoted file.py"\n?? ../bad\n?? new.py\n?? \n?? .pytest_cache/v/cache/nodeids\n?? __pycache__/mod.cpython-312.pyc\n?? .coverage\n', ""
 
     monkeypatch.setattr(sandbox, "_git", _changed_ok)
     assert list(await sandbox.changed_files()) == ["new.py", "quoted file.py"]
@@ -1498,3 +1500,72 @@ async def test_executor_malformed_snapshot_policy_fails_with_teardown() -> None:
     assert kwargs["final_status"] == "failed"
     assert kwargs["error_code"] == "harness.executor_failed"
     assert "onboarding_job must be an object" in kwargs["error_detail"]
+
+
+async def test_executor_maps_expected_onboarding_refusals() -> None:
+    cases: list[tuple[Exception, str]] = [
+        (BranchSafetyError("workspace must be clean before an onboarding job starts"), "find_fix_branch_safety_refused"),
+        (CredentialScopeError("find-and-fix", frozenset({"merge"})), "find_fix_credential_scope_exceeded"),
+    ]
+    for exc, expected_code in cases:
+        executor = PipelineExecutor.__new__(PipelineExecutor)
+        executor._session_factory = MagicMock()
+        executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+        executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+        with patch(
+            "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+            AsyncMock(side_effect=exc),
+        ):
+            result = await executor._execute_onboarding_job_run(
+                run_id=uuid.uuid4(),
+                org_id=uuid.uuid4(),
+                pipeline_id=uuid.uuid4(),
+                graph_json={"nodes": []},
+                snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+                input_payload={},
+                node_type_map={},
+                model_backend_hub=None,
+                connector_hub=None,
+            )
+        assert result is not None
+        kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+        assert kwargs["final_status"] == "failed"
+        assert kwargs["error_code"] == expected_code
+        assert kwargs["error_detail"]
+
+
+async def test_run_job_replays_recorded_pr_without_resolving_dependencies() -> None:
+    run_id = uuid.uuid4()
+    input_payload = {
+        "provider": "github",
+        "owner": "acme",
+        "repository": "repo",
+        "workspace": "/worktrees/find-fix",
+    }
+    pr_url = "https://forge.test/pull/42"
+    records = (
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target="github:acme/repo", operation="run.create", run_id=str(run_id)),
+            operation="run.create",
+            identifier=str(run_id),
+        ),
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target="github:acme/repo", operation="pr.create", run_id=str(run_id)),
+            operation="pr.create",
+            identifier=pr_url,
+        ),
+    )
+    outcome = await run_find_and_fix_onboarding_job(
+        run_id=str(run_id),
+        org_id=uuid.uuid4(),
+        input_payload=input_payload,
+        policy=_policy(),
+        session_factory=MagicMock(),
+        connector_hub=None,
+        model_backend_hub=None,
+        graph_json={"nodes": []},
+        records=records,
+    )
+    assert outcome.status == "pr_opened"
+    assert outcome.observed["pull_request"]["url"] == pr_url
+    assert outcome.observed["pull_request"]["existing"] is True

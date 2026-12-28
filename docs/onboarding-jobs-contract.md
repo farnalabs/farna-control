@@ -115,8 +115,11 @@ with the model pricing table (falling back to the platform per-token rates for
 unlisted models) and records the usage and cost in `observed.model_usage` and
 `observed.budget`; local sandbox commands report zero model cost. A command
 timeout or cancellation kills and reaps the child process instead of leaving it
-running. A failure preserves the dedicated branch, commit and changed paths and
-never deletes work. The changed paths are checked against the
+running; command subprocesses also set `PYTHONDONTWRITEBYTECODE=1` and
+known generated test artifacts (`__pycache__`, `.pytest_cache`, cache dirs,
+`.coverage*`) are ignored when diffing observed paths so verification tools do
+not fail the change-set check. A failure preserves the dedicated branch,
+commit and changed paths and never deletes work. The changed paths are checked against the
 repository-relative path rules and the declared `allowed_paths` scope, then
 committed on the dedicated branch. Observed facts (test exit codes, changed
 files, commit SHA, branch, worktree path, model usage, pull request URL, failure
@@ -148,8 +151,12 @@ local filesystem workspace), requires a local checkout workspace inside the
 organisation's runner workspace allowlist for the git sandbox, and resolves the
 agent callback from the run model backend hub. A workspace outside the allowlist
 or an over-scoped policy request fails closed. An expected job failure keeps its
-typed error code; an unexpected failure is logged with exc_info and mapped
-through the canonical error taxonomy with a sanitised detail. Pinned by
+typed error code (branch-safety and credential-scope refusals map to
+`find_fix_branch_safety_refused` and `find_fix_credential_scope_exceeded`); an
+unexpected failure is logged as a sanitized structured record (`error_code`,
+`error_detail`, `exception_type`) without raw `exc_info`, mapped through the
+canonical error taxonomy, and written to the run with a sanitised detail.
+Pinned by
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
 
 ## Pipeline policy declaration hook

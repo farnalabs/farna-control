@@ -279,6 +279,8 @@ _VALUE_FLAGS = frozenset(
     }
 )
 _DEFAULT_BRANCH_NAMES = frozenset({"main", "master", "trunk", "develop"})
+_GENERATED_ARTIFACT_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", "htmlcov"})
+_GENERATED_ARTIFACT_NAMES = frozenset({".coverage"})
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _MARKER_TEXT_RE = re.compile(r"(?i)<\s*/?\s*untrusted-data")
 _SAFE_ARG_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@%\[\]#\-]+$")
@@ -674,6 +676,16 @@ def _is_repo_relative_path(value: str) -> bool:
     if any(part in {"", ".", "..", ".git"} for part in parts):
         return False
     return posixpath.normpath(value) == value
+
+
+def _is_generated_artifact(path: str) -> bool:
+    parts = path.split("/")
+    if any(part in _GENERATED_ARTIFACT_DIRS for part in parts):
+        return True
+    name = parts[-1] if parts else ""
+    if name in _GENERATED_ARTIFACT_NAMES or name.startswith(".coverage."):
+        return True
+    return name.endswith((".pyc", ".pyo"))
 
 
 def _validate_repo_path(value: Any, label: str) -> str:
@@ -1258,32 +1270,44 @@ def _pr_permitted(provider: CodeSourceProvider, request: FindFixInput) -> bool:
     )
 
 
+async def _paginate_lookup(adapter_list: Callable[..., Awaitable[Any]], *, predicate: Callable[[Mapping[str, Any]], bool], request: FindFixInput) -> dict[str, Any] | None:
+    cursor: str | None = None
+    seen: set[str] = set()
+    while True:
+        result = await adapter_list(
+            repository=request.source.repository,
+            owner=request.source.owner,
+            limit=100,
+            cursor=cursor,
+        )
+        for item in getattr(result, "items", []) or []:
+            if isinstance(item, Mapping) and predicate(item):
+                return dict(item)
+        next_cursor = getattr(result, "next_cursor", None)
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
+            return None
+        seen.add(next_cursor)
+        cursor = next_cursor
+
+
 async def _find_existing_open_pr(adapter: Any, *, branch: str, request: FindFixInput) -> dict[str, Any] | None:
     require_capability(request.source.provider, CodeSourceCapability.LIST_PULL_REQUESTS)
-    result = await adapter.list_open_pull_requests(
-        repository=request.source.repository,
-        owner=request.source.owner,
-        limit=100,
+    return await _paginate_lookup(
+        adapter.list_open_pull_requests,
+        predicate=lambda item: item.get("source_branch") == branch,
+        request=request,
     )
-    for item in getattr(result, "items", []) or []:
-        if isinstance(item, Mapping) and item.get("source_branch") == branch:
-            return dict(item)
-    return None
 
 
 async def _find_existing_branch(adapter: Any, *, branch: str, request: FindFixInput) -> dict[str, Any] | None:
     if not _capability_declared(request.source.provider, CodeSourceCapability.LIST_BRANCHES):
         return None
     require_capability(request.source.provider, CodeSourceCapability.LIST_BRANCHES)
-    result = await adapter.list_branches(
-        repository=request.source.repository,
-        owner=request.source.owner,
-        limit=100,
+    return await _paginate_lookup(
+        adapter.list_branches,
+        predicate=lambda item: item.get("name") == branch,
+        request=request,
     )
-    for item in getattr(result, "items", []) or []:
-        if isinstance(item, Mapping) and item.get("name") == branch:
-            return dict(item)
-    return None
 
 
 async def _remote_matches_changes(
@@ -2045,7 +2069,9 @@ async def _verify_observed_changes(
     request: FindFixInput,
     proposal: FindFixProposal,
 ) -> tuple[str, ...]:
-    changed_files = _validate_observed_changed_paths(await sandbox.changed_files(), request)
+    raw_changed = [str(path) for path in await sandbox.changed_files()]
+    filtered = [path for path in raw_changed if not _is_generated_artifact(path)]
+    changed_files = _validate_observed_changed_paths(filtered, request)
     proposed_paths = {change.path for change in proposal.changes}
     unexpected = [path for path in changed_files if path not in proposed_paths]
     if unexpected:

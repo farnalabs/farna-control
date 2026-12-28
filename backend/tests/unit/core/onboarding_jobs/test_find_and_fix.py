@@ -48,6 +48,8 @@ from farna.core.onboarding_jobs.find_and_fix import (
     _coerce_commit_observation,
     _file_content,
     _find_existing_branch,
+    _find_existing_open_pr,
+    _is_generated_artifact,
     _result_pull_request,
     _validate_observed_changed_paths,
     _verify_proposal,
@@ -1802,3 +1804,82 @@ def test_coerce_agent_usage_handles_invalid_values() -> None:
     assert _coerce_agent_usage({"input_tokens": -1, "output_tokens": 1}) is None
     assert _coerce_agent_usage({"input_tokens": 1, "output_tokens": -1}) is None
     assert _coerce_agent_usage({"input_tokens": 1.5, "output_tokens": 2}) == (1, 2)
+
+
+async def test_paginated_existing_pr_and_branch_lookup() -> None:
+    request = _input()
+    branch = _branch_for(request)
+
+    class _PagedAdapter(FakeAdapter):
+        async def list_open_pull_requests(self, **kwargs: Any) -> _ListResult:
+            self.calls.append(("list_open_pull_requests", kwargs))
+            cursor = kwargs.get("cursor")
+            if cursor is None:
+                return _ListResult([{"source_branch": "other"}], next_cursor="page-2")
+            if cursor == "page-2":
+                return _ListResult([{"id": "17", "source_branch": branch}], next_cursor=None)
+            return _ListResult([], next_cursor="page-2")
+
+        async def list_branches(self, **kwargs: Any) -> _ListResult:
+            self.calls.append(("list_branches", kwargs))
+            cursor = kwargs.get("cursor")
+            if cursor is None:
+                return _ListResult([{"name": "other"}], next_cursor="branch-2")
+            if cursor == "branch-2":
+                return _ListResult([{"name": branch, "commit_sha": "abc"}], next_cursor=None)
+            return _ListResult([], next_cursor=123)  # type: ignore[arg-type]  # asserts non-string cursor termination
+
+    adapter = _PagedAdapter()
+    found_pr = await _find_existing_open_pr(adapter, branch=branch, request=request)
+    assert found_pr is not None
+    assert found_pr["id"] == "17"
+    found_branch = await _find_existing_branch(adapter, branch=branch, request=request)
+    assert found_branch is not None
+    assert found_branch["commit_sha"] == "abc"
+    pr_cursors = [call[1].get("cursor") for call in adapter.calls if call[0] == "list_open_pull_requests"]
+    assert pr_cursors == [None, "page-2"]
+    branch_cursors = [call[1].get("cursor") for call in adapter.calls if call[0] == "list_branches"]
+    assert branch_cursors == [None, "branch-2"]
+
+    class _BadCursorAdapter(FakeAdapter):
+        async def list_open_pull_requests(self, **kwargs: Any) -> _ListResult:
+            self.calls.append(("list_open_pull_requests", kwargs))
+            return _ListResult([], next_cursor=123)  # type: ignore[arg-type]  # asserts non-string cursor termination
+
+    assert await _find_existing_open_pr(_BadCursorAdapter(), branch=branch, request=request) is None
+
+    class _RepeatingCursorAdapter(FakeAdapter):
+        async def list_open_pull_requests(self, **kwargs: Any) -> _ListResult:
+            self.calls.append(("list_open_pull_requests", kwargs))
+            return _ListResult([], next_cursor="same")
+
+    repeating = _RepeatingCursorAdapter()
+    assert await _find_existing_open_pr(repeating, branch=branch, request=request) is None
+    assert len(repeating.calls) == 2
+
+
+def test_generated_artifact_detection_and_observed_change_filtering() -> None:
+    assert _is_generated_artifact("__pycache__/calc.cpython-312.pyc")
+    assert _is_generated_artifact("pkg/.pytest_cache/v/cache/nodeids")
+    assert _is_generated_artifact("pkg/.coverage")
+    assert _is_generated_artifact("pkg/.coverage.host")
+    assert _is_generated_artifact("pkg/module.pyo")
+    assert not _is_generated_artifact("src/calc.py")
+
+
+async def test_generated_command_artifacts_are_ignored_in_observed_changes() -> None:
+    adapter = FakeAdapter()
+    sandbox = FakeSandbox(
+        script=_valid_script(),
+        changed_override=[
+            "tests/test_calc.py",
+            "src/calc.py",
+            "__pycache__/calc.cpython-312.pyc",
+            ".pytest_cache/v/cache/nodeids",
+            ".coverage",
+        ],
+    )
+    outcome = await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_PR_OPENED
+    assert outcome.observed["changed_files"] == ["tests/test_calc.py", "src/calc.py"]
+    _assert_schema_valid(outcome)

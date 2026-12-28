@@ -1328,7 +1328,8 @@ class RunExecuteMixin(_ExecutorHost):
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
     ) -> Run | None:
-        from farna.core.onboarding_jobs.contracts import JobKind
+        from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
+        from farna.core.onboarding_jobs.contracts import CredentialScopeError, JobKind
         from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED, FindFixError
         from farna.core.onboarding_jobs.find_and_fix_runtime import run_find_and_fix_onboarding_job
         from farna.core.onboarding_jobs.policy import parse_onboarding_job_policy
@@ -1370,6 +1371,24 @@ class RunExecuteMixin(_ExecutorHost):
             )
             final_status = "failed"
             error_code = exc.error_code
+            error_detail = detail
+        except BranchSafetyError as exc:
+            detail = sanitize_error_text(str(exc))
+            _log.warning(
+                "pipeline.onboarding_job_refused",
+                extra={"run_id": str(run_id), "error_code": "find_fix_branch_safety_refused", "error_detail": detail},
+            )
+            final_status = "failed"
+            error_code = "find_fix_branch_safety_refused"
+            error_detail = detail
+        except CredentialScopeError as exc:
+            detail = sanitize_error_text(str(exc))
+            _log.warning(
+                "pipeline.onboarding_job_refused",
+                extra={"run_id": str(run_id), "error_code": "find_fix_credential_scope_exceeded", "error_detail": detail},
+            )
+            final_status = "failed"
+            error_code = "find_fix_credential_scope_exceeded"
             error_detail = detail
         except Exception as exc:
             detail = sanitize_error_text(str(exc))
