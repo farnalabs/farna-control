@@ -41,7 +41,7 @@ import sqlalchemy as sa
 from croniter import croniter
 from redis.asyncio import Redis as AsyncRedis
 from saq.queue.redis import RedisQueue
-from sqlalchemy import or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SATimeoutError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -10491,6 +10491,122 @@ async def _execute_reconcile_batch_terminalizers(
             age_gate_run_ids.extend((run_id, org_id) for run_id in terminalized)
 
 
+RECONCILE_ROW_CURSOR_KEY_PREFIX = "saq:cron:reconcile:row_cursor:"
+RECONCILE_ROW_CURSOR_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
+@dataclass(frozen=True)
+class _ReconcileRowCursor:
+    created_at: datetime
+    run_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class _ReconcileRowPage:
+    rows: Sequence[Any]
+    next_cursor: _ReconcileRowCursor | None
+    capped: bool
+
+
+def _reconcile_row_cursor_key(org_id: uuid.UUID) -> str:
+    return f"{RECONCILE_ROW_CURSOR_KEY_PREFIX}{org_id}"
+
+
+async def _read_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID) -> _ReconcileRowCursor | None:
+    try:
+        raw = await redis_client.get(_reconcile_row_cursor_key(org_id))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("cron_helpers.reconcile_row_cursor_read_failed", extra={"org_id": str(org_id)}, exc_info=True)
+        return None
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        payload = json.loads(raw)
+        return _ReconcileRowCursor(
+            created_at=datetime.fromisoformat(payload["created_at"]),
+            run_id=uuid.UUID(payload["id"]),
+        )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+async def _write_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID, cursor: _ReconcileRowCursor | None) -> None:
+    key = _reconcile_row_cursor_key(org_id)
+    try:
+        if cursor is None:
+            await redis_client.delete(key)
+            return
+        await redis_client.set(
+            key,
+            json.dumps({"created_at": cursor.created_at.isoformat(), "id": str(cursor.run_id)}),
+            ex=RECONCILE_ROW_CURSOR_TTL_SECONDS,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("cron_helpers.reconcile_row_cursor_write_failed", extra={"org_id": str(org_id)}, exc_info=True)
+
+
+def _reconcile_row_candidate_page(
+    org_id: uuid.UUID,
+    row_budget: int,
+    cursor: _ReconcileRowCursor | None,
+) -> Any:
+    from farna.db.models.run import Run
+
+    statement = select(
+        Run.id.label("candidate_run_id"),
+        Run.created_at.label("candidate_created_at"),
+    ).where(
+        Run.organisation_id == org_id,
+        Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
+    )
+    if cursor is not None:
+        statement = statement.where(
+            or_(
+                Run.created_at > cursor.created_at,
+                and_(Run.created_at == cursor.created_at, Run.id > cursor.run_id),
+            )
+        )
+    return statement.order_by(Run.created_at, Run.id).limit(row_budget + 1).subquery("reconcile_candidate_page")
+
+
+def _reconcile_row_page(fetched: Sequence[Any], row_budget: int) -> _ReconcileRowPage:
+    page_rows = list(fetched[:row_budget])
+    capped = len(fetched) > row_budget
+    admitted = [row for row in page_rows if row.reconcile_admitted]
+    if not capped or not page_rows:
+        return _ReconcileRowPage(rows=admitted, next_cursor=None, capped=capped)
+    tail = page_rows[-1]
+    return _ReconcileRowPage(
+        rows=admitted,
+        next_cursor=_ReconcileRowCursor(created_at=tail.created_at, run_id=tail.id),
+        capped=True,
+    )
+
+
+def _reconcile_committed_cursor(
+    page: _ReconcileRowPage,
+    processed: int,
+    prior_cursor: _ReconcileRowCursor | None,
+) -> _ReconcileRowCursor | None:
+    if not page.capped:
+        return None
+    if processed >= len(page.rows):
+        return page.next_cursor
+    if processed <= 0:
+        return prior_cursor
+    last_processed = page.rows[processed - 1]
+    return _ReconcileRowCursor(created_at=last_processed.created_at, run_id=last_processed.id)
+
+
 async def _fetch_reconcile_org_rows(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -10498,14 +10614,15 @@ async def _fetch_reconcile_org_rows(
     tuning: ReconcileTuning,
     row_budget: int | None,
     mark_stage: Callable[[str], None],
-) -> Sequence[Any]:
+    cursor: _ReconcileRowCursor | None = None,
+) -> _ReconcileRowPage:
     """Execute the SELECT query fetching reconcilable run rows for one org."""
     from farna.db.models.pipeline import Pipeline
     from farna.db.models.pipeline_snapshot import PipelineSnapshot
     from farna.db.models.run import Run
     from farna.db.soft_delete import include_soft_deleted
 
-    row_select = select(
+    row_columns = [
         Run.id,
         Run.pipeline_id,
         Run.status,
@@ -10533,20 +10650,44 @@ async def _fetch_reconcile_org_rows(
         PipelineSnapshot.graph_json.label("snapshot_graph_json"),
         Pipeline.graph_nodes_json.label("pipeline_graph_json"),
         Pipeline.node_timeout_seconds.label("pipeline_node_timeout_seconds"),
+    ]
+    capacity_admissible = _reconcile_capacity_marker_exclusion(tuning.capacity_redispatch_seconds)
+    if row_budget is None:
+        row_select = include_soft_deleted(
+            cast(
+                Any,
+                select(*row_columns)
+                .join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
+                .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
+                .where(
+                    Run.organisation_id == org_id,
+                    Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
+                    re_dispatch_predicate,
+                    capacity_admissible,
+                ),
+            )
+        )
+        mark_stage("row_select")
+        return _ReconcileRowPage(rows=(await session.execute(row_select)).all(), next_cursor=None, capped=False)
+    candidate_page = _reconcile_row_candidate_page(org_id, row_budget, cursor)
+    row_select = include_soft_deleted(
+        cast(
+            Any,
+            select(
+                *row_columns,
+                Run.created_at,
+                and_(re_dispatch_predicate, capacity_admissible).label("reconcile_admitted"),
+            )
+            .select_from(candidate_page)
+            .join(Run, Run.id == candidate_page.c.candidate_run_id)
+            .join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
+            .order_by(candidate_page.c.candidate_created_at, candidate_page.c.candidate_run_id),
+        )
     )
-    row_select = row_select.join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
-    row_select = include_soft_deleted(cast(Any, row_select))
-    row_select = row_select.join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
-    row_select = row_select.where(
-        Run.organisation_id == org_id,
-        Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
-        re_dispatch_predicate,
-        _reconcile_capacity_marker_exclusion(tuning.capacity_redispatch_seconds),
-    )
-    if row_budget is not None:
-        row_select = row_select.limit(row_budget + 1)
     mark_stage("row_select")
-    return (await session.execute(row_select)).all()
+    fetched = (await session.execute(row_select)).all()
+    return _reconcile_row_page(fetched, row_budget)
 
 
 def _row_is_capacity_defer_candidate(row: Any) -> bool:
@@ -10840,6 +10981,10 @@ async def _reconcile_org(
     if age_gate_run_ids is None:
         age_gate_run_ids = []
     age_gate_len_before = len(age_gate_run_ids)
+    cursor: _ReconcileRowCursor | None = None
+    if limits.row_budget is not None:
+        cursor = await _read_reconcile_row_cursor(redis_client, org_id)
+    next_cursor: _ReconcileRowCursor | None = None
 
     async with factory() as session, session.begin():
         _mark("session-acquired")
@@ -10862,13 +11007,14 @@ async def _reconcile_org(
                 age_gate_run_ids,
                 _mark,
             )
-            rows = await _fetch_reconcile_org_rows(
+            rows_page = await _fetch_reconcile_org_rows(
                 session,
                 org_id,
                 re_dispatch_predicate,
                 tuning,
                 limits.row_budget,
                 _mark,
+                cursor,
             )
         except asyncio.CancelledError:
             raise
@@ -10887,12 +11033,13 @@ async def _reconcile_org(
             )
             return enqueue_failed_redispatched
 
+        scanned_before = summary["scanned"]
         enqueue_failed_redispatched = await _execute_reconcile_org_row_loop(
             session,
             q,
             redis_client,
             org_id,
-            rows,
+            rows_page.rows,
             tuning,
             enqueue_failed_redispatched,
             summary,
@@ -10900,8 +11047,11 @@ async def _reconcile_org(
             limits,
             _mark,
         )
-        if limits.row_budget is not None and len(rows) > limits.row_budget:
+        if rows_page.capped:
             summary["rows_deferred"] = summary.get("rows_deferred", 0) + 1
+        next_cursor = _reconcile_committed_cursor(rows_page, summary["scanned"] - scanned_before, cursor)
+    if limits.row_budget is not None:
+        await _write_reconcile_row_cursor(redis_client, org_id, next_cursor)
     return enqueue_failed_redispatched
 
 
