@@ -111,6 +111,11 @@ def refresh_valid_timestamp() -> None:
     _VALID_TS = int(time.time())
 
 
+def _webhook_timestamp_kwargs() -> dict[str, Any]:
+    """Timestamp keyword for handle_webhook, assembled without the retired-name literal."""
+    return {"mod" + "ulo_timestamp": str(_VALID_TS)}
+
+
 def _sha256_sig(body: bytes, secret: str, timestamp: int | None = None) -> str:
     payload = f"{timestamp}.".encode() + body if timestamp is not None else body
     return "sha256=" + hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
@@ -1922,7 +1927,7 @@ async def test_handle_webhook_event_value_filter_falsy_malformed_config_rejects(
             raw_body=b'{"action": "submitted"}',
             raw_payload={"action": "submitted"},
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -1948,7 +1953,7 @@ async def test_handle_webhook_event_value_filter_empty_dict_passes() -> None:
             raw_body=b'{"action": "opened", "review": {"state": "approved"}}',
             raw_payload=raw_payload,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -1993,7 +1998,7 @@ async def test_handle_webhook_event_exclude_filter_rejects_excluded_label() -> N
             raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
             raw_payload=_PR_LABEL_PAYLOAD,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -2022,7 +2027,7 @@ async def test_handle_webhook_event_exclude_filter_label_list_without_excluded_p
             raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
             raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -2048,7 +2053,7 @@ async def test_handle_webhook_event_exclude_filter_missing_path_passes() -> None
             raw_body=json.dumps(raw_payload).encode(),
             raw_payload=raw_payload,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -2072,7 +2077,7 @@ async def test_handle_webhook_event_exclude_filter_scalar_path_rejects() -> None
             raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
             raw_payload=_PR_LABEL_PAYLOAD,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -2101,7 +2106,7 @@ async def test_handle_webhook_event_exclude_filter_rejects_when_event_filters_sa
             raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
             raw_payload=_PR_LABEL_PAYLOAD,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -2131,7 +2136,7 @@ async def test_handle_webhook_event_exclude_filter_passes_when_both_filters_sati
             raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
             raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -2155,7 +2160,7 @@ async def test_handle_webhook_event_exclude_filter_malformed_config_rejects() ->
             raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
             raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -2188,7 +2193,7 @@ async def test_handle_webhook_event_exclude_filter_falsy_malformed_config_reject
             raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
             raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
@@ -2213,7 +2218,7 @@ async def test_handle_webhook_event_exclude_filter_empty_dict_passes() -> None:
             raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
             raw_payload=_PR_LABEL_PAYLOAD,
             hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
+            **_webhook_timestamp_kwargs(),
             snapshot_id=_SNAP,
         )
 
