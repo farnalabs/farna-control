@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "d10a5cea804748eb0ba94fc1cb8a36686f7637e0",
-  "batch_head_sha": "d10a5cea804748eb0ba94fc1cb8a36686f7637e0",
+  "batch_head_sha": "7364631463ab9714429bd49cf11eaab72a8d1c0f",
   "batch_id": "1798444840-198b68d7",
   "branch": "batch/1798444840-198b68d7",
-  "checkpointed_at": "2026-12-28T08:00:53Z",
+  "checkpointed_at": "2026-12-28T08:00:57Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-28T08:00:57Z",
+      "head_sha": "7364631463ab9714429bd49cf11eaab72a8d1c0f",
+      "included_count": 1,
+      "pending_count": 0,
+      "pr_number": 4855
+    }
+  ],
   "created_at": "2026-12-28T08:00:40Z",
   "dispatched_at": null,
   "excluded": [
@@ -53,12 +61,7 @@
       "title": "feat(FAR-3632): add Python and TypeScript/Vue agent specializations"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "test/far-3239-scim-conformance-fixtures",
       "head_sha": "2f5bf3f7a8339a73fb5ca95e981c60c4796b47c4",
@@ -72,8 +75,13 @@
       "title": "test(FAR-3239) [partial]: replay anonymised Okta and Entra SCIM recordings"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T08:00:53Z",
+  "updated_at": "2026-12-28T08:00:57Z",
   "version": 1
 }
