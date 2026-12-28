@@ -308,10 +308,12 @@ class TestFireAgentSignal:
         assert all(r["status"] == "fired" for r in results)
         assert mock_create_run.await_count == 2
 
+    @pytest.mark.parametrize("pinned", ["not-a-uuid", 42, ["x"]], ids=["text", "number", "list"])
     async def test_invalid_snapshot_id_skips_fire(
         self,
         mock_session: MagicMock,
         mock_create_run: AsyncMock,
+        pinned: object,
     ) -> None:
         """Trigger with an invalid snapshot_id is skipped and logged as poll_error."""
         org_id = uuid.uuid4()
@@ -320,7 +322,7 @@ class TestFireAgentSignal:
             org_id=org_id,
             source_pipeline_id=source_pipeline_id,
             source_node_id="my-node",
-            snapshot_id="not-a-uuid",
+            snapshot_id=pinned,
         )
         _setup_session(mock_session, [trigger])
 

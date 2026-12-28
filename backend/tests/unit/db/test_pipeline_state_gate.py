@@ -30,6 +30,7 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
 
@@ -38,6 +39,7 @@ from sqlalchemy import Table, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.core.cron_helpers import _snapshot_pin_refusal
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
 from farna.core.trigger_validation import is_valid_snapshot_pin
 from farna.db.crud.run import _enforce_pipeline_state_gate, _pipeline_not_runnable_state, create_run
@@ -415,3 +417,17 @@ async def test_snapshot_pin_is_valid_only_for_the_owning_pipeline(session: Async
     await _seed_org(session)
 
     assert await is_valid_snapshot_pin(session, value, pipeline_id=pipeline_id, org_id=org_id) is expected
+
+
+@pytest.mark.parametrize(
+    ("pinned", "reason"),
+    [(str(_SNAPSHOT), None), (str(uuid.UUID(int=7)), "pinned_snapshot_missing")],
+    ids=["existing", "missing"],
+)
+async def test_fire_time_pin_check_reads_the_snapshot_table(session: AsyncSession, pinned: str, reason: str | None) -> None:
+    await _seed_org(session)
+    await _seed_pipeline(session)
+
+    refusal = await _snapshot_pin_refusal(session, SimpleNamespace(config_json={"snapshot_id": pinned}, pipeline_id=_PIPELINE), "cron")
+
+    assert (refusal[0] if refusal else None) == reason

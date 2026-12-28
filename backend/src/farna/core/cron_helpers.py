@@ -2037,8 +2037,23 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
     return trigger, None
 
 
-def _has_malformed_snapshot_pin(trigger: Any) -> bool:
-    return bool((trigger.config_json or {}).get("snapshot_id")) and _resolve_snapshot_id(trigger, {}) is None
+async def _pinned_snapshot_exists(session: AsyncSession, snapshot_id: uuid.UUID) -> bool:
+    from farna.db.models.pipeline_snapshot import PipelineSnapshot
+
+    result = await session.execute(select(PipelineSnapshot.id).where(PipelineSnapshot.id == snapshot_id))
+    return result.scalar_one_or_none() is not None
+
+
+async def _snapshot_pin_refusal(session: AsyncSession, trigger: Any, kind: str) -> tuple[str, str] | None:
+    pinned = (trigger.config_json or {}).get("snapshot_id")
+    if not pinned:
+        return None
+    candidate = _resolve_snapshot_id(trigger, {})
+    if candidate is None:
+        return "invalid_pinned_snapshot", f"Invalid snapshot_id pinned in {kind} trigger config: {pinned!r}"
+    if not await _pinned_snapshot_exists(session, candidate):
+        return "pinned_snapshot_missing", f"Pinned snapshot_id not found: {candidate}"
+    return None
 
 
 async def _cron_snapshot_pin_skip(session: AsyncSession, trigger: Any, org_id: uuid.UUID) -> dict[str, Any] | None:
@@ -2046,18 +2061,13 @@ async def _cron_snapshot_pin_skip(session: AsyncSession, trigger: Any, org_id: u
 
     from farna.db.models.trigger import Trigger
 
-    if not _has_malformed_snapshot_pin(trigger):
+    refusal = await _snapshot_pin_refusal(session, trigger, "cron")
+    if refusal is None:
         return None
-    pinned = trigger.config_json["snapshot_id"]
-    await _log_event(
-        session,
-        trigger=trigger,
-        org_id=org_id,
-        result="no_pipeline",
-        error_detail=f"Invalid snapshot_id pinned in cron trigger config: {pinned!r}",
-    )
+    reason, detail = refusal
+    await _log_event(session, trigger=trigger, org_id=org_id, result="no_pipeline", error_detail=detail)
     await session.execute(update(Trigger).where(Trigger.id == trigger.id).values(last_fired_at=datetime.now(UTC)))
-    return {"status": "skipped", "reason": "invalid_pinned_snapshot"}
+    return {"status": "skipped", "reason": reason}
 
 
 async def _fire_cron_trigger_in_session(
@@ -2488,16 +2498,11 @@ async def _run_poll_fire(
         )
         return {"status": "no_match"}
 
-    if _has_malformed_snapshot_pin(trigger):
-        pinned = trigger.config_json["snapshot_id"]
-        await _log_poll_event(
-            session,
-            trigger=trigger,
-            org_id=org_id,
-            result="no_pipeline",
-            error_detail=f"Invalid snapshot_id pinned in polling trigger config: {pinned!r}",
-        )
-        return {"status": "skipped", "reason": "invalid_pinned_snapshot"}
+    refusal = await _snapshot_pin_refusal(session, trigger, "polling")
+    if refusal is not None:
+        reason, detail = refusal
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result="no_pipeline", error_detail=detail)
+        return {"status": "skipped", "reason": reason}
     snapshot_id = _resolve_snapshot_id(trigger, {})
 
     input_payload: dict[str, Any] = {
@@ -3155,10 +3160,7 @@ async def _resolve_ongoing_snapshot(
             )
             await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
             return None, {"status": "skipped", "reason": "invalid_pinned_snapshot"}
-        from farna.db.models.pipeline_snapshot import PipelineSnapshot
-
-        snap_result = await session.execute(select(PipelineSnapshot.id).where(PipelineSnapshot.id == candidate))
-        if snap_result.scalar_one_or_none() is None:
+        if not await _pinned_snapshot_exists(session, candidate):
             await _log_ongoing_event(
                 session,
                 trigger=trigger,

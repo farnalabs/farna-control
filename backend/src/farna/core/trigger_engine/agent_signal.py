@@ -418,7 +418,7 @@ async def _resolve_snapshot_id(
     snapshot_id_str = config.get("snapshot_id")
     if snapshot_id_str:
         try:
-            return uuid.UUID(snapshot_id_str), None
+            return uuid.UUID(str(snapshot_id_str)), None
         except (ValueError, TypeError):
             _log.warning(
                 "Agent signal trigger %s has invalid snapshot_id: %s — skipping",
