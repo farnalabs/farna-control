@@ -118,6 +118,37 @@
       "title": "fix(FAR-3692): tighten secret exclusion in the run config digest"
     }
   ],
+  "failed_at": "2026-12-28T19:30:50Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161964298924,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161980367725,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161964298924,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161980367725,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52364001165
+  },
   "included": [
     {
       "head_ref": "fix/FAR-3695-snapshot-identity-space",
@@ -174,10 +205,11 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52364001165,
-  "updated_at": "2026-12-28T19:01:50Z",
+  "updated_at": "2026-12-28T19:30:50Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4914,
   "version": 1
 }
