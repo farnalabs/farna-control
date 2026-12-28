@@ -366,7 +366,6 @@
     "post /api/v1/pipelines/{pipeline_id}/pause",
     "post /api/v1/pipelines/{pipeline_id}/resume",
     "post /api/v1/pipelines/{pipeline_id}/snapshots/diff",
-    "post /api/v1/pipelines/{pipeline_id}/triggers",
     "post /api/v1/pipelines/{pipeline_id}/unarchive",
     "post /api/v1/product-analytics/rotate",
     "post /api/v1/registry/primitives",

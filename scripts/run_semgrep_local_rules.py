@@ -63,7 +63,7 @@ def select_files(changed: list[str]) -> tuple[list[str], list[str]]:
     return super_linear, duplicate
 
 
-def _run_rule(repo_root: Path, rule: str, files: list[str]) -> int:
+def _run_rule(repo_root: Path, rule: str, files: list[str], baseline: str | None = None) -> int:
     if not files:
         return 0
     cmd = [
@@ -79,8 +79,10 @@ def _run_rule(repo_root: Path, rule: str, files: list[str]) -> int:
         "--error",
         "--timeout",
         "60",
-        *files,
     ]
+    if baseline:
+        cmd.extend(["--baseline-commit", baseline])
+    cmd.extend(files)
     try:
         completed = subprocess.run(cmd, cwd=str(repo_root), check=False, timeout=180)
     except FileNotFoundError:
@@ -112,10 +114,10 @@ def main(argv: list[str] | None = None) -> int:
     rc = 0
     if super_linear:
         print(f"semgrep-local-rules: scanning {len(super_linear)} frontend file(s) with {SUPER_LINEAR_RULE}")
-        rc = _run_rule(repo_root, SUPER_LINEAR_RULE, super_linear) or rc
+        rc = _run_rule(repo_root, SUPER_LINEAR_RULE, super_linear, args.base) or rc
     if duplicate:
         print(f"semgrep-local-rules: scanning {len(duplicate)} Python file(s) with {DUPLICATE_LITERAL_RULE}")
-        rc = _run_rule(repo_root, DUPLICATE_LITERAL_RULE, duplicate) or rc
+        rc = _run_rule(repo_root, DUPLICATE_LITERAL_RULE, duplicate, args.base) or rc
     if rc:
         print("semgrep-local-rules: FAILED - local Sonar rules reported findings or could not complete", file=sys.stderr)
         return 1

@@ -4034,7 +4034,7 @@ async def _fire_missed_cron_epochs(
                     Trigger.last_fired_at,
                     Trigger.run_kind,
                 ).where(
-                    Trigger.trigger_type == "cron",
+                    Trigger.stored_trigger_type == "cron",
                     Trigger.active.is_(True),
                     Trigger.deleted_at.is_(None),
                     Trigger.next_fire_at.isnot(None),
@@ -4340,7 +4340,7 @@ async def _process_due_cron_scan(
                     Trigger.run_kind,
                     Trigger.check_suite_id,
                 ).where(
-                    Trigger.trigger_type == "cron",
+                    Trigger.stored_trigger_type == "cron",
                     Trigger.active.is_(True),
                     Trigger.deleted_at.is_(None),
                     Trigger.next_fire_at.isnot(None),
@@ -4401,7 +4401,7 @@ async def _process_due_polling_scan(
                     Trigger.next_fire_at,
                     Trigger.run_kind,
                 ).where(
-                    Trigger.trigger_type == "polling",
+                    Trigger.stored_trigger_type == "polling",
                     Trigger.active.is_(True),
                     Trigger.deleted_at.is_(None),
                     Trigger.next_fire_at.isnot(None),
@@ -4466,7 +4466,7 @@ async def _process_due_ongoing_scan(
                     Trigger.next_fire_at,
                     Trigger.run_kind,
                 ).where(
-                    Trigger.trigger_type == "ongoing",
+                    Trigger.stored_trigger_type == "ongoing",
                     Trigger.active.is_(True),
                     Trigger.deleted_at.is_(None),
                     or_(

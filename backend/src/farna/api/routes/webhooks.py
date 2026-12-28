@@ -97,12 +97,19 @@ from farna.core.trigger_engine import (  # noqa: F401
     verify_hmac,
     verify_timestamp,
 )
+from farna.core.trigger_engine.observability_alert import (
+    ObservabilityAlertError,
+    authenticate_observability_alert,
+    handle_observability_alert,
+    record_observability_refusal,
+)
 from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
 from farna.core.trigger_engine.tracker_intake import TrackerIntakeError, TrackerPayloadError
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
+from farna.core.wire_keys import ALERT_PROVIDER_KEY, PAUSED, RUN_ID_KEY, SIGNATURE_VERIFIED, STATUS_KEY
 from farna.db.crud import pipeline_snapshot
 from farna.db.crud.trigger import load_trigger_and_org_global
-from farna.db.models.trigger import Trigger
+from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE, Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.webhook import WebhookPayload
 from farna.db.rls import set_rls_execution_context, set_rls_org, set_rls_user_context
@@ -356,6 +363,7 @@ async def _record_rejected_delivery(
     raw_payload: dict[str, Any] | None = None,
     reason: str = "",
     source_event_id: uuid.UUID | None = None,
+    alert_provider: str | None = None,
 ) -> bool:
     """FAR-604: re-record a refused delivery in a FRESH transaction.
 
@@ -431,6 +439,7 @@ async def _record_rejected_delivery(
             source_event_id=source_event_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     elif kind == "concurrency":
         # Reuse the shared refused-delivery writer directly (same shape as the
@@ -447,6 +456,7 @@ async def _record_rejected_delivery(
             source_event_id=source_event_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     elif kind == "rate_limited":
         # FAR-1916: the pipeline's configured rate limit refused the delivery.
@@ -461,6 +471,7 @@ async def _record_rejected_delivery(
             source_event_id=source_event_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     elif kind == "required_refs_missing":
         # FAR-1916: a ``work_item_refs_required`` pipeline refused a delivery
@@ -476,6 +487,7 @@ async def _record_rejected_delivery(
             source_event_id=source_event_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     else:
         await record_backpressure_delivery(
@@ -486,6 +498,7 @@ async def _record_rejected_delivery(
             reason=reason,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=alert_provider,
         )
     return True
 
@@ -687,6 +700,7 @@ async def _replay_paused_path(
         organisation_id=org_id,
         trigger_id=trigger.id,
         trigger_type="webhook",
+        alert_provider=getattr(trigger, ALERT_PROVIDER_KEY, None),
         raw_payload_hash=orig.raw_payload_hash,
         validation_result="paused",
     )
@@ -800,6 +814,8 @@ class _WebhookState:
     ci_failure_coalesced: bool = False
     event_not_accepted: bool = False
     guardrail_block_detail: str | None = None
+    observability_refusal: ObservabilityAlertError | None = None
+    observability_duplicate: bool = False
 
 
 async def _parse_webhook_body(request: Request) -> dict[str, Any]:
@@ -862,6 +878,27 @@ async def _write_receive_paused_event(
     )
 
 
+def _require_authenticated_push_mode(
+    *,
+    trigger: Trigger,
+    principal: TenantPrincipal | None,
+    trigger_id: uuid.UUID,
+    push_mode: PushMode | None,
+) -> None:
+    if push_mode is None:
+        return
+    hmac_configured = bool((trigger.config_json or {}).get("hmac_secret"))
+    if not hmac_configured and principal is None:
+        _log.info(
+            "webhooks.receive_webhook.push_mode_unauthenticated trigger=%s",
+            trigger_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="push_mode requires an authenticated webhook delivery",
+        )
+
+
 async def _receive_webhook_intake(
     *,
     session: AsyncSession,
@@ -893,6 +930,20 @@ async def _receive_webhook_intake(
     await set_rls_org(session, org_id)
     await set_rls_execution_context(session)
 
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        await _receive_observability_alert_intake(
+            session=session,
+            request=request,
+            trigger=trigger,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            headers=dict(request.headers.items()),
+            state=state,
+        )
+        return
+
     # Route-level timestamp + HMAC validation (see _verify_webhook_auth; raises
     # the same typed errors). Ordered after the bootstrap and BEFORE the
     # snapshot/dedup work so an unauthenticated delivery never touches
@@ -913,17 +964,12 @@ async def _receive_webhook_intake(
     # authenticated delivery. An HMAC-less trigger accepts public deliveries by
     # design; a signed-in caller is authenticated too. Anything else must not be
     # allowed to decide whether the fixer writes to a branch under review.
-    if push_mode is not None:
-        hmac_configured = bool((trigger.config_json or {}).get("hmac_secret"))
-        if not hmac_configured and principal is None:
-            _log.info(
-                "webhooks.receive_webhook.push_mode_unauthenticated trigger=%s",
-                trigger_id,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="push_mode requires an authenticated webhook delivery",
-            )
+    _require_authenticated_push_mode(
+        trigger=trigger,
+        principal=principal,
+        trigger_id=trigger_id,
+        push_mode=push_mode,
+    )
 
     try:
         # Pause pre-check BEFORE the snapshot and dedup work — a paused
@@ -1004,6 +1050,89 @@ async def _receive_webhook_intake(
         state.event_not_accepted = True
 
 
+async def _create_observability_snapshot(session: AsyncSession, pipeline_id: uuid.UUID) -> Any:
+    try:
+        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    except EnvironmentProfileBindingError as exc:
+        _log.warning(
+            "webhooks.receive_webhook environment_profile_binding_invalid pipeline=%s: %s",
+            pipeline_id,
+            exc.error_code,
+        )
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    if snapshot is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create pipeline snapshot for observability alert trigger",
+        )
+    return snapshot
+
+
+async def _receive_observability_alert_intake(
+    *,
+    session: AsyncSession,
+    request: Request,
+    trigger: Trigger,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+    headers: dict[str, str],
+    state: _WebhookState,
+) -> None:
+    provider = str(trigger.alert_provider or "")
+    try:
+        await authenticate_observability_alert(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            provider=provider,
+            raw_body=raw_body,
+            headers=headers,
+            settings=get_settings(),
+        )
+    except ObservabilityAlertError as exc:
+        await record_observability_refusal(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            raw_body=raw_body,
+            error=exc,
+        )
+        state.observability_refusal = exc
+        return
+    bind_audit_actor_source(request, SIGNATURE_VERIFIED)
+    try:
+        state.run, _event, _payload = await handle_observability_alert(
+            session,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            provider=provider,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            headers=headers,
+            create_snapshot=lambda: _create_observability_snapshot(session, trigger.pipeline_id),
+            pre_authenticated=True,
+        )
+    except TriggersPausedError:
+        await _write_receive_paused_event(
+            session,
+            trigger=trigger,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+        )
+        state.paused_ack = {RUN_ID_KEY: None, STATUS_KEY: PAUSED}
+    except DuplicateWebhookError:
+        state.observability_duplicate = True
+    except GuardrailBlockedAtIntakeError as exc:
+        state.guardrail_block_detail = exc.detail
+    except EventNotAcceptedError:
+        state.event_not_accepted = True
+    except ObservabilityAlertError as exc:
+        state.observability_refusal = exc
+
+
 async def _replay_webhook_intake(
     *,
     session: AsyncSession,
@@ -1035,6 +1164,12 @@ async def _replay_webhook_intake(
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         await enforce_run_start_team_gate(session, principal, trigger.pipeline_id)
     await set_rls_execution_context(session)
+
+    if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Observability alert triggers do not support generic webhook replay",
+        )
 
     if principal is None:
         # ADR 047: unauthenticated replay requires a valid HMAC signature over
@@ -1196,6 +1331,7 @@ async def _raise_receive_refusal(
             org_id=state.org_id,
             raw_body=raw_body,
             raw_payload=raw_payload,
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1221,6 +1357,7 @@ async def _raise_receive_refusal(
             raw_body=raw_body,
             raw_payload=raw_payload,
             reason=exc.reason,
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1244,6 +1381,7 @@ async def _raise_receive_refusal(
         org_id=state.org_id,
         raw_body=raw_body,
         raw_payload=raw_payload,
+        alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
     )
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1279,6 +1417,7 @@ async def _raise_replay_refusal(
             trigger_id=trigger_id,
             org_id=state.org_id,
             source_event_id=event_id,
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1304,6 +1443,7 @@ async def _raise_replay_refusal(
         trigger_id=trigger_id,
         org_id=state.org_id,
         source_event_id=event_id,
+        alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
     )
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1340,6 +1480,7 @@ async def _receive_busy_ack(
         org_id=state.org_id,
         raw_body=raw_body,
         raw_payload=raw_payload,
+        alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
     )
     if recorded:
         return {"run_id": None, "status": "queued", "detail": BUSY_ACK_DETAIL}
@@ -1478,6 +1619,7 @@ async def _raise_unexpected_delivery_error(
             raw_body=raw_body,
             raw_payload=raw_payload,
             source_event_id=source_event_id,
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise
     if isinstance(exc, (ProgrammingError, SQLAlchemyError)):
@@ -1535,6 +1677,15 @@ async def receive_webhook(
     trigger's hmac_secret) is accepted. That scheme carries no timestamp, so it
     has no replay window; payload dedup bounds replays. If any Farna Control
     header is present, the Farna Control scheme is used.
+
+    For an ``observability_alert`` trigger the delivery is authenticated with
+    the provider signature header instead of the Farna Control headers: Sentry
+    ``Sentry-Hook-Signature`` (HMAC-SHA256 of the raw body keyed by the
+    connector's ``webhook_signing_secret`` / Integration Client Secret), or
+    Datadog ``X-Datadog-Webhook-Signature`` (the connector's dedicated signing
+    secret as a constant-time shared-secret custom header value, or an
+    HMAC-SHA256 body digest keyed by it). An invalid or missing provider
+    signature returns 401 with no run.
 
     ADR 047 exempt-channel: this route is CSRF-exempt via the audited
     ``/api/v1/triggers/`` prefix and exempt from the org-role sweep because it
@@ -1631,6 +1782,16 @@ async def receive_webhook(
             raw_payload=raw_payload,
         )
 
+    if state.observability_refusal is not None:
+        raise HTTPException(
+            status_code=state.observability_refusal.status_code,
+            detail=state.observability_refusal.reason,
+        ) from None
+    if state.observability_duplicate:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Duplicate webhook payload",
+        ) from None
     if state.paused_ack is not None:
         return state.paused_ack
     # Post-transaction outcome: the three commit-then-reject/handle paths
@@ -1861,7 +2022,7 @@ async def _receive_tracker_intake(
             trigger_type="webhook",
             log_scope=_CODE_TRACKER_RECEIVE,
         )
-        state.paused_ack = {"run_id": None, "status": "paused"}
+        state.paused_ack = {RUN_ID_KEY: None, STATUS_KEY: PAUSED}
     except DuplicateWebhookError:
         # The engine wrote the ``deduplicated`` event in this transaction;
         # catching here commits it, then the route answers ``duplicate``.

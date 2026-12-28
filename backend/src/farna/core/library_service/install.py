@@ -59,6 +59,7 @@ from farna.core.licence_gate.scanner import collect_dependencies
 from farna.core.licence_gate.verdict import Finding, evaluate
 from farna.core.secret_use import SecretUseActor
 from farna.core.team_visibility import install_visible_to_viewer
+from farna.core.wire_keys import CONFIG_JSON_KEY, OBSERVABILITY_ALERT, TRIGGER_TYPE_KEY, WEBHOOK
 from farna.core.workflow_import_export import (
     BUNDLE_FORMAT_VERSION,
     _non_executable_bundle_agent_binding_message,
@@ -228,7 +229,7 @@ TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset(
 # ``ck_triggers_type`` DB CHECK enforces; a declaration naming anything else is
 # refused before any write so an install can never smuggle an unpersistable row.
 _KNOWN_TRIGGER_TYPES: frozenset[str] = frozenset(
-    {"manual", "webhook", "cron", "polling", "agent_signal", "ongoing", "slack_app_mention"},
+    {"manual", WEBHOOK, "cron", "polling", "agent_signal", "ongoing", "slack_app_mention", OBSERVABILITY_ALERT},
 )
 
 # Guidance for routes that build a pipeline DIRECTLY from a template, bypassing
@@ -634,7 +635,14 @@ async def _validate_trigger_declarations_pre_write(
     seen_names: set[str] = set()
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
-        _validate_trigger_config_keys(fields["config_json"], owner=owner, name=fields["name"])
+        _validate_trigger_config_keys(fields[CONFIG_JSON_KEY], owner=owner, name=fields["name"])
+        if fields[TRIGGER_TYPE_KEY] == OBSERVABILITY_ALERT:
+            from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+
+            try:
+                await resolve_alert_provider_from_config(session, config=fields[CONFIG_JSON_KEY], org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                raise CollectionInstallError(f"trigger {fields['name']!r} of {owner!r} is invalid: {exc.reason}") from exc
         selector = _validate_trigger_work_selector(fields["config_json"], owner=owner, name=fields["name"])
         await _validate_trigger_connector_scope(
             session,
@@ -740,6 +748,15 @@ async def _materialise_bundle_triggers(
     seen_names: set[str] = set()
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
+        if fields[TRIGGER_TYPE_KEY] == OBSERVABILITY_ALERT:
+            from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+
+            try:
+                provider = await resolve_alert_provider_from_config(session, config=fields[CONFIG_JSON_KEY], org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                raise CollectionInstallError(f"trigger {fields['name']!r} of {owner!r} is invalid: {exc.reason}") from exc
+            fields[TRIGGER_TYPE_KEY] = WEBHOOK
+            fields["alert_provider"] = provider
         trigger = Trigger(
             id=uuid.uuid4(),
             organisation_id=org_id,

@@ -27,6 +27,7 @@
               { value: TRIGGER_TYPE.ONGOING, label: $t('views.RunsListView.trigger_ongoing') },
               { value: TRIGGER_TYPE.CORRECTION, label: $t('views.RunsListView.trigger_correction') },
               { value: TRIGGER_TYPE.RERUN, label: $t('views.RunsListView.trigger_rerun') },
+              { value: TRIGGER_TYPE.OBSERVABILITY_ALERT, label: $t('views.RunsListView.trigger_observability_alert') },
             ]},
           ]"
           :filter-values="{ status: filterStatus, trigger_type: filterTriggerType }"

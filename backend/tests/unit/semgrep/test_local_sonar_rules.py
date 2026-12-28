@@ -174,7 +174,7 @@ def test_wrapper_noop_when_no_changed_files(monkeypatch: pytest.MonkeyPatch, cap
 def test_wrapper_noop_when_only_unrelated_files_changed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     calls: list[tuple[Path, str, list[str]]] = []
     monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["README.md"])
-    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files: calls.append((repo_root, rule, files)) or 0)
+    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files, baseline=None: calls.append((repo_root, rule, files)) or 0)
 
     rc = wrapper.main([])
 
@@ -187,7 +187,7 @@ def test_wrapper_noop_when_only_unrelated_files_changed(monkeypatch: pytest.Monk
 def test_wrapper_runs_each_rule_on_its_changed_family(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, list[str]]] = []
     monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["frontend/src/a.ts", "scripts/x.py"])
-    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files: calls.append((rule, files)) or 0)
+    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files, baseline=None: calls.append((rule, files)) or 0)
 
     rc = wrapper.main([])
 
@@ -199,7 +199,7 @@ def test_wrapper_runs_each_rule_on_its_changed_family(monkeypatch: pytest.Monkey
 
 def test_wrapper_propagates_rule_failure(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(wrapper, "_git_diff_names", lambda repo_root, base: ["frontend/src/a.ts"])
-    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files: 1)
+    monkeypatch.setattr(wrapper, "_run_rule", lambda repo_root, rule, files, baseline=None: 1)
 
     rc = wrapper.main([])
 
@@ -236,6 +236,23 @@ def test_run_rule_command_uses_frozen_uv_and_rule_config(monkeypatch: pytest.Mon
     assert "--frozen" in captured[0]
     assert f"--config={wrapper.SUPER_LINEAR_RULE}" in captured[0]
     assert "frontend/src/a.ts" in captured[0]
+    assert "--baseline-commit" not in captured[0]
+
+
+def test_run_rule_passes_baseline_when_supplied(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[list[str]] = []
+
+    def _run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured.append(cmd)
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _run)
+
+    rc = wrapper._run_rule(Path(), wrapper.DUPLICATE_LITERAL_RULE, ["backend/src/a.py"], "origin/main")
+
+    assert rc == 0
+    baseline_index = captured[0].index("--baseline-commit")
+    assert captured[0][baseline_index + 1] == "origin/main"
 
 
 def test_run_rule_times_out_and_fails_closed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

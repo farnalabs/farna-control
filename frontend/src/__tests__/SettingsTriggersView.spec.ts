@@ -1280,6 +1280,46 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     })
   })
 
+  it('create observability_alert: connector id lands in the POST body', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+
+    await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
+    await flush()
+    const vm = setupVm(wrapper)
+    vm.form = {
+      ...vm.defaultForm,
+      name: 'my-observability-trigger',
+      pipeline_id: 'p1',
+      trigger_type: 'observability_alert',
+      connector_instance_id: 'conn-sentry-1',
+    }
+    await flush()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
+    expect(options.body).toEqual({
+      name: 'my-observability-trigger',
+      trigger_type: 'observability_alert',
+      active: true,
+      config_json: { connector_instance_id: 'conn-sentry-1' },
+    })
+  })
+
+  it('create observability_alert: missing connector id blocks the POST', async () => {
+    const wrapper = mountView(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = setupVm(wrapper)
+    vm.form = { ...vm.defaultForm, name: 'my-observability-trigger', pipeline_id: 'p1', trigger_type: 'observability_alert' }
+    await vm.saveTrigger()
+    await flush()
+    expect(vm.formError).toContain('Connector Instance ID is required')
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   it('create agent_signal: source pipeline/node ids land in the POST config', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
