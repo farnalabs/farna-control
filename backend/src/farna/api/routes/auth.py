@@ -4,6 +4,7 @@ import asyncio
 import logging
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, NamedTuple, NoReturn
 
@@ -36,6 +37,7 @@ from farna.auth.jwt import (
     TenantPrincipal,
     create_access_token,
     create_refresh_token,
+    decode_principal,
     decode_refresh_token_claims,
 )
 from farna.auth.log_redaction import truncate_token_family
@@ -84,6 +86,7 @@ from farna.db.crud.token_family import (
     blacklist_family,
     consume_break_glass_credential,
     create_family,
+    is_family_live,
 )
 from farna.db.models.account import Account
 from farna.db.models.invitation import Invitation
@@ -110,6 +113,8 @@ _MSG_REFRESH_TOKEN_CLAIMS = "Invalid refresh token claims"
 _MSG_INVALID_OR_EXPIRED_INVITATION = "Invalid or expired invitation"
 _CODE_AUTH_ACCEPT_INVITE = "auth.accept_invite"
 _CODE_AUTH_ACCEPT_INVITE_VALIDATE = "auth.accept_invite_validate"
+_MSG_INVITE_PROOF_REQUIRED = "This invitation could not be accepted. If an account already exists for this email, enter its current password or sign in as it first, or ask a system administrator for help."
+_RETRY_AFTER_HEADER = "Retry-After"
 _MSG_INVITE_NOT_LOCAL_ACCOUNT = "This email belongs to an SSO account. Sign in with your identity provider instead."
 
 
@@ -738,7 +743,7 @@ async def login(
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=_MSG_TOO_MANY_LOGIN_ATTEMPTS,
-                headers={"Retry-After": str(lockout.retry_after_seconds)},
+                headers={_RETRY_AFTER_HEADER: str(lockout.retry_after_seconds)},
             )
         ctx = await _run_login_transaction(
             session,
@@ -1006,10 +1011,143 @@ async def _audit_invite_consumed_fail_open(
         _log.warning("auth.accept_invite.audit_failed", exc_info=True)
 
 
+async def _claimed_session(request: Request, settings: Settings) -> tuple[uuid.UUID, uuid.UUID] | None:
+    """(account id, refresh family) a pre-auth request says it is signed in with.
+
+    Needs the browser access token in the ``Authorization`` header (so a cookie
+    alone, which another site could ride, is never enough), validated like any
+    API call, AND the refresh cookie of the same account: its family is what
+    logout, password reset and deactivation revoke. Anything missing or unusable
+    is "not signed in", never a 401: the route stays pre-auth. The caller still
+    has to check that the family is live.
+    """
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    refresh_token = request.cookies.get(REFRESH_COOKIE)
+    if scheme.lower() != "bearer" or not token or not refresh_token:
+        return None
+    try:
+        principal = decode_principal(token, settings.secret_key)
+        claims = _parse_refresh_token(refresh_token, settings)
+        if principal.client_kind != CLIENT_KIND_BROWSER or claims.account_id != str(principal.account_id):
+            return None
+        if principal.organisation_id is not None:
+            await get_current_tenant_user(principal)
+    except (JWTError, HTTPException):
+        _log.info("auth.accept_invite.session_not_usable", exc_info=True)
+        return None
+    return principal.account_id, claims.family_uuid
+
+
+async def _live_session_account_id(session: AsyncSession, claimed: tuple[uuid.UUID, uuid.UUID] | None) -> uuid.UUID | None:
+    if claimed is None:
+        return None
+    account_id, family_id = claimed
+    async with bootstrap_read(session):
+        live = await is_family_live(session, family_id, account_id)
+    return account_id if live else None
+
+
+@dataclass(frozen=True)
+class _ProofRefusal:
+    reason: Literal["password_mismatch", "sign_in_required", "account_locked"]
+    email: str
+    lockout: LockoutVerdict | None = None
+
+
+async def _check_invite_account_proof(
+    session: AsyncSession,
+    account: Account | None,
+    password: str,
+    *,
+    session_account_id: uuid.UUID | None,
+    settings: Settings,
+) -> _ProofRefusal | None:
+    """An invite never enrolls an EXISTING local account without proof it is the holder's.
+
+    The invite link is held by whoever issued it, so it proves nothing about an
+    account that already exists. Proof is a signed-in session of that account or
+    its current password; an account with no password can only use a session.
+
+    Password guesses share the per-account login lockout. A refusal is RETURNED,
+    not raised, so the caller's transaction commits the lockout strike.
+
+    Brand-new, service, SSO/SCIM and break-glass accounts need no proof here:
+    ``_resolve_invite_account`` creates or refuses them.
+    """
+    if account is None or is_service_account(account) or account.auth_provider != "local" or getattr(account, "is_break_glass", False) is True:
+        return None
+    if account.active and session_account_id == account.id:
+        return None
+    if account.password_hash is None:
+        return _ProofRefusal("sign_in_required", account.email)
+    lockout_enabled = settings.auth_account_lockout_enabled
+    if lockout_enabled:
+        verdict = await begin_login_attempt(session, account.email, now=get_clock(), policy=policy_from_settings(settings))
+        if verdict.locked:
+            return _ProofRefusal("account_locked", account.email, verdict)
+    if not authenticate_db_user(password, account):
+        return _ProofRefusal("password_mismatch", account.email)
+    if lockout_enabled:
+        await reset_account_failures(session, account.email)
+    return None
+
+
+async def _audit_invite_refused_fail_open(session: AsyncSession, invitation: Invitation, reason: str) -> None:
+    """Record ``invite_refused``; an audit failure never changes the refusal."""
+    try:
+        async with session.begin_nested():
+            await append_audit_event(
+                session,
+                org_id=invitation.organisation_id,
+                event_type="invite_refused",
+                resource_type="invitation",
+                resource_id=invitation.id,
+                payload_json={"invitation_id": str(invitation.id), "reason": reason},
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("auth.accept_invite.audit_failed", exc_info=True)
+
+
+async def _refuse_unproven_invite(
+    session: AsyncSession,
+    refusal: _ProofRefusal,
+    limiter: AuthRateLimiter | None,
+    ip: str,
+) -> NoReturn:
+    """Count the failed attempt and answer, after the refusal transaction committed."""
+    if limiter is not None:
+        await limiter.record_failure(ip)
+    _log.warning("auth.accept_invite.proof_refused", extra={"reason": refusal.reason, "ip": ip})
+    lockout = refusal.lockout
+    if lockout is not None:
+        if lockout.lockout_triggered:
+            await _audit_account_lockout_fail_open(session, lockout, email=refusal.email)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=_MSG_TOO_MANY_LOGIN_ATTEMPTS,
+            headers={_RETRY_AFTER_HEADER: str(lockout.retry_after_seconds)},
+        )
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_MSG_INVITE_PROOF_REQUIRED)
+
+
+async def _strong_password_hash(password: str, limiter: AuthRateLimiter | None, ip: str) -> str:
+    """Strength-check (422) and hash a password this invite is about to SET."""
+    try:
+        validate_password_strength(password)
+    except ValueError as exc:
+        if limiter is not None:
+            await limiter.record_failure(ip)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    return hash_password(password)
+
+
 async def _resolve_invite_account(
     session: AsyncSession,
     invitation: Invitation,
-    pw_hash: str,
+    account: Account | None,
+    password: str,
     limiter: AuthRateLimiter | None,
     ip: str,
 ) -> tuple[Account, bool]:
@@ -1019,13 +1157,12 @@ async def _resolve_invite_account(
     SSO/SCIM accounts must never gain a local password — the rate-limit
     failure is recorded and 409 raised, exactly as before the extraction.
     """
-    account = await get_account_by_email(session, invitation.email)
     existing_account = False
 
-    if account is not None and is_service_account(account):
-        # FAR-1385: a service principal can never be enrolled through an invite
-        # (it has no human identity). Refuse with the same generic 400 as every
-        # other invalid invitation so nothing is revealed.
+    if account is not None and (is_service_account(account) or getattr(account, "is_break_glass", False) is True):
+        # FAR-1385: a service principal (no human identity) or a break-glass
+        # account can never be enrolled through an invite. Refuse with the same
+        # generic 400 as every other invalid invitation so nothing is revealed.
         await _reject_invitation(limiter, ip)
 
     if account is None:
@@ -1034,7 +1171,7 @@ async def _resolve_invite_account(
             session,
             email=invitation.email,
             display_name=invitation.display_name,
-            password_hash=pw_hash,
+            password_hash=await _strong_password_hash(password, limiter, ip),
             auth_provider="local",
         )
     elif account.auth_provider != "local":
@@ -1051,8 +1188,8 @@ async def _resolve_invite_account(
         if getattr(account, "is_system_admin", False) is True:
             _log.warning("auth.accept_invite.system_admin_refused", extra={"account_id": str(account.id)})
             await _reject_invitation(limiter, ip)
-        # (c) adopt the locally-created-but-passwordless account
-        account.password_hash = pw_hash
+        # (c) adopt the passwordless account: the caller is signed in as it
+        account.password_hash = await _strong_password_hash(password, limiter, ip)
     else:
         # (d) leave an existing local password untouched — the UI
         # tells them to sign in with their existing credentials.
@@ -1131,11 +1268,15 @@ async def accept_invite(
 ) -> AcceptInviteResponse:
     """Redeem a one-time invitation token and enroll the holder (FAR-461).
 
-    Unauthenticated by design — the token IS the credential. Account
-    resolution rules:
+    Unauthenticated by design for a new account — the token is the credential.
+    It is NOT enough for an existing local account: the request must also prove
+    it is that account, with a signed-in session of it or (``password``) its
+    current password, else 403 (429 once the per-account lockout trips).
+    Account resolution rules:
       (a) no account → create local account + membership;
       (b) non-local (SSO/SCIM) account → 409, never set a local password;
-      (c) local without password_hash → set it + membership;
+      (c) local without password_hash → needs a signed-in session of that
+          account; then set the password + membership;
       (d) local with password_hash → membership only when absent, password
           untouched, ``existing_account=true`` in the response. A tombstoned
           membership (deactivated_at set, FAR-533) is reactivated with the
@@ -1155,6 +1296,7 @@ async def accept_invite(
     """
     ip = _client_ip(request)
     limiter = get_auth_rate_limiter(settings)
+    claimed_session = await _claimed_session(request, settings)
 
     try:
         async with session.begin():
@@ -1166,31 +1308,39 @@ async def accept_invite(
             if invitation is None:
                 await _reject_invitation(limiter, ip)
 
-            try:
-                validate_password_strength(req.password)
-            except ValueError as exc:
-                if limiter is not None:
-                    await limiter.record_failure(ip)
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+            # Read before the org scope is bound: a session's family may be in another org.
+            session_account_id = await _live_session_account_id(session, claimed_session)
 
             # The pre-authenticated holder acts on behalf of the inviting org.
             await set_rls_org(session, invitation.organisation_id)
 
-            pw_hash = hash_password(req.password)
-            account, existing_account = await _resolve_invite_account(session, invitation, pw_hash, limiter, ip)
-
-            await _ensure_invite_membership(session, account, invitation, limiter, ip)
-
-            consumed = await consume_invitation(session, invitation)
-            if not consumed:
-                await _reject_invitation(limiter, ip)
-
-            await _audit_invite_consumed_fail_open(
+            account = await get_account_by_email(session, invitation.email)
+            refusal = await _check_invite_account_proof(
                 session,
-                org_id=invitation.organisation_id,
-                invitation_id=invitation.id,
+                account,
+                req.password,
+                session_account_id=session_account_id,
+                settings=settings,
             )
+            if refusal is None:
+                account, existing_account = await _resolve_invite_account(session, invitation, account, req.password, limiter, ip)
 
+                await _ensure_invite_membership(session, account, invitation, limiter, ip)
+
+                consumed = await consume_invitation(session, invitation)
+                if not consumed:
+                    await _reject_invitation(limiter, ip)
+
+                await _audit_invite_consumed_fail_open(
+                    session,
+                    org_id=invitation.organisation_id,
+                    invitation_id=invitation.id,
+                )
+            else:
+                await _audit_invite_refused_fail_open(session, invitation, refusal.reason)
+
+        if refusal is not None:
+            await _refuse_unproven_invite(session, refusal, limiter, ip)
         await _record_invite_rate_limit_success(limiter, ip, invitation.id)
     except IntegrityError:
         _log.exception(_CODE_AUTH_ACCEPT_INVITE)
@@ -1244,7 +1394,7 @@ async def _check_invite_validate_rate_limit(limiter: AuthRateLimiter | None, ip:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many invitation checks. Try again later.",
-            headers={"Retry-After": str(retry_after)},
+            headers={_RETRY_AFTER_HEADER: str(retry_after)},
         )
 
 

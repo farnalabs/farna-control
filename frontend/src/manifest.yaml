@@ -2557,6 +2557,9 @@ elements:
       - testid: accept-invite-sign-in
         type: link
         dynamic_testid: false
+      - testid: accept-invite-toggle-existing
+        type: button
+        dynamic_testid: false
     /admin/air-gap:
       - testid: air-gap-mode-live
         type: element
@@ -9998,14 +10001,16 @@ features:
             - "[x] Pending-invitation listing and revocation are org-scoped — an admin only sees and can only revoke invitations owned by their own organisation"
 
             # Accept-invite (unauthenticated)
-            - "[x] accept-invite is unauthenticated by design — the invitation token IS the credential; IP-based rate limiting fails CLOSED, recording a failure on every denial path and clearing accumulated failures (record_success) once enrollment commits"
+            - "[x] accept-invite is unauthenticated by design for a new account — the invitation token is the credential; IP-based rate limiting fails CLOSED, recording a failure on every denial path and clearing accumulated failures (record_success) once enrollment commits"
             - "[x] Token lookup hashes the presented token (SHA-256), filters to still-live rows and row-locks; consumption is single-use compare-and-swap — a raced consumer matches zero rows and its whole transaction aborts, so an invitation can never enroll twice"
             - "[x] RLS context is set to the invitation's organisation before any membership write; the invitations table itself deliberately carries no RLS policy (pre-auth lookup)"
 
             # Account resolution
             - "[x] No existing account: a local account is created with the chosen password plus the invited membership"
             - "[x] Non-local (SSO/SCIM) account: rejected with 409 — a local password is never set for a federated account"
-            - "[x] Local account without a password: adopts the chosen password and gains the invited membership"
+            - "[x] An existing local account is enrolled only with proof it is the holder's — a signed-in session of it or its current password (guesses count towards the per-account login lockout); otherwise 403 and an invite_refused audit event"
+            - "[x] Local account without a password: only a signed-in session of that account can accept, which sets the chosen password and gains the invited membership"
+            - "[x] An org admin cannot reset the password of, or adopt through create-user, an account that another organisation also has; only a system admin can"
             - "[x] Local account with a password: the existing password is left untouched; a membership is added only when absent, and the response carries existing_account=true so the UI directs the user to sign in"
 
             # Audit

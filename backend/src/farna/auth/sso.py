@@ -38,6 +38,7 @@ from farna.db.crud.invitations import consume_invitation, get_live_for_email
 from farna.db.crud.org_membership import (
     create_membership,
     get_membership_by_account_and_org,
+    list_account_org_ids,
     reactivate_membership,
 )
 from farna.db.crud.sso_provider import get_enabled_saml_provider, get_provider_by_provider_id
@@ -356,7 +357,7 @@ async def jit_provision_user(
     existing_role = await _jit_existing_member_role(session, email, org_id)
     if existing_role is not None:
         # Already a member (e.g. SCIM/admin-provisioned): never change their role.
-        account = await _upsert_sso_identity(session, email, display_name, auth_provider, sso_subject)
+        account = await _upsert_sso_identity(session, email, display_name, auth_provider, sso_subject, org_id)
         return account, org_id, existing_role
 
     invitation = await get_live_for_email(session, org_id=org_id, email=email)
@@ -417,7 +418,23 @@ class SsoProvisioningDeniedError(ValueError):
         self.org_id = org_id
 
 
-class SsoPrivilegedLinkDeniedError(ValueError):
+class SsoLinkDeniedError(ValueError):
+    """Refuse to bind an SSO identity to an existing account.
+
+    An SSO provider is configured by one organisation's admin and can assert any
+    email, so its say-so must not take over an account other organisations use.
+    Subclasses ``ValueError`` so the callback answers with the generic
+    ``auth_failed`` redirect; ``org_id`` / ``account_id`` let it audit the
+    refusal after the sign-in transaction rolls back.
+    """
+
+    def __init__(self, *, org_id: uuid.UUID | None = None, account_id: uuid.UUID | None = None) -> None:
+        super().__init__("Single sign-on cannot be linked to this account.")
+        self.org_id = org_id
+        self.account_id = account_id
+
+
+class SsoPrivilegedLinkDeniedError(SsoLinkDeniedError):
     """Refuse to bind an SSO identity to a privileged account without a pre-link.
 
     SSO providers are configured with the admin-level ``sso.manage`` permission,
@@ -430,16 +447,13 @@ class SsoPrivilegedLinkDeniedError(ValueError):
     the matching ``sso_subject`` (an explicit pre-link); otherwise this refusal
     fails the sign-in and the account must use its local password.
 
-    Subclasses ``ValueError`` but deliberately NOT ``SsoProvisioningDeniedError``
-    (its sibling): the SSO callback maps a plain ``ValueError`` to the generic
+    A ``ValueError`` (via :class:`SsoLinkDeniedError`) but deliberately NOT a
+    ``SsoProvisioningDeniedError``: the SSO callback maps a plain ``ValueError`` to the generic
     ``auth_failed`` login redirect, which is the honest outcome here. Routing it
     through the join-gate error would tell a legitimate administrator they "have
     not been invited" and would blur a security refusal with an invitation
     denial. The message never discloses the account's privileged state.
     """
-
-    def __init__(self) -> None:
-        super().__init__("Single sign-on cannot be linked to this account; sign in with your local password instead.")
 
 
 def _sso_verified_domain(email: str) -> str | None:
@@ -530,12 +544,33 @@ def _sso_default_role(provider: SsoProvider, settings: Settings) -> str:
     return provider.default_role or settings.sso_default_role
 
 
+async def _may_link_sso_identity(session: AsyncSession, account: Account, sso_subject: str, org_id: uuid.UUID) -> bool:
+    """Whether the sign-in through *org_id*'s provider may bind to *account*.
+
+    * Every membership (removed ones included) is in the provider's org: yes.
+      That org's admin can already reset the password, so linking adds no power
+      (this keeps password-to-SSO migration working).
+    * Otherwise only an identity already linked (same subject), and only when the
+      account is also a member of the provider's org: a subject match alone does
+      not reach an account that belongs only to other orgs.
+    * No memberships at all: only an already-linked identity.
+    """
+    linked = account.sso_subject == sso_subject
+    org_ids = await list_account_org_ids(session, account.id)
+    if not org_ids:
+        return linked
+    if org_id not in org_ids:
+        return False
+    return linked or org_ids == {org_id}
+
+
 async def _upsert_sso_identity(
     session: AsyncSession,
     email: str,
     display_name: str,
     auth_provider: str,
     sso_subject: str,
+    org_id: uuid.UUID,
 ) -> Account:
     """Create the account for a JIT join, or bind the SSO identity to an existing one."""
     account = await get_account_by_email(session, email)
@@ -547,15 +582,21 @@ async def _upsert_sso_identity(
         # instance root. A privileged account (``is_system_admin`` or
         # ``is_break_glass``) is therefore only linked when it ALREADY carries
         # the matching ``sso_subject`` (an explicit pre-link); otherwise the
-        # link is refused and the identity must use its local password. A
-        # non-privileged account links exactly as before.
+        # link is refused and the identity must use its local password. Every
+        # account is then also subject to the FAR-3688 ownership rule below.
         privileged = bool(account.is_system_admin) or bool(account.is_break_glass)
         if privileged and account.sso_subject != sso_subject:
             _log.warning(
                 "sso.privileged_account_link_denied",
                 extra={"account_id": str(account.id), "auth_provider": auth_provider},
             )
-            raise SsoPrivilegedLinkDeniedError from None
+            raise SsoPrivilegedLinkDeniedError(org_id=org_id, account_id=account.id) from None
+        if not await _may_link_sso_identity(session, account, sso_subject, org_id):
+            _log.warning(
+                "sso.account_link_denied",
+                extra={"account_id": str(account.id), "auth_provider": auth_provider, "organisation_id": str(org_id)},
+            )
+            raise SsoLinkDeniedError(org_id=org_id, account_id=account.id) from None
         account.sso_subject = sso_subject
         account.auth_provider = auth_provider
         await session.flush()
@@ -604,7 +645,7 @@ async def _provision_membership(
     invitation in exactly that case, so an existing live member never burns
     one.
     """
-    account = await _upsert_sso_identity(session, email, display_name, auth_provider, sso_subject)
+    account = await _upsert_sso_identity(session, email, display_name, auth_provider, sso_subject, org_id)
     existing = await get_membership_by_account_and_org(session, account.id, org_id)
     if existing is not None and existing.deactivated_at is None:
         return account, existing.role, False

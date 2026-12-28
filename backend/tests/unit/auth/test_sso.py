@@ -883,7 +883,10 @@ class TestJitProvisioningExtended:
         exec_mock.scalar_one_or_none.return_value = mock_org
         session.execute.return_value = exec_mock
 
-        with patch("farna.auth.sso.get_account_by_email", new_callable=AsyncMock) as mock_get:
+        with (
+            patch("farna.auth.sso.get_account_by_email", new_callable=AsyncMock) as mock_get,
+            patch("farna.auth.sso.list_account_org_ids", new=AsyncMock(return_value={org_id})),
+        ):
             mock_get.return_value = existing
 
             account, _, _ = await jit_provision_user(session, settings, "existing@example.com", "Existing", "oidc", "google:789")
@@ -1084,6 +1087,7 @@ class TestPrivilegedAccountSsoLinkGuard:
         with (
             patch("farna.auth.sso.get_account_by_email", new_callable=AsyncMock, return_value=account),
             patch("farna.auth.sso.get_membership_by_account_and_org", new_callable=AsyncMock, return_value=live_membership),
+            patch("farna.auth.sso.list_account_org_ids", new=AsyncMock(return_value={org_id})),
         ):
             account_out, actual_org_id, role = await jit_provision_user(
                 session,
@@ -2739,6 +2743,7 @@ class TestSsoJoinGate:
             flag=stack.enter_context(patch("farna.auth.sso.resolve_sso_unrestricted_provisioning", new_callable=AsyncMock)),
             audit=stack.enter_context(patch("farna.core.audit_logger.append_audit_event", new_callable=AsyncMock)),
         )
+        stack.enter_context(patch("farna.auth.sso.list_account_org_ids", new=AsyncMock(return_value={self.ORG_ID})))
         mocks.get_acct.return_value = None
         mocks.membership.return_value = None
         mocks.invite.return_value = None
@@ -2798,7 +2803,7 @@ class TestSsoJoinGate:
         settings = _override()
         session = _mock_session()
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", is_system_admin=False, is_break_glass=False)]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.create.return_value = SimpleNamespace(role="operator")
 
@@ -2818,7 +2823,7 @@ class TestSsoJoinGate:
         settings = _override()
         session = _mock_session()
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", is_system_admin=False, is_break_glass=False)]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.audit.side_effect = RuntimeError("audit chain unavailable")
 
@@ -2835,7 +2840,7 @@ class TestSsoJoinGate:
         settings = _override()
         session = _mock_session()
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", is_system_admin=False, is_break_glass=False)]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.consume.return_value = False
 
@@ -2848,7 +2853,7 @@ class TestSsoJoinGate:
         session = _mock_session()
         provider = _gate_provider(auto_provision=True, allowed_domains=["  CORP.Example.COM "], default_role="operator")
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", is_system_admin=False, is_break_glass=False)]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)]
             mocks.create.return_value = SimpleNamespace(role="operator")
 
             _account, _org_id, role = await self._join(settings, session, provider, "user@corp.example.com")
@@ -2874,7 +2879,7 @@ class TestSsoJoinGate:
         session = _mock_session()
         provider = _gate_provider(auto_provision=True, allowed_domains=["corp.example.com"], default_role="runner")
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", is_system_admin=False, is_break_glass=False)]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.create.return_value = SimpleNamespace(role="operator")
 
@@ -2912,7 +2917,7 @@ class TestSsoJoinGate:
         session = _mock_session()
         provider = _gate_provider(auto_provision=True, allowed_domains=["corp.example.com"])
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", is_system_admin=False, is_break_glass=False)]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="user@corp.example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)]
             mocks.invite.return_value = invitation
             mocks.create.return_value = SimpleNamespace(role="operator")
 
@@ -2936,7 +2941,7 @@ class TestSsoJoinGate:
         session = _mock_session()
         provider = _gate_provider(auto_provision=True, default_role="operator")
         with stack:
-            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", is_system_admin=False, is_break_glass=False)]
+            mocks.get_acct.side_effect = [None, SimpleNamespace(id=uuid.uuid4(), email="new@example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)]
             mocks.flag.return_value = True
             mocks.create.return_value = SimpleNamespace(role="operator")
 
@@ -2957,7 +2962,7 @@ class TestSsoJoinGate:
 
     async def test_existing_member_role_unchanged(self) -> None:
         stack, mocks = self._gate_mocks()
-        account = SimpleNamespace(id=uuid.uuid4(), email="member@example.com", is_system_admin=False, is_break_glass=False)
+        account = SimpleNamespace(id=uuid.uuid4(), email="member@example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)
         with stack:
             mocks.get_acct.side_effect = [account, account]
             mocks.membership.return_value = SimpleNamespace(role="runner", deactivated_at=None)
@@ -2972,7 +2977,7 @@ class TestSsoJoinGate:
     async def test_tombstoned_membership_reactivated_by_invitation_role(self) -> None:
         stack, mocks = self._gate_mocks()
         invitation = _gate_invitation(role="operator")
-        account = SimpleNamespace(id=uuid.uuid4(), email="old@example.com", is_system_admin=False, is_break_glass=False)
+        account = SimpleNamespace(id=uuid.uuid4(), email="old@example.com", sso_subject=None, is_system_admin=False, is_break_glass=False)
         settings = _override()
         session = _mock_session()
         with stack:

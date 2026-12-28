@@ -1691,11 +1691,15 @@ export interface paths {
          * Accept Invite
          * @description Redeem a one-time invitation token and enroll the holder (FAR-461).
          *
-         *     Unauthenticated by design — the token IS the credential. Account
-         *     resolution rules:
+         *     Unauthenticated by design for a new account — the token is the credential.
+         *     It is NOT enough for an existing local account: the request must also prove
+         *     it is that account, with a signed-in session of it or (``password``) its
+         *     current password, else 403 (429 once the per-account lockout trips).
+         *     Account resolution rules:
          *       (a) no account → create local account + membership;
          *       (b) non-local (SSO/SCIM) account → 409, never set a local password;
-         *       (c) local without password_hash → set it + membership;
+         *       (c) local without password_hash → needs a signed-in session of that
+         *           account; then set the password + membership;
          *       (d) local with password_hash → membership only when absent, password
          *           untouched, ``existing_account=true`` in the response. A tombstoned
          *           membership (deactivated_at set, FAR-533) is reactivated with the
