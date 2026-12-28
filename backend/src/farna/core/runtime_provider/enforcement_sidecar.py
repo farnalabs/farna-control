@@ -35,6 +35,7 @@ POLICY_BUNDLE_DIGEST_ENV = "FARNA_POLICY_BUNDLE_DIGEST"
 DIGEST_PINNED_IMAGE_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 
 _HOST_ROOT_RE = re.compile(r"^(?:/|[A-Za-z]:[\\/]?)$")
+_DOCKER_SOCK = "docker.sock"
 
 
 class EnforcementSidecarError(RuntimeProviderError):
@@ -176,7 +177,7 @@ def _mounts(snapshot: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
 def _mount_violates_floor(mount: Any, *, allow_host_workspace: bool) -> bool:
     if not isinstance(mount, Mapping):
         return True
-    if "docker.sock" in str(mount):
+    if _DOCKER_SOCK in str(mount):
         return True
     if mount.get("Type") != "bind":
         return False
@@ -251,7 +252,7 @@ def _restricted_mounts(
         return False
     if any(_mount_violates_floor(mount, allow_host_workspace=False) for mount in sidecar_mounts):
         return False
-    return "docker.sock" not in job_probe.mountinfo and "docker.sock" not in sidecar_probe.mountinfo
+    return _DOCKER_SOCK not in job_probe.mountinfo and _DOCKER_SOCK not in sidecar_probe.mountinfo
 
 
 def _container_non_root(snapshot: Mapping[str, Any] | None, probe: ContainerProbe | None) -> bool:
