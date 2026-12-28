@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import click
 import httpx
@@ -11,7 +12,8 @@ import pytest
 import respx
 from click.testing import CliRunner
 
-from farna.cli.apply import register_apply
+from farna.cli.apply import agent_apply, farna_io, register_apply
+from farna.cli.apply.loader import parse_apply_documents
 
 CONFIG_TEXT = """
 api_version: farna.dev/v1
@@ -42,6 +44,32 @@ def _config_file(tmp_path: Path) -> Path:
     path = tmp_path / "config.yaml"
     path.write_text(CONFIG_TEXT, encoding="utf-8")
     return path
+
+
+_AGENT_SCHEMA_ID = "00000000-0000-0000-0000-00000000aa01"
+_AGENT_BACKEND_ID = "00000000-0000-0000-0000-00000000bb01"
+_AGENT_ID = "00000000-0000-0000-0000-000000010001"
+_PARENT_AGENT_ID = "00000000-0000-0000-0000-000000010002"
+_AGENT_VERSION_ID = "00000000-0000-0000-0000-000000020001"
+_PARENT_VERSION_ID = "00000000-0000-0000-0000-000000020002"
+
+
+def _base_agent_config(body: str) -> str:
+    return f"""
+api_version: farna.dev/v1
+entities:
+  agents:
+    - slug: reviewer
+      name: Reviewer
+      description: Reviews changes.
+      kind: harness
+      prompt_template: Prompt
+      model_backend_id: {_AGENT_BACKEND_ID}
+      input_schema_id: {_AGENT_SCHEMA_ID}
+      output_schema_id: {_AGENT_SCHEMA_ID}
+      versions:
+{body}
+"""
 
 
 class TestApplyCommandRegistration:
@@ -156,6 +184,47 @@ class TestOutputFormats:
         assert result.exit_code == 0, result.output
         assert "summary:" in result.output
         assert "0 created, 0 updated, 0 unchanged, 0 blocked, 0 failed" in result.output
+
+
+class TestRemoveCreatedAgentState:
+    def test_rolls_back_target_entries_and_preserves_other_agents(self) -> None:
+        config = parse_apply_documents(_base_agent_config("        - version: 1\n          harness: opencodev1\n          model_class: builder"))
+        agent = config.entities.agents[0]
+        current_agents = {
+            agent.slug: {"id": _AGENT_ID, "slug": agent.slug},
+            "other": {"id": _PARENT_AGENT_ID, "slug": "other"},
+        }
+        current_entities = {
+            "agents": {agent.name: _AGENT_ID, "Other Agent": _PARENT_AGENT_ID, "Alias": _AGENT_ID},
+            "agent_slugs": {agent.slug: _AGENT_ID, "other": _PARENT_AGENT_ID},
+            "agent_slug_by_id": {_AGENT_ID: agent.slug, _PARENT_AGENT_ID: "other"},
+            "agent_versions": {_AGENT_ID: {"1": {"id": _AGENT_VERSION_ID}}, _PARENT_AGENT_ID: {"1": {"id": _PARENT_VERSION_ID}}},
+        }
+        agent_apply._remove_created_agent_state(current_entities, current_agents, agent, _AGENT_ID)
+        assert agent.slug not in current_agents
+        assert current_agents == {"other": {"id": _PARENT_AGENT_ID, "slug": "other"}}
+        assert current_entities["agents"] == {"Other Agent": _PARENT_AGENT_ID}
+        assert current_entities["agent_slugs"] == {"other": _PARENT_AGENT_ID}
+        assert current_entities["agent_slug_by_id"] == {_PARENT_AGENT_ID: "other"}
+        assert current_entities["agent_versions"] == {_PARENT_AGENT_ID: {"1": {"id": _PARENT_VERSION_ID}}}
+
+
+class TestAgentsExportErrors:
+    def test_agents_export_command_maps_plain_value_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FARNA_CONTROL_URL", "https://api.test")
+        monkeypatch.setenv("FARNA_CONTROL_API_KEY", "key")
+
+        def _raise_value_error(*_args: Any, **_kwargs: Any) -> list[str]:
+            msg = "plain value failure"
+            raise ValueError(msg)
+
+        monkeypatch.setattr(farna_io, "export_agent_tree", _raise_value_error)
+        group = click.Group("test")
+        register_apply(group)
+        runner = CliRunner()
+        result = runner.invoke(group, ["agents", "export", "reviewer", "--output", str(tmp_path)])
+        assert result.exit_code != 0
+        assert "plain value failure" in result.output
 
 
 class TestExecutorPhaseErrors:
