@@ -3,10 +3,10 @@
 Adds ``run_budget_reservations`` (one row per run and reserved scope) and
 ``daily_budget_reservations`` (the per-organisation/scope/day reserved total
 used for atomic admission checks) on top of
-``0405_observability_alert_trigger``.
+``0406_break_glass_function_ownership``.
 
-Revision ID: 0406_run_budget_reservations
-Revises: 0405_observability_alert_trigger
+Revision ID: 0407_run_budget_reservations
+Revises: 0406_break_glass_function_ownership
 Create Date: 2026-12-28
 """
 
