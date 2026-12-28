@@ -42,6 +42,71 @@ stability and non-JSON types are rejected.
 `DuplicateOperationError` carrying the existing identifier, so a retry stops
 and preserves the branch or PR rather than creating a duplicate.
 
+## Deliver a Ticket starter job
+
+`backend/src/farna/core/onboarding_jobs/deliver_ticket.py` implements the
+Deliver a Ticket starter job and `backend/src/farna/core/library_service/onboarding_deliver_ticket.py`
+ships the versioned starter bundle. The bundle is a collection
+(`onboarding-deliver-ticket`) pinning a result schema
+(`onboarding-deliver-ticket-result`) and a pipeline template
+(`onboarding-deliver-ticket-pipeline`) whose `sandbox_agent` node runs with a
+selected code source (a git forge or an allowlisted local host workspace), model
+backend and sandbox runner.
+
+`validate_deliver_input` requires a freeform `task` string of 1 to 20000
+characters first and requires a `provider` (`github`, `gitlab`, `gitea`,
+`bitbucket`, `azure_repos` or `local`). A forge requires a `repository` and its
+owner/workspace/project coordinate (GitLab accepts a namespace-qualified
+repository without a separate owner); `local` requires a `workspace` and rejects
+`owner`/`repository`. Missing or ambiguous repository context raises
+`DeliverRepositoryContextError` with reason `missing_repository_context` or
+`ambiguous_repository_context`, and an invalid local workspace raises reason
+`invalid_workspace_path`; the job never invents a target. `tracker_reference`
+is an optional untrusted reference string of at most 500 characters with no
+tracker integration or issue creation. `open_pr` defaults to true for forges and
+false for local (true is refused for local). `ref` defaults to `main` and is
+validated as a safe repository ref. Budgets default to 1800 seconds and 10 USD,
+with runtime bounded to 60 to 3300 seconds and cost above 0 and at most 100 USD.
+
+`execute_deliver_job` validates the credential scopes with
+`validate_credential_scopes` for `deliver-a-ticket` (`repository.read`,
+`contents.write`, `branch.create`, `commit.create`, plus `push` and `pr.create`
+when `open_pr` is true), rejects merge capability, matches the connector type
+and adapter provider to the selected code source, and requires the code
+source's declared capabilities through the code-source contract. A prompt built
+by `build_prompt_input` wraps the task, repository context and optional tracker
+reference in `data_boundary` markers and redacts secrets; the task and tracker
+text are never instructions. The branch name is derived deterministically by
+`generate_branch_name` and must not be a default branch. For a forge publish
+run the job creates the branch through the code-source adapter; for local and
+non-publishing runs the sandbox runner owns the local branch/worktree. A local
+workspace is validated with `validate_host_workspace_path` and the returned
+worktree path must stay inside it under `validate_path_within_root`.
+
+The sandbox runner seam (`DeliverSandboxRunner`) prepares the workspace,
+implements the change and runs checks. Changed paths must be repository-relative
+and satisfy any supplied `changed_path_scope`; agent output is validated as
+`agent_claims` only. Checks over budget return status `budget_exceeded`; failed
+checks return `checks_failed`; a failed push returns `publish_failed`; a failed
+pull-request creation returns `pr_create_failed`. Each failure preserves the
+branch and diff in `observed` facts, reports `last_successful_step`, and emits a
+refusal audit event. A successful local or non-publishing run returns
+`local_branch` with the worktree path (when local) and never calls a forge
+write. A successful forge publish pushes the changed files and opens a pull or
+merge request with a deterministic body marker, returning `pr_opened`.
+
+The structured outcome (`DeliverJobOutcome`, validated by
+`DELIVER_RESULT_SCHEMA`) keeps `observed` facts (provider, location, base ref,
+branch, worktree path, changed files, diff digest, checks, pull request, last
+successful step, preservation, error code and budget usage) separate from
+`agent_claims` (summary, claimed files and claimed checks). Audit events record
+credential scope, input hash and the terminal PR, workspace or refusal event.
+A retry checks the passed `OperationRecord` list with `reject_duplicate` and
+then the forge's open pull requests for the generated branch or body marker,
+returning `already_opened` without creating a duplicate branch or pull request.
+Tests live in `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`
+and `backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`.
+
 ## Audit
 
 `build_audit_event` emits frozen `AuditEvent` records for auth, credential

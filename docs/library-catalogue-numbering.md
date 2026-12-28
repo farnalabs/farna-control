@@ -9,8 +9,8 @@ seed data, the collection cards or the collection detail page.
 At the time of this pass the built-in set in
 `backend/src/farna/core/library_service/_seed_data.py` is:
 
-- **12 `library_collection` entries** (the Collections tab);
-- **61 built-in primitives in total** across every primitive type.
+- **13 `library_collection` entries** (the Collections tab);
+- **64 built-in primitives in total** across every primitive type.
 
 Simplest Workflow is a `workflow` primitive, not a collection. It is the
 tutorial, the one-credential on-ramp, and it is never counted as a catalogue
@@ -106,3 +106,23 @@ that shape:
 
 `backend/tests/unit/library_service/test_catalogue_naming.py` pins both
 statements so a future copy edit cannot drop them silently.
+
+## Onboarding starter entries
+
+**Deliver a Ticket** (`onboarding-deliver-ticket`) is the onboarding starter
+job for turning a freeform task description, PRD or ticket text into a code
+change. It requires the task text and a selected code source (GitHub, GitLab,
+Gitea, Bitbucket, Azure Repos or an allowlisted local host workspace), a model
+backend and a sandbox runner, and pins a result schema
+(`onboarding-deliver-ticket-result`) and a pipeline template
+(`onboarding-deliver-ticket-pipeline`). The task text is untrusted data; an
+optional tracker reference is accepted as reference text only with no tracker
+integration. The job creates a dedicated branch, implements the change, runs
+checks and either opens a pull request or merge request or leaves a local
+branch and worktree path, never merging, tagging, releasing, force-pushing,
+changing workflows or settings, or accessing secrets. Failures preserve the
+branch and diff and report the last successful step; retries detect an existing
+pull request. The bundle contract is covered by
+`backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
+and the job behaviour by
+`backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.

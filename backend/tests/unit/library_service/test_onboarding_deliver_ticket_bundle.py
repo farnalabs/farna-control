@@ -1,0 +1,255 @@
+"""Tests for the shipped Deliver a Ticket onboarding starter bundle."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from farna.connectors.code_source import CodeSourceProvider
+from farna.core.graph_validator import GraphValidator, ValidationResult
+from farna.core.library_service import onboarding_deliver_ticket as bundle
+from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_CHECK_TAG
+from farna.core.library_service.install import CollectionInstallError, _build_bundle_from_pins
+from farna.core.onboarding_jobs import JobKind, parse_onboarding_job_policy
+from farna.core.onboarding_jobs import deliver_ticket as job
+from farna.core.pipeline_engine.sandbox_mode import (
+    _validate_sandbox_git_credentials_config,
+    _validate_sandbox_mode_config,
+    validate_sandbox_agent_command_jinja,
+)
+from farna.db.models.library_primitive import LibraryPrimitive
+
+
+def _collection() -> LibraryPrimitive:
+    return _BUILTIN_BY_SLUG[("library_collection", bundle.COLLECTION_SLUG)]
+
+
+def _schema() -> LibraryPrimitive:
+    return _BUILTIN_BY_SLUG[("schema", bundle.SCHEMA_SLUG)]
+
+
+def _pipeline() -> LibraryPrimitive:
+    return _BUILTIN_BY_SLUG[("pipeline_template", bundle.PIPELINE_SLUG)]
+
+
+def _template_primitive(content: dict[str, Any]) -> LibraryPrimitive:
+    return LibraryPrimitive(
+        id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        source="farna_control",
+        primitive_type="pipeline_template",
+        name="Test Deliver Template",
+        slug="test-deliver-template",
+        description="Test only",
+        author="Test",
+        version="1.0",
+        tags=[],
+        content_json=content,
+    )
+
+
+def test_bundle_is_seeded_published_and_discoverable() -> None:
+    collection = _collection()
+    assert collection.primitive_type == "library_collection"
+    assert collection.status == "published"
+    assert collection.name == "Deliver a Ticket"
+    assert collection.version == "1.0"
+    assert collection.tags[0] == NO_QUALITY_CHECK_TAG
+    assert {"library_collection", "deliver", "ticket", "onboarding", "sandbox", "quick-start"}.issubset(set(collection.tags))
+
+
+def test_bundle_pins_resolve_and_declare_prerequisites() -> None:
+    collection = _collection()
+    assert collection.content_json["manifest_pins"] == [
+        {"slug": bundle.SCHEMA_SLUG, "version": "1.0"},
+        {"slug": bundle.PIPELINE_SLUG, "version": "1.0"},
+    ]
+    assert ("schema", bundle.SCHEMA_SLUG) in _BUILTIN_BY_SLUG
+    assert ("pipeline_template", bundle.PIPELINE_SLUG) in _BUILTIN_BY_SLUG
+    kinds = [item["kind"] for item in collection.content_json["prerequisites"]]
+    assert kinds == ["connector", "model_backend", "sandbox_runner", "run_input"]
+    for item in collection.content_json["prerequisites"]:
+        assert isinstance(item["label"], str)
+        assert item["label"].strip()
+
+
+def test_bundle_declares_required_connectors_capabilities_model_and_runner() -> None:
+    content = _collection().content_json
+    requirement_types = [item["connector_type_id"] for item in content["connector_requirements"]]
+    assert requirement_types == ["github", "gitlab", "gitea", "bitbucket", "azure_repos"]
+    for requirement in content["connector_requirements"]:
+        assert requirement["capabilities"] == ["read", "write"]
+        assert requirement["description"].strip()
+    assert content["code_source_providers"] == list(job.SUPPORTED_CODE_SOURCE_PROVIDERS)
+    assert content["required_runner"] == "sandbox_runner"
+    assert content["required_model"] == "model_backend"
+    capabilities = content["required_code_source_capabilities"]
+    assert set(capabilities["forge_open_pr"]) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.GITHUB, True)}
+    assert set(capabilities["forge_no_open_pr"]) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.GITHUB, False)}
+    assert set(capabilities["local"]) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.LOCAL, True)}
+    scopes = content["required_credential_scopes"]
+    assert set(scopes["forge_open_pr"]) == job.required_credential_scopes(True)
+    assert set(scopes["local"]) == job.required_credential_scopes(False)
+    assert content["writes_code"] is True
+    assert content["first_artefact"] == "pull_request_or_local_branch"
+    assert "merge" in content["forbidden_actions"]
+    assert "secret_access" in content["forbidden_actions"]
+
+
+def test_bundle_declares_freeform_task_first_and_optional_tracker_reference_only() -> None:
+    input_schema = bundle.DELIVER_INPUT_SCHEMA
+    properties = list(input_schema["properties"])
+    assert properties[0] == "task"
+    assert input_schema["required"] == ["task", "provider"]
+    assert "tracker_reference" not in input_schema["required"]
+    assert input_schema["properties"]["task"]["minLength"] == job.TASK_MIN_LENGTH
+    assert input_schema["properties"]["task"]["maxLength"] == job.TASK_MAX_LENGTH
+    assert input_schema["properties"]["tracker_reference"]["maxLength"] == job.TRACKER_REFERENCE_MAX_LENGTH
+    content = _collection().content_json
+    assert content["task_input"]["field"] == "task"
+    assert content["task_input"]["required"] is True
+    tracker = content["optional_tracker_reference"]
+    assert tracker["field"] == "tracker_reference"
+    assert tracker["required"] is False
+    assert "none" in tracker["integration"].lower()
+    validator = Draft202012Validator(input_schema)
+    assert validator.is_valid({"task": "Fix the bug", "provider": "github"})
+    assert not validator.is_valid({"provider": "github"})
+    assert not validator.is_valid({"task": "", "provider": "github"})
+
+
+def test_pipeline_and_collection_shipping_versions_and_policy() -> None:
+    pipeline = _pipeline()
+    content = pipeline.content_json
+    assert content["version"] == bundle.VERSION
+    assert _collection().content_json["version"] == bundle.VERSION
+    assert content["config_json"] == bundle.ONBOARDING_JOB_CONFIG
+    policy = parse_onboarding_job_policy(content["config_json"])
+    assert policy is not None
+    assert policy.job is JobKind.DELIVER_A_TICKET
+    assert policy.credential_scopes == frozenset(job.FORGE_CREDENTIAL_SCOPES)
+    assert policy.open_pr is True
+    assert policy.default_branch == "main"
+    assert not policy.changed_path_scope
+    collection_policy = parse_onboarding_job_policy({"onboarding_job": _collection().content_json["onboarding_job"]})
+    assert collection_policy is not None
+    assert collection_policy.job is JobKind.DELIVER_A_TICKET
+
+
+def test_pipeline_declares_a_sandbox_runner_node_with_safe_contract() -> None:
+    content = _pipeline().content_json
+    assert content["connector_type_refs"] == ["github", "gitlab", "gitea", "bitbucket", "azure_repos"]
+    assert content["schema_refs"] == [bundle.SCHEMA_SLUG]
+    nodes = content["graph_nodes"]
+    assert len(nodes) == 1
+    node = nodes[0]
+    assert node["node_type"] == "sandbox_agent"
+    assert node["agent_index"] == 0
+    assert node["template_id"] == "opencode"
+    assert node["mode"] == "llm"
+    assert node["agent_commands"] == bundle.AGENT_COMMANDS
+    assert node["agent_prompt"] == bundle.DELIVER_PROMPT
+    assert node["single_pr_per_run"] is True
+    assert node["git_credentials"] == "none"
+    assert node["timeout_seconds"] == job.DEFAULT_MAX_RUNTIME_SECONDS
+    assert node["input_schema_json"] == bundle.DELIVER_INPUT_SCHEMA
+    assert node["output_schema_json"] == bundle.DELIVER_RESULT_SCHEMA
+    assert len(content["agents"]) == 1
+    embedded = content["agents"][0]
+    assert embedded["name"] == bundle.AGENT_NAME
+    assert embedded["prompt_template"] == bundle.DELIVER_PROMPT
+    assert embedded["output_schema"] == bundle.SCHEMA_SLUG
+    assert embedded["agent_commands"] == bundle.AGENT_COMMANDS
+    assert not embedded["connector_type_refs"]
+    prompt = embedded["prompt_template"].lower()
+    assert "untrusted data" in prompt
+    assert "never merge" in prompt
+    assert "secrets" in prompt
+    assert "{{ input }}" in embedded["prompt_template"]
+
+
+def test_sandbox_node_configuration_passes_shared_validators() -> None:
+    built = _build_bundle_from_pins([_schema(), _pipeline()])
+    node = built["pipeline"]["graph_nodes_json"][0]
+    mode, _, extras = _validate_sandbox_mode_config(node)
+    assert mode == "llm"
+    assert extras["agent_prompt"] == bundle.DELIVER_PROMPT
+    _validate_sandbox_git_credentials_config(node)
+    assert validate_sandbox_agent_command_jinja(node) is None
+    result = ValidationResult()
+    GraphValidator._check_sandbox_agent_config({"nodes": [node]}, result)
+    GraphValidator._check_unknown_graph_fields({"nodes": [node], "edges": []}, result)
+    assert not result.issues
+
+
+def test_result_schema_requires_observed_facts_separate_from_agent_claims() -> None:
+    validator = Draft202012Validator(bundle.DELIVER_RESULT_SCHEMA)
+    valid: dict[str, Any] = {
+        "status": "pr_opened",
+        "message": "pull request opened",
+        "operation_key": "key",
+        "observed": {
+            "provider": "github",
+            "location": "owner/repo",
+            "base_ref": "main",
+            "branch": "onboarding/deliver-a-ticket/abc",
+            "worktree_path": None,
+            "changed_files": ["src/app.py"],
+            "diff_sha256": "a" * 64,
+            "checks": [{"name": "unit"}],
+            "checks_passed": True,
+            "pull_request": {"id": "1", "number": "1", "url": "https://forge.test/pr/1", "state": "open", "source_branch": "branch", "target_branch": "main"},
+            "last_successful_step": "pull_request_opened",
+            "preserved": True,
+            "error_code": None,
+            "budget": {"max_runtime_seconds": 1800, "max_cost_usd": 10.0, "duration_seconds": 1.0, "cost_usd": 0.1},
+        },
+        "agent_claims": {"summary": "done", "claimed_files": ["src/app.py"], "claimed_checks": [{"name": "unit"}]},
+    }
+    assert validator.is_valid(valid)
+    missing_claims = {key: value for key, value in valid.items() if key != "agent_claims"}
+    assert not validator.is_valid(missing_claims)
+    missing_observed = {key: value for key, value in valid.items() if key != "observed"}
+    assert not validator.is_valid(missing_observed)
+    bad_status = {**valid, "status": "merged"}
+    assert not validator.is_valid(bad_status)
+    bad_claims = {**valid, "agent_claims": {"claimed_files": []}}
+    assert not validator.is_valid(bad_claims)
+    bad_step = {**valid, "observed": {**valid["observed"], "last_successful_step": "unknown_step"}}
+    assert not validator.is_valid(bad_step)
+
+
+def test_schema_seed_ships_the_result_definition_verbatim() -> None:
+    schema = _schema()
+    assert schema.content_json["definition_json"] == bundle.DELIVER_RESULT_SCHEMA
+    assert schema.content_json["latest_version"] == "1.0"
+    assert schema.tags[:2] == ["schema", "deliver"]
+
+
+def test_bundle_build_carries_job_config_and_agent_binding() -> None:
+    built = _build_bundle_from_pins([_schema(), _pipeline()])
+    pipeline = built["pipeline"]
+    assert pipeline["config_json"] == bundle.ONBOARDING_JOB_CONFIG
+    assert len(pipeline["graph_nodes_json"]) == 1
+    node = pipeline["graph_nodes_json"][0]
+    assert node["node_type"] == "sandbox_agent"
+    assert node["agent_id"] == built["agents"][0]["id"]
+    assert node["input_schema_json"] == bundle.DELIVER_INPUT_SCHEMA
+    assert node["output_schema_json"] == bundle.DELIVER_RESULT_SCHEMA
+    assert len(built["schemas"]) == 1
+    assert built["agents"][0]["output_schema_id"] == built["schemas"][0]["id"]
+
+
+def test_template_without_config_json_builds_with_empty_pipeline_config() -> None:
+    primitive = _template_primitive({"agents": [], "graph_nodes": [{"id": "n", "node_type": "agent"}], "edges": []})
+    built = _build_bundle_from_pins([primitive])
+    assert not built["pipeline"]["config_json"]
+
+
+def test_template_with_non_object_config_json_is_refused() -> None:
+    primitive = _template_primitive({"agents": [], "graph_nodes": [{"id": "n", "node_type": "agent"}], "edges": [], "config_json": "not-an-object"})
+    with pytest.raises(CollectionInstallError, match="non-object 'config_json'"):
+        _build_bundle_from_pins([primitive])

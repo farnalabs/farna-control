@@ -18,6 +18,7 @@ from typing import Any
 from farna.core.continuous_improvement import content as continuous_improvement
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
+from farna.core.library_service import onboarding_deliver_ticket
 from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
 from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
@@ -2561,6 +2562,53 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
             },
             tags=["library_collection", "bug-hunter", "bugs", "continuous-improvement"],
+        ),
+    ]
+)
+
+# ---------------------------------------------------------------------------
+# Onboarding starter job: Deliver a Ticket
+# ---------------------------------------------------------------------------
+_BUILTIN_PRIMITIVES.extend(
+    [
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000120",
+            primitive_type="schema",
+            name="Onboarding Deliver a Ticket Result",
+            slug=onboarding_deliver_ticket.SCHEMA_SLUG,
+            description=("Structured result for the Deliver a Ticket onboarding job with observed facts kept separate from agent claims."),
+            content_json={
+                "definition_json": onboarding_deliver_ticket.DELIVER_RESULT_SCHEMA,
+                "abstract_name": "onboarding_deliver_ticket_result",
+                "latest_version": "1.0",
+            },
+            tags=["schema", "deliver", "ticket", "onboarding"],
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000121",
+            primitive_type="pipeline_template",
+            name=onboarding_deliver_ticket.DELIVER_PIPELINE["name"],
+            slug=onboarding_deliver_ticket.PIPELINE_SLUG,
+            description=onboarding_deliver_ticket.DELIVER_PIPELINE["description"],
+            content_json=onboarding_deliver_ticket.DELIVER_PIPELINE,
+            tags=list(onboarding_deliver_ticket.DELIVER_PIPELINE["tags"]),
+        ),
+        _make_native(
+            pid="00000000-0000-0000-0000-000000000122",
+            primitive_type="library_collection",
+            name=onboarding_deliver_ticket.COLLECTION_NAME,
+            slug=onboarding_deliver_ticket.COLLECTION_SLUG,
+            description=onboarding_deliver_ticket.DELIVER_COLLECTION["description"],
+            content_json={
+                **onboarding_deliver_ticket.DELIVER_COLLECTION,
+                "prerequisites": [
+                    {"kind": "connector", "label": "A code-source connector token with repository read and write access, or an allowlisted local host workspace folder"},
+                    {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
+                    {"kind": "sandbox_runner", "label": "A sandbox runner for the implementation and check steps"},
+                    {"kind": "run_input", "label": "A freeform task description, PRD or ticket text"},
+                ],
+            },
+            tags=list(onboarding_deliver_ticket.DELIVER_COLLECTION["tags"]),
         ),
     ]
 )
