@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeGuard
 
 from farna.util.coded_error import CodedValueError
 
@@ -142,6 +142,81 @@ def agent_identities_for_nodes(
     return identities
 
 
+def _is_sequence(value: Any) -> TypeGuard[Sequence[Any]]:
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
+
+
+def _collect_pin_recordings(
+    pins: Any,
+    version_by_node: dict[str, str],
+    recorded_by_node: dict[str, AgentIdentity],
+) -> None:
+    if not isinstance(pins, Mapping):
+        return
+    pin_nodes = pins.get("nodes")
+    if not isinstance(pin_nodes, Mapping):
+        return
+    for raw_node_id, entry in pin_nodes.items():
+        if not isinstance(entry, Mapping):
+            continue
+        node_id = str(raw_node_id)
+        version = entry.get("agent_version_id")
+        if version:
+            version_by_node[node_id] = str(version)
+        recorded = AgentIdentity.from_dict(entry.get("agent_identity"))
+        if recorded is not None:
+            recorded_by_node[node_id] = recorded
+
+
+def _collect_binding_recordings(
+    bindings: Any,
+    recorded_by_node: dict[str, AgentIdentity],
+) -> list[str]:
+    binding_node_ids: list[str] = []
+    if not _is_sequence(bindings):
+        return binding_node_ids
+    for entry in bindings:
+        if not isinstance(entry, Mapping):
+            continue
+        raw_node_id = entry.get("node_id")
+        if raw_node_id is None:
+            continue
+        node_id = str(raw_node_id)
+        binding_node_ids.append(node_id)
+        recorded = AgentIdentity.from_dict(entry.get("agent_identity"))
+        if recorded is not None:
+            recorded_by_node[node_id] = recorded
+    return binding_node_ids
+
+
+def _graph_node_ids(graph: Any) -> list[str]:
+    if not isinstance(graph, Mapping):
+        return []
+    nodes = graph.get("nodes")
+    if not _is_sequence(nodes):
+        return []
+    return [str(node["id"]) for node in nodes if isinstance(node, Mapping) and node.get("id") is not None]
+
+
+def _resolve_identity(
+    node_id: str,
+    *,
+    organisation_id: Any,
+    pipeline_id: Any,
+    recorded_by_node: Mapping[str, AgentIdentity],
+    version_by_node: Mapping[str, str],
+) -> AgentIdentity:
+    recorded = recorded_by_node.get(node_id)
+    if recorded is not None:
+        return recorded
+    return agent_identity_for_node(
+        organisation_id=organisation_id,
+        pipeline_id=pipeline_id,
+        node_id=node_id,
+        agent_version=version_by_node.get(node_id),
+    )
+
+
 def agent_identities_from_snapshot(snapshot: Any) -> dict[str, AgentIdentity]:
     organisation_id = getattr(snapshot, "organisation_id", None)
     pipeline_id = getattr(snapshot, "pipeline_id", None)
@@ -149,55 +224,22 @@ def agent_identities_from_snapshot(snapshot: Any) -> dict[str, AgentIdentity]:
         return {}
     version_by_node: dict[str, str] = {}
     recorded_by_node: dict[str, AgentIdentity] = {}
-    pins = getattr(snapshot, "agent_pins_json", None)
-    if isinstance(pins, Mapping):
-        pin_nodes = pins.get("nodes")
-        if isinstance(pin_nodes, Mapping):
-            for raw_node_id, entry in pin_nodes.items():
-                if not isinstance(entry, Mapping):
-                    continue
-                node_id = str(raw_node_id)
-                version = entry.get("agent_version_id")
-                if version:
-                    version_by_node[node_id] = str(version)
-                recorded = AgentIdentity.from_dict(entry.get("agent_identity"))
-                if recorded is not None:
-                    recorded_by_node[node_id] = recorded
-    bindings = getattr(snapshot, "connector_bindings_json", None)
-    binding_node_ids: list[str] = []
-    if isinstance(bindings, Sequence) and not isinstance(bindings, (str, bytes, bytearray)):
-        for entry in bindings:
-            if not isinstance(entry, Mapping):
-                continue
-            raw_node_id = entry.get("node_id")
-            if raw_node_id is None:
-                continue
-            binding_node_ids.append(str(raw_node_id))
-            recorded = AgentIdentity.from_dict(entry.get("agent_identity"))
-            if recorded is not None:
-                recorded_by_node[str(raw_node_id)] = recorded
-    ordered_node_ids: list[str] = []
-    graph = getattr(snapshot, "graph_json", None)
-    graph_nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
-    if isinstance(graph_nodes, Sequence) and not isinstance(graph_nodes, (str, bytes, bytearray)):
-        ordered_node_ids.extend(str(node["id"]) for node in graph_nodes if isinstance(node, Mapping) and node.get("id") is not None)
+    _collect_pin_recordings(getattr(snapshot, "agent_pins_json", None), version_by_node, recorded_by_node)
+    binding_node_ids = _collect_binding_recordings(getattr(snapshot, "connector_bindings_json", None), recorded_by_node)
+    ordered_node_ids = _graph_node_ids(getattr(snapshot, "graph_json", None))
     ordered_node_ids.extend(binding_node_ids)
     ordered_node_ids.extend(recorded_by_node)
     ordered_node_ids.extend(version_by_node)
     identities: dict[str, AgentIdentity] = {}
     for node_id in ordered_node_ids:
-        if node_id in identities:
-            continue
-        recorded = recorded_by_node.get(node_id)
-        if recorded is not None:
-            identities[node_id] = recorded
-            continue
-        identities[node_id] = agent_identity_for_node(
-            organisation_id=organisation_id,
-            pipeline_id=pipeline_id,
-            node_id=node_id,
-            agent_version=version_by_node.get(node_id),
-        )
+        if node_id not in identities:
+            identities[node_id] = _resolve_identity(
+                node_id,
+                organisation_id=organisation_id,
+                pipeline_id=pipeline_id,
+                recorded_by_node=recorded_by_node,
+                version_by_node=version_by_node,
+            )
     return identities
 
 

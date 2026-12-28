@@ -1468,6 +1468,21 @@ def _require_config(config: dict[str, Any] | None, key: str, label: str) -> str:
     return value
 
 
+def _build_github_connector(config: dict[str, Any], creds: dict[str, Any]) -> GitHubConnector:
+    base_url = _optional_base_url(config, "GitHubConnector")
+    app = _github_app_credentials(config, creds)
+    if app is None:
+        token = _get_cred(creds, "token", "github")
+        if base_url is None:
+            return GitHubConnector(token=token)
+        return GitHubConnector(token=token, base_url=base_url)
+    raw_token = creds.get("token")
+    fallback_token = raw_token if isinstance(raw_token, str) and raw_token else None
+    if base_url is None:
+        return GitHubConnector(token=fallback_token, app=app)
+    return GitHubConnector(token=fallback_token, base_url=base_url, app=app)
+
+
 def _github_app_credentials(config: dict[str, Any] | None, creds: dict[str, Any]) -> GitHubAppCredentials | None:
     cfg = config or {}
     app_id = cfg.get(GITHUB_APP_ID_CONFIG_KEY)
@@ -1628,18 +1643,7 @@ def _build_connector(
         case "bitbucket":
             return BitbucketConnector(token=_get_cred(creds, "token", type_id))
         case "github":
-            ghes_base_url = _optional_base_url(config, "GitHubConnector")
-            app = _github_app_credentials(config, creds)
-            if app is not None:
-                fallback_token_raw = creds.get("token")
-                fallback_token = str(fallback_token_raw) if isinstance(fallback_token_raw, str) and fallback_token_raw else None
-                if ghes_base_url is not None:
-                    return GitHubConnector(token=fallback_token, base_url=ghes_base_url, app=app)
-                return GitHubConnector(token=fallback_token, app=app)
-            token = _get_cred(creds, "token", type_id)
-            if ghes_base_url is not None:
-                return GitHubConnector(token=token, base_url=ghes_base_url)
-            return GitHubConnector(token=token)
+            return _build_github_connector(config, creds)
         case "github_actions_ci":
             token = _get_cred(creds, "token", type_id)
             ghes_base_url = _optional_base_url(config, "GitHubActionsCIRunner")
