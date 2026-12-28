@@ -21,7 +21,8 @@ from farna.core.check_engine.check_definition_write import (
     create_or_update_check,
     validate_builtin_operator_request,
 )
-from farna.core.check_engine.typed_judge import JudgeOutcome
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeOutcome
+from farna.core.check_engine.typed_judge.errors import JUDGE_CONFIGURATION_CODE
 from farna.db.models import Base
 from farna.db.models.check import Check
 
@@ -145,6 +146,10 @@ class TestSetRelationCheckEngine:
             {"expected": [{"a": 1, "b": 2}], "actual": [{"b": 2, "a": 1}]},
             _make_check_def(_SUBSET_CONFIG),
         )
+        nested_array = engine.evaluate(
+            {"expected": [[1, "a"], {"k": [True]}], "actual": [[1, "a"], {"k": [True]}]},
+            _make_check_def(_SUBSET_CONFIG),
+        )
 
         assert unsupported.outcome is JudgeOutcome.FAIL
         assert unsupported.score == 0.0
@@ -153,6 +158,7 @@ class TestSetRelationCheckEngine:
         assert non_json_number.outcome is JudgeOutcome.ERROR
         assert "non-JSON element" in non_json_number.detail
         assert reordered_object.outcome is JudgeOutcome.PASS
+        assert nested_array.outcome is JudgeOutcome.PASS
 
     def test_set_relation_block_gate_blocks_a_failing_relation(self) -> None:
         with pytest.raises(CheckBlockedError) as exc_info:
@@ -237,6 +243,21 @@ class TestSetRelationFailClosed:
             ({"expected": "a", "actual": ["a"]}, "must resolve to a list (got str)"),
             ({"expected": ["a"], "actual": {"a": True}}, "must resolve to a list (got dict)"),
             ({"expected": [object()], "actual": ["a"]}, "non-JSON element"),
+            ({"expected": [(1, 2)], "actual": [[1, 2]]}, "non-JSON element"),
+            ({"expected": [{1: "a"}], "actual": [{"1": "a"}]}, "non-JSON element"),
+            ({"expected": [{"k": (1, 2)}], "actual": [{"k": (1, 2)}]}, "non-JSON element"),
+            ({"expected": [[(1, 2)]], "actual": [[(1, 2)]]}, "non-JSON element"),
+        ],
+        ids=[
+            "missing-left-field",
+            "missing-right-field",
+            "non-list-left",
+            "non-list-right",
+            "opaque-object",
+            "python-tuple",
+            "non-string-dict-key",
+            "nested-tuple-in-dict",
+            "nested-tuple-in-list",
         ],
     )
     def test_bad_runtime_values_fail_closed(self, output: dict[str, Any], expected_fragment: str) -> None:
@@ -246,6 +267,16 @@ class TestSetRelationFailClosed:
         assert result.outcome is JudgeOutcome.ERROR
         assert result.score is None
         assert expected_fragment in result.detail
+
+    def test_error_payload_uses_shared_judge_configuration_code(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert JudgeErrorCode.JUDGE_CONFIGURATION == JUDGE_CONFIGURATION_CODE
+        monkeypatch.setattr(
+            "farna.core.check_engine.typed_judge.errors.JUDGE_CONFIGURATION_CODE",
+            "judge.configuration.sentinel",
+        )
+        payload = evaluate_set_relation({"expected": [object()], "actual": ["a"]}, _SUBSET_CONFIG)
+
+        assert payload["error_code"] == "judge.configuration.sentinel"
 
     def test_deeply_nested_element_fails_closed_as_an_error(self) -> None:
         nested: list[Any] = []
