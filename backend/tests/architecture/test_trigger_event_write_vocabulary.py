@@ -181,7 +181,7 @@ def _resolve_write_expression(
     """Resolve a write expression to ``(value, unresolved_expression)``.
 
     * string literal -> ``(value, None)``
-    * module-level string constant -> ``(value, None)``
+    * module-level or imported string constant -> ``(value, None)``
     * a parameter of the enclosing function -> ``(None, None)`` (resolved at its callers)
     * anything else -> ``(None, unparsed_source)`` (fails the guard loudly)
     """
@@ -200,14 +200,54 @@ def _resolve_write_expression(
     return None, source
 
 
+def _module_name(path: Path) -> str:
+    """Dotted module name for a parsed ``src/farna`` path (``farna.db.crud.x``)."""
+    parts = list(path.relative_to(SRC.parent).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _resolved_module_constants(sources: list[tuple[Path, ast.Module]]) -> dict[Path, dict[str, str]]:
+    """String constants per module, following ``from farna... import NAME`` to fixpoint.
+
+    A constant hoisted into a shared module and imported at the write site is
+    still statically verifiable, so aliases and re-exports resolve too.
+    """
+    path_by_module = {_module_name(path): path for path, _tree in sources}
+    resolved = {path: _module_string_constants(tree) for path, tree in sources}
+    imports: list[tuple[Path, str, Path, str]] = []
+    for path, tree in sources:
+        for node in tree.body:
+            if not isinstance(node, ast.ImportFrom) or node.level != 0 or node.module is None:
+                continue
+            source_path = path_by_module.get(node.module)
+            if source_path is None:
+                continue
+            for alias in node.names:
+                imports.append((path, alias.asname or alias.name, source_path, alias.name))
+    changed = True
+    while changed:
+        changed = False
+        for path, local, source_path, attr in imports:
+            if local in resolved[path]:
+                continue
+            value = resolved[source_path].get(attr)
+            if value is not None:
+                resolved[path][local] = value
+                changed = True
+    return resolved
+
+
 def _collect_write_sites() -> list[_WriteSite]:
     """Statically resolve every ``validation_result`` value written in ``src/farna``."""
     sources = _parse_sources()
     functions = _collect_functions(sources)
     sink_params = _discover_helper_params(sources, functions)
+    module_constants_by_path = _resolved_module_constants(sources)
     sites: list[_WriteSite] = []
     for path, tree in sources:
-        module_constants = _module_string_constants(tree)
+        module_constants = module_constants_by_path[path]
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
