@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "7359738fdaa32144614c2434931926e0738a8de2",
-  "batch_head_sha": "3959f4d594cc6a4cec7291210a423af5820d75ba",
+  "batch_head_sha": "55ddf9130c3af11c4a0b7f0c48e123e72a3622d4",
   "batch_id": "1798461025-16e4a46e",
   "branch": "batch/1798461025-16e4a46e",
   "checkpointed_at": "2026-12-28T12:31:20Z",
@@ -80,7 +80,7 @@
   ],
   "continuation_run_id": "7749f9da-0399-46d2-81cc-0639c38daea9",
   "created_at": "2026-12-28T12:30:26Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-28T12:36:35Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -250,13 +250,7 @@
       ],
       "number": 4881,
       "title": "feat(FAR-3652) [partial]: event_exclude_filters trigger config for manual-delivery dispatch guard"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/FAR-3108-bundle-publish-restore",
       "head_sha": "c80cfe07cce9ca389fdb073d7b6c810974782e93",
@@ -272,8 +266,14 @@
       "title": "fix(FAR-3664): restore the promote bundle-publish dispatch [FAR-3108]"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-28T12:35:36Z",
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 52296349489,
+  "updated_at": "2026-12-28T12:37:06Z",
+  "validation_pr_number": 4883,
   "version": 1
 }
