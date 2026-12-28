@@ -36,15 +36,6 @@
 </template>
 
 <script setup lang="ts">
-/**
- * Local-workspace source option for the onboarding Source step.
- *
- * Delegates the allowlisted-folder contract to the shared workspace selector
- * (`WorkspaceFolderSelector.vue` + `useWorkspaceCapability()`), so the
- * capability endpoint, path-free folder summaries and the missing/stale/
- * read-only validation rules are never reimplemented. The meaning copy states
- * the host-machine reality honestly; no host path is ever requested or shown.
- */
 import { computed, onMounted, ref, watch } from 'vue'
 import WorkspaceFolderSelector from '../runners/WorkspaceFolderSelector.vue'
 import {

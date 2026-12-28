@@ -450,6 +450,7 @@ describe('OnboardingSourceStep', () => {
     await settle()
 
     expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(true)
     await wrapper.find('[data-testid="first-run-wizard-source-connectors-retry"]').trigger('click')
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(false)
@@ -486,6 +487,31 @@ describe('OnboardingSourceStep', () => {
     }])
     expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([true])
     expect(wrapper.text()).not.toContain('/home/')
+  })
+
+  it('clears stale forge state when switching to local and back to forge', async () => {
+    mockApi({
+      repositories: codeSourceList('github', [{ id: 1, name: 'octo/repo', default_branch: 'main' }]),
+      capability: workspaceCapability([
+        { id: 'folder-1', name: 'App code', read_only: false, is_default: true, exists_on_disk: true },
+      ]),
+    })
+    const wrapper = mountStep()
+    await settle()
+    await connectNew(wrapper)
+    await pickFirstRepository(wrapper)
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([true])
+
+    await wrapper.find('[data-testid="first-run-wizard-source-kind-local"]').setValue(true)
+    await settle()
+    await wrapper.find('[data-testid="workspace-folder-option"]').setValue(true)
+    await settle()
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([true])
+
+    await wrapper.find('[data-testid="first-run-wizard-source-kind-forge"]').setValue(true)
+    await settle()
+    expect(wrapper.emitted('update:selection')?.at(-1)).toEqual([null])
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
   })
 
   it('does not emit a local selection when the folder is read-only and unsupported', async () => {
@@ -555,6 +581,17 @@ describe('OnboardingSourceStep', () => {
     await settle()
     await chooseExisting(wrapper)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').text()).toContain('forge request failed')
+    wrapper.unmount()
+
+    getMock.mockReset()
+    postMock.mockReset()
+    mockApi({ connectors: existingConnectors(), descriptor: fail(404, 'not_found: connector missing') })
+    wrapper = mountStep()
+    await settle()
+    await chooseExisting(wrapper)
+    const notFoundError = wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').text()
+    expect(notFoundError).toContain('connector could not be found')
+    expect(notFoundError).not.toContain('repository, branch or pull request')
   })
 
   it('maps health-check API errors and thrown health checks to typed errors', async () => {

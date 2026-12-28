@@ -63,9 +63,6 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
   const dismissedLocally = ref(false)
   const open = ref(false)
   const selectedGoal = ref<FirstRunGoal | null>(null)
-  // Captured credential-free source selection. The onboarding flow controller
-  // wires the step order and dispatch from this state; the current first-run
-  // surface captures it without gating the existing fast path.
   const selectedSource = ref<OnboardingSourceSelection | null>(null)
 
   let loadPromise: Promise<void> | null = null

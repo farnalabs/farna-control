@@ -119,6 +119,7 @@ describe('onboardingSourceSelection contract', () => {
     expect(classifySourceError({ detail: 'missing_scope: lacks scope' }, 403, 'connect')).toBe('missing_scope')
     expect(classifySourceError({ detail: 'no_access: denied' }, 403, 'connect')).toBe('missing_access')
     expect(classifySourceError({ detail: 'bad' }, 422, 'connect')).toBe('invalid_input')
+    expect(classifySourceError({ detail: 'Cannot verify GitHub token — API call failed (401 Unauthorized)' }, 422, 'connect')).toBe('invalid_credentials')
     expect(classifySourceError({ detail: 'boom' }, 502, 'connect')).toBe('unreachable')
   })
 

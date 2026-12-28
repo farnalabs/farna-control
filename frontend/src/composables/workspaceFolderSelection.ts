@@ -1,9 +1,9 @@
 /**
  * Shared contract for selecting an allowlisted host workspace folder.
  *
- * Used by the environment-profile form today and intended for
- * the onboarding source step (local filesystem source) so both surfaces read
- * the same operator-readable capability endpoint and apply the same rules.
+ * Used by the environment-profile form and the onboarding source step (local
+ * filesystem source) so both surfaces read the same operator-readable
+ * capability endpoint and apply the same rules.
  *
  * Contract:
  * - `useWorkspaceCapability()` loads `GET /api/v1/runners/workspaces/capability`

@@ -109,15 +109,12 @@
 /*
  * Reusable allowlisted-host-workspace-folder selector.
  *
- * Reusable contract (shared with the future onboarding local-filesystem source
- * step; see docs/product-map/auth/onboarding.md):
+ * Reusable contract (shared with the onboarding source step; see
+ * docs/product-map/auth/onboarding.md):
  * - Drive it with `useWorkspaceCapability()` from
  *   `composables/workspaceFolderSelection.ts` and pass `capability`, `loading`,
  *   `loaded` and `error` here.
  * - Pass `modelValue` (the selected folder id or null) and `providerType`.
- *   Optional `label`, `help`, `emptyDescription` and `allowNone` let a
- *   non-profile surface (the onboarding source step) supply its own copy and
- *   require a folder choice without forking the control.
  * - Listen for `update:modelValue` (folder id, or null for no folder) and
  *   `retry` (re-runs the capability load).
  * - `supportsWorkspaceSelection(providerType)` gates whether the control may
@@ -148,13 +145,9 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   loaded?: boolean
   error?: string | null
-  /** Optional label override for surfaces whose context is not a profile form. */
   label?: string | null
-  /** Optional help copy override for surfaces whose context is not a profile form. */
   help?: string | null
-  /** Optional empty-state description override. */
   emptyDescription?: string | null
-  /** Whether the "no host folder" choice is offered (profiles allow it; a local source requires a folder). */
   allowNone?: boolean
 }>(), {
   loading: false,

@@ -81,7 +81,7 @@
 
       <ErrorAlert
         v-else-if="connectionState === 'error' && connectionError"
-        :message="errorMessage(connectionError)"
+        :message="connectionErrorMessage(connectionError)"
         :on-retry="retryConnection"
         retry-test-id="first-run-wizard-source-connection-retry"
         compact
@@ -132,13 +132,14 @@
           </Button>
         </template>
       </ErrorAlert>
+    </template>
 
-      <form
-        v-if="connectorChoice === 'new' && !roleRefused"
-        class="space-y-3"
-        data-testid="first-run-wizard-source-connect-form"
-        @submit.prevent="connectNew"
-      >
+    <form
+      v-if="!connectorsLoading && connectorChoice === 'new' && !roleRefused"
+      class="space-y-3"
+      data-testid="first-run-wizard-source-connect-form"
+      @submit.prevent="connectNew"
+    >
         <div class="space-y-1">
           <label for="first-run-wizard-source-token" class="block text-sm font-medium">
             {{ $t('components.onboarding.OnboardingSourceStep.connection.token_label', { provider: providerLabel }) }}
@@ -199,7 +200,7 @@
 
         <ErrorAlert
           v-if="connectError"
-          :message="errorMessage(connectError)"
+          :message="connectionErrorMessage(connectError)"
           :on-retry="retryNewConnection"
           retry-test-id="first-run-wizard-source-connect-retry"
           compact
@@ -215,23 +216,11 @@
         >
           {{ connectSaving ? $t('components.onboarding.OnboardingSourceStep.connection.connecting') : $t('components.onboarding.OnboardingSourceStep.connection.connect') }}
         </Button>
-      </form>
-    </template>
+    </form>
   </section>
 </template>
 
 <script setup lang="ts">
-/**
- * Guided forge connection for the onboarding Source step.
- *
- * Uses the existing connector create/list/health routes and the shared
- * code-source descriptor so it never reimplements connector or capability
- * logic. An existing org-visible connector is only reused after an explicit
- * choice; the credential connection test runs before the source is reported
- * connected; a role refusal shows a secret-free ask-admin state. Tokens stay
- * only in the credential input until a connection succeeds (or the role is
- * refused / the component unmounts).
- */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api/client'
@@ -334,7 +323,7 @@ const connectorChoiceOptions = computed<RadioOption<string>[]>(() => {
     value: `existing:${item.id}`,
     label: t('components.onboarding.OnboardingSourceStep.connection.existing_option', { name: item.name }),
     description: t('components.onboarding.OnboardingSourceStep.connection.existing_option_description', { provider: providerLabel.value }),
-    testid: 'first-run-wizard-source-connector-existing',
+    testid: `first-run-wizard-source-connector-${item.id}`,
   }))
   return [
     ...existing,
@@ -368,6 +357,11 @@ watch(connectedConnector, next => emit('connected', next), { immediate: true })
 
 function errorMessage(kind: SourceErrorKind): string {
   return t(`components.onboarding.OnboardingSourceStep.errors.${kind}`)
+}
+
+function connectionErrorMessage(kind: SourceErrorKind): string {
+  if (kind === 'not_found') return t('components.onboarding.OnboardingSourceStep.connection.not_found')
+  return errorMessage(kind)
 }
 
 function scopeLabel(scope: string): string {

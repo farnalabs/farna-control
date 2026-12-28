@@ -1,21 +1,3 @@
-/**
- * Shared onboarding source-selection contract and pure helpers.
- *
- * The captured selection is the single shape the onboarding flow controller
- * consumes once a job is chosen:
- * - a remote forge source bound to a concrete connector instance, with the
- *   repository/project, branch/ref and an optional pull/merge request number,
- *   or
- * - a local workspace source bound to an allowlisted host-workspace folder id
- *   plus its read-only flag.
- *
- * No credential ever enters this contract. Provider display/terminology copy
- * and the per-job least-privilege scope lists mirror the provider-neutral
- * backend contracts in `farna.connectors.code_source` and
- * `farna.core.onboarding_jobs.contracts`; operation capabilities, native
- * terminology and listing results always come from the live CodeSource
- * endpoints, never from a second implementation here.
- */
 import type { FirstRunGoal } from '../stores/onboardingFirstRun'
 
 export const CODE_SOURCE_PROVIDER_IDS = ['github', 'gitlab', 'gitea', 'bitbucket', 'azure_repos'] as const
@@ -36,11 +18,6 @@ export function jobKindForGoal(goal: FirstRunGoal | null | undefined): Onboardin
   return 'find-and-fix'
 }
 
-/**
- * Least-privilege scope allowlists per job, matching
- * `allowed_scopes_for(open_pr=True)` in
- * `backend/src/farna/core/onboarding_jobs/contracts.py`.
- */
 export const JOB_LEAST_PRIVILEGE_SCOPES: Readonly<Record<OnboardingJobKind, readonly string[]>> = {
   'find-and-fix': ['repository.read', 'contents.write', 'branch.create', 'commit.create', 'push', 'pr.create'],
   'review-a-pr': ['pr.review'],
@@ -88,31 +65,20 @@ export interface SourceConnectedEvent {
   connectorName: string
 }
 
-/** Providers whose repository listing needs an owner/workspace/project context first. */
 export function providerNeedsContextOwnerForListing(provider: CodeSourceProviderId): boolean {
   return provider === 'bitbucket' || provider === 'azure_repos'
 }
 
-/** Providers whose captured selection requires an owner (workspace/project/owner). */
 export function providerRequiresOwner(provider: CodeSourceProviderId): boolean {
   return provider !== 'gitlab'
 }
 
-/** The context-noun key suffix for the provider's owner field. */
 export function ownerContextNoun(provider: CodeSourceProviderId): 'workspace' | 'project' | 'owner' {
   if (provider === 'bitbucket') return 'workspace'
   if (provider === 'azure_repos') return 'project'
   return 'owner'
 }
 
-/**
- * Split a provider-neutral repository item name into owner + repository.
- *
- * GitHub and Gitea return `owner/repo` as the repository name, Bitbucket
- * returns `workspace/repo`, and Azure Repos returns the bare repository name
- * within the selected project context. GitLab's `path_with_namespace` is
- * accepted as the repository path with no separate owner.
- */
 export function parseRepositoryItem(
   provider: CodeSourceProviderId,
   itemName: string | null | undefined,
@@ -209,15 +175,6 @@ function classifyForbidden(text: string, context: SourceErrorContext): SourceErr
   return 'missing_access'
 }
 
-/**
- * Map a failed API result into a typed source error.
- *
- * The backend CodeSource contract maps upstream failures to typed codes:
- * `missing_scope`, `no_access`, `rate_limited`, `not_found`,
- * `unsupported_capability`, `validation_failed`, `provider_error`. Connection
- * requests use `connect` so a 403 is treated as a role refusal (the caller
- * lacks connector.create) rather than a missing token scope.
- */
 export function classifySourceError(
   error: unknown,
   status?: number,
@@ -230,6 +187,9 @@ export function classifySourceError(
   if (code === 401 || textMatches(text, ['invalid_token', 'unauthenticated'])) return 'invalid_credentials'
   if (code === 403) return classifyForbidden(text, context)
   if (isMissingScopeText(text)) return 'missing_scope'
+  if (text.includes('token') && textMatches(text, ['verify', 'api call failed', 'authenticated', 'authentication'])) {
+    return 'invalid_credentials'
+  }
   if (code === 404 || text.includes('not_found')) return 'not_found'
   if (textMatches(text, ['unsupported_capability', 'does not support'])) return 'unsupported'
   if (textMatches(text, ['no_access', 'access denied'])) return 'missing_access'
@@ -243,11 +203,6 @@ const HEALTH_RATE_LIMIT = ['rate limit', '429', 'too many requests']
 const HEALTH_UNREACHABLE = ['timeout', 'network error', 'connection error', 'could not be reached']
 const HEALTH_INVALID_CREDENTIALS = ['invalid', 'expired', '401', 'unauthorized', 'authentication', '403', 'denied']
 
-/**
- * Classify a connector health-check failure detail (already credential-redacted
- * by the connector) into a typed source error. Returns null when the check
- * passed.
- */
 export function classifyHealthFailure(ok: boolean, detail: string | null | undefined): SourceErrorKind | null {
   if (ok) return null
   const text = (detail ?? '').toLowerCase()

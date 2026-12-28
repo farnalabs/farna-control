@@ -494,6 +494,7 @@ describe('SourceForgeTargetPicker', () => {
     await settle()
     await wrapper.find('[data-testid="first-run-wizard-source-repo-mode-toggle"]').trigger('click')
     await nextTick()
+    expect(wrapper.find('[data-testid="first-run-wizard-source-manual-owner"]').exists()).toBe(false)
     await wrapper.find('[data-testid="first-run-wizard-source-manual-repository"]').setValue('group/project')
     await nextTick()
     expect(wrapper.emitted('update:value')?.at(-1)).toEqual([

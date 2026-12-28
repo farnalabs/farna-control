@@ -19,7 +19,7 @@
     </div>
 
     <template v-if="mode === 'manual'">
-      <div class="space-y-1">
+      <div v-if="ownerRequired" class="space-y-1">
         <label :for="`${idPrefix}-manual-owner`" class="block text-sm font-medium">{{ ownerNoun }}</label>
         <Input
           :id="`${idPrefix}-manual-owner`"
@@ -301,15 +301,6 @@
 </template>
 
 <script setup lang="ts">
-/**
- * Provider-neutral repository/project, branch/ref and open pull-request picker.
- *
- * Every list comes from the bounded code-source listing endpoints
- * (`/api/v1/connectors/{id}/code-source/{repositories,branches,pull-requests}`)
- * so native terminology and upstream failure mapping stay on the backend. A
- * manual owner/repository/ref fallback (plus a pull/merge request number for
- * Review a PR) keeps every error or empty state non-dead-ending.
- */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, type components } from '@/lib/api/client'
@@ -425,7 +416,7 @@ const prOptions = computed(() => pullRequests.value
 
 const target = computed<SourceForgeTarget | null>(() => {
   if (mode.value === 'manual') {
-    const owner = manualOwner.value.trim()
+    const owner = ownerRequired.value ? manualOwner.value.trim() : ''
     const repository = manualRepository.value.trim()
     const ref = manualRef.value.trim()
     const number = usesPullRequest.value ? manualPrNumber.value.trim() : ''

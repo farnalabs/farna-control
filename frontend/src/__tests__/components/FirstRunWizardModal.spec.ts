@@ -796,3 +796,94 @@ describe('FirstRunWizardModal - result next steps wiring', () => {
     wrapper.unmount()
   })
 })
+
+describe('FirstRunWizardModal - onboarding source wiring', () => {
+  const folderCapability = {
+    allowlist_enforced: true,
+    local_runner_available: true,
+    local_runner_state: 'available',
+    default_workspace_exists: true,
+    local_supports_read_only: false,
+    docker_supports_read_only: true,
+    docker_engine_configured: true,
+    workspace_selection_field: 'config_json.workspace_folder_id',
+    folders: [
+      {
+        id: '11111111-1111-1111-1111-111111111111',
+        name: 'App code',
+        read_only: false,
+        is_default: true,
+        exists_on_disk: true,
+      },
+    ],
+  }
+
+  function mockSourceApis() {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/first-run') return { data: readyReadiness({ model_backend_configured: true }), error: undefined }
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 1, items: [existingBackend] }, error: undefined }
+      if (url === '/api/v1/connectors') return { data: { items: [], total: 0, page: 1, page_size: 100 }, error: undefined }
+      if (url === '/api/v1/runners/workspaces/capability') return { data: folderCapability, error: undefined }
+      return { data: null, error: undefined }
+    })
+    postMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/dismiss') return { data: { dismissed: true }, error: undefined }
+      return { data: null, error: undefined }
+    })
+  }
+
+  async function selectLocalFolder(): Promise<void> {
+    const localRadio = el('[data-testid="first-run-wizard-source-kind-local"]') as HTMLInputElement
+    localRadio.checked = true
+    localRadio.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle(3)
+    const folderRadio = el('[data-testid="workspace-folder-option"]') as HTMLInputElement
+    folderRadio.checked = true
+    folderRadio.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle(3)
+  }
+
+  it('captures the source selection in the store and clears it on close', async () => {
+    mockSourceApis()
+    const pinia = createPinia()
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    const store = useFirstRunOnboardingStore(pinia)
+    expect(store.selectedSource).toBeNull()
+
+    await selectLocalFolder()
+    expect(store.selectedSource).toEqual({
+      kind: 'local',
+      workspaceFolderId: '11111111-1111-1111-1111-111111111111',
+      readOnly: false,
+      folderName: 'App code',
+    })
+
+    await click('first-run-wizard-close')
+    await settle(2)
+    expect(store.selectedSource).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('clears the captured source selection when the wizard is skipped', async () => {
+    mockSourceApis()
+    const pinia = createPinia()
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    const store = useFirstRunOnboardingStore(pinia)
+    await selectLocalFolder()
+    expect(store.selectedSource).not.toBeNull()
+
+    await click('first-run-wizard-skip')
+    await settle(3)
+    expect(store.selectedSource).toBeNull()
+    wrapper.unmount()
+  })
+})

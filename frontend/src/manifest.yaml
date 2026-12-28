@@ -2277,6 +2277,42 @@ elements:
       - testid: first-run-wizard-source-token
         type: input
         dynamic_testid: false
+      - testid: workspace-folder-selector
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-load-error
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspace-folder-stale-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-missing-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-readonly-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-readonly-note
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-options
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-selected
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-unverified-warning
+        type: element
+        dynamic_testid: false
 
     /system-maps:
       - testid: system-maps-beta-preview

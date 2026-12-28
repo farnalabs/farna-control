@@ -6596,6 +6596,7 @@ export default {
           "new_option": "Connect a new {provider} connection",
           "new_option_description": "Save a new organisation-visible connector named Onboarding {provider}",
           "testing": "Testing the connection...",
+          "not_found": "The connector could not be found. Choose another connection or reconnect.",
           "connected": "Connection verified: {name}. This connector is visible to your organisation.",
           "choose_another": "Choose another connection",
           "ask_admin": "Your role cannot connect a source. Ask an administrator or operator to connect it for your organisation. The token was not saved.",

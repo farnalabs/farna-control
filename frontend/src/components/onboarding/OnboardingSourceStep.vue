@@ -49,19 +49,6 @@
 </template>
 
 <script setup lang="ts">
-/**
- * Reusable onboarding Source step ("Where should the change happen?").
- *
- * Emits the captured, credential-free source selection so the onboarding flow
- * controller can wire it into the flow-state store:
- * - a forge selection (connector + provider + repository/project + branch/ref
- *   + optional pull/merge request number), or
- * - a local workspace selection (allowlisted folder id + read-only flag).
- *
- * The step is intentionally non-gating on the current first-run surface: the
- * existing Simplest Workflow fast path stays runnable while the selection is
- * captured for the flow. It never emits a credential.
- */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import RadioGroup, { type RadioOption } from '../ui/RadioGroup.vue'
@@ -81,9 +68,7 @@ import {
 import type { FirstRunGoal } from '../../stores/onboardingFirstRun'
 
 const props = withDefaults(defineProps<{
-  /** The goal chosen in the goal step; defaults to Find a bug's job scopes. */
   goal?: FirstRunGoal
-  /** A restored flow-state selection. */
   initialSelection?: OnboardingSourceSelection | null
 }>(), {
   goal: 'find_bug',
@@ -173,6 +158,15 @@ function handleConnected(payload: SourceConnectedEvent | null): void {
     forgeTarget.value = null
   }
 }
+
+watch(sourceKind, (kind) => {
+  if (kind === 'local') {
+    connected.value = null
+    forgeTarget.value = null
+    return
+  }
+  localValue.value = null
+})
 </script>
 
 <style>
