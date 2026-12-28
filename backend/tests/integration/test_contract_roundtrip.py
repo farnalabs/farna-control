@@ -2327,6 +2327,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "value": "FAR-3397",
             },
             {
+                "field": "repository",
+                "provenance_class": "observed",
+                "value": "farnalabs/farna-control",
+            },
+            {
+                "field": "stack_tuple",
+                "provenance_class": "reported",
+                "value": "python-uv-pytest",
+                "author": "version-manifest",
+            },
+            {
                 "field": "pull_request_url",
                 "provenance_class": "observed",
                 "value": "https://github.com/farnalabs/farna-control/pull/1",

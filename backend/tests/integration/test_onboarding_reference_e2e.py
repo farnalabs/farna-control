@@ -392,6 +392,11 @@ async def test_wizard_preflight_and_governed_run_produce_one_receipt_with_proven
         assert records["run_id"]["provenance_class"] == "observed"
         assert records["outcome"]["provenance_class"] == "derived"
         assert records["outcome"]["method"] == "ticket_to_pr.dedupe_lookup"
+        assert records["repository"]["provenance_class"] == "observed"
+        assert records["repository"]["value"] == _REPO
+        assert records["stack_tuple"]["provenance_class"] == "reported"
+        assert records["stack_tuple"]["author"] == "version-manifest"
+        assert records["stack_tuple"]["value"] == "python-uv-pytest"
         assert records["snapshot_identity.snapshot_digest"]["provenance_class"] == "derived"
         assert records["snapshot_identity.snapshot_digest"]["method"] == "snapshot.canonical_digest"
         assert records["ticket_title"]["provenance_class"] == "reported"
@@ -435,6 +440,7 @@ async def test_wizard_preflight_and_governed_run_produce_one_receipt_with_proven
             assert run_row.completed_at is not None
             assert run_row.error_code is None
             assert run_row.status not in {"pending", "running"}
+            assert run_row.input_payload["first_run_stack_tuple"] == "python-uv-pytest"
     finally:
         await _cleanup(db_engine, org_id)
 
@@ -562,6 +568,42 @@ async def test_wizard_run_concurrent_duplicates_yield_one_run_and_the_same_recei
         await _cleanup(db_engine, org_id)
 
 
+async def test_wizard_run_canonicalises_a_spaced_lowercase_ticket_ref_and_replays_one_run(
+    db_engine: AsyncEngine,
+    integration_client: AsyncClient,
+) -> None:
+    org_id, account_id = await _seed_ready_org(db_engine)
+    headers = _headers(org_id, account_id)
+    try:
+        with _runner_ready(), _provider_wire() as wire:
+            first = await integration_client.post(
+                _RUN_PATH,
+                headers=headers,
+                json={"ticket_ref": "  far 3388  ", "repository": _REPO, "base_branch": "main"},
+            )
+            assert first.status_code == 200, first.text
+            receipt = first.json()
+            assert receipt["ticket_ref"] == _TICKET_REF
+            assert receipt["outcome"] == "created"
+            after_first = dict(wire)
+
+            second = await integration_client.post(
+                _RUN_PATH,
+                headers=headers,
+                json={"ticket_ref": "FAR-3388", "repository": _REPO, "base_branch": "main"},
+            )
+            assert second.status_code == 200, second.text
+            assert second.json() == receipt
+            assert wire == after_first
+
+        runs, deliveries, pipelines = await _counts_for_org(db_engine, org_id)
+        assert runs == 1
+        assert deliveries == 1
+        assert pipelines == 1
+    finally:
+        await _cleanup(db_engine, org_id)
+
+
 @pytest.mark.parametrize(
     ("private_slot", "expected_preflight_step", "expected_code"),
     [
@@ -615,6 +657,9 @@ async def test_wizard_refuses_team_private_resources_and_preflight_marks_needs_s
         steps = {step["key"]: step for step in preflight["steps"]}
         assert steps[expected_preflight_step]["state"] == "needs_setup"
         assert steps[expected_preflight_step]["remedy"] is not None
+        if private_slot in {"tracker", "source_host"}:
+            assert "team-private" in steps[expected_preflight_step]["summary"]
+            assert "organisation-wide" in steps[expected_preflight_step]["remedy"]
 
         with _runner_ready():
             response = await integration_client.post(

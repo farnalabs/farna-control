@@ -91,8 +91,9 @@ class ReferenceStackRunRequest(BaseModel):
 
 
 def _refused_http_error(exc: ReferenceStackRunRefusedError) -> HTTPException:
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT if exc.code == "first_run.reference_stack.invalid_input" else status.HTTP_409_CONFLICT
     return HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
+        status_code=status_code,
         detail={"error": exc.code, "detail": f"{exc.message} {exc.remedy}"},
     )
 

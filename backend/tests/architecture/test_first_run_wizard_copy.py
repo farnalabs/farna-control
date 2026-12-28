@@ -33,6 +33,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 LOCALE_PATH = REPO_ROOT / "frontend" / "src" / "locales" / "en-US.js"
 LOCALE_BLOCK_NAME = "ReferenceStackWizard"
 VUE_PATH = REPO_ROOT / "frontend" / "src" / "components" / "onboarding" / "ReferenceStackWizard.vue"
+ACTION_SCREEN_PATH = REPO_ROOT / "frontend" / "src" / "components" / "onboarding" / "FirstRunWizardActionScreen.vue"
+RUN_FIELD_PROVENANCE_PATH = REPO_ROOT / "frontend" / "src" / "components" / "runs" / "RunFieldProvenance.vue"
 COMPOSABLE_PATH = REPO_ROOT / "frontend" / "src" / "composables" / "useReferenceStackWizard.ts"
 SCHEMA_PATH = REPO_ROOT / "frontend" / "src" / "lib" / "api" / "schema.ts"
 MANIFEST_PATH = REPO_ROOT / "frontend" / "src" / "manifest.yaml"
@@ -91,12 +93,15 @@ REFUSAL_CODES = (
     "first_run.reference_stack.receipt_unavailable",
     "first_run.reference_stack.snapshot_missing",
     "first_run.reference_stack.invalid_input",
+    "first_run.reference_stack.wizard_pipeline_conflict",
+    "first_run.reference_stack.wizard_pipeline_archived",
+    "first_run.reference_stack.wizard_pipeline_paused",
 )
 
 
-def _locale_block() -> str:
+def _locale_block(block_name: str = LOCALE_BLOCK_NAME) -> str:
     text = LOCALE_PATH.read_text(encoding="utf-8")
-    marker = f'"{LOCALE_BLOCK_NAME}": {{'
+    marker = f'"{block_name}": {{'
     start = text.index(marker)
     depth = 0
     in_string = False
@@ -119,7 +124,7 @@ def _locale_block() -> str:
             depth -= 1
             if depth == 0:
                 return text[start : index + 1]
-    raise AssertionError(f"unbalanced locale block {LOCALE_BLOCK_NAME!r} in en-US.js")
+    raise AssertionError(f"unbalanced locale block {block_name!r} in en-US.js")
 
 
 def _vue_template() -> str:
@@ -323,6 +328,8 @@ def _receipt_provenance_copy() -> str:
     complete = build_receipt_provenance(
         run_id=uuid.uuid4(),
         ticket_ref="FAR-123",
+        repository="acme/repo",
+        stack_tuple="python-uv-pytest",
         outcome="created",
         outcome_method="ticket_to_pr.dedupe_lookup",
         branch_name="agent/far-123",
@@ -335,6 +342,8 @@ def _receipt_provenance_copy() -> str:
     sparse = build_receipt_provenance(
         run_id=uuid.uuid4(),
         ticket_ref="FAR-123",
+        repository="acme/repo",
+        stack_tuple="python-uv-pytest",
         outcome="deduplicated",
         outcome_method="ticket_to_pr.delivery_status",
         branch_name="agent/far-123",
@@ -364,7 +373,12 @@ def _receipt_provenance_copy() -> str:
 def _copy_surfaces() -> dict[str, str]:
     return {
         "locale:ReferenceStackWizard": _locale_block(),
+        "locale:components.ErrorAlert": _locale_block("ErrorAlert"),
+        "locale:components.RunFieldProvenance": _locale_block("RunFieldProvenance"),
+        "locale:components.onboarding.FirstRunWizard": _locale_block("FirstRunWizard"),
         "frontend:ReferenceStackWizard.vue": VUE_PATH.read_text(encoding="utf-8"),
+        "frontend:FirstRunWizardActionScreen.vue": ACTION_SCREEN_PATH.read_text(encoding="utf-8"),
+        "frontend:RunFieldProvenance.vue": RUN_FIELD_PROVENANCE_PATH.read_text(encoding="utf-8"),
         "frontend:useReferenceStackWizard.ts": COMPOSABLE_PATH.read_text(encoding="utf-8"),
         "manifest:feat-core-first-run-wizard": _manifest_feature_copy(),
         "backend:routes/onboarding_reference.py strings": _module_strings(ROUTE_MODULE_PATH),

@@ -43,36 +43,46 @@ organisation's real connected state together with each step's honest state
 per-field provenance whose observed, derived, reported and unavailable classes
 stay distinct. Connections require an organisation-visible tracker and source
 host whose capability probe satisfies the required capabilities; a
-team-private row never reads as ready. Model routing counts only
-organisation-visible active model backends, matching the organisation-owned
-wizard pipeline. Execution environment readiness agrees with `ready_to_run`:
-the step state and profile name come from the same preferred organisation-visible
-profile the governed run uses, falling through to a ready profile when a
-preferred one is unusable, and a not-ready or unverified profile never reads
-ready and never sets `ready_to_run`. The Beta reference stack tuple is
+team-private row never reads as ready, and the step summary and remedy name a
+team-private or capability-missing connection instead of reporting that nothing
+is connected. Model routing counts only organisation-visible active model
+backends, matching the organisation-owned wizard pipeline. Execution
+environment readiness agrees with `ready_to_run`: the step state and profile
+name come from the same preferred organisation-visible profile the governed run
+uses, falling through to a ready profile when a preferred one is unusable, and a
+not-ready or unverified profile never reads ready and never sets
+`ready_to_run`. A `local_docker` profile is not dispatch-capable, so it is
+reported not ready with a remedy to switch to a dispatch-capable runner profile
+rather than counted as ready. The Beta reference stack tuple is
 `python-uv-pytest`; the manifest marks it `not_yet_supported`, so the preflight
 reports that status and its packaging shape (`Linux amd64, Docker Engine,
 Compose v2, one host, one runner`) rather than claiming support.
 
 `POST /api/v1/onboarding/reference-stack/run` validates and trims the ticket
-reference, repository and base branch before any write (blank or unusable
-input is refused with HTTP 422 and creates no pipeline, snapshot or run) and
-starts one governed ticket-to-PR run against the real tracker and source-host
-connections. A missing connection or environment profile, a team-private
-connector or environment profile (the wizard pipeline is organisation-owned),
-an inactive or team-private model backend or a not-ready runner environment is
+reference, repository and base branch before any write, canonicalises the
+ticket reference (so `far-3388` or `FAR 3388` replay the same canonical
+`FAR-3388` delivery), and refuses blank, unusable or non-canonicalisable input
+with HTTP 422 and no pipeline, snapshot or run created. It starts one governed
+ticket-to-PR run against the real tracker and source-host connections. A missing
+connection or environment profile, a team-private connector or environment
+profile (the wizard pipeline is organisation-owned), an inactive or
+team-private model backend, a not-ready runner environment or a wizard pipeline
+that collides with a non-organisation pipeline, is archived or is paused is
 refused with HTTP 409 carrying a typed error code and remedy. Identical
-requests serialise on a Postgres advisory lock so concurrent duplicates create
-one run, while pipeline and snapshot allocation serialise per organisation so
-concurrent different-ticket requests share one pipeline with distinct snapshot
-versions. The connector hub stays open for the duration of the governed run.
-After the loop completes the wizard run is terminalized (`complete` on success,
-`failed` with the error code on failure) so the run record agrees with the
-receipt and never matches the pending-run sweeps. A pending delivery left by an
-earlier failed attempt is resumed and reconciled on retry instead of refused.
-The receipt carries the run's snapshot identity, its policy decisions and the
-per-field provenance of the recorded facts, labelling the outcome with the
-method that actually produced it.
+requests serialise on a Postgres advisory lock keyed on the canonical ticket
+reference and repository so concurrent duplicates create one run, while pipeline
+and snapshot allocation serialise per organisation so concurrent
+different-ticket requests share one pipeline with distinct snapshot versions.
+The connector hub stays open for the duration of the governed run. After the
+loop completes the wizard run is terminalized (`complete` on success, `failed`
+with the error code on failure) so the run record agrees with the receipt and
+never matches the pending-run sweeps. A pending delivery left by an earlier
+failed attempt is resumed and reconciled on retry instead of refused. The
+reference stack tuple is frozen into the run record at mint and the receipt
+carries the run's snapshot identity, its policy decisions and the per-field
+provenance of the recorded facts (including `repository` and the frozen
+`stack_tuple`), labelling the outcome with the method that actually produced
+it.
 
 ## Behaviors
 
@@ -106,3 +116,11 @@ method that actually produced it.
   pipeline and snapshot allocation, hardened the buyer-copy check for
   separator-variant terms and generated schema descriptions, and added the
   ReferenceStackWizard view to the product-map consistency guard.
+- 2026-12-28: Canonicalised the ticket reference before the advisory lock,
+  delivery lookup and run creation; reported `local_docker` profiles as not
+  dispatch-ready with a remedy; froze the reference stack tuple into the run
+  record and added `repository` and `stack_tuple` receipt provenance; surfaced
+  team-private and capability-missing connections in the preflight summary;
+  refused colliding, archived and paused wizard pipelines with typed errors;
+  and widened the buyer-copy check to the action screen, field provenance view
+  and shared locale blocks.

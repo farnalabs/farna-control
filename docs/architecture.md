@@ -1852,32 +1852,40 @@ remedy when setup is needed, and per-field provenance whose observed, derived,
 reported and unavailable classes stay distinct. The execution-environment step
 and `ready_to_run` use the same preferred organisation-visible profile the
 governed run uses (falling through to a ready profile when a preferred one is
-unusable), and model routing counts only organisation-visible active model
-backends. The manifest marks `python-uv-pytest` `not_yet_supported`, so the
+unusable), a `local_docker` profile is reported not ready with a remedy because
+it is not dispatch-capable, and model routing counts only organisation-visible
+active model backends. The manifest marks `python-uv-pytest` `not_yet_supported`, so the
 preflight reports that status and the packaging shape (`Linux amd64, Docker
 Engine, Compose v2, one host, one runner`) rather than claiming support.
 
 `POST /api/v1/onboarding/reference-stack/run` validates and trims its ticket
 reference, repository and base branch at the request boundary (HTTP 422 on
-blank or unusable input, before any row is written), creates the wizard
-pipeline and its snapshot, starts one governed ticket-to-PR run through the
-existing tracker and source-host connections, and returns a receipt carrying
-the run's snapshot identity, its recorded policy decisions and per-field
-provenance. A missing connection or environment profile, a team-private
-connection or environment profile (the wizard pipeline is organisation-owned,
-so the shared team-visibility predicates refuse a team-private resource), an
-inactive or team-private model backend or a not-ready runner environment is
-refused with HTTP 409 carrying a typed error code and remedy. The preflight's
+blank or unusable input, before any row is written), canonicalises the ticket
+reference before the advisory lock, delivery lookup and run creation (so
+`far-3388` and `FAR 3388` resolve to one canonical `FAR-3388` delivery), creates
+the wizard pipeline and its snapshot, starts one governed ticket-to-PR run
+through the existing tracker and source-host connections, and returns a receipt
+carrying the run's snapshot identity, its recorded policy decisions and
+per-field provenance. A missing connection or environment profile, a
+team-private connection or environment profile (the wizard pipeline is
+organisation-owned, so the shared team-visibility predicates refuse a
+team-private resource), an inactive or team-private model backend, a not-ready
+runner environment (including a `local_docker` profile, which is not
+dispatch-capable) or a wizard pipeline name collision, archived row or paused
+row is refused with HTTP 409 carrying a typed error code and remedy. The
+preflight's connection step names a team-private or capability-missing
+connection rather than masking it as unconfigured, and the stack tuple the
+receipt reports is frozen into the run record at mint. The preflight's
 `ready_to_run` gates on the same connection, model-routing and
 execution-environment step states, and concurrent duplicate submissions
-serialise on a Postgres advisory lock per ticket and repository so a repeat or
-racing submission returns the single existing run and receipt without starting
-another run; pipeline and snapshot allocation serialise on a per-organisation
-lock so different-ticket requests share one pipeline with distinct snapshot
-versions. After the governed loop the wizard run is terminalized (`complete` on
-success, `failed` with the error code on failure) so the run record agrees
-with the receipt, and a pending delivery left by an earlier failed attempt is
-resumed and reconciled on retry. The copy check
+serialise on a Postgres advisory lock keyed on the canonical ticket reference
+and repository so a repeat or racing submission returns the single existing run
+and receipt without starting another run; pipeline and snapshot allocation
+serialise on a per-organisation lock so different-ticket requests share one
+pipeline with distinct snapshot versions. After the governed loop the wizard
+run is terminalized (`complete` on success, `failed` with the error code on
+failure) so the run record agrees with the receipt, and a pending delivery left
+by an earlier failed attempt is resumed and reconciled on retry. The copy check
 (`backend/tests/architecture/test_first_run_wizard_copy.py`) scans the
 buyer-facing locale, component, composable, manifest, generated schema
 descriptions and backend strings including docstrings, normalises

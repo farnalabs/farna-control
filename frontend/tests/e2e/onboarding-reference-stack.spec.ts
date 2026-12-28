@@ -61,21 +61,32 @@ const preflight = {
       key: 'execution_environment',
       label: 'Execution environment',
       state: 'ready',
-      summary: 'The Bundled Runner (Docker) environment is ready.',
+      summary: 'Runner environment profile Bundled Runner (Docker) is ready.',
       remedy: null,
       provenance: [
-        { field: 'execution_environment.profile_name', provenance_class: 'observed', value: 'Bundled Runner (Docker)', method: null, author: null, reason: null },
-        { field: 'execution_environment.state', provenance_class: 'derived', value: 'ready', method: 'first_run.reference_stack.execution_environment_state', author: null, reason: null },
+        { field: 'execution_environment.profile', provenance_class: 'observed', value: 'Bundled Runner (Docker)', method: null, author: null, reason: null },
+        { field: 'execution_environment.runner', provenance_class: 'observed', value: 'Bundled Runner (Docker)', method: null, author: null, reason: null },
+        { field: 'execution_environment.readiness_state', provenance_class: 'derived', value: 'ready', method: 'first_run.resolve_runner_readiness', author: null, reason: null },
       ],
     },
     {
       key: 'components',
       label: 'Components',
-      state: 'ready',
-      summary: 'The reference stack components are recorded in the version manifest.',
-      remedy: null,
+      state: 'needs_setup',
+      summary: '4 components are present, 4 are pending, and the Python with uv and pytest stack tuple is recorded as not yet supported.',
+      remedy: 'Review the pending components on the Components page.',
       provenance: [
-        { field: 'components.stack_status', provenance_class: 'reported', value: 'not_yet_supported', method: null, author: 'version-manifest', reason: null },
+        { field: 'components.present_count', provenance_class: 'observed', value: '4', method: null, author: null, reason: null },
+        { field: 'components.stack_tuple_status', provenance_class: 'reported', value: 'not_yet_supported', method: null, author: 'version-manifest', reason: null },
+        {
+          field: 'components.farna_router_digest',
+          provenance_class: 'unavailable',
+          value: null,
+          method: null,
+          author: null,
+          reason: 'The bundled router component is not yet pinned by digest in the pinned version manifest.',
+        },
+        { field: 'components.state', provenance_class: 'derived', value: 'needs_setup', method: 'first_run.reference_stack.components_state', author: null, reason: null },
       ],
     },
   ],
@@ -105,7 +116,17 @@ const receipt = {
   per_field_provenance: [
     { field: 'run_id', provenance_class: 'observed', value: '11111111-1111-1111-1111-111111111111', method: null, author: null, reason: null },
     { field: 'ticket_ref', provenance_class: 'observed', value: 'FAR-123', method: null, author: null, reason: null },
-    { field: 'branch_name', provenance_class: 'derived', value: 'agent/far-123', method: 'ticket_to_pr.branch_name', author: null, reason: null },
+    { field: 'repository', provenance_class: 'observed', value: 'acme/repo', method: null, author: null, reason: null },
+    { field: 'stack_tuple', provenance_class: 'reported', value: 'python-uv-pytest', method: null, author: 'version-manifest', reason: null },
+    { field: 'branch_name', provenance_class: 'derived', value: 'farna/ticket/far-123', method: 'ticket_to_pr.branch_name', author: null, reason: null },
+    {
+      field: 'model_served_identity',
+      provenance_class: 'unavailable',
+      value: null,
+      method: null,
+      author: null,
+      reason: 'This governed ticket-to-PR run makes no model call, so no served model identity is observed.',
+    },
   ],
 }
 
@@ -162,8 +183,11 @@ test.describe('First-run reference stack wizard', { tag: '@regression' }, () => 
     await expect(page.getByTestId('reference-stack-receipt-snapshot-digest')).toContainText('sha256:' + 'c'.repeat(64))
     await expect(page.getByTestId('reference-stack-receipt-policy-decision')).toHaveCount(1)
     const provenance = page.getByTestId('reference-stack-receipt-provenance')
-    await expect(provenance.getByTestId('run-field-provenance-row')).toHaveCount(3)
+    await expect(provenance.getByTestId('run-field-provenance-row')).toHaveCount(6)
+    await expect(provenance.locator('[data-provenance-class="observed"]')).toHaveCount(3)
+    await expect(provenance.locator('[data-provenance-class="reported"]')).toHaveCount(1)
     await expect(provenance.locator('[data-provenance-class="derived"]')).toHaveCount(1)
+    await expect(provenance.locator('[data-provenance-class="unavailable"]')).toHaveCount(1)
     expect(runCalls).toBe(1)
   })
 
