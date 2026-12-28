@@ -6,11 +6,12 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 
 from farna.connectors.ci_log_redaction import (
     redact_ci_lines,
     redact_ci_log,
+    redact_ci_payload,
     redact_ci_run,
     redact_ci_runs,
 )
@@ -1172,6 +1173,17 @@ class ConnectorBase(ABC):
 
     def _redact_retrieved_log(self, log: CIRunLog) -> CIRunLog:
         return redact_ci_log(self.ci_redaction_profile, log, self._credential_values())
+
+    def _redact_retrieved_payload(self, value: Any) -> Any:
+        return redact_ci_payload(self.ci_redaction_profile, value, self._credential_values())
+
+    def _redact_retrieved_result(self, result: ConnectorResult) -> ConnectorResult:
+        return ConnectorResult(
+            records=cast("list[dict[str, Any]]", self._redact_retrieved_payload(result.records)),
+            next_cursor=result.next_cursor,
+            total=result.total,
+            metadata=cast("dict[str, Any]", self._redact_retrieved_payload(result.metadata)),
+        )
 
     @abstractmethod
     async def health_check(self) -> HealthResult:  # NOSONAR python:S7503 — async connector capability contract

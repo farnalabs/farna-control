@@ -149,14 +149,14 @@ class BuildkiteConnector(ConnectorBase):
                     r = await client.get("/organizations")
                     r.raise_for_status()
                     records = cast(_LIST_DICT_STR_ANY, r.json())
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "pipelines":
                 org = q.filters.get("organization", "")
                 async with self._client() as client:
                     r = await client.get(f"/organizations/{org}/pipelines")
                     r.raise_for_status()
                     records = cast(_LIST_DICT_STR_ANY, r.json())
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "builds":
                 org = q.filters.get("organization", "")
                 pipeline = q.filters.get("pipeline", "")
@@ -170,7 +170,7 @@ class BuildkiteConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     records = cast(_LIST_DICT_STR_ANY, r.json())
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "jobs":
                 org = q.filters.get("organization", "")
                 pipeline = q.filters.get("pipeline", "")
@@ -181,7 +181,7 @@ class BuildkiteConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     records = cast(_LIST_DICT_STR_ANY, r.json())
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case _:
                 raise ValueError(f"Unsupported query resource: {q.resource!r}")
 
@@ -383,7 +383,7 @@ class _BuildkiteTestDouble(CITestDoubleMixin, BuildkiteConnector):
         return CIRunLog(run_id=run_id, lines=self._run_logs)
 
     async def query(self, _q: ConnectorQuery) -> ConnectorResult:
-        return ConnectorResult(records=[])
+        return self._redact_retrieved_result(ConnectorResult(records=[]))
 
     async def write(self, _payload: ConnectorPayload) -> dict[str, Any]:
         return {}

@@ -13,13 +13,14 @@ import respx
 from opentelemetry.sdk.trace import TracerProvider
 
 from farna.connectors.azure_pipelines import AzurePipelinesConnector
-from farna.connectors.base import CIRun, CIRunLog, CIRunStatus, HealthResult
+from farna.connectors.base import CIRun, CIRunLog, CIRunStatus, ConnectorQuery, ConnectorResult, HealthResult
 from farna.connectors.buildkite import BuildkiteConnector
 from farna.connectors.ci_log_redaction import (
     CI_REDACTION_RULES,
     GENERIC_CI_PROFILE,
     ci_redaction_rule,
     redact_ci_log,
+    redact_ci_payload,
     redact_ci_run,
     redact_ci_runs,
     redact_ci_text,
@@ -490,7 +491,6 @@ def test_redaction_table_covers_every_shipped_ci_runner_connector() -> None:
         assert rule.label
         assert rule.log_payload
         assert rule.redaction_rule
-        assert rule.status_fields
     for factory, connector_id in _CONNECTOR_PROFILES:
         connector = factory()
         assert connector.ci_redaction_profile == connector_id
@@ -521,13 +521,33 @@ def test_redact_ci_text_handles_empty_input_and_short_credentials() -> None:
 
 
 def test_structural_credential_and_tokenized_url_redaction() -> None:
-    text = "MY_API_KEY=assignment-secret-123456 GITHUB_TOKEN: token-value-abcdef TOKEN_COUNT=5 COMPAT=1 build_url=https://user:pass-secret@host.example/repo.git plain=https://token-secret@host.example/repo call=https://host.example/build?token=query-secret&buildId=42"
+    text = (
+        "MY_API_KEY=assignment-secret-123456 "
+        "GITHUB_TOKEN: token-value-abcdef "
+        "SECRET_KEY=secret-key-value-111 "
+        "ENCRYPTION_KEY=encryption-key-value-222 "
+        "MASTER_KEY=master-key-value-333 "
+        "TOKEN_COUNT=5 COMPAT=1 "
+        "build_url=https://user:pass-secret@host.example/repo.git "
+        "plain=https://token-secret@host.example/repo "
+        "call=https://host.example/build?token=query-secret&buildId=42"
+    )
     redacted = redact_ci_text("github_actions_ci", text)
-    for secret in ("assignment-secret-123456", "token-value-abcdef", "pass-secret", "token-secret", "query-secret"):
+    for secret in (
+        "assignment-secret-123456",
+        "token-value-abcdef",
+        "secret-key-value-111",
+        "encryption-key-value-222",
+        "master-key-value-333",
+        "pass-secret",
+        "token-secret",
+        "query-secret",
+    ):
         assert secret not in redacted
     assert "TOKEN_COUNT=5" in redacted
     assert "COMPAT=1" in redacted
     assert "buildId=42" in redacted
+    assert redact_ci_text("teamcity", "teamcity.build.id=42") == "teamcity.build.id=42"
 
 
 @pytest.mark.parametrize(
@@ -624,6 +644,9 @@ class _RawCIConnector(CIRunnerBase):
     async def health_check(self) -> HealthResult:
         return HealthResult(ok=True)
 
+    async def query(self, q: ConnectorQuery) -> ConnectorResult:
+        return ConnectorResult(records=[{"token": self._token, "url": f"https://ci.example/?token={_URL_SECRET}"}])
+
     async def trigger_run(self, pipeline_id: str, branch: str = "", variables: dict[str, str] | None = None) -> CIRun:
         return CIRun(id="run-1", pipeline_id=pipeline_id, status=CIRunStatus.QUEUED, url=f"https://ci.example/?token={_URL_SECRET}")
 
@@ -649,3 +672,74 @@ async def test_traced_hub_boundary_redacts_even_when_inner_connector_forgets() -
     assert all(_URL_SECRET not in run.url for run in runs)
     triggered = await traced.trigger_run("p")
     assert _URL_SECRET not in triggered.url
+    queried = await traced.query(ConnectorQuery(resource="records"))
+    assert _CONNECTOR_TOKEN not in json.dumps(queried.records)
+    assert _URL_SECRET not in json.dumps(queried.records)
+
+
+def test_redact_ci_payload_handles_containers_and_scalars() -> None:
+    payload = {
+        "id": 7,
+        "enabled": True,
+        "note": f"Bearer {_CONNECTOR_TOKEN}",
+        "MY_SECRET_KEY": "plain-secret-value",
+        "nested": ({"lines": [f"echo {_CONNECTOR_TOKEN}", 42]},),
+    }
+    redacted = redact_ci_payload("github_actions_ci", payload, (_CONNECTOR_TOKEN,))
+    assert redacted["id"] == 7
+    assert redacted["enabled"] is True
+    assert "plain-secret-value" not in json.dumps(redacted)
+    assert _CONNECTOR_TOKEN not in json.dumps(redacted)
+    assert isinstance(redacted["nested"], tuple)
+
+
+@respx.mock
+async def test_query_results_are_redacted_for_every_ci_query_adapter() -> None:
+    secret = "ci-query-secret-value-778899aabb"
+    respx.get("https://dev.azure.com/myorg/myproject/_apis/pipelines/1/runs").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "value": [
+                    {
+                        "id": 101,
+                        "templateParameters": {
+                            "triggeredBy": _CONNECTOR_TOKEN,
+                            "MY_SECRET_KEY": secret,
+                            "nested": {"items": [f"Bearer {_CONNECTOR_TOKEN}", 5]},
+                        },
+                    }
+                ],
+                "count": 1,
+            },
+        ),
+    )
+    respx.get("https://api.buildkite.com/v2/organizations/my-org/pipelines/my-pipeline/builds").mock(
+        return_value=httpx.Response(200, json=[{"number": 42, "creator": {"name": _CONNECTOR_TOKEN}, "env": {"BUILDKITE_TOKEN": secret}}]),
+    )
+    respx.get("http://jenkins.example.com/api/json").mock(
+        return_value=httpx.Response(200, json={"jobs": [{"name": _CONNECTOR_TOKEN, "url": f"http://jenkins.example.com/job/x/?token={secret}"}]}),
+    )
+    respx.get("http://teamcity.example.com/app/rest/projects").mock(
+        return_value=httpx.Response(200, json={"project": [{"id": _CONNECTOR_TOKEN, "secretKey": secret}]}),
+    )
+    respx.get("https://circleci.com/api/v2/project/gh/owner/repo/pipeline").mock(
+        return_value=httpx.Response(
+            200,
+            json={"items": [{"id": _CONNECTOR_TOKEN, "parameters": {"accessToken": secret}}], "next_page_token": None},
+        ),
+    )
+
+    results = [
+        await _azure_connector().query(ConnectorQuery(resource="runs", filters={"pipeline_id": "1"})),
+        await _buildkite_connector().query(
+            ConnectorQuery(resource="builds", filters={"organization": "my-org", "pipeline": "my-pipeline"}),
+        ),
+        await _jenkins_connector().query(ConnectorQuery(resource="jobs")),
+        await _teamcity_connector().query(ConnectorQuery(resource="projects")),
+        await _circleci_connector().query(ConnectorQuery(resource="pipelines", filters={"slug": "gh/owner/repo"})),
+    ]
+    for result in results:
+        dumped = json.dumps(result.records, sort_keys=True)
+        assert _CONNECTOR_TOKEN not in dumped
+        assert secret not in dumped

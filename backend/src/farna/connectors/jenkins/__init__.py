@@ -423,7 +423,7 @@ class JenkinsConnector(ConnectorBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "jobs")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "builds":
                 job_name = q.filters.get("job_name", "")
                 # Caller-controlled (Any-typed) filter interpolated into a
@@ -437,14 +437,14 @@ class JenkinsConnector(ConnectorBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "builds")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "nodes":
                 async with self._client() as client:
                     r = await client.get("/computer/api/json", params={"tree": "computer[displayName,offline]"})
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "computer")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case _:
                 raise ValueError(f"Unsupported query resource: {q.resource!r}")
 

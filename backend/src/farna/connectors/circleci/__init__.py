@@ -232,10 +232,12 @@ class CircleCIConnector(CIRunnerBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "items")
-                    return ConnectorResult(
-                        records=records,
-                        next_cursor=_safe_cursor(data.get("next_page_token") if isinstance(data, dict) else None),
-                        total=len(records),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=records,
+                            next_cursor=_safe_cursor(data.get("next_page_token") if isinstance(data, dict) else None),
+                            total=len(records),
+                        )
                     )
             case "workflows":
                 pipeline_uuid = q.filters.get("pipeline_id", "")
@@ -244,10 +246,12 @@ class CircleCIConnector(CIRunnerBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "items")
-                    return ConnectorResult(
-                        records=records,
-                        next_cursor=_safe_cursor(data.get("next_page_token") if isinstance(data, dict) else None),
-                        total=len(records),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=records,
+                            next_cursor=_safe_cursor(data.get("next_page_token") if isinstance(data, dict) else None),
+                            total=len(records),
+                        )
                     )
             case "jobs":
                 workflow_id = q.filters.get("workflow_id", "")
@@ -256,10 +260,12 @@ class CircleCIConnector(CIRunnerBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "items")
-                    return ConnectorResult(
-                        records=records,
-                        next_cursor=_safe_cursor(data.get("next_page_token") if isinstance(data, dict) else None),
-                        total=len(records),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=records,
+                            next_cursor=_safe_cursor(data.get("next_page_token") if isinstance(data, dict) else None),
+                            total=len(records),
+                        )
                     )
             case "runs":
                 slug = q.filters.get("slug", "")
@@ -268,10 +274,12 @@ class CircleCIConnector(CIRunnerBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "items")
-                    return ConnectorResult(
-                        records=records,
-                        next_cursor=_safe_cursor(data.get("next_page_token") if isinstance(data, dict) else None),
-                        total=len(records),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=records,
+                            next_cursor=_safe_cursor(data.get("next_page_token") if isinstance(data, dict) else None),
+                            total=len(records),
+                        )
                     )
             case _:
                 raise ValueError(f"Unsupported query resource: {q.resource!r}")

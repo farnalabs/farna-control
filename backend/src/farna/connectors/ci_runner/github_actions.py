@@ -339,7 +339,7 @@ class GitHubActionsCIRunner(CIRunnerBase):
                 return CIRunLog(
                     run_id=run_id,
                     lines=page,
-                    next_cursor=str(start_line + len(page)) if cursor is not None else None,
+                    next_cursor=str(start_line + len(page)) if cursor is not None and page else None,
                 )
         except httpx.HTTPStatusError as exc:
             raise ValueError(self._redacted_detail(f"GitHub API error ({exc.response.status_code}): {exc.response.text}")[:200]) from exc

@@ -288,9 +288,11 @@ class AzurePipelinesConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(
-                        records=_safe_records(body, "value"),
-                        total=_safe_paging_total(body, "count"),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=_safe_records(body, "value"),
+                            total=_safe_paging_total(body, "count"),
+                        )
                     )
                 case "pipelines":
                     r = await client.get(
@@ -299,9 +301,11 @@ class AzurePipelinesConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(
-                        records=_safe_records(body, "value"),
-                        total=_safe_paging_total(body, "count"),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=_safe_records(body, "value"),
+                            total=_safe_paging_total(body, "count"),
+                        )
                     )
                 case "runs":
                     pipeline_id = q.filters.get("pipeline_id", "")
@@ -313,9 +317,11 @@ class AzurePipelinesConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(
-                        records=_safe_records(body, "value"),
-                        total=_safe_paging_total(body, "count"),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=_safe_records(body, "value"),
+                            total=_safe_paging_total(body, "count"),
+                        )
                     )
                 case "releases":
                     r = await client.get(
@@ -324,9 +330,11 @@ class AzurePipelinesConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(
-                        records=_safe_records(body, "value"),
-                        total=_safe_paging_total(body, "count"),
+                    return self._redact_retrieved_result(
+                        ConnectorResult(
+                            records=_safe_records(body, "value"),
+                            total=_safe_paging_total(body, "count"),
+                        )
                     )
                 case _:
                     raise ValueError(f"Unsupported query resource: {q.resource!r}")
@@ -477,7 +485,7 @@ class _AzurePipelinesTestDouble(CITestDoubleMixin, AzurePipelinesConnector):
         return CIRunLog(run_id=run_id, lines=self._run_logs)
 
     async def query(self, _q: ConnectorQuery) -> ConnectorResult:
-        return ConnectorResult(records=[])
+        return self._redact_retrieved_result(ConnectorResult(records=[]))
 
     async def write(self, _payload: ConnectorPayload) -> dict[str, Any]:
         return {}

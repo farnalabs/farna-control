@@ -22,14 +22,19 @@ run state or persistence. Redaction is not deferred to render time:
 
 - Every shipped CI runner calls `_redact_retrieved_log` / `_redact_retrieved_run` /
   `_redact_retrieved_runs` (or `_redact_retrieved_lines` before cursor slicing) before
-  returning a `CIRunLog` or `CIRun`; the `_TracedConnector` proxy calls the same helpers
-  again so a future or third-party adapter that forgets them still cannot pass raw
-  secrets into the dispatch node state.
+  returning a `CIRunLog` or `CIRun`, and every CI `query()` adapter routes its records
+  through `_redact_retrieved_result` / `redact_ci_payload` before returning a
+  `ConnectorResult`; the `_TracedConnector` proxy calls the same helpers again for both
+  retrieval and `query()` so a future or third-party adapter that forgets them still
+  cannot pass raw secrets into the dispatch node state.
 - The run `id` is deliberately not redacted: it is the run-id contract key that
   `get_run_status` / `get_run_logs` consume for polling.
 - Every adapter redacts the complete retrieved log before applying cursor slicing
   (GitHub Actions, Jenkins, TeamCity and Woodpecker), so a cursor page that starts
-  inside a multi-line private-key block cannot expose the key body.
+  inside a multi-line private-key block cannot expose the key body. The GitHub Actions
+  adapter therefore fetches the complete log archive without an upstream `start_line`
+  parameter, redacts it, and only then slices locally; when a cursor is at or past the
+  end of the redacted log it returns `next_cursor=None`.
 - An unknown or missing `ci_redaction_profile` fails closed to the generic rule
   (every known provider token shape, canonical secret patterns, structural credential
   assignments, tokenised URLs and the connector's exact credential values still apply).
@@ -46,9 +51,10 @@ run state or persistence. Redaction is not deferred to render time:
 
 1. Connector-specific provider patterns (the table below).
 2. Structural credential assignments, `KEY=value` and `KEY: value`, whose key ends in a
-   credential word such as `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `APIKEY`,
-   `CREDENTIAL`, `PRIVATE_KEY`, `ACCESS_KEY`, `SIGNING_KEY`, `AUTH_KEY`, `BEARER`,
-   `PASSPHRASE` (metadata suffixes such as `TOKEN_COUNT` are left intact).
+   credential word such as `TOKEN`, `SECRET`, `SECRET_KEY`, `PASSWORD`, `API_KEY`,
+   `APIKEY`, `CREDENTIAL`, `PRIVATE_KEY`, `ACCESS_KEY`, `SIGNING_KEY`, `AUTH_KEY`,
+   `ENCRYPTION_KEY`, `MASTER_KEY`, `BEARER`, `PASSPHRASE` (metadata suffixes such as
+   `TOKEN_COUNT` are left intact).
 3. Tokenised URL query parameters (`?token=`, `?access_token=`, `?private_token=`,
    `?api_key=`, `?pat=` and siblings) and URL userinfo (`scheme://userinfo@host`),
    preserving non-secret query parameters.
@@ -80,6 +86,6 @@ and per-connector test as the seven ADR 042 connectors.
 - `backend/src/farna/connectors/ci_log_redaction.py` - table and redaction helpers.
 - `backend/src/farna/connectors/base.py` - `ci_redaction_profile` and retrieval helpers.
 - `backend/src/farna/core/connector_hub/__init__.py` - `_TracedConnector` boundary
-  redaction for `trigger_run`, `get_run_status`, `get_run_logs` and `list_runs`.
+  redaction for `trigger_run`, `get_run_status`, `get_run_logs`, `list_runs` and `query`.
 - `backend/tests/unit/connectors/test_ci_log_redaction.py` - per-connector secret
   containment and table/doc proofs.

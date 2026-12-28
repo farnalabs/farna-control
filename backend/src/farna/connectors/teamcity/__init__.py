@@ -209,7 +209,7 @@ class TeamCityConnector(ConnectorBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "project")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "buildTypes":
                 project_id = q.filters.get("project_id", "")
                 locator = f"project:{project_id}" if project_id else ""
@@ -219,7 +219,7 @@ class TeamCityConnector(ConnectorBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "buildType")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "builds":
                 build_type_id = q.filters.get("buildTypeId", "")
                 locator_parts: list[str] = []
@@ -232,14 +232,14 @@ class TeamCityConnector(ConnectorBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "build")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "agents":
                 async with self._client() as client:
                     r = await client.get("/app/rest/agents")
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "agent")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case _:
                 raise ValueError(f"Unsupported query resource: {q.resource!r}")
 

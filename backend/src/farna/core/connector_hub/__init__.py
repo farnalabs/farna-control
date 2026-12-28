@@ -988,7 +988,7 @@ class _TracedConnector(ConnectorBase):
         )
 
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
-        return cast(
+        result = cast(
             "ConnectorResult",
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.query",
@@ -1000,6 +1000,7 @@ class _TracedConnector(ConnectorBase):
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["query"],
             ),
         )
+        return self._redact_traced_ci_result(result)
 
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         payload = copy.deepcopy(payload)
@@ -1039,6 +1040,9 @@ class _TracedConnector(ConnectorBase):
 
     def _redact_traced_ci_runs(self, runs: list[CIRun]) -> list[CIRun]:
         return self._inner._redact_retrieved_runs(runs)
+
+    def _redact_traced_ci_result(self, result: ConnectorResult) -> ConnectorResult:
+        return self._inner._redact_retrieved_result(result)
 
     async def trigger_run(
         self,
