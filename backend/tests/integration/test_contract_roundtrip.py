@@ -1815,6 +1815,59 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
+    {
+        # FAR-3668 added the credential-scope call inside these handlers; the
+        # reads need a seeded composite template / schema / run row, so the
+        # wire shapes are pinned deterministically against the response models.
+        "path": "/api/v1/composite-templates",
+        "method": "get",
+        "operation_id": "list_composite_templates_endpoint_api_v1_composite_templates_get",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}",
+        "method": "get",
+        "operation_id": "get_composite_template_endpoint_api_v1_composite_templates__template_id__get",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/editor",
+        "method": "get",
+        "operation_id": "get_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/work-items/enrichment",
+        "method": "get",
+        "operation_id": "get_run_work_item_enrichment_api_v1_runs__run_id__work_items_enrichment_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/schema-enforcement",
+        "method": "get",
+        "operation_id": "get_run_schema_enforcement_api_v1_runs__run_id__schema_enforcement_get",
+    },
+    {
+        "path": "/api/v1/schemas",
+        "method": "get",
+        "operation_id": "list_schemas_endpoint_api_v1_schemas_get",
+    },
+    {
+        "path": "/api/v1/schemas",
+        "method": "post",
+        "operation_id": "create_schema_endpoint_api_v1_schemas_post",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}",
+        "method": "patch",
+        "operation_id": "update_schema_endpoint_api_v1_schemas__schema_id__patch",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}/versions",
+        "method": "get",
+        "operation_id": "list_schema_versions_endpoint_api_v1_schemas__schema_id__versions_get",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}/versions",
+        "method": "post",
+        "operation_id": "create_schema_version_endpoint_api_v1_schemas__schema_id__versions_post",
+    },
 )
 
 
@@ -4584,6 +4637,123 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "updated_at": "2026-01-02T03:04:05Z",
         }
     ],
+    # FAR-3668 contract-only samples for the handlers it changed.
+    "get /api/v1/composite-templates": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000c1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Template",
+                "description": None,
+                "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+                "parameter_ports_json": [],
+                "input_schema_id": None,
+                "output_schema_id": None,
+                "parameter_schema_id": None,
+                "version": "1.0.0",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/composite-templates/{template_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Template",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/runs/{run_id}/work-items/enrichment": {"items": []},
+    "/api/v1/runs/{run_id}/schema-enforcement": {},
+    "/api/v1/schemas": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000d1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Schema",
+                "description": None,
+                "abstract_name": None,
+                "folder_id": None,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "deprecated": False,
+                "deprecated_at": None,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/schemas": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Schema",
+        "description": None,
+        "abstract_name": None,
+        "folder_id": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "deprecated": False,
+        "deprecated_at": None,
+    },
+    "/api/v1/schemas/{schema_id}": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Schema",
+        "description": None,
+        "abstract_name": None,
+        "folder_id": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "deprecated": False,
+        "deprecated_at": None,
+    },
+    "/api/v1/schemas/{schema_id}/versions": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "schema_id": "00000000-0000-0000-0000-0000000000d1",
+                "version": "1.0.0",
+                "version_number": 1,
+                "definition_json": {"type": "object"},
+                "published": False,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/schemas/{schema_id}/versions": {
+        "id": "00000000-0000-0000-0000-0000000000e1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "schema_id": "00000000-0000-0000-0000-0000000000d1",
+        "version": "1.0.0",
+        "version_number": 1,
+        "definition_json": {"type": "object"},
+        "published": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
 }
 
 

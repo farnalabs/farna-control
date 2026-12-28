@@ -38,6 +38,8 @@ router = APIRouter(prefix="/api/v1", tags=["workspace-rules"])
 
 WORKSPACE_RULES_READ_PERMISSION = "workspace_rules.read"
 _MSG_DETECTION_ONLY_CONTRACT = "Detection-only output contract violated"
+type _DetectionOnlyLabel = Literal["detection-only"]
+_DETECTION_ONLY_LABEL: _DetectionOnlyLabel = "detection-only"
 
 
 class WorkspaceRuleSourceFile(BaseModel):
@@ -55,7 +57,7 @@ class WorkspaceRuleRepositorySource(BaseModel):
     files: list[WorkspaceRuleSourceFile] = Field(default_factory=list)
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesCompiledArtefact(BaseModel):
@@ -69,7 +71,7 @@ class WorkspaceRulesCompiledArtefact(BaseModel):
     read_only: Literal[True] = True
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesDriftState(BaseModel):
@@ -91,7 +93,7 @@ class WorkspaceRulesProjectedFile(BaseModel):
     author: str
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesProvenance(BaseModel):
@@ -100,7 +102,7 @@ class WorkspaceRulesProvenance(BaseModel):
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     author: str
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesResponse(BaseModel):
@@ -116,7 +118,7 @@ class WorkspaceRulesResponse(BaseModel):
     provenance: WorkspaceRulesProvenance
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
     disclosure: str = Field(default=DETECTION_ONLY_DISCLOSURE)
 
 
@@ -131,7 +133,7 @@ class WorkspaceRulesRunSnapshotResponse(BaseModel):
     digest_provenance: Literal["derived", "unavailable"] = "unavailable"
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
     disclosure: str = Field(default=DETECTION_ONLY_DISCLOSURE)
 
 
