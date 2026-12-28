@@ -176,9 +176,12 @@ An account is shared by every organisation it belongs to, and so is its password
 already has an account must show it is theirs: enter its current password on the
 accept page, or accept while signed in as that account. Otherwise the request is
 refused (`403`), and repeated wrong passwords count towards the same lockout as
-sign-in. Single sign-on and SCIM accounts join through their identity provider
-instead. A local account that has no password can only accept while signed in as
-it. "Signed in" means a current browser session: a signed-out or revoked session
+sign-in. An existing single sign-on or SCIM account cannot accept an invitation
+at all (`409`), and another organisation's single sign-on refuses it too (see
+below). Another organisation can add it through its own SCIM provisioning, as long
+as the account has no local password; the user then signs in as before and
+switches organisation. A local account that has no password can only accept while
+signed in as it. "Signed in" means a current browser session: a signed-out or revoked session
 does not count.
 
 **Linking single sign-on to an existing account.** A sign-in through an
@@ -191,6 +194,15 @@ accounts (system admin, break-glass) additionally need that identity to be linke
 already. A refused sign-in shows the generic sign-in failure, is recorded as
 `sso_link_refused` in the provider organisation's audit log, and leaves any
 pending invitation unused. Such a user signs in the way they did before.
+
+**Upgrade note: accounts already in two or more organisations.** A password
+user in this position cannot move to single sign-on and keeps using the
+password. A single sign-on user stays with the provider linked last before the
+upgrade and can no longer switch to another organisation's provider. There is no
+route that unlinks an identity, so if that provider stops asserting the same
+identity (a new subject, provider slug or SAML entity id), a system admin who
+belongs to one of the user's organisations has to reset the password so that the
+user can sign in with it.
 
 **Resetting passwords.** An organisation admin can reset the password of an
 account that belongs only to their organisation. Once the account has a
