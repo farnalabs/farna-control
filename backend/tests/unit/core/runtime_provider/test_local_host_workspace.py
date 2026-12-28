@@ -1253,20 +1253,23 @@ async def test_map_sandbox_env_normalises_backslash_logical_paths(
             ref,
             {"HOME": "/home/user\\prompt.md", "WORKSPACE": "/workspace\\src", "LOOKALIKE": "/home/userish/x"},
         )
-        assert backslash["HOME"] == forward["HOME"]
+        assert backslash == forward
         assert forward["LOOKALIKE"] == "/home/userish/x"
-        assert backslash["LOOKALIKE"] == "/home/userish/x"
         passthrough = provider.map_sandbox_env(ref, cast("dict[str, str]", {"COUNT": 2}))
         assert passthrough["COUNT"] == 2
+        for escaped in ("/home/user/../escape", "/home/user\\..\\escape"):
+            with pytest.raises(RuntimeProviderError, match="outside the sandbox workspace"):
+                provider.map_sandbox_env(ref, {"VALUE": escaped})
         if host_backed:
-            assert backslash == forward
             assert forward["HOME"] == str(Path(provider._control_dirs[ref]) / "prompt.md")
             assert forward["WORKSPACE"] == str(folder.resolve() / "src")
+            for escaped in ("/workspace/../escape", "/workspace\\..\\escape"):
+                with pytest.raises(RuntimeProviderError, match="outside the sandbox workspace"):
+                    provider.map_sandbox_env(ref, {"VALUE": escaped})
         else:
             workspace_dir = await asyncio.to_thread(lambda: Path(provider._workspaces[ref]).resolve())
             assert forward["HOME"] == str(workspace_dir / "prompt.md")
             assert forward["WORKSPACE"] == "/workspace/src"
-            assert backslash["WORKSPACE"] == "/workspace\\src"
     finally:
         await provider.destroy_workspace(ref)
 
