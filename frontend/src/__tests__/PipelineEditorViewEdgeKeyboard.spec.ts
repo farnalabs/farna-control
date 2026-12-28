@@ -16,6 +16,13 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
+import type { CanvasFlowEdge } from '../types/pipeline-graph-projection'
+import {
+  makeEditorVmGuard,
+  requireEditorVm,
+  type RawEdgeFixture,
+} from './helpers/pipelineEditorFixtures'
+
 const useApiFns = vi.hoisted(() => ({
   get: vi.fn(async () => ({ items: [] })),
   post: vi.fn(async () => ({})),
@@ -88,7 +95,7 @@ const originalMatchMedia = window.matchMedia
  *  treated as a docked, non-modal panel that never moves focus. Force the
  *  narrow viewport so the focus-move path under test is the one that runs. */
 function forceMobileViewport() {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+  window.matchMedia = vi.fn<typeof window.matchMedia>().mockImplementation((query: string) => ({
     matches: false,
     media: query,
     onchange: null,
@@ -97,18 +104,42 @@ function forceMobileViewport() {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
     dispatchEvent: vi.fn(),
-  })) as unknown as typeof window.matchMedia
+  }))
+}
+
+/** A measured ResizeObserverEntry for a 200x80 box. */
+function resizedEntry(target: Element): ResizeObserverEntry {
+  const width = 200
+  const height = 80
+  const contentRect: DOMRectReadOnly = {
+    x: 0,
+    y: 0,
+    width,
+    height,
+    top: 0,
+    left: 0,
+    right: width,
+    bottom: height,
+    toJSON: () => ({ x: 0, y: 0, width, height, top: 0, left: 0, right: width, bottom: height }),
+  }
+  const size = { inlineSize: width, blockSize: height }
+  return {
+    target,
+    contentRect,
+    borderBoxSize: [size],
+    contentBoxSize: [size],
+    devicePixelContentBoxSize: [size],
+  }
 }
 
 /** jsdom has no layout: report a size for everything and fire resize callbacks,
  *  which is what makes Vue Flow treat the nodes as measured. */
 function fakeLayout() {
-  class MeasuringResizeObserver {
+  class MeasuringResizeObserver implements ResizeObserver {
     constructor(private readonly callback: ResizeObserverCallback) {}
     observe(target: Element): void {
       queueMicrotask(() => {
-        const entry = { target, contentRect: { width: 200, height: 80 } } as unknown as ResizeObserverEntry
-        this.callback([entry], this as unknown as ResizeObserver)
+        this.callback([resizedEntry(target)], this)
       })
     }
     unobserve(): void {}
@@ -147,12 +178,25 @@ const edgeElement = (root: HTMLElement, id: string) =>
 const edgePropsOpen = (root: HTMLElement) =>
   root.querySelector('[data-testid="pipeline-editor-edge-props-close"]')
 
+/** One canvas edge as this spec drives it: a freshly drawn connection carries
+ *  only its endpoints and renderer type until it is saved. */
+type FlowCanvasEdge = Pick<CanvasFlowEdge, 'id' | 'source' | 'target'> & {
+  type?: CanvasFlowEdge['type']
+}
+
+/** The editor setup bindings this spec reads through the mounted instance. */
+interface EdgeKeyboardEditorVm {
+  flowEdges: FlowCanvasEdge[]
+  selectedEdgeData: RawEdgeFixture | null
+}
+
+const isEdgeKeyboardEditorVm = makeEditorVmGuard<EdgeKeyboardEditorVm>({
+  keys: ['flowEdges', 'selectedEdgeData'],
+})
+
 beforeEach(async () => {
   const { useRoute } = await import('vue-router')
-  const route = (useRoute as unknown as () => {
-    params: Record<string, string>
-    query: Record<string, string>
-  })()
+  const route = useRoute()
   route.params = { id: 'test-pipeline-id' }
   route.query = {}
   forceMobileViewport()
@@ -235,7 +279,7 @@ describe('PipelineEditorView - keyboard reachable edges (FAR-2816)', () => {
 
   it('ignores Enter on a canvas edge with no backend counterpart', async () => {
     const { wrapper, root } = await mountCanvas()
-    const vm = wrapper.vm as any
+    const vm = requireEditorVm(wrapper, isEdgeKeyboardEditorVm)
     // A freshly drawn connection exists only on the canvas until it is saved, so
     // it has no backend edge to open.
     vm.flowEdges = [...vm.flowEdges, { id: 'flow-only', source: 'a', target: 'b', type: 'smoothstep' }]
