@@ -2401,3 +2401,37 @@ class TestGroupSnapshotPipelineRejection:
             await update_group(uuid.uuid4(), self._request(uuid.uuid4()), self._session_matching(), make_mock_principal())
 
         assert exc.value.status_code == 404
+
+    def _deleted_group(self, pipeline_id: uuid.UUID, snapshot_id: uuid.UUID) -> MagicMock:
+        group = MagicMock()
+        group.pipeline_id = pipeline_id
+        group.variants = [{"snapshot_id": str(snapshot_id), "name": "control"}]
+        return group
+
+    async def test_restore_rejects_snapshot_of_another_pipeline(self) -> None:
+        mock_session = self._session_matching()
+        pipeline_id = uuid.uuid4()
+        group = self._deleted_group(pipeline_id, uuid.uuid4())
+
+        with (
+            patch("farna.api.routes.variants.restore_variant_group", new_callable=AsyncMock, return_value=group),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await restore_group(uuid.uuid4(), mock_session, make_mock_principal())
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == self._MISMATCH
+        assert pipeline_id in self._queried_values(mock_session)
+        assert mock_session.begin.return_value.__aexit__.await_args.args[0] is HTTPException
+
+    async def test_restore_accepts_snapshot_of_the_group_pipeline(self) -> None:
+        snapshot_id = uuid.uuid4()
+        group = self._deleted_group(uuid.uuid4(), snapshot_id)
+
+        with (
+            patch("farna.api.routes.variants.restore_variant_group", new_callable=AsyncMock, return_value=group),
+            patch("farna.api.routes.variants._variant_to_response", return_value={"name": "restored"}),
+        ):
+            result = await restore_group(uuid.uuid4(), self._session_matching(snapshot_id), make_mock_principal())
+
+        assert result == {"name": "restored"}
