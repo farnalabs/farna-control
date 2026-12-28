@@ -9,7 +9,9 @@ from typing import Any
 
 SET_RELATION_FUNCTION = "set_relation"
 SET_RELATIONS: tuple[str, ...] = ("subset", "equal", "disjoint")
-_SET_RELATION_CONFIG_KEYS = frozenset({"left_field", "right_field", "relation"})
+_LEFT_FIELD_KEY = "left_field"
+_RIGHT_FIELD_KEY = "right_field"
+_SET_RELATION_CONFIG_KEYS = frozenset({_LEFT_FIELD_KEY, _RIGHT_FIELD_KEY, "relation"})
 
 
 class BuiltinOperatorConfigError(ValueError):
@@ -66,10 +68,10 @@ def parse_set_relation_config(raw: Any) -> SetRelationConfig:
     unknown = sorted(str(key) for key in set(raw) - _SET_RELATION_CONFIG_KEYS)
     if unknown:
         raise BuiltinOperatorConfigError(f"set_relation configuration has unknown key(s): {', '.join(unknown)}")
-    left_field = raw.get("left_field")
-    right_field = raw.get("right_field")
+    left_field = raw.get(_LEFT_FIELD_KEY)
+    right_field = raw.get(_RIGHT_FIELD_KEY)
     relation = raw.get("relation")
-    for name, value in (("left_field", left_field), ("right_field", right_field)):
+    for name, value in ((_LEFT_FIELD_KEY, left_field), (_RIGHT_FIELD_KEY, right_field)):
         if not isinstance(value, str) or not value.strip() or not is_dotted_path(value):
             raise BuiltinOperatorConfigError(f"set_relation '{name}' must be a non-empty dotted field path")
     if not isinstance(relation, str) or relation not in SET_RELATIONS:
