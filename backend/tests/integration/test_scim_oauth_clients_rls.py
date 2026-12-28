@@ -1,6 +1,6 @@
 """``scim_oauth_clients`` row level security on real Postgres.
 
-The policy is the one migration 0406 creates. Enforcement runs through
+The policy is the one migration 0412 creates. Enforcement runs through
 ``app_engine`` (a non-superuser role); the container's superuser bypasses RLS.
 """
 

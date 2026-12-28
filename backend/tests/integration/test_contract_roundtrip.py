@@ -1839,6 +1839,29 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post",
     },
+    {
+        # SCIM OAuth client management: SCIM is off by default, so the live
+        # tier cannot mint a client; the wire shapes are pinned deterministically.
+        "path": "/api/v1/admin/scim/clients",
+        "method": "get",
+        "operation_id": "list_clients_api_v1_admin_scim_clients_get",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients",
+        "method": "post",
+        "operation_id": "create_client_api_v1_admin_scim_clients_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients/{client_row_id}/rotate",
+        "method": "post",
+        "operation_id": "rotate_client_api_v1_admin_scim_clients__client_row_id__rotate_post",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients/{client_row_id}",
+        "method": "delete",
+        "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
+    },
 )
 
 
@@ -1927,10 +1950,35 @@ _SCIM_REJECTED_WRITE_SAMPLE: dict[str, Any] = {
     "acknowledged_at": None,
 }
 
+_SCIM_CLIENT_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-000000000061",
+    "client_id": "scim_000000000000000000000000",
+    "name": "Entra",
+    "created_at": "2026-01-02T03:04:05Z",
+    "secret_rotated_at": None,
+    "last_token_issued_at": None,
+    "revoked_at": None,
+    "minted_by_email": "admin@example.com",
+    "minted_by_authorised": True,
+}
+
+_SCIM_CLIENT_SECRET_SAMPLE: dict[str, Any] = {"client": _SCIM_CLIENT_SAMPLE, "client_secret": "example"}
+
 SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/scim/rejected-writes": {"items": [_SCIM_REJECTED_WRITE_SAMPLE], "total": 1, "open_count": 1, "acknowledged_count": 0},
     "/api/v1/admin/scim/rejected-writes/acknowledge": {"acknowledged": 1, "skipped": 0},
     "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": _SCIM_REJECTED_WRITE_SAMPLE,
+    "/api/v1/admin/scim/clients": {
+        "scim_enabled": True,
+        "is_target_organisation": True,
+        "can_mint": True,
+        "token_endpoint": "https://farna.example.com/scim/oauth/token",
+        "scim_base_url": "https://farna.example.com/scim/v2",
+        "clients": [_SCIM_CLIENT_SAMPLE],
+    },
+    "post /api/v1/admin/scim/clients": _SCIM_CLIENT_SECRET_SAMPLE,
+    "/api/v1/admin/scim/clients/{client_row_id}/rotate": _SCIM_CLIENT_SECRET_SAMPLE,
+    "/api/v1/admin/scim/clients/{client_row_id}": _SCIM_CLIENT_SAMPLE,
     # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
     # the sample carries every required ``ReadinessResponse`` key.
     "/healthz/ready": {

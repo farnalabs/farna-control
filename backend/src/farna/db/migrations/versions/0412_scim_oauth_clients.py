@@ -5,8 +5,8 @@ level security. There is no pre-auth bootstrap arm: the token endpoint and the
 ``/scim/v2`` bearer check scope to the configured SCIM target organisation
 before reading a row.
 
-Revision ID: 0406_scim_oauth_clients
-Revises: 0405_observability_alert_trigger
+Revision ID: 0412_scim_oauth_clients
+Revises: 0411_account_sso_provider_key
 Create Date: 2026-12-28
 """
 
@@ -15,8 +15,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0406_scim_oauth_clients"
-down_revision: str | None = "0405_observability_alert_trigger"
+revision: str = "0412_scim_oauth_clients"
+down_revision: str | None = "0411_account_sso_provider_key"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
