@@ -49,7 +49,7 @@ def _names(value: Any) -> Iterator[str]:
 
 
 def test_evidence_folder_holds_fixtures_for_both_idps() -> None:
-    assert {path.parent.name.rsplit("-", 1)[-1] for path in FIXTURES} == {"okta", "entra"}
+    assert {path.parent.name.rsplit("-", 1)[-1] for path in FIXTURES} == {"okta", "entra", "signoff"}
 
 
 @pytest.mark.parametrize("path", EVIDENCE_FILES, ids=lambda path: path.name)
