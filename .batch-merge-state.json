@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac",
   "batch_head_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
   "batch_id": "1798423295-66eebe36",
@@ -105,7 +105,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-28T02:02:52Z",
+  "dispatched_at": "2026-12-28T02:36:26Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -156,37 +156,6 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
-  "failed_at": "2026-12-28T02:32:22Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 161440264697,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 161451820163,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 161440264697,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 161451820163,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52206544499
-  },
   "included": [
     {
       "head_ref": "deliver/far-3634-recommendation-cap",
@@ -337,8 +306,10 @@
     "batch_size": 12,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52206544499
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -352,25 +323,8 @@
     }
   ],
   "repair_commit": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites"
-    ],
-    "run_id": 52206544499
-  },
-  "run_id": 52206544499,
-  "updated_at": "2026-12-28T02:36:23Z",
-  "validation_conclusion": "failure",
+  "run_id": 52210720794,
+  "updated_at": "2026-12-28T02:36:57Z",
   "validation_pr_number": 4850,
   "version": 1
 }
