@@ -427,6 +427,11 @@ class TestMainArgumentContract:
             upgrade_module.main(["--db-url", _DB_URL, "--output-dir", str(tmp_path), "--data-dir", str(tmp_path)])
 
 
+class TestBootDataDir:
+    def test_the_space_separated_data_dir_flag_resolves(self) -> None:
+        assert upgrade_module._boot_data_dir(["launcher", "start", "--data-dir", "/srv/data"]) == Path("/srv/data")
+
+
 class TestDiskUsageUnreadable:
     def test_an_unreadable_output_filesystem_fails_closed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(upgrade_module, "_database_size_bytes", lambda _url, **_kwargs: 0)
