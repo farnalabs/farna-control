@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import posixpath
 import re
 from collections.abc import Iterable
 
@@ -38,10 +39,7 @@ _FORBIDDEN_CHANGED_FILES: frozenset[str] = frozenset(
 
 
 def _normalised_changed_path(path: str) -> str:
-    normalized = path.replace("\\", "/")
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    return normalized.lower()
+    return posixpath.normpath(path.replace("\\", "/")).lower()
 
 
 class BranchSafetyError(ValueError):

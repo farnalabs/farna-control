@@ -117,25 +117,27 @@ successful step, preservation, error code and budget usage) separate from
 `agent_claims` (summary, claimed files and claimed checks). Audit events record
 credential scope, input hash and the terminal PR, workspace or refusal event.
 A retry checks the passed `OperationRecord` list with `reject_duplicate` and
-then pages through the forge's open pull requests for the generated branch or
-body marker, returning `already_opened` without creating a duplicate branch or
-pull request. Retries resume completed steps: an existing branch (a
-`branch.push` record or a branch listing match) is reused rather than created
-again, and a recorded successful push is not repeated before retrying pull-request
-creation. Tests live in
+then pages through the forge's open pull requests for the generated branch,
+returning `already_opened` without creating a duplicate branch or pull request.
+Retries reuse an existing branch (a `branch.push` record or a branch listing
+match) rather than creating it again, and a retried publish re-pushes the
+current implementation before retrying pull-request creation so the observed
+changed files and diff match what is on the branch. Tests live in
 `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py` and
 `backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`.
 
 The shipped template's sandbox node binds a model through `model_class: builder`
 and runs `opencode run --model {{ model }} --auto --format json <
 /home/user/prompt.md`, with scoped git credentials and connector type references
-for the supported code sources. The static pipeline policy declares the
-provider-neutral base credential scopes and omits `open_pr`; the run derives the
-selected provider's write scopes and publication mode from the chosen CodeSource.
-`execute_deliver_job` is a production job entry point, but the production
-`DeliverSandboxRunner` adapter that drives the pipeline engine's sandbox
-dispatch and the run-execution call site that invokes the job are not yet wired
-in this change.
+for the supported code sources. The agent writes its `agent_claims` object to
+`/home/user/output.json` under `DELIVER_AGENT_OUTPUT_SCHEMA`, while
+`DELIVER_RESULT_SCHEMA` describes the deterministic job result with observed
+facts. The static pipeline policy declares the provider-neutral base credential
+scopes and omits `open_pr`; the run derives the selected provider's write scopes
+and publication mode from the chosen CodeSource. `execute_deliver_job` is a
+production job entry point, but the production `DeliverSandboxRunner` adapter
+that drives the pipeline engine's sandbox dispatch and the run-execution call
+site that invokes the job are not yet wired in this change.
 
 ## Audit
 

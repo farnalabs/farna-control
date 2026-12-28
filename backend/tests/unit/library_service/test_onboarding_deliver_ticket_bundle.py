@@ -174,12 +174,12 @@ def test_pipeline_declares_a_sandbox_runner_node_with_safe_contract() -> None:
     assert node["git_credentials"] == "scoped"
     assert node["timeout_seconds"] == job.DEFAULT_MAX_RUNTIME_SECONDS
     assert node["input_schema_json"] == bundle.DELIVER_INPUT_SCHEMA
-    assert node["output_schema_json"] == bundle.DELIVER_RESULT_SCHEMA
+    assert node["output_schema_json"] == bundle.DELIVER_AGENT_OUTPUT_SCHEMA
     assert len(content["agents"]) == 1
     embedded = content["agents"][0]
     assert embedded["name"] == bundle.AGENT_NAME
     assert embedded["prompt_template"] == bundle.DELIVER_PROMPT
-    assert embedded["output_schema"] == bundle.SCHEMA_SLUG
+    assert "output_schema" not in embedded
     assert embedded["model_class"] == bundle.MODEL_CLASS
     assert embedded["agent_commands"] == bundle.AGENT_COMMANDS
     assert embedded["connector_type_refs"]
@@ -188,6 +188,16 @@ def test_pipeline_declares_a_sandbox_runner_node_with_safe_contract() -> None:
     assert "never merge" in prompt
     assert "secrets" in prompt
     assert "{{ input }}" in embedded["prompt_template"]
+
+
+def test_agent_output_schema_matches_the_prompt_output_file_contract() -> None:
+    validator = Draft202012Validator(bundle.DELIVER_AGENT_OUTPUT_SCHEMA)
+    valid = {"agent_claims": {"summary": "Fixed it", "claimed_files": ["src/app.py"], "claimed_checks": [{"name": "unit"}]}}
+    assert validator.is_valid(valid)
+    assert not validator.is_valid({"status": "pr_opened", "message": "wrong contract"})
+    assert "/home/user/output.json" in bundle.DELIVER_PROMPT
+    assert "agent_claims" in bundle.DELIVER_PROMPT
+    assert "observed" in bundle.DELIVER_PROMPT
 
 
 def test_sandbox_command_redirects_the_prompt_and_binds_the_model() -> None:
@@ -266,9 +276,9 @@ def test_bundle_build_carries_job_config_and_agent_binding() -> None:
     assert node["node_type"] == "sandbox_agent"
     assert node["agent_id"] == built["agents"][0]["id"]
     assert node["input_schema_json"] == bundle.DELIVER_INPUT_SCHEMA
-    assert node["output_schema_json"] == bundle.DELIVER_RESULT_SCHEMA
+    assert node["output_schema_json"] == bundle.DELIVER_AGENT_OUTPUT_SCHEMA
     assert len(built["schemas"]) == 1
-    assert built["agents"][0]["output_schema_id"] == built["schemas"][0]["id"]
+    assert not built["agents"][0]["output_schema_id"]
 
 
 def test_template_without_config_json_builds_with_empty_pipeline_config() -> None:

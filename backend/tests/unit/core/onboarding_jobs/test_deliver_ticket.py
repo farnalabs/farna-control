@@ -647,20 +647,21 @@ async def test_execute_existing_pr_detection_paginates_open_pull_requests() -> N
     assert [call[3] for call in adapter.calls] == [None, "1"]
 
 
-async def test_execute_retry_detects_existing_open_pr_by_body_marker() -> None:
-    pr_key = operation_key(job=JobKind.DELIVER_A_TICKET, target=GITHUB_TARGET, operation="pr.create", run_id="run-3")
-    adapter = FakeDeliverAdapter(
-        open_pull_requests=[
-            {
-                "id": "55",
-                "number": 55,
-                "url": "https://forge.test/owner/repo/pull/55",
-                "state": "open",
-                "source_branch": "previously-generated",
-                "body": f"existing description\n{pr_marker(pr_key)}",
-            }
-        ]
+async def test_execute_retry_detects_existing_open_pr_from_normalised_adapter_record() -> None:
+    from farna.connectors.code_source import _normalise_pull_request
+
+    branch = generate_branch_name(job=JobKind.DELIVER_A_TICKET.value, run_id="run-3", target=GITHUB_TARGET)
+    normalised = _normalise_pull_request(
+        {
+            "number": 55,
+            "html_url": "https://forge.test/owner/repo/pull/55",
+            "state": "open",
+            "title": "Existing delivery",
+            "head": {"ref": branch},
+        }
     )
+    assert "body" not in normalised
+    adapter = FakeDeliverAdapter(open_pull_requests=[normalised])
     outcome = await execute_deliver_job(
         adapter,
         FakeDeliverSandbox(),
@@ -967,7 +968,11 @@ async def test_execute_refuses_dirty_start_before_branch_writes() -> None:
     assert sandbox.calls == ["prepare_workspace"]
 
 
-@pytest.mark.parametrize("bad_path", ["/etc/passwd", "../escape.py", "src/../../escape.py", "C:/windows/x", ""])
+@pytest.mark.parametrize(
+    "bad_path",
+    ["/etc/passwd", "../escape.py", "src/../../escape.py", "C:/windows/x", "", "src//app.py", "src/./app.py"],
+    ids=["absolute", "parent", "nested-parent", "drive", "empty", "empty-segment", "dot-segment"],
+)
 async def test_execute_rejects_unsafe_changed_paths(bad_path: str) -> None:
     adapter = FakeDeliverAdapter()
     sandbox = FakeDeliverSandbox(
@@ -1204,7 +1209,6 @@ async def test_execute_accepts_validated_deliver_input_and_create_branch_failure
     "bad_path",
     [
         ".github/workflows/ci.yml",
-        "./.github/workflows/ci.yml",
         ".gitlab-ci.yml",
         ".git/config",
         "Jenkinsfile",
@@ -1356,7 +1360,7 @@ async def test_execute_forge_open_pr_false_push_failure_preserves_branch_and_dif
     assert [call[0] for call in adapter.calls] == ["list_branches", "create_branch", "push_branch"]
 
 
-async def test_execute_forge_open_pr_false_retry_with_branch_record_skips_push() -> None:
+async def test_execute_forge_open_pr_false_retry_reuses_branch_and_repushes() -> None:
     branch = generate_branch_name(job=JobKind.DELIVER_A_TICKET.value, run_id="run-forge-branch-retry", target=GITHUB_TARGET)
     key = operation_key(job=JobKind.DELIVER_A_TICKET, target=GITHUB_TARGET, operation="branch.push", run_id="run-forge-branch-retry")
     record = OperationRecord(key=key, operation="branch.push", identifier=branch)
@@ -1371,8 +1375,8 @@ async def test_execute_forge_open_pr_false_retry_with_branch_record_skips_push()
         records=[record],
     )
     assert outcome.status == DELIVER_STATUS_BRANCH_PUSHED
-    assert outcome.operation_records == (record,)
-    assert not adapter.calls
+    assert outcome.operation_records[0].key == key
+    assert [call[0] for call in adapter.calls] == ["push_branch"]
 
 
 async def test_execute_forge_open_pr_false_requires_push_scope() -> None:
@@ -1446,7 +1450,7 @@ async def test_execute_retry_after_checks_failed_reuses_branch() -> None:
     assert "push_branch" in names
 
 
-async def test_execute_retry_after_pr_create_failed_skips_push_and_retries_pr() -> None:
+async def test_execute_retry_after_pr_create_failed_reuses_branch_repushes_and_retries_pr() -> None:
     first = FakeDeliverAdapter(pr_error=ConnectorPermissionError("permission denied"))
     failed = await execute_deliver_job(
         first,
@@ -1469,4 +1473,4 @@ async def test_execute_retry_after_pr_create_failed_skips_push_and_retries_pr() 
         records=failed.operation_records,
     )
     assert retried.status == DELIVER_STATUS_PR_OPENED
-    assert [call[0] for call in second.calls] == ["list_open_pull_requests", "create_pull_request"]
+    assert [call[0] for call in second.calls] == ["list_open_pull_requests", "push_branch", "create_pull_request"]

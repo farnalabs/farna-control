@@ -10,6 +10,7 @@ from farna.core.onboarding_jobs.audit import (
 from farna.core.onboarding_jobs.branch_safety import (
     BranchSafetyError,
     assert_changed_paths_in_scope,
+    assert_changed_paths_not_forbidden,
     assert_clean_start,
     assert_no_merge_capability,
     assert_not_default_branch,
@@ -94,6 +95,7 @@ __all__ = [
     "OperationRecord",
     "allowed_scopes_for",
     "assert_changed_paths_in_scope",
+    "assert_changed_paths_not_forbidden",
     "assert_clean_start",
     "assert_no_merge_capability",
     "assert_not_default_branch",

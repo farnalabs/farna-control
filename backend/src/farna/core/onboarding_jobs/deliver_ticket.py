@@ -740,7 +740,8 @@ def _validate_local_worktree(preparation: DeliverWorkspacePreparation, workspace
 def _validate_relative_paths(paths: Iterable[str]) -> None:
     for path in paths:
         normalized = path.replace("\\", "/")
-        if not normalized or normalized.startswith("/") or ":" in normalized or ".." in normalized.split("/"):
+        parts = normalized.split("/")
+        if not normalized or normalized.startswith("/") or ":" in normalized or ".." in parts or "." in parts or "" in parts:
             raise BranchSafetyError(f"changed path must be repository-relative: {path!r}")
 
 
@@ -882,9 +883,8 @@ async def _existing_pull_request(
         )
 
     listed = await _list_all_items(_fetch)
-    marker = pr_marker(facts.pr_create_key)
     for item in listed:
-        if item.get("source_branch") == facts.branch or marker in str(item.get("body") or ""):
+        if item.get("source_branch") == facts.branch:
             return dict(item)
     return None
 
@@ -1156,25 +1156,22 @@ async def _publish_branch(
     checks: Sequence[Mapping[str, Any]],
     duration_seconds: float,
     cost_usd: float,
-    already_pushed: OperationRecord | None,
 ) -> DeliverJobOutcome:
     """Publish a forge branch without opening a pull request."""
-    pushed_record = already_pushed
-    if pushed_record is None:
-        push_failure = await _push_changed_files(adapter, facts, implementation)
-        if push_failure is not None:
-            return _publish_failed_outcome(
-                facts,
-                push_failure,
-                agent_claims=agent_claims,
-                changed_files=changed_files,
-                diff_sha256=diff_sha256,
-                checks=checks,
-                worktree_path=None,
-                duration_seconds=duration_seconds,
-                cost_usd=cost_usd,
-            )
-        pushed_record = OperationRecord(key=facts.branch_push_key, operation=OPERATION_BRANCH_PUSH, identifier=facts.branch)
+    push_failure = await _push_changed_files(adapter, facts, implementation)
+    if push_failure is not None:
+        return _publish_failed_outcome(
+            facts,
+            push_failure,
+            agent_claims=agent_claims,
+            changed_files=changed_files,
+            diff_sha256=diff_sha256,
+            checks=checks,
+            worktree_path=None,
+            duration_seconds=duration_seconds,
+            cost_usd=cost_usd,
+        )
+    pushed_record = OperationRecord(key=facts.branch_push_key, operation=OPERATION_BRANCH_PUSH, identifier=facts.branch)
     return _outcome(
         facts,
         status=DELIVER_STATUS_BRANCH_PUSHED,
@@ -1206,25 +1203,22 @@ async def _publish_pull_request(
     worktree_path: str | None,
     duration_seconds: float,
     cost_usd: float,
-    already_pushed: OperationRecord | None = None,
 ) -> DeliverJobOutcome:
     deliver_input = facts.deliver_input
-    pushed_record = already_pushed
-    if pushed_record is None:
-        push_failure = await _push_changed_files(adapter, facts, implementation)
-        if push_failure is not None:
-            return _publish_failed_outcome(
-                facts,
-                push_failure,
-                agent_claims=agent_claims,
-                changed_files=changed_files,
-                diff_sha256=diff_sha256,
-                checks=checks,
-                worktree_path=worktree_path,
-                duration_seconds=duration_seconds,
-                cost_usd=cost_usd,
-            )
-        pushed_record = OperationRecord(key=facts.branch_push_key, operation=OPERATION_BRANCH_PUSH, identifier=facts.branch)
+    push_failure = await _push_changed_files(adapter, facts, implementation)
+    if push_failure is not None:
+        return _publish_failed_outcome(
+            facts,
+            push_failure,
+            agent_claims=agent_claims,
+            changed_files=changed_files,
+            diff_sha256=diff_sha256,
+            checks=checks,
+            worktree_path=worktree_path,
+            duration_seconds=duration_seconds,
+            cost_usd=cost_usd,
+        )
+    pushed_record = OperationRecord(key=facts.branch_push_key, operation=OPERATION_BRANCH_PUSH, identifier=facts.branch)
     title = _pr_title(deliver_input.task)
     body = _pr_body(agent_claims, marker=pr_marker(facts.pr_create_key), branch=facts.branch, changed_files=changed_files, diff_sha256=diff_sha256)
     try:
@@ -1350,7 +1344,6 @@ async def _run_steps(
             checks=checks,
             duration_seconds=duration_seconds,
             cost_usd=cost_usd,
-            already_pushed=branch_record,
         )
     return await _publish_pull_request(
         adapter,
@@ -1363,7 +1356,6 @@ async def _run_steps(
         worktree_path=worktree_path,
         duration_seconds=duration_seconds,
         cost_usd=cost_usd,
-        already_pushed=branch_record,
     )
 
 
