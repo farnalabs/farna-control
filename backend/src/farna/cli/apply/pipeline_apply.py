@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from farna.cli.apply import _CREATED
 from farna.cli.apply.drift import policy_gate_changes
 from farna.cli.apply.executor import ApplyHttpError, _find, _record_entity_failure
 from farna.cli.apply.models import (
@@ -44,7 +45,6 @@ _AGENT_SLUGS_KEY = "agent_slugs"
 _DECLARED_AGENTS_KEY = "declared_agents"
 _AGENT_SLUG_BY_ID_KEY = "agent_slug_by_id"
 
-_CREATED = "created"
 _UPDATED = "updated"
 
 

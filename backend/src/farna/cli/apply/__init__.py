@@ -36,6 +36,7 @@ _ENV_API_KEY = "FARNA_CONTROL_API_KEY"
 
 _BLOCKED = "blocked"
 _CHANGE = "change"
+_CREATED = "created"
 
 
 def run_apply(
@@ -102,7 +103,7 @@ def _render_change_lines(report: dict[str, Any], *, drift_mode: bool) -> list[st
     """Create/update/block/fail/unchanged lines for a plan, apply or drift report."""
     prefix = "drift " if drift_mode else ""
     verbs = {
-        "created": f"{prefix}create",
+        _CREATED: f"{prefix}create",
         "updated": f"{prefix}update",
         _BLOCKED: "block",
     }
@@ -164,7 +165,7 @@ def render_table(report: dict[str, Any]) -> str:
     drift_mode = report.get("mode") == "drift"
     lines = _render_change_lines(report, drift_mode=drift_mode)
     lines.extend(_render_drift_detail(report))
-    counts = {s: len(report.get(s, [])) for s in ("created", "updated", "unchanged", _BLOCKED, "failed")}
+    counts = {s: len(report.get(s, [])) for s in (_CREATED, "updated", "unchanged", _BLOCKED, "failed")}
     prefix = "drift " if drift_mode else ""
     label = f"{prefix}summary"
     lines.append(f"{label}: {counts['created']} created, {counts['updated']} updated, {counts['unchanged']} unchanged, {counts['blocked']} blocked, {counts['failed']} failed")

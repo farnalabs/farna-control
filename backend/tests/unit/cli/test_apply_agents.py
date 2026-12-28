@@ -16,7 +16,6 @@ from farna.cli.apply.models import AgentEntity, AgentVersionEntity, ApplyConfig,
 from farna.cli.apply.plan import KIND_AGENT, KIND_BACKEND, KIND_PIPELINE, KIND_SCHEMA, KIND_SNIPPET
 from tests.unit.cli._http_mock import respx
 from tests.unit.cli.test_apply_executor import PAGE_SIZE
-from tests.unit.cli.test_apply_executor import _mock_current as _base_mock
 
 _BASE = "https://api.test"
 _LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
@@ -242,6 +241,11 @@ def _secrets_envelope(keys: list[str]) -> dict:
     return _envelope({"secrets": [{"key": key} for key in keys], "total": len(keys)})
 
 
+def _mock_schema_backend_lists(schemas: list[dict], backends: list[dict]) -> None:
+    respx.get(f"{_BASE}/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": schemas, "total": len(schemas), "page": 1, "page_size": PAGE_SIZE})
+    respx.get(f"{_BASE}/api/v1/model-backends", params=_BACKENDS_PARAMS).respond(json={"items": backends, "total": len(backends), "page": 1, "page_size": PAGE_SIZE})
+
+
 def _mock_core(
     *,
     agents: list[dict] | None = None,
@@ -253,7 +257,7 @@ def _mock_core(
     mcp_servers: list[dict] | None = None,
     parameter_schemas: list[dict] | None = None,
 ) -> None:
-    _base_mock(schemas or [], backends or [])
+    _mock_schema_backend_lists(schemas or [], backends or [])
     if agents is not None:
         respx.get(f"{_BASE}/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": agents, "total": len(agents), "page": 1, "page_size": PAGE_SIZE})
     for agent_id, versions in (agent_versions or {}).items():
@@ -494,6 +498,7 @@ entities:
 
 class TestAgentPlanAndApply:
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_create_harness_agent_with_refs(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/snippets", params=_CURSOR_PARAMS).respond(json={"items": [], "total": 0, "next_cursor": None, "has_more": False})
@@ -603,6 +608,7 @@ entities:
         assert "archived" in report["blocked"][0]["reason"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_existing_draft_same_content_publishes(self) -> None:
         _mock_core(
             agents=[_agent_row()],
@@ -618,6 +624,7 @@ entities:
         assert not report["failed"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_existing_draft_different_content_patched_then_published(self) -> None:
         _mock_core(
             agents=[_agent_row()],
@@ -634,6 +641,7 @@ entities:
         assert not report["failed"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_metadata_update_patches_agent(self) -> None:
         _mock_core(
             agents=[_agent_row(name="Old")],
@@ -671,6 +679,7 @@ entities:
         assert "contiguous" in gap["blocked"][0]["reason"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_new_version_allocation_mismatch_fails(self) -> None:
         _mock_core(
             agents=[_agent_row()],
@@ -685,6 +694,7 @@ entities:
         assert "allocation mismatch" in report["failed"][0]["error"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_extends_live_parent_and_declared_parent_order(self) -> None:
         parent_row = _agent_row(agent_id=_PARENT_AGENT_ID, slug="base", name="Base")
         _mock_core(
@@ -720,6 +730,7 @@ entities:
         assert not report["failed"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_declared_parent_created_before_child(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         first_agent = _agent_row(agent_id="00000000-0000-0000-0000-000000010011", slug="base", name="Base")
@@ -797,6 +808,7 @@ entities:
         assert "has kind" in report["blocked"][0]["reason"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_snippet_refs_resolve_live_and_declared(self) -> None:
         _mock_core(
             agents=[],
@@ -850,7 +862,7 @@ entities:
             - snippet: missing
               version: 2
 """
-        _base_mock([_schema_row()], [_backend_row()])
+        _mock_schema_backend_lists([_schema_row()], [_backend_row()])
         respx.get(f"{_BASE}/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/snippets", params=_CURSOR_PARAMS).respond(json={"items": [], "total": 0, "next_cursor": None, "has_more": False})
         blocked = _run(blocked_snippet_config, dry_run=True)
@@ -901,7 +913,7 @@ entities:
     @respx.mock
     def test_mcp_server_fetch_failure_blocks(self) -> None:
         config = _base_agent_config("        - version: 1\n          harness: opencodev1\n          model_class: builder\n          mcp_servers:\n            - name: docs-mcp")
-        _base_mock([_schema_row()], [_backend_row()])
+        _mock_schema_backend_lists([_schema_row()], [_backend_row()])
         respx.get(f"{_BASE}/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/mcp-servers", params=_LIST_PARAMS).respond(status_code=500, json={"detail": "mcp down"})
         fetch_error = _run(config, dry_run=True)
@@ -923,7 +935,7 @@ entities:
         missing = _run(config, dry_run=True)
         assert "not found in the org vault" in missing["blocked"][-1]["reason"]
 
-        _base_mock([_schema_row()], [_backend_row()])
+        _mock_schema_backend_lists([_schema_row()], [_backend_row()])
         respx.get(f"{_BASE}/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         _mock_secret_permissions()
         respx.post(f"{_BASE}/mcp/").respond(status_code=500, json={"detail": "vault down"})
@@ -986,7 +998,7 @@ entities:
         report_param = _run(param_config, dry_run=True)
         assert "parameter_schema_id" in report_param["blocked"][-1]["reason"]
 
-        _base_mock([_schema_row()], [_backend_row()])
+        _mock_schema_backend_lists([_schema_row()], [_backend_row()])
         respx.get(f"{_BASE}/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/parameter-schemas", params=_LIST_PARAMS).respond(status_code=500, json={"detail": "boom"})
         report_error = _run(param_config, dry_run=True)
@@ -1036,6 +1048,7 @@ entities:
         assert "cannot be created" in report["blocked"][-1]["reason"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_inline_agent_create_and_draft_update(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.post(f"{_BASE}/api/v1/agents").respond(status_code=201, json=_agent_row(slug="inline", name="Inline", kind="inline_llm"))
@@ -1076,6 +1089,7 @@ entities:
         assert patch.called
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_harness_agent_creation_falls_back_to_mcp(self) -> None:
         _mock_core(agents=[], schemas=[], backends=[])
         respx.post(f"{_BASE}/mcp/").respond(json=_envelope({"id": _AGENT_ID, "name": "Marvin", "description": "No legacy fields"}))
@@ -1120,6 +1134,7 @@ entities:
         assert "refused" in report["failed"][0]["error"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_apply_failure_isolated_and_missing_state_update(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.post(f"{_BASE}/api/v1/agents").respond(status_code=422, json={"detail": "bad agent"})
@@ -1138,6 +1153,7 @@ entities:
         assert "missing from the fetched state" in report2["failed"][0]["error"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_remove_modes_and_duplicate_snippet_refs(self) -> None:
         parent_row = _agent_row(agent_id=_PARENT_AGENT_ID, slug="base", name="Base")
         _mock_core(
@@ -1191,6 +1207,7 @@ entities:
         assert not report["failed"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_pipeline_node_agent_and_profile_refs(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
@@ -1243,7 +1260,6 @@ entities:
     def test_pipeline_node_agent_version_rejected_with_explicit_preflight_error(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
-        pipeline_post = respx.post(f"{_BASE}/api/v1/pipelines").respond(status_code=201, json={"id": "00000000-0000-0000-0000-000000000999"})
         config = """
 api_version: farna.dev/v1
 entities:
@@ -1264,7 +1280,6 @@ entities:
         assert pipeline_blocked
         assert "does not persist an exact agent version" in pipeline_blocked[0]["reason"]
         assert "snapshot-pinning" in pipeline_blocked[0]["reason"]
-        assert not pipeline_post.called
 
 
 class TestMcpToolCall:
@@ -1726,11 +1741,11 @@ entities:
             }
             current_entities = {AGENT_KIND: {"reviewer": current_agent}}
             with pytest.raises(ValueError, match="archived"):
-                agent_apply._apply_agent_version(executor, config.entities, agent, version, current_entities, current_agent, "updated")
+                agent_apply._apply_agent_version(executor, config.entities, agent, version, current_entities, current_agent)
             conflict_view = agent_apply.normalise_live_version(_version_row(status="published", model_class="old"), "harness")
             current_agent["versions"][1] = {"id": _VERSION_ID, "status": "published", "version_no": 1, "view": conflict_view}
             with pytest.raises(ValueError, match="immutable"):
-                agent_apply._apply_agent_version(executor, config.entities, agent, version, current_entities, current_agent, "updated")
+                agent_apply._apply_agent_version(executor, config.entities, agent, version, current_entities, current_agent)
 
     def test_apply_agents_empty_and_skipped_unchanged_agent(self) -> None:
         from farna.cli.apply import agent_apply
@@ -1805,7 +1820,6 @@ entities:
     def test_pipeline_agent_refs_live_slug_and_name(self) -> None:
         _mock_core(
             agents=[{**_agent_row(slug="live-agent", name="Live Agent"), "slug": "live-agent", "name": "Live Agent"}],
-            agent_versions={_AGENT_ID: [_version_row(status="published")]},
             schemas=[],
             backends=[],
         )
@@ -1834,7 +1848,7 @@ entities:
 
     @respx.mock
     def test_pipeline_agent_version_preflight_rejection_covers_all_forms(self) -> None:
-        _mock_core(agents=[_agent_row(agent_id=_PARENT_AGENT_ID, slug="live-agent", name="Live Agent")], agent_versions={_PARENT_AGENT_ID: [_version_row(version_id=_PARENT_VERSION_ID, status="published")]}, schemas=[], backends=[])
+        _mock_core(agents=[_agent_row(agent_id=_PARENT_AGENT_ID, slug="live-agent", name="Live Agent")], schemas=[], backends=[])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = """
 api_version: farna.dev/v1
@@ -1895,7 +1909,7 @@ entities:
 
     @respx.mock
     def test_pipeline_agent_version_inline_also_rejected(self) -> None:
-        _mock_core(agents=[_agent_row(kind="inline_llm")], agent_versions={_AGENT_ID: [_version_row(status="draft", kind="inline_llm", harness=None, model_class=None)]}, schemas=[_schema_row()], backends=[_backend_row()])
+        _mock_core(agents=[_agent_row(kind="inline_llm")], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = """
 api_version: farna.dev/v1
@@ -1919,7 +1933,7 @@ entities:
 
     @respx.mock
     def test_pipeline_node_profile_missing_and_fetch_error(self) -> None:
-        _mock_core(agents=[], schemas=[], backends=[])
+        _mock_core(schemas=[], backends=[])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/environment-profiles", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = """
@@ -1946,7 +1960,7 @@ entities:
 
     @respx.mock
     def test_pipeline_node_profile_fetch_failure_blocks(self) -> None:
-        _mock_core(agents=[], schemas=[], backends=[])
+        _mock_core(schemas=[], backends=[])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/environment-profiles", params=_LIST_PARAMS).respond(status_code=500, json={"detail": "profiles down"})
         config = """
@@ -1989,7 +2003,6 @@ entities:
     def test_pipeline_live_version_by_name_and_slug_with_mcp_invalid_row(self) -> None:
         _mock_core(
             agents=[_agent_row(slug="live-agent", name="Live Agent")],
-            agent_versions={_AGENT_ID: [_version_row(status="published")]},
             schemas=[_schema_row()],
             backends=[_backend_row()],
             mcp_servers=[
@@ -2033,8 +2046,6 @@ entities:
 
     @respx.mock
     def test_direct_fetch_and_pagination_helpers(self) -> None:
-        _base_mock([], [])
-
         config = parse_apply_documents("api_version: farna.dev/v1\nentities: {}\n")
         respx.get(f"{_BASE}/api/v1/snippet-folders").respond(content=b"not-json")
         respx.get(f"{_BASE}/api/v1/snippets", params={"limit": str(PAGE_SIZE)}).respond(json={"items": [], "total": 0, "next_cursor": "ignored", "has_more": True})
@@ -2050,7 +2061,6 @@ entities:
 
     @respx.mock
     def test_cursor_paginated_two_pages(self) -> None:
-        _base_mock([], [])
         respx.get(f"{_BASE}/api/v1/snippets", params={"limit": str(PAGE_SIZE)}).mock(
             side_effect=[
                 httpx.Response(200, json={"items": [{"id": "1"}], "next_cursor": "c1", "has_more": True}),
@@ -2063,13 +2073,9 @@ entities:
 
     @respx.mock
     def test_snippet_folder_invalid_entries_are_ignored(self) -> None:
-        _base_mock([], [])
-        from tests.unit.cli.test_apply_snippets import _mock_lists
-
-        _mock_lists(
-            [],
-            folders=["bad", {"bad": 1}, {"id": _SCHEMA_ID, "name": "Guides"}],
-        )
+        _mock_schema_backend_lists([], [])
+        respx.get(f"{_BASE}/api/v1/snippets", params=_CURSOR_PARAMS).respond(json={"items": [], "total": 0, "next_cursor": None, "has_more": False})
+        respx.get(f"{_BASE}/api/v1/snippet-folders").respond(json=["bad", {"bad": 1}, {"id": _SCHEMA_ID, "name": "Guides"}])
         config = """
 api_version: farna.dev/v1
 entities:
@@ -2114,6 +2120,7 @@ class TestFreshEyesFixes:
         assert not report["blocked"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_new_version_sends_resolved_latest_schema_versions(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.post(f"{_BASE}/api/v1/agents").respond(status_code=201, json=_agent_row())
@@ -2140,6 +2147,7 @@ class TestFreshEyesFixes:
         assert payload["output_schema_version"] == "latest"
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_rest_create_401_falls_back_to_mcp_create(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.post(f"{_BASE}/api/v1/agents").respond(status_code=401, json={"detail": "invalid token"})
@@ -2153,10 +2161,10 @@ class TestFreshEyesFixes:
         assert not report["failed"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_rest_create_500_is_not_masked_by_mcp_fallback(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.post(f"{_BASE}/api/v1/agents").respond(status_code=500, json={"detail": "server exploded"})
-        respx.post(f"{_BASE}/mcp/").respond(json=_envelope({"id": _AGENT_ID}))
         config = _base_agent_config("        - version: 1\n          harness: opencodev1\n          model_class: builder")
         report = _run(config, dry_run=False)
         assert report["failed"]
@@ -2184,6 +2192,7 @@ entities:
         assert "not supported by the MCP create_agent fallback" in report["failed"][0]["error"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_identity_metadata_update_401_reports_jwt_requirement(self) -> None:
         _mock_core(
             agents=[_agent_row(name="Old")],
@@ -2327,6 +2336,7 @@ entities:
         assert "prompt_always_visible" in report["failed"][0]["error"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_identity_patch_non_auth_error_propagates(self) -> None:
         _mock_core(
             agents=[_agent_row(name="Old")],
@@ -2372,6 +2382,7 @@ entities:
 
 class TestPrePRReviewRound2Fixes:
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_inline_agent_creation_falls_back_to_mcp(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.post(f"{_BASE}/api/v1/agents").respond(status_code=401, json={"detail": "jwt only"})
@@ -2407,6 +2418,7 @@ entities:
         assert arguments["output_schema_id"] == _SCHEMA_ID
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_extends_inherited_identity_apply_then_plan_idempotent(self) -> None:
         base_id = "00000000-0000-0000-0000-000000010011"
         child_id = "00000000-0000-0000-0000-000000010012"
@@ -2466,6 +2478,7 @@ entities:
         assert not planned["failed"]
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_farna_extends_inherited_model_apply_then_plan_idempotent(self, tmp_path: Path) -> None:
         from farna.cli.apply.farna_io import build_apply_config_from_farna
 
@@ -2521,7 +2534,6 @@ class TestPrePRReviewRound3Fixes:
     @respx.mock
     def test_mcp_fallback_rejects_derived_version_identity_fields(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
-        mcp = respx.post(f"{_BASE}/mcp/").respond(json=_envelope({"id": _AGENT_ID, "name": "Marvin", "description": "Marvin."}))
         config = f"""
 api_version: farna.dev/v1
 entities:
@@ -2547,9 +2559,9 @@ entities:
         for field in ("schema_profile", "token_budget", "input_schema_version", "output_schema_version"):
             assert field in error
         assert "not supported by the MCP create_agent fallback" in error
-        assert not mcp.calls
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_rename_updates_name_map_for_pipeline_reference(self) -> None:
         _mock_core(
             agents=[_agent_row(name="Old")],
@@ -2596,10 +2608,10 @@ entities:
         assert payload["graph_json"]["nodes"][0]["agent_id"] == _AGENT_ID
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_failed_created_agent_not_resolvable_by_pipeline(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
-        pipeline_post = respx.post(f"{_BASE}/api/v1/pipelines").respond(status_code=201, json={"id": "00000000-0000-0000-0000-000000000999"})
         respx.post(f"{_BASE}/api/v1/agents").respond(
             status_code=201,
             json=_agent_row(agent_id=_AGENT_ID, slug="broken", name="Broken Agent", description="Broken."),
@@ -2641,12 +2653,10 @@ entities:
         pipeline_failures = [entry for entry in report["failed"] if entry["kind"] == KIND_PIPELINE]
         assert pipeline_failures
         assert "not found in target org" in pipeline_failures[0]["error"]
-        assert not pipeline_post.calls
 
     @respx.mock
     def test_harness_version_without_effective_identity_blocked_before_create(self) -> None:
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
-        mcp = respx.post(f"{_BASE}/mcp/").respond(json=_envelope({"id": _AGENT_ID}))
         missing_harness = _base_agent_config("        - version: 1")
         report = _run(missing_harness, dry_run=False)
         blocked = [entry for entry in report["blocked"] if entry["kind"] == KIND_AGENT]
@@ -2660,11 +2670,11 @@ entities:
         assert model_blocked
         assert "must resolve a model class" in model_blocked[0]["reason"]
         assert not model_report["failed"]
-        assert not mcp.calls
 
 
 class TestPrePRReviewRound4Fixes:
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_metadata_patch_includes_required_current_fields(self) -> None:
         row = _agent_row(name="Old")
         template_id = "00000000-0000-0000-0000-00000000f001"
