@@ -26,14 +26,6 @@ def _module_level_constants(tree: ast.Module) -> dict[str, ast.expr]:
 
 
 def _resolve_path_expr(expr: ast.expr, module: Path, constants: dict[str, ast.expr], seen: frozenset[str]) -> Path | None:
-    """Resolve a ``scenarios(...)`` target expression to a filesystem path.
-
-    Handles string literals, ``str(...)``, a ``Path(__file__).resolve().parent``
-    chain joined with ``/`` segments, and references to module-level constants
-    (such as the directory registration ``scenarios(_features_dir)``). Returns
-    ``None`` for an expression it cannot resolve so callers skip it rather than
-    flag a false positive.
-    """
     if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
         return Path(expr.value)
     if isinstance(expr, ast.Call):
@@ -66,7 +58,6 @@ def _resolve_path_expr(expr: ast.expr, module: Path, constants: dict[str, ast.ex
 
 
 def _scenarios_targets(module: Path, tree: ast.Module) -> list[tuple[str, Path]]:
-    """Return ``(label, resolved target)`` for every ``scenarios(...)`` call."""
     constants = _module_level_constants(tree)
     targets: list[tuple[str, Path]] = []
     for node in ast.walk(tree):
@@ -109,7 +100,6 @@ def test_every_scenarios_registration_targets_an_existing_feature() -> None:
 
 
 def _bdd_collected_features() -> set[Path]:
-    """Feature files registered by a module under ``tests/bdd/`` (the BDD job's scope)."""
     collected: set[Path] = set()
     for module in sorted(_BDD_ROOT.rglob("*.py")):
         tree = ast.parse(module.read_text(encoding="utf-8"), filename=str(module))
