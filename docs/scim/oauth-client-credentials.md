@@ -38,6 +38,13 @@ another system administrator who is an admin of the organisation rotates the
 secret, which makes the client theirs; update the identity provider with the new
 secret. Rotate before you offboard the minter to avoid an outage. The client list
 shows who minted each secret and whether they still qualify.
+
+This stop is not permanent. **If the minter is reactivated, or regains both
+roles, the old secret works again**, and so does any access token from it that
+has not expired. After a suspected compromise, do not rely on deactivation:
+revoke the client, or have another qualifying system administrator rotate its
+secret, and do so before the minter is reactivated.
+
 The static `FARNA_CONTROL_SCIM_TOKEN` is controlled by whoever can set the
 server's environment and is not affected.
 
