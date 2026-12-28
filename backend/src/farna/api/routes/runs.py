@@ -465,7 +465,7 @@ async def _do_get_workspace_inputs(
     except Exception:
         _log.warning(
             "runs.workspace_inputs_unavailable",
-            extra={_RUN_ID_KEY: str(run_id)},
+            extra={_RUN_ID_FIELD: str(run_id)},
             exc_info=True,
         )
         return None
@@ -510,7 +510,7 @@ async def _do_get_capability_deltas(
     except Exception:
         _log.warning(
             "runs.capability_deltas_unavailable",
-            extra={_RUN_ID_KEY: str(run_id)},
+            extra={_RUN_ID_FIELD: str(run_id)},
             exc_info=True,
         )
         return None
@@ -553,7 +553,7 @@ async def _do_get_run_outputs(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.outputs_unavailable",
-            extra={_RUN_ID_KEY: str(run_id)},
+            extra={_RUN_ID_FIELD: str(run_id)},
             exc_info=True,
         )
         return None
@@ -577,7 +577,7 @@ async def _do_get_run_telemetry(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.telemetry_unavailable",
-            extra={_RUN_ID_KEY: str(run_id)},
+            extra={_RUN_ID_FIELD: str(run_id)},
             exc_info=True,
         )
         return None
@@ -717,7 +717,7 @@ async def _do_get_deadline_triage(
     except Exception:
         _log.warning(
             "runs.deadline_triage_unavailable",
-            extra={_RUN_ID_KEY: str(run_id)},
+            extra={_RUN_ID_FIELD: str(run_id)},
             exc_info=True,
         )
         return None
@@ -807,7 +807,7 @@ async def _resolve_child_runs(session: AsyncSession, run: Run) -> list[dict[str,
     for child_run, pipeline_name in child_result.all():
         children.append(
             {
-                _RUN_ID_KEY: str(child_run.id),
+                _RUN_ID_FIELD: str(child_run.id),
                 "run_number": child_run.run_number,
                 "status": child_run.status,
                 "pipeline_name": pipeline_name,
@@ -1026,7 +1026,7 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
     if _list_snapshot_id is not None:
         _snapshot_version = _coerce_snapshot_version(ctx.snapshot_versions.get(_list_snapshot_id))
     return {
-        _RUN_ID_KEY: str(run.id),
+        _RUN_ID_FIELD: str(run.id),
         "pipeline_id": str(run.pipeline_id),
         "pipeline_name": pipeline_name,
         "status": run.status,
@@ -2958,7 +2958,7 @@ async def get_run_workspace_lease(
     """
     _log.info(
         "runs.get_run_workspace_lease_gone",
-        extra={_RUN_ID_KEY: str(run_id), "organisation_id": str(principal.organisation_id)},
+        extra={_RUN_ID_FIELD: str(run_id), "organisation_id": str(principal.organisation_id)},
     )
     raise HTTPException(
         status_code=status.HTTP_410_GONE,
@@ -5277,7 +5277,7 @@ async def get_schema_enforcement_flip_guard(
 ONBOARDING_SOURCE_KEY = "_onboarding_source"
 
 
-_RUN_ID_KEY = "run_id"
+_RUN_ID_FIELD = "run_id"
 
 
 _IDEMPOTENCY_CONFLICT_CODE = "idempotency_key_conflict"
@@ -5376,7 +5376,7 @@ async def _finalize_triggered_run(
             resource_id=run_id,
             event_type="onboarding_run_dispatched",
             payload={
-                _RUN_ID_KEY: str(run_id),
+                _RUN_ID_FIELD: str(run_id),
                 "pipeline_id": str(req.pipeline_id),
                 "replayed": replayed,
             },

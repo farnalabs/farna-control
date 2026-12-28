@@ -467,25 +467,41 @@ describe('useFirstRun - fast path to a real run', () => {
     expect(runCalls[0][1]?.headers?.['Idempotency-Key']).not.toBe(runCalls[1][1]?.headers?.['Idempotency-Key'])
   })
 
-  it('falls back to a generated key when crypto.randomUUID is unavailable', async () => {
-    vi.stubGlobal('crypto', undefined)
+  it('falls back to a CSPRNG v4 key when crypto.randomUUID is unavailable', async () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues: (bytes: Uint8Array) => {
+        bytes.fill(0xab)
+        return bytes
+      },
+    })
+    const randomSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+      throw new Error('Math.random must not be used for an idempotency key')
+    })
     try {
       const firstRun = useFirstRun()
       await firstRun.startFirstRun('Add a greet function')
       const fnCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/runs')
-      expect(fnCall?.[1]?.headers?.['Idempotency-Key']).toMatch(/^onboarding-/)
+      expect(fnCall?.[1]?.headers?.['Idempotency-Key']).toBe(
+        'onboarding-abababab-abab-4bab-abab-abababababab',
+      )
     } finally {
+      randomSpy.mockRestore()
       vi.unstubAllGlobals()
     }
   })
 
-  it('falls back to a generated key when crypto lacks randomUUID', async () => {
-    vi.stubGlobal('crypto', {})
+  it.each([
+    ['crypto is unavailable', undefined],
+    ['crypto lacks getRandomValues', {}],
+  ])('fails closed without starting a run when %s', async (_label, cryptoApi) => {
+    vi.stubGlobal('crypto', cryptoApi)
     try {
       const firstRun = useFirstRun()
       await firstRun.startFirstRun('Add a greet function')
+      expect(firstRun.phase.value).toBe('error')
+      expect(firstRun.error.value).toBeTruthy()
       const fnCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/runs')
-      expect(fnCall?.[1]?.headers?.['Idempotency-Key']).toMatch(/^onboarding-/)
+      expect(fnCall).toBeUndefined()
     } finally {
       vi.unstubAllGlobals()
     }
