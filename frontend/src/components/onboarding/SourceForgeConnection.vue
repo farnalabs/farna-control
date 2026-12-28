@@ -112,27 +112,28 @@
         {{ $t('components.onboarding.OnboardingSourceStep.connection.connected', { name: connectedConnector.connectorName, provider: providerLabel }) }}
       </Notice>
 
-      <ErrorAlert
-        v-if="roleRefused"
-        :message="$t('components.onboarding.OnboardingSourceStep.connection.ask_admin')"
-        :retryable="false"
-        compact
-        data-testid="first-run-wizard-source-ask-admin"
-      >
-        <template #actions>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            class="min-h-11"
-            data-testid="first-run-wizard-source-ask-admin-retry"
-            @click="roleRefused = false"
-          >
-            {{ $t('components.onboarding.OnboardingSourceStep.connection.ask_admin_retry') }}
-          </Button>
-        </template>
-      </ErrorAlert>
     </template>
+
+    <ErrorAlert
+      v-if="roleRefused"
+      :message="$t('components.onboarding.OnboardingSourceStep.connection.ask_admin')"
+      :retryable="false"
+      compact
+      data-testid="first-run-wizard-source-ask-admin"
+    >
+      <template #actions>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          class="min-h-11"
+          data-testid="first-run-wizard-source-ask-admin-retry"
+          @click="roleRefused = false"
+        >
+          {{ $t('components.onboarding.OnboardingSourceStep.connection.ask_admin_retry') }}
+        </Button>
+      </template>
+    </ErrorAlert>
 
     <form
       v-if="!connectorsLoading && connectorChoice === 'new' && !roleRefused"

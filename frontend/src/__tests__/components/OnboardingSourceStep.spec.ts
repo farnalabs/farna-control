@@ -250,6 +250,25 @@ describe('OnboardingSourceStep', () => {
     expect((tokenInput.element as HTMLInputElement).value).toBe('')
   })
 
+  it('keeps the ask-admin state visible when the connector list failed and connect is refused', async () => {
+    mockApi({
+      connectors: fail(500, 'list down'),
+      create: fail(403, 'Insufficient role'),
+    })
+    const wrapper = mountStep()
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(true)
+
+    await connectNew(wrapper)
+
+    const askAdmin = wrapper.find('[data-testid="first-run-wizard-source-ask-admin"]')
+    expect(askAdmin.exists()).toBe(true)
+    expect(askAdmin.text()).toContain('administrator or operator')
+    expect(askAdmin.text()).not.toContain(SECRET_TOKEN)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(false)
+  })
+
   it('shows a typed missing-scope error when the connection fails scope validation', async () => {
     mockApi({ create: fail(422, 'GitHub token is missing required OAuth scopes: repo') })
     const wrapper = mountStep()
