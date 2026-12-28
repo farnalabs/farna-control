@@ -217,6 +217,11 @@ them case-insensitively, and rejects an unknown path with `invalidPath`.
 7. A group member PATCH with `{"op": "replace", "path": "members", "value":
    [{"value": "<user-id>"}]}` (Entra form) replaces the membership set exactly,
    adding and removing to match the payload.
+8. A group member PATCH whose entries carry `display` (Okta form) returns `200`
+   and the `display` value is ignored.
+9. A path-less `replace` whose value object carries the group's own `id` with a
+   new `displayName` (Okta form) returns `200` and renames the group; a
+   different `id` returns `400` with `scimType` `mutability`.
 
 **Evidence artefact.** `patch-conformance.json` fixture plus
 `patch-conformance-checklist.md`, one row per operation form, naming the request
