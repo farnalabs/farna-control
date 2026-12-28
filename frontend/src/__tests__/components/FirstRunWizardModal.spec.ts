@@ -186,8 +186,12 @@ function mockApis(over: {
   dismiss?: () => Promise<unknown>
   materialised?: Record<string, unknown>
   runRecord?: Record<string, unknown>
+  permissions?: string[]
 } = {}) {
   getMock.mockImplementation(async (url: string) => {
+    if (url === '/api/v1/auth/permissions' && over.permissions) {
+      return { data: { permissions: over.permissions }, error: undefined }
+    }
     if (url === '/api/v1/onboarding/first-run') {
       return { data: over.readiness ?? readyReadiness(), error: undefined }
     }
@@ -753,6 +757,37 @@ describe('FirstRunWizardModal - result next steps wiring', () => {
     await settle(8)
 
     expect(el('[data-testid="first-run-wizard-next-system-maps"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('fetches permissions once when the nav resolved them before the first plan load', async () => {
+    mockApis({
+      readiness: readyReadiness({ model_backend_configured: true }),
+      permissions: ['system_maps.read'],
+    })
+    const pinia = createPinia()
+    const planStore = usePlanStore(pinia)
+    planStore.devMode = true
+    vi.spyOn(planStore, 'featureEnabled').mockImplementation((name: string) => name === 'system_maps_read')
+
+    // SidebarNav mounts first via useNavVisibilityContext and settles the list.
+    const fetchPermissions = vi.spyOn(planStore, 'fetchPermissions')
+    await fetchPermissions()
+    expect(planStore.permissionsSource).toBe('server')
+
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(3)
+
+    // The first plan load turns the default-enabled system_maps_read flag on.
+    planStore.loaded = true
+    await settle(3)
+
+    expect(fetchPermissions).toHaveBeenCalledTimes(1)
+    const permissionGets = getMock.mock.calls.filter(([url]) => url === '/api/v1/auth/permissions')
+    expect(permissionGets).toHaveLength(1)
     wrapper.unmount()
   })
 
