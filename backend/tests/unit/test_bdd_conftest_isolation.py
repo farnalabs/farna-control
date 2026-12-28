@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 _ISOLATION_SCRIPT = textwrap.dedent(
     """
@@ -94,6 +95,7 @@ def test_bdd_conftest_isolation_and_team_client_closure() -> None:
         text=True,
         check=False,
         timeout=120,
+        cwd=str(Path(__file__).resolve().parents[2]),
     )
     assert result.returncode == 0, result.stderr
     assert "4 isolation checks passed" in result.stdout
