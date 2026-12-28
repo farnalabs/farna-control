@@ -1270,6 +1270,30 @@ describe('OnboardingSourceStep', () => {
     expect(wrapper.text()).toContain('Post the approval on a merge request')
   })
 
+  it('does not delete a created connector when the post-create verification is superseded', async () => {
+    const healthPending = deferred<{ data: unknown; error: undefined; response: { status: number } }>()
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') return ok({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/runners/workspaces/capability') return workspaceCapability()
+      if (url.endsWith('/health')) return healthPending.promise
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    postMock.mockImplementation(async () => created({ id: 'conn-new', name: 'Onboarding GitHub', connector_type_id: 'github' }))
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-token"]').setValue(SECRET_TOKEN)
+    await wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').trigger('submit')
+    await nextTick()
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-gitlab"]').setValue(true)
+    await nextTick()
+    healthPending.resolve(ok({ ok: false, detail: 'Invalid or expired GitHub token (HTTP 401)' }))
+    await settle()
+
+    expect(deleteMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connect-error"]').exists()).toBe(false)
+  })
+
   it('starts a fresh POST when a pending created connector has been deleted before the retry', async () => {
     let healthCalls = 0
     getMock.mockImplementation(async (url: string) => {
