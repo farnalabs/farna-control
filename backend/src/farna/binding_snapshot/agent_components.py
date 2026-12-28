@@ -114,9 +114,15 @@ def _is_package_version(text: str, assignment: re.Match[str]) -> bool:
     return _PACKAGE_VERSION_RE.fullmatch(text, assignment.end(1)) is not None
 
 
+def _has_secret_key(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_is_secret_name(key) or _has_secret_key(item) for key, item in value.items())
+    return isinstance(value, list) and any(_has_secret_key(item) for item in value)
+
+
 def _scrub_json(value: Any) -> Any:
     if isinstance(value, dict):
-        return {mask_secret_values_in_text(_URL_RE.sub(_strip_url, key)): _EXCLUDED if _is_secret_name(key) else _scrub_json(item) for key, item in value.items()}
+        return {mask_secret_values_in_text(_URL_RE.sub(_strip_url, key)): _scrub_json(item) for key, item in value.items()}
     if isinstance(value, list):
         return _scrub_list(value)
     return _without_secrets(value) if isinstance(value, str) else value
@@ -132,8 +138,12 @@ def _scrub_list(items: list[Any]) -> list[Any]:
 
 
 def _without_json_secrets(blob: str) -> str:
+    prefix = _ASSIGNMENT_RE.match(blob)
+    if prefix and _is_secret_name(prefix.group(1)):
+        return _EXCLUDED
     try:
-        return json.dumps(_scrub_json(json.loads(blob)), sort_keys=True)
+        document = json.loads(blob)
+        return _EXCLUDED if _has_secret_key(document) else json.dumps(_scrub_json(document), sort_keys=True)
     except (ValueError, RecursionError):
         return _EXCLUDED
 

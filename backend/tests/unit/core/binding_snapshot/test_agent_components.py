@@ -209,7 +209,7 @@ def test_config_digest_ignores_further_secret_forms(first: dict[str, Any], secon
         (_stdio("--no-password", "package-one"), _stdio("--no-password", "package-two")),
         (_stdio("--bypass-cache", "package-one"), _stdio("--bypass-cache", "package-two")),
         (_stdio("mcp-auth:1.2.0"), _stdio("mcp-auth:1.3.0")),
-        (_stdio('{"mode": "one", "token": "fake"}'), _stdio('{"mode": "two", "token": "fake"}')),
+        (_stdio('{"mode": "one"}'), _stdio('{"mode": "two"}')),
         (_stdio("{workspace}/one"), _stdio("{workspace}/two")),
         (_stdio("npm:@scope/one@1.0.0"), _stdio("npm:@scope/two@1.0.0")),
         (_stdio("npm:package-one@1.0.0"), _stdio("npm:package-two@1.0.0")),
@@ -287,6 +287,19 @@ def test_config_digest_never_reads_secrets_behind_exemptions(first: dict[str, An
 )
 def test_config_digest_keeps_clearly_non_secret_values(first: dict[str, Any], second: dict[str, Any]) -> None:
     assert _config_digest(first) != _config_digest(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_stdio('{"token": "fake", "other": "fake-one"}'), _stdio('{"token": "fake", "other": "fake-two"}')),
+        (_stdio('--config={"other": "fake-one", "a": [{"token": "fake"}]}'), _stdio('--config={"other": "fake-two", "a": [{"token": "fake"}]}')),
+        (_stdio('["secret","a:fake-one"]'), _stdio('["secret","a:fake-two"]')),
+    ],
+    ids=["sibling-of-secret-key", "nested-secret-key", "secret-prefixed-list"],
+)
+def test_config_digest_excludes_json_holding_a_secret_whole(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) == _config_digest(second)
 
 
 def test_config_without_a_command_still_excludes_short_flag_values() -> None:
