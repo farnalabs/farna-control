@@ -81,7 +81,10 @@ def forgejo() -> ForgejoConnector:
 
 def test_shared_vocabulary_matches_github_constants() -> None:
     github_source = inspect.getsource(github_module)
-    assert re.search(r"^[ \t]*REQUIRED_CHECK_CONTEXT[ \t]*=", github_source, re.MULTILINE) is None
+    # The scan catches both a plain reassignment and an annotated one such as
+    # `REQUIRED_CHECK_CONTEXT: str = ...`, so the GitHub module must re-export
+    # the shared constant rather than shadowing it with its own value.
+    assert re.search(r"^[ \t]*REQUIRED_CHECK_CONTEXT[ \t]*(?::[^=\n]+)?=", github_source, re.MULTILINE) is None
     assert GITHUB_REQUIRED_CHECK_CONTEXT == REQUIRED_CHECK_CONTEXT
     assert REQUIRED_CHECK_CONTEXT == "farna-control/verdict"
     assert GITEA_REQUIRED_CHECK_CONTEXT == REQUIRED_CHECK_CONTEXT
@@ -282,7 +285,36 @@ async def test_branch_protection_reports_status_checks_not_required(connector: G
     respx.get(BRANCH_URL).mock(
         return_value=httpx.Response(
             200,
-            json={"protected": True, "enable_status_check": False, "status_check_contexts": [REQUIRED_CHECK_CONTEXT]},
+            json={"protected": True, "enable_status_check": False, "status_check_contexts": None},
+        ),
+    )
+    result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
+
+    enforcement = result.records[0]
+    assert enforcement["protected"] is True
+    assert enforcement["status_checks_required"] is False
+    assert enforcement["enforced"] is False
+    assert enforcement["state"] == "advisory"
+    assert enforcement["reason"] == "status_checks_not_required"
+    assert not enforcement["required_contexts"]
+    assert not enforcement["required_checks"]
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "contexts",
+    ["not-a-list", "nope", 7, {"a": 1}],
+    ids=["string-contexts", "non-list", "integer-contexts", "object-contexts"],
+)
+async def test_branch_protection_disabled_status_checks_ignores_any_contexts_shape(
+    connector: GiteaConnector,
+    contexts: Any,
+) -> None:
+    """Gitea stores a nil contexts slice when checks are disabled; any shape is ignored."""
+    respx.get(BRANCH_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"protected": True, "enable_status_check": False, "status_check_contexts": contexts},
         ),
     )
     result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
@@ -441,13 +473,13 @@ async def test_branch_protection_branch_read_server_error_propagates(connector: 
     "body",
     [
         {"protected": True, "status_check_contexts": []},
-        {"protected": True, "enable_status_check": True},
         {"protected": True, "enable_status_check": True, "status_check_contexts": [123]},
+        {"protected": True, "enable_status_check": True, "status_check_contexts": [""]},
     ],
     ids=[
         "missing-enable-status-check",
-        "missing-contexts",
         "contexts-non-string-entry",
+        "contexts-empty-string-entry",
     ],
 )
 async def test_branch_protection_malformed_status_check_fields_are_unknown(
@@ -459,6 +491,32 @@ async def test_branch_protection_malformed_status_check_fields_are_unknown(
 
     enforcement = result.records[0]
     assert enforcement == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitea")
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"protected": True, "enable_status_check": True, "status_check_contexts": None},
+        {"protected": True, "enable_status_check": True},
+    ],
+    ids=["null-contexts", "missing-contexts"],
+)
+async def test_branch_protection_enabled_with_null_or_missing_contexts_is_not_required(
+    connector: GiteaConnector,
+    body: dict[str, Any],
+) -> None:
+    respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json=body))
+    result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
+
+    enforcement = result.records[0]
+    assert enforcement["protected"] is True
+    assert enforcement["status_checks_required"] is True
+    assert enforcement["enforced"] is False
+    assert enforcement["state"] == "advisory"
+    assert enforcement["reason"] == "not_required"
+    assert not enforcement["required_contexts"]
+    assert not enforcement["required_checks"]
 
 
 @respx.mock
@@ -548,6 +606,123 @@ async def test_branch_protection_accepts_an_explicit_context(connector: GiteaCon
 
     assert result.records[0]["context"] == "acme/delivery"
     assert result.records[0]["enforced"] is True
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("pattern", "context", "expected_enforced"),
+    [
+        (REQUIRED_CHECK_CONTEXT, REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/*", REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/*", "other/verdict", False),
+        ("other/*", REQUIRED_CHECK_CONTEXT, False),
+        ("farna-control/verdi?t", REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/verdi?t", "farna-control/verdicts", False),
+        ("farna-control/{verdict,status}", REQUIRED_CHECK_CONTEXT, True),
+        ("{other/thing,farna-control/verdict}", REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/verdi[c]t", REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/verdi[!c]t", REQUIRED_CHECK_CONTEXT, False),
+        ("farna-control/verdi[a-z]t", REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/verdi[\\c]t", REQUIRED_CHECK_CONTEXT, True),
+        ("farna*verdict", REQUIRED_CHECK_CONTEXT, True),
+        ("farna**verdict", REQUIRED_CHECK_CONTEXT, True),
+        ("farna.control/verdict", "farna.control/verdict", True),
+        ("farna.control/verdict", "farnaXcontrol/verdict", False),
+        ("farna\\-control/verdict", REQUIRED_CHECK_CONTEXT, True),
+    ],
+    ids=[
+        "exact",
+        "star-pattern",
+        "star-pattern-non-match",
+        "other-star-pattern",
+        "question-wildcard",
+        "question-wildcard-non-match",
+        "brace-alternation",
+        "brace-alternation-reordered",
+        "class-match",
+        "negated-class-non-match",
+        "class-range",
+        "class-escaped-char",
+        "star-crosses-slash",
+        "double-star-same-as-star",
+        "literal-dot-match",
+        "literal-dot-is-not-any-char",
+        "escaped-hyphen",
+    ],
+)
+async def test_branch_protection_matches_gitea_glob_context_patterns(
+    connector: GiteaConnector,
+    pattern: str,
+    context: str,
+    expected_enforced: bool,
+) -> None:
+    respx.get(BRANCH_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"protected": True, "enable_status_check": True, "status_check_contexts": [pattern]},
+        ),
+    )
+    query = ConnectorQuery(
+        resource="branch_protection",
+        filters={"repo": REPO, "branch": "main", "context": context},
+    )
+    result = await connector.query(query)
+
+    enforcement = result.records[0]
+    assert enforcement["context"] == context
+    assert enforcement["protected"] is True
+    assert enforcement["status_checks_required"] is True
+    assert enforcement["required_contexts"] == [pattern]
+    assert enforcement["required_checks"] == [{"context": pattern, "app_id": None}]
+    assert enforcement["enforced"] is expected_enforced
+    if expected_enforced:
+        assert enforcement["state"] == "enforced"
+        assert enforcement["reason"] == "required"
+    else:
+        assert enforcement["state"] == "advisory"
+        assert enforcement["reason"] == "not_required"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "patterns",
+    [
+        ["["],
+        ["{a"],
+        ["farna\\"],
+        ["[]"],
+        ["[\\"],
+        ["[a-\\"],
+        ["farna-control/[z-a]"],
+        [REQUIRED_CHECK_CONTEXT, "["],
+    ],
+    ids=[
+        "unclosed-class",
+        "unclosed-brace",
+        "trailing-backslash",
+        "empty-class",
+        "trailing-backslash-in-class",
+        "trailing-backslash-in-range",
+        "reversed-range",
+        "one-invalid-among-valid",
+    ],
+)
+async def test_branch_protection_invalid_glob_context_pattern_is_unreadable(
+    connector: GiteaConnector,
+    patterns: list[str],
+) -> None:
+    respx.get(BRANCH_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"protected": True, "enable_status_check": True, "status_check_contexts": patterns},
+        ),
+    )
+    result = await connector.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
+
+    enforcement = result.records[0]
+    assert enforcement == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitea")
+    assert enforcement["state"] == "unknown"
+    assert enforcement["reason"] == "protection_unreadable"
 
 
 @respx.mock
@@ -1005,6 +1180,24 @@ async def test_forgejo_inherits_branch_protection_query(forgejo: ForgejoConnecto
     assert result.records[0]["context"] == GITEA_REQUIRED_CHECK_CONTEXT
     assert result.records[0]["reason"] == "required"
     assert result.records[0]["connector_type"] == "forgejo"
+
+
+@respx.mock
+async def test_forgejo_inherits_glob_context_matching(forgejo: ForgejoConnector) -> None:
+    respx.get(BRANCH_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={"protected": True, "enable_status_check": True, "status_check_contexts": ["farna-control/*"]},
+        ),
+    )
+    result = await forgejo.query(ConnectorQuery(resource="branch_protection", filters={"repo": REPO, "branch": "main"}))
+
+    enforcement = result.records[0]
+    assert enforcement["connector_type"] == "forgejo"
+    assert enforcement["required_contexts"] == ["farna-control/*"]
+    assert enforcement["enforced"] is True
+    assert enforcement["state"] == "enforced"
+    assert enforcement["reason"] == "required"
 
 
 @respx.mock

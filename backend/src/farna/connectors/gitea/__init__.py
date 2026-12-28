@@ -1,6 +1,7 @@
 """GiteaConnector — async Gitea API connector for self-hosted Gitea instances."""
 
 import base64
+import re
 from collections.abc import Sequence
 from typing import Any, ClassVar
 from urllib.parse import quote
@@ -55,19 +56,171 @@ def _next_page_cursor(page: int, count: int, limit: int) -> str | None:
 
 
 def _parse_status_check_config(body: dict[str, Any]) -> tuple[bool, list[str]] | None:
-    """Read (enable_status_check, status_check_contexts) from a protection object.
+    """Read (enable_status_check, status_check_contexts) from a branch object.
 
-    Returns ``None`` when the status-check fields are missing or cannot be
-    interpreted (an older instance or unknown shape) so the caller reports
-    ``protection_unreadable`` instead of guessing advisory.
+    Returns ``None`` when the status-check fields cannot be interpreted so the
+    caller reports ``protection_unreadable`` instead of guessing advisory: a
+    missing or non-boolean ``enable_status_check``, or (with checks enabled) a
+    non-list context field or one containing a non-string or empty entry.
+
+    Gitea and Forgejo store a nil slice for ``status_check_contexts`` when
+    status checks are disabled, so the branch JSON carries
+    ``"status_check_contexts": null``. When ``enable_status_check`` is false
+    the contexts field is ignored entirely (whatever shape it has). When it is
+    true, a null or missing context field means an empty list: Gitea then
+    requires the latest commit status to succeed rather than a named context.
     """
     enable_status_check = body.get("enable_status_check")
     if not isinstance(enable_status_check, bool):
         return None
+    if not enable_status_check:
+        return False, []
     raw_contexts = body.get("status_check_contexts")
-    if not isinstance(raw_contexts, list) or any(not isinstance(item, str) for item in raw_contexts):
+    if raw_contexts is None:
+        return True, []
+    if not isinstance(raw_contexts, list) or any(not isinstance(item, str) or not item for item in raw_contexts):
         return None
-    return enable_status_check, list(dict.fromkeys(raw_contexts))
+    return True, list(dict.fromkeys(raw_contexts))
+
+
+def _read_glob_class_char(pattern: str, index: int) -> tuple[str, int] | None:
+    """Read one (possibly backslash-escaped) character inside a glob class.
+
+    Callers guarantee *index* is within *pattern*; a trailing backslash at the
+    end of the pattern returns ``None`` (invalid syntax).
+    """
+    if pattern[index] != "\\":
+        return pattern[index], index + 1
+    index += 1
+    if index >= len(pattern):
+        return None
+    return pattern[index], index + 1
+
+
+def _translate_glob_class(pattern: str, index: int) -> tuple[str, int] | None:
+    """Translate one gobwas ``[...]`` character class starting after ``[``.
+
+    ``!`` negates the class; ranges use ``a-z``. Returns the regex fragment and
+    the index just past the closing ``]``, or ``None`` for an unclosed or empty
+    class.
+    """
+    negated = index < len(pattern) and pattern[index] == "!"
+    if negated:
+        index += 1
+    parts: list[str] = []
+    while index < len(pattern) and pattern[index] != "]":
+        first = _read_glob_class_char(pattern, index)
+        if first is None:
+            return None
+        start_char, index = first
+        if index < len(pattern) and pattern[index] == "-" and index + 1 < len(pattern) and pattern[index + 1] != "]":
+            second = _read_glob_class_char(pattern, index + 1)
+            if second is None:
+                return None
+            end_char, index = second
+            if ord(start_char) > ord(end_char):
+                return None
+            parts.append(f"{re.escape(start_char)}-{re.escape(end_char)}")
+        else:
+            parts.append(re.escape(start_char))
+    if index >= len(pattern) or not parts:
+        return None
+    return "[" + ("^" if negated else "") + "".join(parts) + "]", index + 1
+
+
+def _translate_glob_alternation(pattern: str, index: int, depth: int) -> tuple[str, int] | None:
+    """Translate the alternatives of a gobwas ``{a,b}`` group starting after ``{``."""
+    alternatives: list[str] = []
+    while True:
+        segment = _translate_glob_segment(pattern, index, depth)
+        if segment is None:
+            return None
+        body, index = segment
+        if not body:
+            return None
+        alternatives.append(body)
+        if index >= len(pattern):
+            return None
+        if pattern[index] == "}":
+            return "(?:" + "|".join(alternatives) + ")", index + 1
+        index += 1  # consume the ',' between alternatives
+
+
+def _translate_glob_segment(pattern: str, index: int, depth: int) -> tuple[str, int] | None:
+    """Translate one gobwas glob segment, stopping at ``,``/``}`` inside a group."""
+    out: list[str] = []
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "}":
+            if depth == 0:
+                return None
+            return "".join(out), index
+        if char == "," and depth > 0:
+            return "".join(out), index
+        if char == "\\":
+            index += 1
+            if index >= len(pattern):
+                return None
+            out.append(re.escape(pattern[index]))
+            index += 1
+            continue
+        if char == "*":
+            # In no-separator mode '*' matches across separators, and '**' matches the same.
+            while index < len(pattern) and pattern[index] == "*":
+                index += 1
+            out.append(".*")
+            continue
+        if char == "?":
+            out.append(".")
+            index += 1
+            continue
+        if char == "[":
+            translated_class = _translate_glob_class(pattern, index + 1)
+            if translated_class is None:
+                return None
+            out.append(translated_class[0])
+            index = translated_class[1]
+            continue
+        if char == "{":
+            translated_alternation = _translate_glob_alternation(pattern, index + 1, depth + 1)
+            if translated_alternation is None:
+                return None
+            out.append(translated_alternation[0])
+            index = translated_alternation[1]
+            continue
+        out.append(re.escape(char))
+        index += 1
+    if depth > 0:
+        return None
+    return "".join(out), index
+
+
+def _compile_gitea_context_pattern(pattern: str) -> re.Pattern[str] | None:
+    """Compile a Gitea/Forgejo required status-check context pattern.
+
+    Gitea and Forgejo compile every ``status_check_contexts`` entry with
+    ``github.com/gobwas/glob`` (``glob.Compile(pattern)``, no separator mode)
+    and match it against the published commit status context, so a context is
+    a glob pattern rather than an exact name: ``*`` matches any sequence
+    including ``/`` (``**`` behaves the same with no separators), ``?`` matches
+    one character, ``[abc]``/``[a-z]``/``[!abc]`` is a character class, ``{a,b}``
+    alternates (nesting allowed), ``\\`` escapes the next character, everything
+    else is literal, and the whole pattern must match the whole context.
+
+    Returns ``None`` when the pattern is not valid glob syntax (unbalanced
+    ``[``/``{``, empty class, invalid range, trailing ``\\``) so the caller
+    treats the protection configuration as unreadable and fails closed.
+    """
+    translated = _translate_glob_segment(pattern, 0, 0)
+    if translated is None:
+        return None
+    body, index = translated
+    if index != len(pattern):
+        return None
+    try:
+        return re.compile(r"\A(?:" + body + r")\Z", re.DOTALL)
+    except re.error:
+        return None
 
 
 class GiteaConnector(ConnectorBase):
@@ -83,10 +236,11 @@ class GiteaConnector(ConnectorBase):
       "pulls"   — list pull requests; filters: {"repo": "owner/repo", "state": "open"}
       "issues"  — list issues; filters: {"repo": "owner/repo", "state": "open"}
       "branch_protection" — read a branch's protection and report whether the Farna required
-                 check context is in its required status checks; filters: {"repo": ...,
-                 "branch": ...} and optional "context" (default REQUIRED_CHECK_CONTEXT).
-                 Reads the status-check fields from the Gitea 1.22 Branch object itself
-                 (``protected``, ``enable_status_check``, ``status_check_contexts``).
+                 check context matches a required status-check context pattern; filters:
+                 {"repo": ..., "branch": ...} and optional "context" (default
+                 REQUIRED_CHECK_CONTEXT). Reads the status-check fields from the Gitea 1.22
+                 Branch object itself (``protected``, ``enable_status_check``,
+                 ``status_check_contexts``), treating each context as a Gitea glob pattern.
                  Returns ONE record: {context, branch, connector_type, protected,
                  status_checks_required, enforced, state, required_contexts, required_checks,
                  reason}. A branch with no protection rule returns protected=False /
@@ -171,6 +325,7 @@ class GiteaConnector(ConnectorBase):
 
     async def health_check(self) -> HealthResult:
         """Check API access by fetching the authenticated user."""
+        label = self._forge_label
         try:
             async with self._client() as client:
                 r = await client.get("/user")
@@ -183,12 +338,12 @@ class GiteaConnector(ConnectorBase):
         except httpx.HTTPStatusError as exc:
             return HealthResult(
                 ok=False,
-                detail=self._redacted_detail(f"Gitea API HTTP {exc.response.status_code}: {exc.response.text}")[:200],
+                detail=self._redacted_detail(f"{label} API HTTP {exc.response.status_code}: {exc.response.text}")[:200],
             )
         except httpx.TimeoutException:
-            return HealthResult(ok=False, detail="Gitea API timeout")
+            return HealthResult(ok=False, detail=f"{label} API timeout")
         except httpx.ConnectError:
-            return HealthResult(ok=False, detail="Gitea API connection error")
+            return HealthResult(ok=False, detail=f"{label} API connection error")
         except ValueError as exc:
             return health_check_failure(exc, self._redacted_detail)
 
@@ -363,7 +518,10 @@ class GiteaConnector(ConnectorBase):
         Gitea 1.22's Branch object carries the protection and status-check
         fields directly (``protected``, ``enable_status_check`` and
         ``status_check_contexts``), so no separate admin-only
-        ``/branch_protections/{name}`` fetch is needed.
+        ``/branch_protections/{name}`` fetch is needed. Each configured context
+        is a glob pattern (see :func:`_compile_gitea_context_pattern`): any
+        pattern matching the requested context makes it required, and a pattern
+        that does not compile makes the protection configuration unreadable.
         """
         connector_type = self.connector_type.value
         encoded_branch = quote(branch, safe="")
@@ -399,6 +557,13 @@ class GiteaConnector(ConnectorBase):
                 required_contexts=[],
                 required_checks=[],
             )
+        compiled: list[re.Pattern[str]] = []
+        for pattern in contexts:
+            compiled_pattern = _compile_gitea_context_pattern(pattern)
+            if compiled_pattern is None:
+                return unreadable_protection_record(context, branch, connector_type=connector_type)
+            compiled.append(compiled_pattern)
+        matched = any(pattern.fullmatch(context) for pattern in compiled)
         return build_enforcement_record(
             context=context,
             branch=branch,
@@ -406,6 +571,7 @@ class GiteaConnector(ConnectorBase):
             protected=True,
             status_checks_required=True,
             required_contexts=contexts,
+            satisfiable_contexts=[context] if matched else [],
         )
 
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:

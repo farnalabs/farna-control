@@ -228,6 +228,13 @@ def test_resolve_project_ref_accepts_nested_group_path_and_numeric_id() -> None:
     assert _resolve_project_ref({"project": "123"}, "branch_protection") == "123"
     assert _project_path("group/sub/project") == "group%2Fsub%2Fproject"
     assert _project_path("123") == "123"
+    assert _project_path(123) == "123"
+
+
+@pytest.mark.parametrize("project", [[], {}, ["group/proj"]], ids=["list", "object", "list-path"])
+def test_project_path_rejects_non_scalar_project_values(project: Any) -> None:
+    with pytest.raises(ValueError, match="GitLab 'project' filter must be a project ID or path"):
+        _project_path(project)
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +358,47 @@ async def test_branch_protection_follows_protected_branch_pagination(connector: 
     result = await _query_protection(connector, branch="release/1.0")
 
     assert pages_seen == ["1", "2"]
+    record = result.records[0]
+    assert record["protected"] is True
+    assert record["reason"] == "status_checks_not_required"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "header",
+    ["abc", "-1", "1.5", "2x"],
+    ids=["letters", "negative", "decimal", "trailing-garbage"],
+)
+async def test_branch_protection_malformed_next_page_on_protected_branches_is_unknown(
+    connector: GitLabConnector,
+    header: str,
+) -> None:
+    respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
+    respx.get(PROTECTED_LIST_URL).mock(
+        return_value=httpx.Response(200, json=[{"name": "main"}], headers={"X-Next-Page": header}),
+    )
+
+    result = await _query_protection(connector)
+
+    record = result.records[0]
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
+    assert record["state"] == "unknown"
+    assert record["reason"] == "protection_unreadable"
+
+
+@respx.mock
+async def test_branch_protection_next_page_zero_on_protected_branches_is_last_page(
+    connector: GitLabConnector,
+) -> None:
+    respx.get(BRANCH_URL).mock(return_value=httpx.Response(200, json={"name": "main"}))
+    list_route = respx.get(PROTECTED_LIST_URL).mock(
+        return_value=httpx.Response(200, json=[{"name": "main"}], headers={"X-Next-Page": "0"}),
+    )
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": False})
+
+    result = await _query_protection(connector)
+
+    assert list_route.call_count == 1
     record = result.records[0]
     assert record["protected"] is True
     assert record["reason"] == "status_checks_not_required"
@@ -618,6 +666,88 @@ async def test_branch_protection_follows_external_status_checks_pagination(conne
     assert record["required_contexts"] == ["ci/other", REQUIRED_CHECK_CONTEXT]
     assert record["reason"] == "required_by_app_only"
     assert record["enforced"] is False
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "header",
+    ["abc", "-1", "1.5", "2x"],
+    ids=["letters", "negative", "decimal", "trailing-garbage"],
+)
+async def test_branch_protection_malformed_next_page_on_external_status_checks_is_unknown(
+    connector: GitLabConnector,
+    header: str,
+) -> None:
+    _mock_branch_and_protection()
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": True})
+    respx.get(EXTERNAL_CHECKS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"id": 1, "name": "ci/other", "protected_branches": []}],
+            headers={"X-Next-Page": header},
+        ),
+    )
+
+    result = await _query_protection(connector)
+
+    record = result.records[0]
+    assert record == unreadable_protection_record(REQUIRED_CHECK_CONTEXT, "main", connector_type="gitlab")
+    assert record["state"] == "unknown"
+    assert record["reason"] == "protection_unreadable"
+
+
+@respx.mock
+async def test_branch_protection_next_page_zero_on_external_status_checks_is_last_page(
+    connector: GitLabConnector,
+) -> None:
+    _mock_branch_and_protection()
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": True})
+    checks_route = respx.get(EXTERNAL_CHECKS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"id": 1, "name": REQUIRED_CHECK_CONTEXT, "protected_branches": []}],
+            headers={"X-Next-Page": "0"},
+        ),
+    )
+
+    result = await _query_protection(connector)
+
+    assert checks_route.call_count == 1
+    record = result.records[0]
+    assert record["status_checks_required"] is True
+    assert record["required_contexts"] == [REQUIRED_CHECK_CONTEXT]
+    assert record["reason"] == "required_by_app_only"
+
+
+@respx.mock
+async def test_branch_protection_strips_whitespace_around_next_page(connector: GitLabConnector) -> None:
+    _mock_branch_and_protection()
+    _mock_project({"id": 1, "only_allow_merge_if_all_status_checks_passed": True})
+    pages_seen: list[str] = []
+
+    def _list_pages(request: httpx.Request) -> httpx.Response:
+        page = request.url.params.get("page", "1")
+        pages_seen.append(page)
+        if page == "1":
+            return httpx.Response(
+                200,
+                json=[{"id": 1, "name": "ci/other", "protected_branches": []}],
+                headers={"X-Next-Page": " 2 "},
+            )
+        return httpx.Response(
+            200,
+            json=[{"id": 2, "name": REQUIRED_CHECK_CONTEXT, "protected_branches": []}],
+            headers={"X-Next-Page": " 0 "},
+        )
+
+    respx.get(EXTERNAL_CHECKS_URL).mock(side_effect=_list_pages)
+
+    result = await _query_protection(connector)
+
+    assert pages_seen == ["1", "2"]
+    record = result.records[0]
+    assert record["required_contexts"] == ["ci/other", REQUIRED_CHECK_CONTEXT]
+    assert record["reason"] == "required_by_app_only"
 
 
 @respx.mock

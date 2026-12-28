@@ -185,6 +185,25 @@ def _parse_next_page(response: httpx.Response) -> str | None:
     return str(page) if page > 0 else None
 
 
+def _parse_next_page_strict(response: httpx.Response) -> tuple[bool, str | None]:
+    """Parse ``X-Next-Page`` strictly for fail-closed protection reads.
+
+    Returns ``(valid, next_page)``. An absent or empty header, or ``"0"``,
+    means the last page (``valid=True``, ``next_page=None``). Any other
+    non-empty value must be a non-negative ASCII integer after stripping
+    surrounding whitespace; a malformed value (``"abc"``, ``"-1"``, ``"1.5"``)
+    returns ``(False, None)`` so the caller fails closed with
+    ``protection_unreadable`` instead of silently truncating the list.
+    """
+    value = response.headers.get("X-Next-Page", "").strip()
+    if not value:
+        return True, None
+    if not value.isascii() or not value.isdigit():
+        return False, None
+    page = int(value)
+    return True, (str(page) if page > 0 else None)
+
+
 def _request_id(response: httpx.Response) -> str | None:
     """Read GitLab's ``X-Request-Id`` header for support debugging.
 
@@ -1198,10 +1217,10 @@ class GitLabConnector(ConnectorBase):
         """Read a paginated project list endpoint, following ``X-Next-Page``.
 
         Requests 100 entries per page and aggregates every page. Returns
-        ``None`` when any page body is not a JSON list or more pages than the
-        bound are required, so the caller fails closed with
-        ``protection_unreadable`` — never advisory. HTTP errors propagate via
-        ``_call_api``.
+        ``None`` when any page body is not a JSON list, a non-empty
+        ``X-Next-Page`` header is malformed, or more pages than the bound are
+        required, so the caller fails closed with ``protection_unreadable`` —
+        never advisory. HTTP errors propagate via ``_call_api``.
         """
         page = "1"
         entries: list[Any] = []
@@ -1215,7 +1234,9 @@ class GitLabConnector(ConnectorBase):
             if body is None:
                 return None
             entries.extend(body)
-            next_page = _parse_next_page(response)
+            valid, next_page = _parse_next_page_strict(response)
+            if not valid:
+                return None
             if next_page is None:
                 return entries
             page = next_page
