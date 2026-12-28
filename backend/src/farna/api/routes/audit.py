@@ -62,7 +62,7 @@ from farna.core.evidence_pack.redaction import (
 from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
 from farna.core.evidence_pack.truncation import EventRetainer
 from farna.core.evidence_redaction import REDACTED_SENTINEL
-from farna.core.run_field_provenance import serialize_run_agent_provenance
+from farna.core.run_field_provenance import agent_pins_malformed, serialize_run_agent_provenance
 from farna.db.background import apply_background_grant
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -545,6 +545,7 @@ async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_i
             run,
             agent_provenance=agent_provenance,
             binding_snapshot=binding_snapshot,
+            agent_pins_malformed=agent_pins_malformed(snapshot),
         )
     }
 
@@ -562,6 +563,7 @@ async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UU
         run,
         agent_provenance=serialize_run_agent_provenance(snapshot, run=run),
         binding_snapshot=binding_snapshot,
+        agent_pins_malformed=agent_pins_malformed(snapshot),
     )
     redacted, redacted_fields = redact_run_record(record, classes)
     return {RUN_RECORD_FILE: canonical_json_bytes(redacted)}, redacted_fields
