@@ -1,5 +1,128 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T13:39:52Z",
+  "attempt": 0,
+  "base_sha": "1d67ad6337c544fa0544834d7e9278390a0ded29",
+  "batch_head_sha": "1d67ad6337c544fa0544834d7e9278390a0ded29",
+  "batch_id": "1798466429-919ef248",
+  "branch": "batch/1798466429-919ef248",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T14:00:30Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "4f12628381d03a38469e6f656436afe4a7d3b8e4",
+      "number": 4857,
+      "reason": "not approved",
+      "title": "feat(FAR-3568): onboarding runner preflight and immutable run snapshot"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "3833c9d1b93794a459efbf6d4fbd760c8b618fcc",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "4a1262b38afff4de4c1bdc706e59371d33212cb0",
+      "number": 4884,
+      "reason": "not approved",
+      "title": "feat(FAR-3403): run digest-pinned job container with enforcement sidecar"
+    },
+    {
+      "head_sha": "2f0087fa6c1ae4a755ea0d8ce61bf58081122753",
+      "number": 4885,
+      "reason": "not approved",
+      "title": "ci(FAR-3675): trim high-frequency workflow triggers and runner spend"
+    },
+    {
+      "head_sha": "652555556c1629070d6d7c30d978ac25d26df0fa",
+      "number": 4886,
+      "reason": "not approved",
+      "title": "ci(FAR-3674): narrow Helm runner replicas workflow triggers"
+    },
+    {
+      "head_sha": "86d9ec5dee4466e64fa4d90330c38f1e4656a5cf",
+      "number": 4887,
+      "reason": "not approved",
+      "title": "fix(FAR-3671): protect system administrator and non-member local accounts from SCIM and org-admin changes"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3624-trigger-snapshot-ownership",
+      "head_sha": "213a562382e35d16a0feb6758a36e08966346b4d",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: frontend",
+        "batch-carry-forward"
+      ],
+      "number": 4823,
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    },
+    {
+      "head_ref": "deliver/far-3647-archived-view",
+      "head_sha": "b7172daa1c3c5054d7a2b1fca7939cc8d9b030e3",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: frontend",
+        "batch-carry-forward"
+      ],
+      "number": 4871,
+      "title": "feat(FAR-3647): show archived pipelines in the Pipelines list"
+    },
+    {
+      "head_ref": "deliver/far-3652-event-exclude",
+      "head_sha": "4f07801734ccb17db691e1d798365eb802a8e660",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "batch-carry-forward"
+      ],
+      "number": 4881,
+      "title": "feat(FAR-3652) [partial]: event_exclude_filters trigger config for manual-delivery dispatch guard"
+    },
+    {
+      "head_ref": "deliver/far-3653-attempt-caps",
+      "head_sha": "c1feced72b3bd99943392d95b7be6e31719defe3",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4880,
+      "title": "feat(FAR-3653) [partial]: cap attempts for transient infrastructure error codes"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T14:00:30Z",
   "version": 1
 }
