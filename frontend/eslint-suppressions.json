@@ -259,11 +259,6 @@
       "count": 1
     }
   },
-  "src/__tests__/systemMapsStoreCrud.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
-    }
-  },
   "src/__tests__/useAssistantStream.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 5

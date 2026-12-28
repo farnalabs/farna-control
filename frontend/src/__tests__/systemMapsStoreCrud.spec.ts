@@ -26,7 +26,15 @@ vi.mock('../composables/useCurrentUser', () => ({
   useCurrentUser: () => ({ isOperator: mockIsOperator, isSystemAdmin: mockIsSystemAdmin }),
 }))
 
+import type { components } from '../lib/api/schema'
 import { useSystemMapsStore } from '../stores/systemMaps'
+
+type SystemMapRevisionCreate = components['schemas']['SystemMapRevisionCreate']
+type RevisionPostOptions = { body: SystemMapRevisionCreate }
+
+function postBodyAt(callIndex: number): SystemMapRevisionCreate {
+  return (mockPost.mock.calls[callIndex][1] as RevisionPostOptions).body
+}
 
 describe('useSystemMapsStore CRUD', () => {
   beforeEach(() => {
@@ -338,7 +346,7 @@ describe('useSystemMapsStore CRUD', () => {
       'Manual save',
     )
 
-    const body = (mockPost.mock.calls[0][1] as any).body
+    const body = postBodyAt(0)
     expect(body.loop_configs).toEqual([{
       node_key: 'loop-node',
       target_signal: 'failure_rate',
@@ -384,7 +392,7 @@ describe('useSystemMapsStore CRUD', () => {
       'Manual save',
     )
 
-    expect((mockPost.mock.calls[0][1] as any).body.loop_configs).toEqual([])
+    expect(postBodyAt(0).loop_configs).toEqual([])
   })
 
   it('publishes a revision and reloads the map', async () => {
