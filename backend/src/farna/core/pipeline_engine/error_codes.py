@@ -36,16 +36,18 @@ class ErrorCodeSpec:
     executions of a run's graph this failure class may consume, the attempt that
     just failed included (so ``2`` means exactly one retry). ``None`` — the
     default — means no class-specific cap: the run's retry budgets alone bound
-    the attempts. Only a small set of transient infrastructure classes carry a
-    cap: ``sandbox.no_output_json`` (FAR-2562) and the harness infrastructure
-    classes ``harness.executor_failed``, ``harness.dispatch_failed``,
-    ``harness.heartbeat_stale`` and ``harness.worker_lost`` added by FAR-3653,
-    each capped at two executions.
+    the attempts. The capped entries are ``sandbox.no_output_json`` and the
+    harness infrastructure classes ``harness.executor_failed``,
+    ``harness.dispatch_failed``, ``harness.heartbeat_stale`` and
+    ``harness.worker_lost``, each capped at two executions.
 
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
-    non-retryable is never re-enabled by also carrying a cap. Only the run-level
-    retry decision reads it (``pipeline_engine.retry_policy``); presentation,
-    notification and analytics code continue to read ``retryable`` alone.
+    non-retryable is never re-enabled by also carrying a cap. The executor retry
+    paths read it (``pipeline_engine.retry_policy``); presentation,
+    notification and analytics code continue to read ``retryable`` alone. The
+    executor retry-policy path enforces the cap; the worker handoff node-start
+    policy, the heartbeat-stale reset/re-enqueue, the dispatcher-reconcile
+    backstop and the direct terminalisation writers do not consult it yet.
     """
 
     error_class: str
@@ -416,12 +418,6 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Sandbox SDK task was cancelled.",
     ),
-    # FAR-3653: these four transient infrastructure harness classes each carry
-    # ``max_attempts=2`` — two executions, exactly one retry — the same bounded
-    # allowance as ``sandbox.no_output_json``. A persistent fault re-hits the
-    # same wall, so one retry keeps recovery for a genuine transient while
-    # bounding the spend. ``harness.executor_heartbeat_lost`` and
-    # ``harness.sdk_task_cancelled`` are deliberately left uncapped.
     _CODE_HARNESS_EXECUTOR_FAILED: ErrorCodeSpec(
         error_class="harness",
         retryable=True,
@@ -448,8 +444,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     # fallback and analytics buckets it as its own class, distinct from
     # ``harness.dispatch_failed`` (never dispatched). Transient like the
     # sibling harness codes; warning-level — a frozen heartbeat usually means
-    # a wedged worker or a DB storm, both worth watching. Capped at two
-    # executions per FAR-3653.
+    # a wedged worker or a DB storm, both worth watching.
     _CODE_HARNESS_HEARTBEAT_STALE: ErrorCodeSpec(
         error_class="harness",
         retryable=True,
@@ -463,7 +458,6 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     # re-dispatch". Transient like the sibling harness codes (the run is
     # reset to pending for re-dispatch, not terminal-failed); warning-level
     # because every deploy that kills an in-flight run should be visible.
-    # Capped at two executions per FAR-3653.
     _CODE_HARNESS_WORKER_LOST: ErrorCodeSpec(
         error_class="harness",
         retryable=True,
