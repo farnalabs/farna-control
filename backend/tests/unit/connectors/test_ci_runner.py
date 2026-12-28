@@ -314,7 +314,7 @@ async def test_gh_get_run_logs_cursor_at_end_returns_no_next_cursor(gh_runner):
         return_value=httpx.Response(200, text="line1\nline2\nline3\n"),
     )
     logs = await gh_runner.get_run_logs("owner/repo/12345", cursor="3")
-    assert logs.lines == []
+    assert not logs.lines
     assert logs.next_cursor is None
 
 
