@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "2fd785e6b386dd8a461fdd5fb309ecb459aeb0be",
-  "batch_head_sha": "2fd785e6b386dd8a461fdd5fb309ecb459aeb0be",
+  "batch_head_sha": "88a13407caa8f2688195b64f5290fc12c72f3be6",
   "batch_id": "1798471829-326d9d94",
   "branch": "batch/1798471829-326d9d94",
-  "checkpointed_at": "2026-12-28T15:30:41Z",
+  "checkpointed_at": "2026-12-28T15:30:46Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-28T15:30:46Z",
+      "head_sha": "88a13407caa8f2688195b64f5290fc12c72f3be6",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 4893
+    }
+  ],
   "created_at": "2026-12-28T15:30:29Z",
   "dispatched_at": null,
   "excluded": [
@@ -59,12 +67,7 @@
       "title": "feat(FAR-3656) [partial]: show admins which SCIM changes were rejected"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3690-variant-snapshot",
       "head_sha": "c6e6a66965b0821b432e0f766881f3701277f131",
@@ -75,7 +78,13 @@
       ],
       "number": 4893,
       "title": "fix(FAR-3690): refuse another pipeline's snapshot when saving a variant group"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3670-pr-gate",
       "head_sha": "8f63683b97e90920da9f9f1de6a4d97e3902beda",
@@ -105,6 +114,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T15:30:41Z",
+  "updated_at": "2026-12-28T15:30:46Z",
   "version": 1
 }
