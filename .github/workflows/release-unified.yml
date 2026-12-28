@@ -7344,9 +7344,9 @@ jobs:
   # pinned runner-opencode digest the cut used.
   #
   # FAR-3108: this job DISPATCHES bundle-release.yml as its own run instead of
-  # calling it as a reusable `workflow_call`. The reusable call added by #4102
-  # was reverted after it made the entire workflow fail to start
-  # (startup_failure, zero jobs); the restore dispatches instead. The dispatched
+  # calling it as a reusable `workflow_call`. The reusable-workflow form added
+  # by #4102 was reverted after release-unified.yml failed to start
+  # (startup_failure, zero jobs); this restore dispatches instead. The dispatched
   # run is a first-class, separately-visible run that reads the repository
   # secrets itself; this job only dispatches it, resolves the run it created,
   # and awaits its conclusion (bounded). bundle-release.yml is idempotent: when

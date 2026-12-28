@@ -4150,8 +4150,8 @@ def test_recreate_release_instance_bad_inputs_report_dispatched_false(tmp_path: 
 # FAR-3105 / FAR-3108: the bundle workflow is a dispatch target for an
 # already-promoted version. The promote-publishes-bundle wiring added by
 # FAR-3105 (#4102) as a reusable-workflow call was reverted under FAR-3108
-# because it stopped release-unified.yml from starting; the restore makes the
-# promote path DISPATCH bundle-release.yml as its own run instead, and
+# after release-unified.yml stopped starting; the restore makes the promote
+# path DISPATCH bundle-release.yml as its own run instead, and
 # scripts/publish_bundle_release.py stays as the recovery for an
 # already-promoted version whose bundle is missing.
 # ---------------------------------------------------------------------------
@@ -4170,10 +4170,11 @@ def _triggers(workflow: dict[str, Any]) -> dict[str, Any]:
 
 def test_release_unified_publishes_the_bundle_on_promote() -> None:
     # FAR-3108: the promote path dispatches bundle-release.yml instead of
-    # calling it as a reusable `workflow_call`. #4102's nested reusable call
-    # made release-unified.yml fail to start (startup_failure, zero jobs) for
-    # every dispatch mode, so the restore keeps promote dispatch-only: this job
-    # must be a plain job that dispatches the bundle run and awaits it.
+    # calling it as a reusable `workflow_call`. The promote-bundle reusable
+    # wiring added by #4102 was reverted after release-unified.yml failed to
+    # start (startup_failure, zero jobs) for every dispatch mode, so the
+    # restore keeps promote dispatch-only: this job must be a plain job that
+    # dispatches the bundle run and awaits it.
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
 
@@ -4249,16 +4250,16 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
 
 
 def test_only_the_cut_and_rehearsal_paths_call_bundle_release_as_a_reusable_workflow() -> None:
-    """A nested reusable `uses:` call broke startup; keep promote dispatch-only.
+    """The reusable promote wiring was reverted after a startup failure; keep promote dispatch-only.
 
-    FAR-3108: adding ONE nested reusable-workflow call to release-unified.yml
-    made the entire workflow fail to start (startup_failure, zero jobs) for
-    every dispatch mode. A blanket "no reusable call anywhere" guard cannot
-    hold because the cut/recut (`bundle`) and rehearsal (`dry-run-bundle`)
-    paths are legitimate pre-existing reusable calls. So pin the precise
-    invariant instead: the reusable `bundle-release.yml` callers are exactly
-    the two paths that predate the regression, they stay build-only, and the
-    promote path is NOT among them.
+    FAR-3108: the nested reusable-workflow promote wiring was added by #4102
+    and the entire workflow stopped starting (startup_failure, zero jobs) for
+    every dispatch mode, so it was reverted. A blanket "no reusable call
+    anywhere" guard cannot hold because the cut/recut (`bundle`) and rehearsal
+    (`dry-run-bundle`) paths are legitimate pre-existing reusable calls. So pin
+    the precise invariant instead: the reusable `bundle-release.yml` callers
+    are exactly the two paths that predate the regression, they stay
+    build-only, and the promote path is NOT among them.
     """
     workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
