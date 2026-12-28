@@ -38,20 +38,32 @@ Scenarios tagged `@awaiting-implementation` describe behaviour that is not
 implemented yet and are deliberately deselected; the exact set is pinned by
 `test_awaiting_implementation_set_is_pinned` in
 `backend/tests/architecture/test_test_suite_safety_nets.py`, so tagging or
-untagging one is a reviewed change. The remaining scenarios execute: pytest
-collects 2043 scenario items (2027 executing headings, with `Scenario Outline`
-expansion), or 2045 test items including the two guards here.
+untagging one is a reviewed change. The remaining scenarios reconcile as
+follows:
+
+- 2027 executing scenario headings exist under `backend/tests/bdd/features/`.
+- 4 of those are in `features/hitl/reject.feature`, whose step module lives in
+  `tests/integration/test_hitl_reject_bdd.py`; `pytest tests/bdd/` does not
+  collect them, leaving 2023 collected headings.
+- 6 of the 2023 collected headings are `Scenario Outline` headings that expand
+  to 26 example rows, so `pytest tests/bdd/` collects
+  2023 - 6 + 26 = 2043 scenario items, or 2045 test items including the two
+  guards here.
 
 Two guards in `backend/tests/bdd/steps/test_bdd_suite_inventory.py` keep the
 run set honest:
 
-- every string-literal `scenarios(...)` registration in `backend/tests/bdd/`
-  must point at an existing `.feature` file (a missing file behind
-  `contextlib.suppress` would silently run zero scenarios), with one pinned
-  pre-existing missing target: the Google Docs feature, for which no connector
-  exists under `backend/src/farna/connectors`;
-- the number of executing scenario headings must stay at or above the restored
-  count of 2027 (22 `@awaiting-implementation` scenarios are deselected).
+- every `scenarios(...)` registration in `backend/tests/bdd/` (string literals
+  and module-level constant/directory targets such as
+  `scenarios(_features_dir)`) must point at an existing `.feature` file or a
+  directory containing one (a missing target behind `contextlib.suppress` would
+  silently run zero scenarios), with one pinned pre-existing missing target:
+  the Google Docs feature, for which no connector exists under
+  `backend/src/farna/connectors`;
+- the number of executing scenario headings collected by `pytest tests/bdd/`
+  (which excludes integration-hosted features such as
+  `features/hitl/reject.feature`) must stay at or above the restored count of
+  2023 (22 `@awaiting-implementation` scenarios are deselected).
 
 `backend/tests/architecture/test_product_map_feature_gaps.py` separately
 fails on any `.feature` file under `backend/tests/bdd/features/` that no step
@@ -83,8 +95,9 @@ pre-create the `alembic_version` table, set `DATABASE_URL`, `REDIS_URL`,
 
 ## Demo mode flag
 
-The retired legacy demo-mode flag (the old `MODULO`-prefixed `DEMO_MODE`
-variable) is rejected in documentation by `scripts/check_doc_validity.py`.
+`scripts/check_doc_validity.py` rejects the old contiguous spelling of the
+retired legacy demo-mode environment variable and reports it as
+`FARNA_CONTROL_DEMO_MODE`.
 Demo configuration uses the `FARNA_CONTROL_DEMO_*` variables
 (`FARNA_CONTROL_DEMO_ENABLED`, `FARNA_CONTROL_DEMO_USER`,
 `FARNA_CONTROL_DEMO_PASSWORD`, `FARNA_CONTROL_DEMO_TOKEN_MINUTES`) and the
