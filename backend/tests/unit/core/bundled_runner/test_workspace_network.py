@@ -55,6 +55,7 @@ class _FakeNetworkEngine:
     """A fake Docker engine boundary recording the typed calls it receives."""
 
     exists: bool = False
+    internal: bool = True
     inspect_error: BaseException | None = None
     create_error: BaseException | None = None
     #: What the engine reports on a re-inspect after a create conflict.
@@ -63,22 +64,27 @@ class _FakeNetworkEngine:
     create_materialises: bool = True
     inspect_calls: list[str] = field(default_factory=list)
     create_calls: list[str] = field(default_factory=list)
+    create_internal_calls: list[bool] = field(default_factory=list)
     closed: bool = False
 
-    async def network_exists(self, name: str) -> bool:
+    async def network_inspect(self, name: str) -> dict[str, Any] | None:
         self.inspect_calls.append(name)
         if self.inspect_error is not None:
             raise self.inspect_error
-        if self.exists_after_conflict is not None and self.create_calls:
-            return self.exists_after_conflict
-        return self.exists
+        exists = self.exists_after_conflict if self.exists_after_conflict is not None and self.create_calls else self.exists
+        return {"Name": name, "Internal": self.internal} if exists else None
 
-    async def create_network(self, name: str) -> None:
+    async def network_exists(self, name: str) -> bool:
+        return await self.network_inspect(name) is not None
+
+    async def create_network(self, name: str, *, internal: bool = False) -> None:
         self.create_calls.append(name)
+        self.create_internal_calls.append(internal)
         if self.create_error is not None:
             raise self.create_error
         if self.create_materialises:
             self.exists = True
+            self.internal = internal
 
     async def close(self) -> None:
         self.closed = True
@@ -192,6 +198,106 @@ async def test_create_conflict_without_the_network_is_still_a_failure() -> None:
 
     assert report.state == "failed"
     assert "409" in report.detail
+
+
+async def test_ensure_creates_an_internal_bridge_for_the_mediated_network() -> None:
+    engine = _FakeNetworkEngine(exists=False, internal=False)
+
+    report = await ensure_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "created"
+    assert engine.create_calls == ["farna-runner-mediated"]
+    assert engine.create_internal_calls == [True]
+    assert engine.internal is True
+
+
+async def test_ensure_accepts_an_existing_internal_mediated_network() -> None:
+    engine = _FakeNetworkEngine(exists=True, internal=True)
+
+    report = await ensure_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "present"
+    assert not engine.create_calls
+
+
+async def test_ensure_refuses_an_existing_non_internal_mediated_network() -> None:
+    engine = _FakeNetworkEngine(exists=True, internal=False)
+
+    report = await ensure_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "misconfigured"
+    assert "NOT internal" in report.detail
+    assert not engine.create_calls
+
+
+async def test_ensure_conflict_on_non_internal_network_is_not_success() -> None:
+    engine = _FakeNetworkEngine(
+        exists=False,
+        internal=False,
+        create_error=aiodocker.exceptions.DockerError(409, "conflict"),
+        exists_after_conflict=True,
+    )
+
+    report = await ensure_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "misconfigured"
+    assert "NOT internal" in report.detail
+
+
+async def test_inspect_reports_non_internal_mediated_network_as_misconfigured() -> None:
+    engine = _FakeNetworkEngine(exists=True, internal=False)
+
+    report = await inspect_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "misconfigured"
+    assert "NOT internal" in report.detail
+
+
+async def test_inspect_reports_internal_mediated_network_present() -> None:
+    engine = _FakeNetworkEngine(exists=True, internal=True)
+
+    report = await inspect_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "present"
+
+
+def test_mediated_network_boot_helper_creates_internal_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.delenv("FARNA_CONTROL_EGRESS_MEDIATED_NETWORK", raising=False)
+    engine = _FakeNetworkEngine(exists=False, internal=False)
+
+    report = workspace_network_module.ensure_mediated_network_at_boot(boundary=engine)
+
+    assert report.state == "created"
+    assert engine.create_calls == ["farna-runner-mediated"]
+    assert engine.create_internal_calls == [True]
+
+
+def test_mediated_network_helpers_surface_a_misconfigured_mediation_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "sometimes")
+    engine = _FakeNetworkEngine(exists=False)
+
+    inspected = workspace_network_module.inspect_mediated_network(boundary=engine)
+    ensured = workspace_network_module.ensure_mediated_network_at_boot(boundary=engine)
+
+    assert inspected.state == "misconfigured"
+    assert ensured.state == "misconfigured"
+    assert "FARNA_CONTROL_EGRESS_MEDIATION" in inspected.detail
+    assert not engine.inspect_calls
+
+
+async def test_internal_check_refuses_a_boundary_that_cannot_report_the_plausible_shape() -> None:
+    class _ExistsOnlyEngine:
+        async def network_exists(self, _name: str) -> bool:
+            return True
+
+        async def create_network(self, _name: str, *, internal: bool = False) -> None:
+            pass
+
+    report = await inspect_workspace_network("farna-runner-mediated", boundary=_ExistsOnlyEngine(), internal=True)
+
+    assert report.state == "unreachable"
+    assert "cannot verify whether a network is internal" in report.detail
 
 
 async def test_cancellation_is_never_swallowed() -> None:
@@ -385,6 +491,25 @@ async def test_real_boundary_creates_a_bridge_network_by_name() -> None:
     await boundary.create_network(_NETWORK)
 
     assert networks.created == [{"Name": _NETWORK, "Driver": "bridge", "CheckDuplicate": True}]
+
+
+async def test_real_boundary_creates_an_internal_bridge_network() -> None:
+    networks = _FakeNetworks()
+    boundary, _client = _boundary_with(networks)
+
+    await boundary.create_network(_NETWORK, internal=True)
+
+    assert networks.created == [{"Name": _NETWORK, "Driver": "bridge", "CheckDuplicate": True, "Internal": True}]
+
+
+async def test_real_boundary_network_inspect_returns_none_on_404_and_mapping_on_success() -> None:
+    missing, _client = _boundary_with(_FakeNetworks(get_error=aiodocker.exceptions.DockerError(404, "missing")))
+    present, _client2 = _boundary_with(_FakeNetworks())
+
+    assert await missing.network_inspect(_NETWORK) is None
+    inspected = await present.network_inspect(_NETWORK)
+    assert inspected is not None
+    assert not inspected
 
 
 async def test_real_boundary_close_releases_the_client() -> None:

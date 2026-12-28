@@ -92,11 +92,29 @@ services:
   farna-control:
     environment:
       FARNA_CONTROL_DOCKER_HOST: tcp://docker-socket-proxy:2375
+      FARNA_CONTROL_EGRESS_BROKER_URL: http://farna-control:8000
     # Start the endpoint before the app. `service_started` only orders startup;
     # the proxy has no healthcheck of its own and is ready immediately.
     depends_on:
       docker-socket-proxy:
         condition: service_started
+      egress-mediator:
+        condition: service_started
+
+  egress-mediator:
+    # The only way out of the internal mediated job network (FAR-3369). Uses
+    # the SAME release image as the all-in-one app (the packaging step pins the
+    # tag on both services). No database, Docker socket or provider credential.
+    image: ghcr.io/farnalabs/farna-control:${TAG:?TAG is required - set the Farna Control version you intend to run}
+    command: ["python", "-m", "farna.core.egress_mediator"]
+    restart: unless-stopped
+    environment:
+      FERNET_KEY: ${FERNET_KEY:?FERNET_KEY is required - see .env.prod.example for how to generate a valid Fernet key}
+      FERNET_KEY_OLD: ${FERNET_KEY_OLD:-}
+      FARNA_CONTROL_EGRESS_BROKER_URL: http://farna-control:8000
+    networks:
+      - default
+      - farna-runner-mediated
 
   runner-workspace-network-holder:
     # Network-reference holder only: it starts, exits 0 and stays exited. It
@@ -116,3 +134,9 @@ networks:
     # stable name.
     driver: bridge
     name: modulo-runner-workspace
+  farna-runner-mediated:
+    # Internal network for default (mediated) jobs. It has no route out; only
+    # egress-mediator is attached to both this network and `default`.
+    driver: bridge
+    internal: true
+    name: farna-runner-mediated

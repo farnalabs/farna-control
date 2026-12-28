@@ -28,9 +28,12 @@ Named sources that do not exist on this release stay honest:
   the available per-fact evidence, exposed under ``credential_scope`` and
   ``run_scope``.
 * The frozen environment profile's network policy and runtime tier drive the
-  ``egress_posture`` resolution through the canonical FAR-1690 typed resolver;
-  node-level egress overrides live in the snapshot graph, not in the binding
-  snapshot, and the value states that scope explicitly.
+  ``egress_posture`` resolution through the canonical FAR-1690 typed resolver,
+  with the same Docker mediation decision the dispatch path uses; node-level
+  egress overrides live in the snapshot graph, not in the binding snapshot, and
+  the value states that scope explicitly. A misconfigured mediation mode or
+  mediated-network name is recorded as a refusal rather than silently reading
+  as unmediated.
 """
 
 from __future__ import annotations
@@ -503,19 +506,43 @@ def _egress_posture_record(parsed: _ParsedBindingSnapshot) -> ProvenanceRecord:
     provider_type = parsed.provider_type
     network_policy = parsed.network_policy
     tier = parsed.runtime_tier or "unknown"
-    from farna.core.pipeline_engine.egress import resolve_egress
+    from farna.core.egress_mediation import (
+        EgressMediationMisconfiguredError,
+        docker_tier_is_mediated,
+        mediated_network_name,
+    )
+    from farna.core.pipeline_engine.egress import EgressPosture, EgressResolution, resolve_egress
+
+    mediation_error: str | None = None
+    try:
+        mediated = docker_tier_is_mediated(tier)
+        if mediated:
+            mediated_network_name()
+    except EgressMediationMisconfiguredError as exc:
+        mediated = False
+        mediation_error = str(exc)
 
     resolution = resolve_egress(
         node_egress_policy=None,
         node_egress_allowlist=None,
         profile_network_policy=network_policy,
         tier=tier,
+        mediated=mediated,
     )
+    if mediation_error is not None:
+        resolution = EgressResolution(
+            policy=resolution.policy,
+            allowlist=resolution.allowlist,
+            refusal=mediation_error,
+            posture=EgressPosture.NONE,
+        )
     value = {
         "scope": _EGRESS_SCOPE,
         "provider_type": provider_type,
         "runtime_tier": tier,
         "profile_network_policy": network_policy,
+        "mediated": mediated,
+        "mediation_error": mediation_error,
         "policy": resolution.policy,
         "posture": resolution.posture.value,
         "refusal": resolution.refusal,

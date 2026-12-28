@@ -94,7 +94,11 @@ provisions the workspace with `--network=none` (loopback only).
 
 **Mediation is the Docker bounded-egress path; unmediated is an explicit
 opt-out.** The mediator is a self-hosted deployment process that holds no
-provider credentials and does not need database or Docker access. A deployment
+provider credentials and does not need database or Docker access. The compose
+overlay starts it on the same release image and creates the internal job
+network for a single-host stack; a remote Docker engine needs its own
+mediator and internal network on that engine (see
+`docs/operations/bundled-runner-rented-compute.md`). A deployment
 must run it and make it reachable at `FARNA_CONTROL_EGRESS_MEDIATOR_URL`
 (default `http://egress-mediator:3128`, health at `/health`) with the same
 token-signing key as the control plane. The mediator resolves the job-facing

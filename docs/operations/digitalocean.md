@@ -238,9 +238,15 @@ DigitalOcean steps.
    addresses). Never expose port 2375 publicly.
 2. **Install Docker** on the Droplet and deploy the filtered socket proxy from
    `deploy/compose/runner.yml` in front of the engine, with the socket mounted
-   read-only and no host-published ports facing the public interface. Create the
-   dedicated workspace bridge network exactly as in Step 3 of
-   `docs/operations/bundled-runner-rented-compute.md`.
+   read-only and no host-published ports facing the public interface. Create
+   the internal `farna-runner-mediated` network (with `Internal: true`) and the
+   `modulo-runner-workspace` bridge exactly as in Step 3 of
+   `docs/operations/bundled-runner-rented-compute.md`. That step also explains
+   how to run the egress mediator on the Droplet attached to the internal
+   network with the `egress-mediator` alias, reachable by the control plane at
+   the probe URL, and able to reach the configured job-facing broker origin.
+   Do not expose the raw Docker socket or publish the mediator publicly for
+   this shape.
 3. **Configure TLS or mutual TLS** per §8 of
    `docs/security/bundled-runner-operator-guide.md`: port 2376, `ca.pem`,
    `cert.pem` and `key.pem` in the certificate directory, and the daemon started
@@ -268,9 +274,10 @@ DigitalOcean steps.
    ```
 
    If the `DOCKER-ISOLATION` chains are absent, add the host-firewall
-   mitigation from `docs/operations/bundled-runner-rented-compute.md` §3 (allow
-   the proxy port only from the Farna Control host; drop traffic from the
-   workspace bridge subnet toward the default bridge and host-published ports).
+   mitigation from    `docs/operations/bundled-runner-rented-compute.md` §3 (allow
+   the proxy port and any mediator probe port only from the Farna Control host;
+   keep the internal mediated network internal and drop traffic from runner
+   subnets toward the default bridge and host-published ports).
 6. **Verify the endpoint.** After restart, the boot seed creates the "Bundled
    Runner (Docker)" environment profile when the endpoint passes the TLS gate.
    Run the profile test (`POST /api/v1/environment-profiles/<id>/test`) and a
@@ -279,8 +286,13 @@ DigitalOcean steps.
 
 ### Droplet limitations (T2b)
 
-- **No per-workspace egress allowlist.** Workspace egress is permitted by
-  design; the only profile opt-out is `network_policy: none`.
+- **Mediated egress requires the Droplet-side mediator.** The default
+  `required` mode needs the egress mediator on an engine the jobs can reach
+  (see step 2): jobs join only the internal `farna-runner-mediated` network
+  and the mediator applies the sealed `outbound` or `selected` policy. Without
+  that mediator, either deploy it or explicitly select
+  `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`; the `network_policy: none`
+  opt-out remains available, but unsupported/unmediated egress is not bounded.
 - **Persistence is ephemeral.** Non-ephemeral persistence is not available for
   `runner_docker`.
 - **Flat cost.** The Droplet bills its hourly or monthly rate whether idle or

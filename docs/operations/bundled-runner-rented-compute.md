@@ -104,20 +104,39 @@ environment block) into a small compose file on the VM and `docker compose
 up -d`. The allowlist it enforces is documented in the trust-boundary doc
 (“Allowlist (endpoint → proxy config mapping)”) and is tested, not claimed.
 
-Also declare the workspace bridge on the VM – the dedicated
-`modulo-runner-workspace` bridge network – so workspace containers have a
-network to attach to at create-time:
+Declare BOTH runner networks on the VM, and run the egress mediator on an
+engine the jobs can reach. With the default
+`FARNA_CONTROL_EGRESS_MEDIATION=required`, broker-enabled jobs join ONLY the
+internal `farna-runner-mediated` network; `modulo-runner-workspace` is the
+bridge used only when an operator explicitly sets
+`FARNA_CONTROL_EGRESS_MEDIATION=unmediated`:
 
 ```bash
+docker network create --internal farna-runner-mediated
 docker network create modulo-runner-workspace
 ```
 
-This step is required for the shape in this document, where Farna Control
-itself does not run on the VM. A desktop/native launcher install also ensures
-the bridge at boot on the engine it is configured against (FAR-3050), but do
-not rely on that here: the deployment described above owns no launcher on this
-host, and the filtered proxy it reaches by default denies `/networks/*`, so
-the launcher-side ensure cannot create it through that endpoint either.
+The compose overlay on a single-host stack starts `egress-mediator` and creates
+these networks for you. For THIS remote-engine shape the overlay runs on the
+other host, so the VM needs its own mediator attached to
+`farna-runner-mediated` with the network alias `egress-mediator` (or an explicit
+`FARNA_CONTROL_EGRESS_MEDIATOR_URL` pointing at a name jobs can resolve). Run
+`python -m farna.core.egress_mediator` from the same release image with the
+same `FERNET_KEY` as the control plane, no provider credential and no Docker
+socket. Make its `/health` reachable from the control plane via
+`FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`, and make its
+`FARNA_CONTROL_EGRESS_BROKER_URL` origin reachable from the VM (set an explicit
+URL both the mediator and jobs can reach; the Docker loopback rewrite to
+`host.docker.internal` is for local Docker, not a remote VM). If you publish
+the mediator port for the health probe, firewall it to the control-plane host
+only. Without mediation, set `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`
+explicitly (not a bounded-egress configuration).
+
+A desktop/native launcher install owned by the control plane also ensures both
+networks at boot on the engine it is configured against (FAR-3050, FAR-3369),
+but do not rely on that here: the deployment described above owns no launcher
+on this host, and the filtered proxy it reaches by default denies `/networks/*`,
+so a launcher-side ensure cannot create them through that endpoint either.
 
 ### Step 4 – TLS for the endpoint (NON-OPTIONAL for non-loopback)
 
@@ -197,8 +216,10 @@ remote endpoint:
 2. Run a `sandbox_agent` node bound to the seeded **“Bundled Runner
    (Docker)”** profile (llm mode with a stub model backend, or script
    mode). Watch on the VM:
-   - the workspace container appears on `modulo-runner-workspace` with the
-     hardening config (read-only rootfs, dropped caps, uid 1001);
+   - the workspace container appears on the internal `farna-runner-mediated`
+     network (or `modulo-runner-workspace` only when mediation is explicitly
+     unmediated) with the hardening config (read-only rootfs, dropped caps,
+     uid 1001), and reaches public destinations only through the mediator;
    - live output streams mid-exec;
    - `output.json` is collected;
    - the container is destroyed at teardown.
@@ -236,14 +257,18 @@ non-negotiable for the shape to hold:
    host removes the question entirely), and engine-level breakouts are
    engine-level. One deployment per engine, or set
    `FARNA_CONTROL_RUNNER_MACHINE_ID` when sharing (operator guide §6).
-4. **The workspace bridge network.** Workspaces attach to the dedicated
-   `modulo-runner-workspace` bridge ONLY, at create-time via
-   `NetworkingConfig` – they never join the compose/backend network and
-   never resolve the proxy's DNS name (engine-guaranteed, hard-asserted).
-   Declare it on the VM (step 3). The `workspace_network` value is
-   validated at three layers (CRUD, dispatch, provider – FAR-1020,
-   trust-boundary doc); only plain deployment-owned bridge names are
-   accepted.
+4. **The job network and mediator.** With mediation required (the default),
+   broker-enabled workspaces attach ONLY to the internal
+   `farna-runner-mediated` network at create-time via `NetworkingConfig`, and
+   reach the outside only through the VM-side mediator described in step 3.
+   They never join the compose/backend network and never resolve the proxy's
+   DNS name (engine-guaranteed, hard-asserted). The internal network must be
+   created with `Internal: true`; a same-named non-internal network is a
+   misconfiguration. The `modulo-runner-workspace` bridge is used only for
+   `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`; declare both on the VM
+   (step 3). The `workspace_network` value is validated at three layers (CRUD,
+   dispatch, provider – FAR-1020, trust-boundary doc); only plain
+   deployment-owned bridge names are accepted.
 5. **The engine-dependent bridge-isolation caveat – VERIFY IT (see below).**
 
 ### Bridge isolation is engine-dependent – verify, then mitigate

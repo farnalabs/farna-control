@@ -1077,23 +1077,27 @@ def _establish_docker_endpoint() -> None:
 
 
 def _ensure_runner_workspace_network() -> None:
-    """Ensure the Bundled Runner workspace bridge network exists (FAR-3050).
+    """Ensure the Bundled Runner networks exist (FAR-3050, FAR-3369).
 
-    Compose installs declare the runner workspace bridge in
-    ``deploy/compose/runner.yml``; a NATIVE launcher install owns the engine
-    directly and nothing created it, so the first ``sandbox_agent`` run against
-    the seeded Bundled Runner profile failed at container create with a
-    ``network not found`` error.
+    Compose installs declare the workspace bridge and the internal mediated
+    job network in ``deploy/compose/runner.yml``; a NATIVE launcher install
+    owns the engine directly and nothing created them, so the first
+    ``sandbox_agent`` run against the seeded Bundled Runner profile failed at
+    container create with a ``network not found`` error.
 
-    Idempotent and best-effort by design: the ensure is a no-op when the
-    network already exists (which is what a compose-adjacent install and every
-    later boot see) and it NEVER raises, so a missing or stopped Docker engine
-    cannot stop the launcher booting Postgres, Redis and the API. The outcome is
-    logged here and reported per-check by ``farna-control doctor``.
+    Idempotent and best-effort by design: each ensure is a no-op when its
+    network already exists with the required shape, and NEITHER raises, so a
+    missing or stopped Docker engine cannot stop the launcher booting
+    Postgres, Redis and the API. Outcomes are logged here and reported by
+    ``farna-control doctor``.
     """
-    from farna.core.bundled_runner.workspace_network import ensure_workspace_network_at_boot
+    from farna.core.bundled_runner.workspace_network import (
+        ensure_mediated_network_at_boot,
+        ensure_workspace_network_at_boot,
+    )
 
     ensure_workspace_network_at_boot()
+    ensure_mediated_network_at_boot()
 
 
 # ---------------------------------------------------------------------------

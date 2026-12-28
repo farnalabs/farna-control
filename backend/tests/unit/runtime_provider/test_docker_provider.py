@@ -16,6 +16,7 @@ from farna.core import egress_mediation
 from farna.core.egress_broker import SEALED_EGRESS_OUTBOUND, SEALED_EGRESS_SELECTED, SealedEgressPolicy
 from farna.core.egress_mediation import (
     DEFAULT_MEDIATED_NETWORK,
+    EgressMediationMisconfiguredError,
     EgressMediatorUnavailableError,
     EgressUnmediatedPathError,
     EgressWorkspaceNetworkRefusedError,
@@ -276,6 +277,27 @@ async def test_create_workspace_mediated_refuses_when_mediator_unavailable(
 
     assert exc_info.value.error_code == "egress.mediator_unavailable"
     mock_docker_client.containers.create.assert_not_called()
+    assert not provider._workspaces
+
+
+async def test_create_workspace_mediated_missing_network_is_misconfigured(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+    fake_docker_error: type[_FakeDockerError],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.setattr("farna.core.runtime_provider.docker.assert_mediator_available", AsyncMock())
+    missing = fake_docker_error(404, "network farna-runner-mediated not found")
+    missing.status = 404
+    mock_docker_client.containers.create = AsyncMock(side_effect=missing)
+    spec = _make_spec(egress_policy="outbound", egress_broker_enabled=True)
+
+    with pytest.raises(EgressMediationMisconfiguredError) as exc_info:
+        await provider.create_workspace(spec)
+
+    assert exc_info.value.error_code == "egress.mediation_misconfigured"
+    assert DEFAULT_MEDIATED_NETWORK in str(exc_info.value)
     assert not provider._workspaces
 
 

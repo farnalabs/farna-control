@@ -309,6 +309,8 @@ class DoctorProbes:
     # an honest skip — test doubles and a not-yet-bootstrapped launcher have
     # no Docker engine to ask).
     runner_workspace_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
+    # READ-ONLY inspect of the internal mediated job network.
+    runner_mediated_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
     # The OS-sandboxed local runner status, or None when not wired.
     local_runner_status: Callable[[], Any] | None = field(default=None)
 
@@ -1050,15 +1052,14 @@ def _summarise_provider_results(results: list[dict[str, Any]]) -> CheckResult:
 
 
 def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
-    """Check 23 (FAR-3050) — the Bundled Runner workspace bridge network exists.
+    """Check 23 (FAR-3050) - the Bundled Runner networks exist.
 
-    Every workspace container is attached at create-time to the dedicated
-    runner workspace bridge. Compose installs declare it in
-    ``deploy/compose/runner.yml``; a NATIVE launcher install owns its Docker
-    engine directly, and the launcher now ensures the network at boot
+    Verifies both the workspace bridge and the internal mediated job network
+    (which must report ``Internal: true``). Compose overlays declare both; a
+    native launcher install ensures them at boot
     (``farna.core.bundled_runner.workspace_network``). This check is the
-    operator-facing verdict on the same fact, and it is READ-ONLY — a doctor
-    run never creates the network.
+    operator-facing verdict on the same facts, and it is READ-ONLY - a doctor
+    run never creates a network.
 
     Never a silent pass: a reachable engine that has no such network FAILS the
     check (that is precisely the state where every ``sandbox_agent`` run dies
@@ -1067,19 +1068,35 @@ def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorP
     naming the reason instead of a green row. Only an unwired probe (test
     doubles, a not-yet-bootstrapped launcher) reports an honest skip.
     """
-    if probes.runner_workspace_network is None:
-        return CheckResult("runner-network", True, "runner workspace-network probe not wired — check skipped")
-    try:
-        report = probes.runner_workspace_network()
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        _log.warning("runner_workspace_network probe failed", exc_info=True)
-        # Never a silent pass. Only the exception type is safe to echo: the
-        # engine URL can carry credentials (the health probe scrubs them for
-        # the same reason).
-        return CheckResult("runner-network", False, f"runner workspace-network probe failed: {type(exc).__name__}")
-    return _runner_network_result(report)
+    configured = [
+        ("workspace", probes.runner_workspace_network),
+        ("mediated", probes.runner_mediated_network),
+    ]
+    active = [(label, probe) for label, probe in configured if probe is not None]
+    if not active:
+        return CheckResult("runner-network", True, "runner workspace-network probe not wired - check skipped")
+    results: list[tuple[str, CheckResult]] = []
+    for label, probe in active:
+        try:
+            report = probe()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("runner_%s_network probe failed", label, exc_info=True)
+            # Never a silent pass. Only the exception type is safe to echo:
+            # the engine URL can carry credentials.
+            phrase = "workspace-network" if label == "workspace" else "mediated-network"
+            results.append((label, CheckResult("runner-network", False, f"runner {phrase} probe failed: {type(exc).__name__}")))
+            continue
+        results.append((label, _runner_network_result(report)))
+    if len(results) == 1:
+        return results[0][1]
+    detail = "; ".join(f"{label}: {result.detail}" for label, result in results)
+    if any(not result.ok for _label, result in results):
+        return CheckResult("runner-network", False, detail)
+    if any(result.warning for _label, result in results):
+        return CheckResult("runner-network", True, detail, warning=True)
+    return CheckResult("runner-network", True, detail)
 
 
 def _runner_network_result(report: "WorkspaceNetworkReport") -> CheckResult:
@@ -1088,17 +1105,17 @@ def _runner_network_result(report: "WorkspaceNetworkReport") -> CheckResult:
         # The doctor only ever inspects; an `created` report can only come from
         # a caller that reused the mapping on an ensure result.
         return CheckResult("runner-network", True, report.detail)
-    if report.state == "missing":
+    if report.state in ("missing", "misconfigured"):
         return CheckResult("runner-network", False, report.detail)
     if report.state == "not_applicable":
         return CheckResult(
             "runner-network",
             True,
-            f"no Docker engine configured — the Bundled Runner tier is unavailable and there is no workspace network to verify ({report.detail})",
+            f"no Docker engine configured - the Bundled Runner tier is unavailable and there is no workspace network to verify ({report.detail})",
             warning=True,
         )
     if report.state == "unreachable":
-        return CheckResult("runner-network", True, f"could not verify the runner workspace network — {report.detail}", warning=True)
+        return CheckResult("runner-network", True, f"could not verify the runner workspace network - {report.detail}", warning=True)
     return CheckResult("runner-network", False, report.detail)
 
 
@@ -1112,6 +1129,13 @@ def _runner_workspace_network_probe() -> "WorkspaceNetworkReport":
     from farna.core.bundled_runner.workspace_network import inspect_workspace_network, run_workspace_network
 
     return run_workspace_network(inspect_workspace_network)
+
+
+def _runner_mediated_network_probe() -> "WorkspaceNetworkReport":
+    """Synchronous read-only probe for the internal mediated job network."""
+    from farna.core.bundled_runner.workspace_network import inspect_mediated_network
+
+    return inspect_mediated_network()
 
 
 def _provider_reachability_probe(data_dir: Path, state: Any) -> list[dict[str, Any]]:
@@ -2036,6 +2060,7 @@ def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
         env_file_pinned=_probe_env_file_pinned,
         launcher_running=partial(_probe_launcher_running, data_dir),
         runner_workspace_network=_runner_workspace_network_probe,
+        runner_mediated_network=_runner_mediated_network_probe,
         local_runner_status=_local_runner_status_probe,
     )
 

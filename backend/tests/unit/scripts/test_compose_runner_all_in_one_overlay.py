@@ -102,3 +102,35 @@ def test_overlay_adds_no_privileged_or_host_namespace_surface(overlay: dict) -> 
         assert service.get("ipc") != "host", f"service '{name}' must not share the host IPC namespace"
         assert not service.get("cap_add"), f"service '{name}' must not add Linux capabilities"
         assert not service.get("ports"), f"service '{name}' must not publish host ports"
+
+
+def test_overlay_runs_the_mediator_on_the_internal_job_network(overlay: dict) -> None:
+    mediator = overlay["services"]["egress-mediator"]
+    repo_mediator = _load(_REPO_OVERLAY)["services"]["egress-mediator"]
+    assert mediator["command"] == repo_mediator["command"]
+    assert repo_mediator["command"] == ["python", "-m", "farna.core.egress_mediator"]
+    assert mediator["restart"] == "unless-stopped"
+    assert set(mediator["networks"]) == {"default", "farna-runner-mediated"}
+    assert "ports" not in mediator
+    assert "volumes" not in mediator
+    assert mediator["environment"]["FERNET_KEY"]
+    assert mediator["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:8000"
+    assert overlay["services"][_APP_SERVICE]["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:8000"
+    mediated = overlay["networks"]["farna-runner-mediated"]
+    assert mediated["name"] == "farna-runner-mediated"
+    assert mediated["internal"] is True
+
+
+def test_repo_overlay_declares_pinned_mediated_and_workspace_networks() -> None:
+    overlay = _load(_REPO_OVERLAY)
+    services = overlay["services"]
+    mediator = services["egress-mediator"]
+    assert mediator["image"] == "farna-control-backend:latest"
+    assert set(mediator["networks"]) == {"default", "farna-runner-mediated"}
+    assert "ports" not in mediator
+    for name in ("backend", "saq-runner", "saq-system"):
+        assert services[name]["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://backend:8000"
+    mediated = overlay["networks"]["farna-runner-mediated"]
+    assert mediated["name"] == "farna-runner-mediated"
+    assert mediated["internal"] is True
+    assert "farna-runner-mediated" not in (services[_PROXY_SERVICE].get("networks") or [])

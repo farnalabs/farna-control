@@ -268,19 +268,19 @@ image reference in another repository survives and is not reported as drift.
   the previous `modulo-runner-workspace` bridge route applies. A workspace never
   reaches the proxy or backend services directly (verified +
   docker-marked-asserted).
-- **Who creates that bridge.** It is not implicit, and the two install shapes
-  differ. The compose overlay declares and references it (§2). A
+- **Who creates those networks.** It is not implicit, and the two install
+  shapes differ. The compose overlay declares and references both:
+  `farna-runner-mediated` (an internal bridge) and `modulo-runner-workspace`
+  (the explicit unmediated bridge), each with an explicit engine-side name. A
   desktop/native launcher install owns its Docker engine directly, so the
-  launcher ensures the bridge at boot (FAR-3050): it inspects the engine and
-  creates `modulo-runner-workspace` only when genuinely absent, and is a no-op
-  when it already exists. On a fresh native install before that fix the bridge
-  did not exist at all, and the first `sandbox_agent` run failed at container
-  create with `network modulo-runner-workspace not found` (recorded as an
-  opaque `harness.unknown` run failure); creating that bridge by hand fixed it.
-  The ensure never fails the
-  launcher boot, so `farna-control doctor`'s `runner-network` check is the
-  operator-facing verdict: a reachable engine with a missing bridge FAILS that
-  check, and a stopped/absent engine is reported as a warning naming why.
+  launcher ensures both at boot (FAR-3050, FAR-3369): it inspects the engine
+  and creates each only when genuinely absent, and is a no-op when it already
+  exists. The mediated network must be internal; a same-named non-internal
+  network is reported `misconfigured` and is never accepted. The ensure never
+  fails the launcher boot, so `farna-control doctor`'s `runner-network` check
+  is the operator-facing verdict: a reachable engine with a missing workspace
+  bridge, or a missing/non-internal mediated network, FAILS that check; a
+  stopped/absent engine is reported as a warning naming why.
 - **Mediated egress default.** The default
   `FARNA_CONTROL_EGRESS_MEDIATION=required` routes broker-enabled Docker jobs
   through the egress mediator: the job joins only the internal
@@ -294,25 +294,28 @@ image reference in another repository survives and is not reported as drift.
   (`sandbox.tier_refused`) on a mediated Docker job because its host callback
   bridge is unreachable through the mediator; disable `loop_intercept` or use
   an unmediated tier.
-- **Running the mediator.** The runner overlay does not start the mediator or
-  create its internal network; your deployment must. Run
+- **Running the mediator.** On a single-host compose stack the runner overlay
+  starts `egress-mediator` on the same release image with the same `FERNET_KEY`
+  and creates the internal `farna-runner-mediated` network; the app and its
+  workers set `FARNA_CONTROL_EGRESS_BROKER_URL=http://backend:8000` (repo
+  checkout) or `http://farna-control:8000` (all-in-one), and the mediator is
+  attached to both that app network and the internal job network. The proxy
+  and mediator publish no host ports. Outside that shape (for example a remote
+  Docker engine) your deployment must run
   `python -m farna.core.egress_mediator` (listens on `:3128`, override the
   listen address with `FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST`) with the same
-  `FERNET_KEY` signing key as the control plane, attach it to the internal job
-  network, and make it reachable by the backend at
-  `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL` and by jobs at
-  `FARNA_CONTROL_EGRESS_MEDIATOR_URL` (default `http://egress-mediator:3128`).
-  The mediator resolves the broker origin the job calls: it uses
-  `FARNA_CONTROL_EGRESS_BROKER_URL` when set, otherwise the shared
-  `FARNA_CONTROL_PUBLIC_URL` fallback, with a Docker loopback URL rewritten to
-  `host.docker.internal:<port>`. Make sure the mediator can reach that exact
-  job-facing origin (attach a `host.docker.internal` host-gateway mapping for a
-  local loopback deployment, or set an explicit URL reachable from both the
-  Docker job network's mediator and the control plane). That origin is the only
-  private destination the mediator exempts. Its health endpoint is `/health`.
-  Until you start it, either start it or set
-  `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` explicitly to keep the previous
-  unrestricted Docker network behaviour (not a bounded-egress configuration).
+  `FERNET_KEY` signing key as the control plane, on an engine that can reach
+  the jobs and the broker origin, with the internal job network and a resolver
+  entry for `egress-mediator` (or an explicit `FARNA_CONTROL_EGRESS_MEDIATOR_URL`).
+  Make it reachable by the backend at `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`
+  and by jobs at `FARNA_CONTROL_EGRESS_MEDIATOR_URL`. The mediator resolves the
+  broker origin the job calls: it uses `FARNA_CONTROL_EGRESS_BROKER_URL` when
+  set, otherwise the shared `FARNA_CONTROL_PUBLIC_URL` fallback with a Docker
+  loopback URL rewritten to `host.docker.internal:<port>`. Make sure the
+  mediator can reach that exact job-facing origin; it is the only private
+  destination the mediator exempts. Its health endpoint is `/health`. To opt
+  out deliberately, set `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` (not a
+  bounded-egress configuration).
 - Per-profile opt-out on any tier: `network_policy: none` →
   `--network=none` (loopback only).
 - For bounded egress on Kubernetes, the Kubernetes tier (T3) uses your own
@@ -387,10 +390,13 @@ A system cron sweeps labelled workspace containers every 5 min:
    `uv run pytest tests/docker -m docker -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings` from `backend/`
    (`FARNA_CONTROL_RUNNER_DIND_TESTS=1` adds the dind engine-kill strip, ~560 MB).
 5. Native installs: `farna-control doctor` includes a `runner-network` check
-   reporting whether `modulo-runner-workspace` exists on the engine it is
-   configured against. A reachable engine with the bridge missing FAILS the
-   check (the state in which every run dies at container create); a stopped or
-   absent engine is a warning naming the reason.
+   reporting whether `modulo-runner-workspace` exists AND whether
+   `farna-runner-mediated` exists and reports `Internal: true` on the engine it
+   is configured against. A reachable engine with the bridge missing or the
+   mediated network missing/non-internal FAILS the check; a stopped or absent
+   engine is a warning naming the reason. A misconfigured
+   `FARNA_CONTROL_EGRESS_MEDIATION` / `FARNA_CONTROL_EGRESS_MEDIATED_NETWORK`
+   value also fails the check rather than passing silently.
 
 ### Air-gapped verification checklist
 

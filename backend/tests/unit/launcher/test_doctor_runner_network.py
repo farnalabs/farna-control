@@ -123,6 +123,87 @@ def test_default_probes_wires_the_inspect_probe(tmp_path: Path) -> None:
     probes = doctor_module.default_probes(tmp_path, LauncherState(postgres_port=1, redis_port=2, api_port=3))
 
     assert probes.runner_workspace_network is not None
+    assert probes.runner_mediated_network is not None
+
+
+def test_both_networks_present_pass_the_runner_network_check(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present"),
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert result.warning is False
+    assert "workspace present" in result.detail
+    assert "mediated present" in result.detail
+
+
+def test_mediated_network_probe_wrapper_calls_the_read_only_inspector(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.bundled_runner import workspace_network as workspace_network_module
+
+    monkeypatch.setattr(workspace_network_module, "inspect_mediated_network", lambda: _report("present", "mediated present"))
+
+    result = doctor_module._runner_mediated_network_probe()
+
+    assert result.state == "present"
+    assert result.detail == "mediated present"
+
+
+def test_missing_mediated_network_fails_even_when_workspace_network_is_present(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("missing", "mediated MISSING"),
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert result.warning is False
+    assert "mediated" in result.detail
+    assert "MISSING" in result.detail
+
+
+def test_non_internal_mediated_network_fails(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("misconfigured", "mediated is NOT internal"),
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "NOT internal" in result.detail
+
+
+def test_mediated_network_unreachable_keeps_the_warning_posture(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("unreachable", "engine unreachable"),
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert result.warning is True
+    assert "could not verify" in result.detail
+
+
+def test_mediated_network_probe_crash_fails_without_echoing_endpoint(tmp_path: Path) -> None:
+    def _explode() -> Any:
+        raise RuntimeError("engine blew up with tcp://user:pass@host")
+
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=_explode,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "RuntimeError" in result.detail
+    assert "user:pass" not in result.detail
 
 
 def test_run_doctor_reports_a_missing_network_as_unhealthy(tmp_path: Path) -> None:
@@ -169,13 +250,13 @@ def test_probe_maps_an_unwired_state_to_the_skip_detail(tmp_path: Path) -> None:
     assert check_runner_workspace_network(tmp_path, None, probes).ok is True
 
 
-@pytest.mark.parametrize("state", ["present", "missing", "not_applicable", "unreachable", "failed", "created"])
+@pytest.mark.parametrize("state", ["present", "missing", "misconfigured", "not_applicable", "unreachable", "failed", "created"])
 def test_every_state_maps_to_a_defined_result(state: str) -> None:
     """No report state falls through to an undefined result."""
     result = doctor_module._runner_network_result(_report(state))
 
     assert result.name == "runner-network"
-    if state in {"missing", "failed"}:
+    if state in {"missing", "misconfigured", "failed"}:
         assert result.ok is False
 
 

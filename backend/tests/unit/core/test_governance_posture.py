@@ -710,14 +710,58 @@ def test_egress_posture_uses_far_1690_typed_enum_for_restrictive_profile() -> No
     assert record.value["node_egress_overrides_included"] is False
 
 
-def test_egress_posture_docker_alias_and_outbound_profile_is_unrestricted() -> None:
+def test_egress_posture_mediated_docker_default_policy_is_enforced(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FARNA_CONTROL_EGRESS_MEDIATION", raising=False)
     profile = {"provider_type": "local_docker", "network_policy": "outbound"}
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(profile=profile))
     value = _by_field(posture)[FIELD_EGRESS_POSTURE].value
 
     assert value["runtime_tier"] == "docker"
+    assert value["mediated"] is True
+    assert value["mediation_error"] is None
+    assert value["policy"] is None
+    assert value["posture"] == "enforced_by_substrate"
+    assert value["refusal"] is None
+
+
+def test_egress_posture_unmediated_opt_out_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+    profile = {"provider_type": "local_docker", "network_policy": "outbound"}
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(profile=profile))
+    value = _by_field(posture)[FIELD_EGRESS_POSTURE].value
+
+    assert value["runtime_tier"] == "docker"
+    assert value["mediated"] is False
+    assert value["mediation_error"] is None
     assert value["policy"] is None
     assert value["posture"] == "none"
+    assert value["refusal"] is None
+
+
+def test_egress_posture_misconfigured_mediation_refuses_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "sometimes")
+    profile = {"provider_type": "local_docker", "network_policy": "outbound"}
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(profile=profile))
+    value = _by_field(posture)[FIELD_EGRESS_POSTURE].value
+
+    assert value["runtime_tier"] == "docker"
+    assert value["mediated"] is False
+    assert "FARNA_CONTROL_EGRESS_MEDIATION" in value["mediation_error"]
+    assert value["posture"] == "none"
+    assert value["refusal"] == value["mediation_error"]
+
+
+def test_egress_posture_misconfigured_mediated_network_refuses_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATED_NETWORK", "bad/name")
+    profile = {"provider_type": "local_docker", "network_policy": "outbound"}
+    posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(profile=profile))
+    value = _by_field(posture)[FIELD_EGRESS_POSTURE].value
+
+    assert value["mediated"] is False
+    assert "FARNA_CONTROL_EGRESS_MEDIATED_NETWORK" in value["mediation_error"]
+    assert value["posture"] == "none"
+    assert value["refusal"] == value["mediation_error"]
 
 
 def test_egress_posture_kubernetes_declared_only_with_deployed_manifest(monkeypatch: pytest.MonkeyPatch) -> None:

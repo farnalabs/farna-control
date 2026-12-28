@@ -16,6 +16,7 @@ import aiodocker
 
 from farna.core.egress_broker import assert_no_provider_credentials_in_container
 from farna.core.egress_mediation import (
+    EgressMediationMisconfiguredError,
     EgressUnmediatedPathError,
     MediatedEgress,
     assert_container_only_on_mediated_network,
@@ -596,7 +597,14 @@ class DockerRuntimeProvider(RuntimeProvider):
         except OSError as exc:
             _log.exception("Failed to reach Docker daemon for workspace %s", ref)
             raise RuntimeError(f"Unable to reach the Docker daemon (is it running?): {exc}") from exc
-        except Exception:
+        except Exception as exc:
+            if mediated is not None and getattr(exc, "status", None) == 404:
+                _log.error(
+                    "Mediated network %s is missing for workspace %s - refusing the dispatch",
+                    mediated.network,
+                    ref,
+                )
+                raise EgressMediationMisconfiguredError(f"the internal mediated network '{mediated.network}' is missing; create it before dispatching (farna-control doctor checks the mediated network)") from exc
             _log.exception("Failed to create container for workspace %s", ref)
             raise
 

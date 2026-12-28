@@ -487,6 +487,7 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     services = overlay["services"]
     assert _APP_SERVICE in services
     assert services[_APP_SERVICE]["environment"]["FARNA_CONTROL_DOCKER_HOST"] == "tcp://docker-socket-proxy:2375"
+    assert services[_APP_SERVICE]["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:8000"
 
     for absent in ("backend", "saq-runner", "saq-system", "postgres", "redis"):
         assert absent not in services, f"the overlay must not re-define the packaged '{absent}' service"
@@ -496,12 +497,24 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     assert proxy["volumes"] == ["/var/run/docker.sock:/var/run/docker.sock:ro"]
     assert proxy["networks"] == ["default"]
 
+    mediator = services["egress-mediator"]
+    assert mediator["image"] == "ghcr.io/farnalabs/farna-control:v0.4.0"
+    assert mediator["restart"] == "unless-stopped"
+    assert mediator["command"] == ["python", "-m", "farna.core.egress_mediator"]
+    assert "ports" not in mediator
+    assert mediator["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:8000"
+    assert mediator["environment"]["FERNET_KEY"]
+    assert set(mediator["networks"]) == {"default", "farna-runner-mediated"}
+
     networks = overlay["networks"]
     pinned = [key for key, value in networks.items() if value.get("name") == key]
-    assert len(pinned) == 1, "the workspace network must be declared with exactly one explicit name pin"
-    workspace_network = pinned[0]
+    assert set(pinned) == {"modulo-runner-workspace", "farna-runner-mediated"}
+    workspace_network = "modulo-runner-workspace"
     assert workspace_network not in (services["docker-socket-proxy"].get("networks") or [])
     assert any(workspace_network in (service.get("networks") or []) for service in services.values()), "a service must reference the workspace network, or compose will not create it"
+    mediated = networks["farna-runner-mediated"]
+    assert mediated["internal"] is True
+    assert mediated["name"] == "farna-runner-mediated"
 
 
 def test_bundled_stack_without_the_overlay_keeps_executor_wiring_off() -> None:

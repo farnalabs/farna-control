@@ -46,9 +46,12 @@ loopback, link-local and metadata addresses (except the model-broker origin
 the job calls, which the mediator resolves from `FARNA_CONTROL_EGRESS_BROKER_URL`
 or the `FARNA_CONTROL_PUBLIC_URL` fallback). The control plane probes `/health` before container create and before
 minting an egress token, and fails closed with `egress.mediator_unavailable`
-when the mediator is missing or unhealthy. Setting
-`FARNA_CONTROL_EGRESS_MEDIATION=unmediated` is the explicit opt-out that restores
-the previous unrestricted Docker network route.
+when the mediator is missing or unhealthy. The compose runner overlays start
+the mediator on the app release image and create the internal job network for a
+single-host stack; a remote Docker engine needs its own mediator and internal
+network on that engine (see `docs/operations/bundled-runner-rented-compute.md`).
+Setting `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` is the explicit opt-out
+that restores the previous unrestricted Docker network route.
 
 Model calls made through the control-plane broker proxy
 (`POST /api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}`)
