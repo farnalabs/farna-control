@@ -6,6 +6,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncGenerator, Callable
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -26,7 +27,6 @@ _LOG_KEY = "audit_denials.permission_denied.append_failed"
 
 
 def _async_session_double() -> MagicMock:
-    """An AsyncSession-shaped double whose ``begin()`` is an async context manager."""
     session = MagicMock(spec=AsyncSession)
     begin_ctx = MagicMock()
     begin_ctx.__aenter__ = AsyncMock(return_value=None)
@@ -100,7 +100,7 @@ class TestAppendPermissionDeniedWithSession:
         _set_org, _set_user, append = _patch_helpers(monkeypatch)
         with caplog.at_level(logging.DEBUG, logger="farna.core.audit_denials"):
             await append_permission_denied_with_session(
-                object(),  # type: ignore[arg-type]
+                cast(AsyncSession, object()),
                 org_id=_ORG_ID,
                 actor_user_id=None,
                 org_role=None,
@@ -205,8 +205,8 @@ class TestAppendPermissionDeniedWithSession:
         record = caplog.records[0]
         assert record.levelno == logging.WARNING
         assert record.getMessage() == _LOG_KEY
-        assert record.org_id == str(_ORG_ID)  # type: ignore[attr-defined]
-        assert record.permission == "pipeline.read"  # type: ignore[attr-defined]
+        assert record.org_id == str(_ORG_ID)
+        assert record.permission == "pipeline.read"
         assert record.exc_info is not None
 
 
@@ -305,6 +305,6 @@ class TestAppendPermissionDeniedFresh:
         record = caplog.records[0]
         assert record.levelno == logging.WARNING
         assert record.getMessage() == _LOG_KEY
-        assert record.org_id == str(_ORG_ID)  # type: ignore[attr-defined]
-        assert record.permission == "pipeline.read"  # type: ignore[attr-defined]
+        assert record.org_id == str(_ORG_ID)
+        assert record.permission == "pipeline.read"
         assert record.exc_info is not None
