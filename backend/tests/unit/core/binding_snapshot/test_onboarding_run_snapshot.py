@@ -291,3 +291,11 @@ def test_snapshot_handles_non_sequence_backends_and_partial_workflow_contexts() 
     )
     assert "pipeline_id" in missing_pipeline["workflow"]["reason"]
     assert missing_pipeline["workflow"]["snapshot_version"] == 2
+
+
+def test_resolve_run_snapshot_reference_handles_uuid_string_and_missing() -> None:
+    snapshot_uuid = uuid.uuid4()
+    assert binding_mint._resolve_run_snapshot_reference(snapshot_id=snapshot_uuid, snapshot_version=4) == (str(snapshot_uuid), 4)
+    assert binding_mint._resolve_run_snapshot_reference(snapshot_id="snapshot-1", snapshot_version=None) == ("snapshot-1", None)
+    assert binding_mint._resolve_run_snapshot_reference(snapshot_id="   ", snapshot_version=2) == (None, 2)
+    assert binding_mint._resolve_run_snapshot_reference(snapshot_id=None, snapshot_version=None) == (None, None)
