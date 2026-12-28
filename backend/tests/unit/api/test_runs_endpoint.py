@@ -492,6 +492,30 @@ def test_trigger_run_non_runnable_pipeline_returns_409(client: TestClient, state
     assert state in resp.json()["detail"]
 
 
+def test_trigger_run_snapshot_mismatch_returns_409(client: TestClient) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch(
+            "farna.api.services.run_application.create_run",
+            side_effect=SnapshotPipelineMismatchError(pipeline_id=_PIPELINE_ID),
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 409
+    assert "does not belong to this pipeline" in resp.json()["detail"]
+
+
 @pytest.mark.parametrize(
     ("code", "message"),
     [

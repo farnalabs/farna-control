@@ -1875,6 +1875,12 @@ def deployment_drain_http(exc: DeploymentDrainError) -> HTTPException:
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
+def drain_or_mismatch_http(exc: SnapshotPipelineMismatchError | DeploymentDrainError) -> HTTPException:
+    if isinstance(exc, DeploymentDrainError):
+        return deployment_drain_http(exc)
+    return snapshot_mismatch_http(exc)
+
+
 def triggers_paused_http(exc: TriggersPausedError) -> HTTPException:
     """Map the org-wide pause refusal to its 409 response (FAR-1589).
 
@@ -2023,8 +2029,8 @@ async def trigger_run(
         )
         raise pipeline_not_runnable_http(exc) from None
 
-    except DeploymentDrainError as exc:
-        raise deployment_drain_http(exc) from None
+    except (SnapshotPipelineMismatchError, DeploymentDrainError) as exc:
+        raise drain_or_mismatch_http(exc) from None
 
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None

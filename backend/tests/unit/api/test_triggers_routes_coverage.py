@@ -1509,6 +1509,28 @@ def test_test_trigger_non_runnable_pipeline_mapping(
     assert state in resp.json()["detail"]
 
 
+def test_test_trigger_snapshot_mismatch_returns_409(
+    client: tuple[TestClient, AsyncMock],
+) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    http, session = client
+    session.execute = AsyncMock(return_value=_trigger_result([_make_trigger(trigger_type="manual")]))
+    ctxs = list(_happy_patches())
+    ctxs.append(patch(f"{_PREFIX}create_snapshot_from_live_graph", new=AsyncMock(return_value=MagicMock())))
+    ctxs.append(patch(f"{_PREFIX}create_run", new=AsyncMock(side_effect=SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4()))))
+    for c in ctxs:
+        c.__enter__()
+    try:
+        resp = http.post(f"/api/v1/triggers/{_TRIGGER_ID}/test", json={})
+    finally:
+        for c in reversed(ctxs):
+            c.__exit__(None, None, None)
+
+    assert resp.status_code == 409, resp.text
+    assert "does not belong to this pipeline" in resp.json()["detail"]
+
+
 def test_test_trigger_deployment_drain_returns_typed_409(
     client: tuple[TestClient, AsyncMock],
 ) -> None:
