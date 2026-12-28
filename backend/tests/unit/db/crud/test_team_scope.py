@@ -8,6 +8,7 @@ the query runs directly. The test double's bind reports ``sqlite`` to exercise
 that path without a database.
 """
 
+import asyncio
 import logging
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -163,6 +164,23 @@ async def test_team_blind_org_scope_propagates_a_restore_failure_on_success() ->
     session.execute = AsyncMock(side_effect=_execute)
 
     with pytest.raises(RuntimeError, match="restore failed"):
+        async with team_blind_org_scope(session, _ORG_ID):
+            pass
+
+
+async def test_team_blind_org_scope_re_raises_cancelled_error_from_restore() -> None:
+    """A cancelled restore propagates as cancellation."""
+    session = _pg_session((str(_ORG_ID), ""))
+    original_execute = session.execute
+
+    async def _execute(stmt: object, *args: object) -> object:
+        if ":exec_ctx" in str(stmt):
+            raise asyncio.CancelledError
+        return await original_execute(stmt, *args)
+
+    session.execute = AsyncMock(side_effect=_execute)
+
+    with pytest.raises(asyncio.CancelledError):
         async with team_blind_org_scope(session, _ORG_ID):
             pass
 
