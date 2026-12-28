@@ -23,6 +23,48 @@ from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
 from farna.db.models.library_primitive import LibraryPrimitive
 
+_SEED_ADVOCATE_AGAINST = "advocate-against"
+_SEED_ADVOCATE_FOR = "advocate-for"
+_SEED_CHANGELOG_AGENT = "changelog-agent"
+_SEED_CHANGELOG_GENERATOR = "changelog-generator"
+_SEED_CODE_DIFF_ANALYZER = "code-diff-analyzer"
+_SEED_CODE_GENERATION = "code-generation"
+_SEED_CODE_REVIEW = "code-review"
+_SEED_COMMENT_GENERATOR = "comment-generator"
+_SEED_COUNCIL_MEDIATOR = "council-mediator"
+_SEED_DECISION_AGENT = "decision-agent"
+_SEED_FIXER_BASE = "fixer-base"
+_SEED_HARNESS_GUIDANCE = "harness-guidance"
+_SEED_HARNESS_OPENCODEV1 = "harness:opencodev1"
+_SEED_HARNESS_ROLE = "harness-role"
+_SEED_HITL_GATE = "hitl-gate"
+_SEED_IMPLEMENTER_BASE = "implementer-base"
+_SEED_ISSUE_TRIAGE_AGENT = "issue-triage-agent"
+_SEED_LICENSE_CHECKER_AGENT = "license-checker-agent"
+_SEED_MEMBER_1 = "member-1"
+_SEED_PNPM_EXEC_ESLINT = "pnpm exec eslint ."
+_SEED_PNPM_EXEC_VITEST_RUN = "pnpm exec vitest run"
+_SEED_PNPM_EXEC_VUE_TSC_NOEMIT = "pnpm exec vue-tsc --noEmit"
+_SEED_PRD_INPUT = "prd-input"
+_SEED_PROMPT_TO_PR = "prompt-to-pr"
+_SEED_PR_DESCRIPTION = "pr-description"
+_SEED_PR_DESCRIPTION_AGENT = "pr-description-agent"
+_SEED_PR_REVIEW_AGENT = "pr-review-agent"
+_SEED_PR_REVIEW_DECISION = "pr-review-decision"
+_SEED_PYTHON_M_PYTEST = "python -m pytest"
+_SEED_RELEASE_NOTES = "release-notes"
+_SEED_RELEASE_NOTES_AGENT = "release-notes-agent"
+_SEED_RELEASE_NOTES_WRITER = "release-notes-writer"
+_SEED_REMEDIATION_AGENT = "remediation-agent"
+_SEED_REVIEWER_BASE = "reviewer-base"
+_SEED_RUFF_CHECK = "ruff check ."
+_SEED_RUNBOOK_MATCHER = "runbook-matcher"
+_SEED_SEVERITY_CLASSIFIER = "severity-classifier"
+_SEED_SIMPLEST_WORKFLOW = "simplest-workflow"
+_SEED_SPEC_IMPLEMENTER = "spec-implementer"
+_SEED_TRIAGE_APPLY = "triage-apply"
+_SEED_UV_RUN_MYPY = "uv run mypy ."
+
 # Fixed sentinel used as organisation_id for built-in primitives.
 BUILTIN_ORG_ID: uuid.UUID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
@@ -301,7 +343,7 @@ def _blueprint_content(
         "model_class": "builder",
         "prompt_template": prompt_template,
         "permissions_json": permissions_json,
-        "required_environment_capabilities": ["harness:opencodev1"],
+        "required_environment_capabilities": [_SEED_HARNESS_OPENCODEV1],
         "snippets": snippets,
         "snippet_refs": snippet_refs,
     }
@@ -437,7 +479,7 @@ def _specialization_content(
         "prompt_template": prompt_template,
         "agent_commands": list(agent_commands),
         "permissions_json": dict(permissions_json),
-        "required_environment_capabilities": ["harness:opencodev1"],
+        "required_environment_capabilities": [_SEED_HARNESS_OPENCODEV1],
         "snippets": snippet_defs,
         "snippet_refs": snippet_refs,
         "files": [{"path": skill_path, "mode": "include", "content": skill_content}],
@@ -455,7 +497,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-000000000010",
         primitive_type="schema",
         name="PRD Input Schema",
-        slug="prd-input",
+        slug=_SEED_PRD_INPUT,
         description="Input schema for a product requirements document.",
         content_json={
             "fields": [
@@ -493,7 +535,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-000000000012",
         primitive_type="schema",
         name="PR Review Decision",
-        slug="pr-review-decision",
+        slug=_SEED_PR_REVIEW_DECISION,
         description=("Output schema for PR-review inline-prompt agents: an APPROVE or REQUEST_CHANGES verdict, a one-paragraph summary, and optional per-finding details."),
         content_json={
             "fields": [
@@ -526,8 +568,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         slug="prd-ingestion",
         description="Reads a PRD document and normalises it into the PRD Input Schema.",
         content_json={
-            "input_schema": "prd-input",
-            "output_schema": "prd-input",
+            "input_schema": _SEED_PRD_INPUT,
+            "output_schema": _SEED_PRD_INPUT,
             "prompt_template": ("You are a technical analyst. Read the following product requirements document and extract the key information into structured form.\n\nDocument:\n{{ input }}"),
         },
         tags=["agent", "prd", "ingestion"],
@@ -539,7 +581,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         slug="requirements-writer",
         description="Transforms a normalised PRD into a structured requirements document.",
         content_json={
-            "input_schema": "prd-input",
+            "input_schema": _SEED_PRD_INPUT,
             "output_schema": "requirements-output",
             "prompt_template": ("You are a senior software engineer. Given the following product requirements, produce a structured list of functional and non-functional requirements.\n\nPRD:\n{{ input }}"),
         },
@@ -596,13 +638,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "prompt_template": "Use the role and guidance snippets to review the change, then report findings.",
             "agent_commands": ["opencode run --model {{ model }}"],
             "permissions_json": {"read": "allow", "edit": "ask"},
-            "required_environment_capabilities": ["harness:opencodev1"],
+            "required_environment_capabilities": [_SEED_HARNESS_OPENCODEV1],
             "connector_type_refs": [],
             "retry_policy": {},
             "token_budget": None,
             "snippets": [
                 {
-                    "slug": "harness-role",
+                    "slug": _SEED_HARNESS_ROLE,
                     "kind": "role",
                     "version": 1,
                     "name": "Harness Role",
@@ -610,7 +652,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "config_json": {},
                 },
                 {
-                    "slug": "harness-guidance",
+                    "slug": _SEED_HARNESS_GUIDANCE,
                     "kind": "guidance",
                     "version": 1,
                     "name": "Harness Guidance",
@@ -619,8 +661,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 },
             ],
             "snippet_refs": [
-                {"slug": "harness-role", "version": 1, "mode": "include", "target_key": "harness-role", "ordinal": 0},
-                {"slug": "harness-guidance", "version": 1, "mode": "include", "target_key": "harness-guidance", "ordinal": 1},
+                {"slug": _SEED_HARNESS_ROLE, "version": 1, "mode": "include", "target_key": _SEED_HARNESS_ROLE, "ordinal": 0},
+                {"slug": _SEED_HARNESS_GUIDANCE, "version": 1, "mode": "include", "target_key": _SEED_HARNESS_GUIDANCE, "ordinal": 1},
             ],
             "files": [
                 {
@@ -638,14 +680,14 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-0000000000B2",
         primitive_type="agent",
         name="Implementer Base",
-        slug="implementer-base",
+        slug=_SEED_IMPLEMENTER_BASE,
         description=(
             "Abstract non-executable Implementer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
             "scope discipline, stop and safety rules, least-privilege permission defaults, and the Implementer output expectations. "
             "Specialize it by extending this published version and adding stack-specific snippets, skills, commands and permissions."
         ),
         content_json=_blueprint_content(
-            slug="implementer-base",
+            slug=_SEED_IMPLEMENTER_BASE,
             prompt_template=("You are an Implementer. Follow the shared work contract and role guidance, implement the requested change completely, verify it with the checks the task provides, and report the evidence of what changed and what was verified."),
             role_slug="implementer-role",
             role_name="Implementer Role",
@@ -672,14 +714,14 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-0000000000B3",
         primitive_type="agent",
         name="Reviewer Base",
-        slug="reviewer-base",
+        slug=_SEED_REVIEWER_BASE,
         description=(
             "Abstract non-executable Reviewer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
             "scope discipline, stop and safety rules, least-privilege read-only permission defaults, and the structured verdict "
             "output contract. Specialize it by extending this published version and adding stack-specific review guidance and skills."
         ),
         content_json=_blueprint_content(
-            slug="reviewer-base",
+            slug=_SEED_REVIEWER_BASE,
             prompt_template=("You are a Reviewer. Follow the shared work contract and role guidance, inspect the change against the task and conventions, do not edit the code, and return the structured verdict with evidence behind each finding."),
             role_slug="reviewer-role",
             role_name="Reviewer Role",
@@ -722,14 +764,14 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-0000000000B4",
         primitive_type="agent",
         name="Fixer Base",
-        slug="fixer-base",
+        slug=_SEED_FIXER_BASE,
         description=(
             "Abstract non-executable Fixer blueprint. Carries the shared delivery work contract, evidence and honesty rules, "
             "scope discipline, stop and safety rules, least-privilege permission defaults, and the narrow-fix output expectations. "
             "Specialize it by extending this published version and adding stack-specific diagnostics, commands and permissions."
         ),
         content_json=_blueprint_content(
-            slug="fixer-base",
+            slug=_SEED_FIXER_BASE,
             prompt_template=("You are a Fixer. Follow the shared work contract and role guidance, diagnose the reported failure from evidence, apply the smallest safe root-cause fix within scope, and report what you verified or why you stopped."),
             role_slug="fixer-role",
             role_name="Fixer Role",
@@ -760,9 +802,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         description=("Executable harness Implementer specialization for Python services. Extends implementer-base v1 and adds pytest, ruff and mypy conventions, FastAPI and PostgreSQL guidance, the SQL and security review lenses, a Python implementation skill and stack check commands."),
         content_json=_specialization_content(
             slug="python-implementer",
-            base_slug="implementer-base",
+            base_slug=_SEED_IMPLEMENTER_BASE,
             prompt_template=("You are the Python Implementer. Apply the inherited Implementer contract with the Python guidance to implement the requested change, run the Python checks, and report the evidence."),
-            agent_commands=["python -m pytest", "ruff check .", "ruff format --check .", "uv run mypy ."],
+            agent_commands=[_SEED_PYTHON_M_PYTEST, _SEED_RUFF_CHECK, "ruff format --check .", _SEED_UV_RUN_MYPY],
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -805,9 +847,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         ),
         content_json=_specialization_content(
             slug="python-reviewer",
-            base_slug="reviewer-base",
+            base_slug=_SEED_REVIEWER_BASE,
             prompt_template=("You are the Python Reviewer. Apply the inherited Reviewer contract and the Python review lenses to inspect the change without editing it, and return the structured verdict."),
-            agent_commands=["python -m pytest", "ruff check .", "uv run mypy ."],
+            agent_commands=[_SEED_PYTHON_M_PYTEST, _SEED_RUFF_CHECK, _SEED_UV_RUN_MYPY],
             permissions_json={
                 "read": "allow",
                 "write": "deny",
@@ -853,9 +895,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         description=("Executable harness Fixer specialization for Python services. Extends fixer-base v1 and adds Python fix guidance that maps CI and test failures to minimal safe fixes, the reusable security and SQL migration lenses, a Python fix skill and stack check commands."),
         content_json=_specialization_content(
             slug="python-fixer",
-            base_slug="fixer-base",
+            base_slug=_SEED_FIXER_BASE,
             prompt_template=("You are the Python Fixer. Apply the inherited Fixer contract and the Python fix guidance to diagnose the reported failure, apply the smallest safe fix, and report the result."),
-            agent_commands=["python -m pytest", "ruff check .", "uv run mypy ."],
+            agent_commands=[_SEED_PYTHON_M_PYTEST, _SEED_RUFF_CHECK, _SEED_UV_RUN_MYPY],
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -900,9 +942,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         ),
         content_json=_specialization_content(
             slug="vue-typescript-implementer",
-            base_slug="implementer-base",
+            base_slug=_SEED_IMPLEMENTER_BASE,
             prompt_template=("You are the TypeScript and Vue Implementer. Apply the inherited Implementer contract with the TypeScript and Vue guidance to implement the requested change, run the frontend checks, and report the evidence."),
-            agent_commands=["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+            agent_commands=[_SEED_PNPM_EXEC_VITEST_RUN, _SEED_PNPM_EXEC_ESLINT, _SEED_PNPM_EXEC_VUE_TSC_NOEMIT],
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -947,9 +989,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         ),
         content_json=_specialization_content(
             slug="vue-typescript-reviewer",
-            base_slug="reviewer-base",
+            base_slug=_SEED_REVIEWER_BASE,
             prompt_template=("You are the TypeScript and Vue Reviewer. Apply the inherited Reviewer contract and the frontend review lenses to inspect the change without editing it, and return the structured verdict."),
-            agent_commands=["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+            agent_commands=[_SEED_PNPM_EXEC_VITEST_RUN, _SEED_PNPM_EXEC_ESLINT, _SEED_PNPM_EXEC_VUE_TSC_NOEMIT],
             permissions_json={
                 "read": "allow",
                 "write": "deny",
@@ -999,9 +1041,9 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         ),
         content_json=_specialization_content(
             slug="vue-typescript-fixer",
-            base_slug="fixer-base",
+            base_slug=_SEED_FIXER_BASE,
             prompt_template=("You are the TypeScript and Vue Fixer. Apply the inherited Fixer contract and the frontend fix guidance to diagnose the reported failure, apply the smallest safe fix, and report the result."),
-            agent_commands=["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+            agent_commands=[_SEED_PNPM_EXEC_VITEST_RUN, _SEED_PNPM_EXEC_ESLINT, _SEED_PNPM_EXEC_VUE_TSC_NOEMIT],
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -1041,7 +1083,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         pid="00000000-0000-0000-0000-000000000065",
         primitive_type="agent",
         name="Spec Implementer",
-        slug="spec-implementer",
+        slug=_SEED_SPEC_IMPLEMENTER,
         description=("Reads a freeform specification (markdown), implements the required changes in a target code path, runs a test command to validate, and optionally git-commits the result."),
         content_json={
             "input_schema": None,
@@ -1063,13 +1105,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "retry_policy": {},
             "token_budget": None,  # nosec B105 — None sentinel for "no budget", not a credential
         },
-        tags=["agent", "spec-implementer", "simplest-workflow", "day-1"],
+        tags=["agent", _SEED_SPEC_IMPLEMENTER, _SEED_SIMPLEST_WORKFLOW, "day-1"],
     ),
     _make_native(
         pid="00000000-0000-0000-0000-000000000071",
         primitive_type="workflow",
         name="Simplest Workflow",
-        slug="simplest-workflow",
+        slug=_SEED_SIMPLEST_WORKFLOW,
         description=(
             "The absolute simplest Farna Control pipeline — a single agent that reads a "
             "freeform specification (markdown), implements the required changes in "
@@ -1079,12 +1121,12 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         ),
         content_json={
             "nodes": [
-                {"id": "spec-implementer", "agent": "spec-implementer"},
+                {"id": _SEED_SPEC_IMPLEMENTER, "agent": _SEED_SPEC_IMPLEMENTER},
             ],
             "edges": [],
-            "entry": "spec-implementer",
+            "entry": _SEED_SPEC_IMPLEMENTER,
         },
-        tags=["workflow", "simplest-workflow", "day-1", "getting-started"],
+        tags=["workflow", _SEED_SIMPLEST_WORKFLOW, "day-1", "getting-started"],
     ),
     # -----------------------------------------------------------------------
     # Farna Control example composite primitives
@@ -1106,13 +1148,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": ("You are an approver. Respond with APPROVED or REJECTED as the first word, followed by your reasoning."),
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "decision-agent",
+                        "node_id": _SEED_DECISION_AGENT,
                         "injection_point": "prompt_template",
                     },
                 },
             ],
             "sub_pipeline_graph_json": {
-                "nodes": [{"id": "decision-agent", "node_type": "agent", "label": "Decision Agent"}],
+                "nodes": [{"id": _SEED_DECISION_AGENT, "node_type": "agent", "label": "Decision Agent"}],
                 "edges": [],
             },
             "input_schema_id": None,
@@ -1155,13 +1197,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": ("You are a boolean evaluator. Respond with TRUE or FALSE as the first word, followed by your reasoning."),
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "decision-agent",
+                        "node_id": _SEED_DECISION_AGENT,
                         "injection_point": "prompt_template",
                     },
                 },
             ],
             "sub_pipeline_graph_json": {
-                "nodes": [{"id": "decision-agent", "node_type": "agent", "label": "Decision Agent"}],
+                "nodes": [{"id": _SEED_DECISION_AGENT, "node_type": "agent", "label": "Decision Agent"}],
                 "edges": [],
             },
             "input_schema_id": None,
@@ -1204,7 +1246,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": "We should migrate our monolith to microservices.",
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "advocate-for",
+                        "node_id": _SEED_ADVOCATE_FOR,
                         "injection_point": "prompt_template",
                     },
                 },
@@ -1217,7 +1259,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": ("You are an advocate. Argue strongly in favour of this position: {{parameter.position}}"),
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "advocate-for",
+                        "node_id": _SEED_ADVOCATE_FOR,
                         "injection_point": "prompt_template",
                     },
                 },
@@ -1230,7 +1272,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": "You are a critic. Argue strongly against this position: {{parameter.position}}",
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "advocate-against",
+                        "node_id": _SEED_ADVOCATE_AGAINST,
                         "injection_point": "prompt_template",
                     },
                 },
@@ -1250,13 +1292,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             ],
             "sub_pipeline_graph_json": {
                 "nodes": [
-                    {"id": "advocate-for", "node_type": "agent", "label": "Advocate For"},
-                    {"id": "advocate-against", "node_type": "agent", "label": "Advocate Against"},
+                    {"id": _SEED_ADVOCATE_FOR, "node_type": "agent", "label": "Advocate For"},
+                    {"id": _SEED_ADVOCATE_AGAINST, "node_type": "agent", "label": "Advocate Against"},
                     {"id": "mediator", "node_type": "agent", "label": "Mediator"},
                 ],
                 "edges": [
-                    {"source": "advocate-for", "target": "mediator", "edge_type": "normal"},
-                    {"source": "advocate-against", "target": "mediator", "edge_type": "normal"},
+                    {"source": _SEED_ADVOCATE_FOR, "target": "mediator", "edge_type": "normal"},
+                    {"source": _SEED_ADVOCATE_AGAINST, "target": "mediator", "edge_type": "normal"},
                 ],
             },
             "input_schema_id": None,
@@ -1338,7 +1380,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": "Analyse the following and provide your best recommendation.",
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "member-1",
+                        "node_id": _SEED_MEMBER_1,
                         "injection_point": "prompt_template",
                     },
                 },
@@ -1360,22 +1402,22 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                     "default_value": ("Below are {{council_member_count}} responses from different AI council members.\n\n{{nodes.council.output}}\n\nSynthesise them into a single coherent recommendation, noting areas of agreement and disagreement."),
                     "target_injection": {
                         "mode": "prompt_replace",
-                        "node_id": "council-mediator",
+                        "node_id": _SEED_COUNCIL_MEDIATOR,
                         "injection_point": "prompt_template",
                     },
                 },
             ],
             "sub_pipeline_graph_json": {
                 "nodes": [
-                    {"id": "member-1", "node_type": "agent", "label": "Council Member 1"},
+                    {"id": _SEED_MEMBER_1, "node_type": "agent", "label": "Council Member 1"},
                     {"id": "member-2", "node_type": "agent", "label": "Council Member 2"},
                     {"id": "member-3", "node_type": "agent", "label": "Council Member 3"},
-                    {"id": "council-mediator", "node_type": "agent", "label": "Council Mediator"},
+                    {"id": _SEED_COUNCIL_MEDIATOR, "node_type": "agent", "label": "Council Mediator"},
                 ],
                 "edges": [
-                    {"source": "member-1", "target": "council-mediator", "edge_type": "normal"},
-                    {"source": "member-2", "target": "council-mediator", "edge_type": "normal"},
-                    {"source": "member-3", "target": "council-mediator", "edge_type": "normal"},
+                    {"source": _SEED_MEMBER_1, "target": _SEED_COUNCIL_MEDIATOR, "edge_type": "normal"},
+                    {"source": "member-2", "target": _SEED_COUNCIL_MEDIATOR, "edge_type": "normal"},
+                    {"source": "member-3", "target": _SEED_COUNCIL_MEDIATOR, "edge_type": "normal"},
                 ],
             },
             "input_schema_id": None,
@@ -1611,21 +1653,21 @@ _PR_TEMPLATE_NODES = [
         "position": {"x": 50, "y": 100},
     },
     {
-        "id": "code-diff-analyzer",
+        "id": _SEED_CODE_DIFF_ANALYZER,
         "node_type": "agent",
         "agent_index": 1,
         "label": "Code Diff Analyzer",
         "position": {"x": 350, "y": 100},
     },
     {
-        "id": "comment-generator",
+        "id": _SEED_COMMENT_GENERATOR,
         "node_type": "agent",
         "agent_index": 2,
         "label": "Comment Generator",
         "position": {"x": 650, "y": 100},
     },
     {
-        "id": "hitl-gate",
+        "id": _SEED_HITL_GATE,
         "node_type": "manual",
         "label": _REVIEW_GATE_LABEL,
         "position": {"x": 950, "y": 100},
@@ -1642,17 +1684,17 @@ _PR_TEMPLATE_NODES = [
 _PR_TEMPLATE_EDGES = [
     {
         "source_node_id": "issue-reader",
-        "target_node_id": "code-diff-analyzer",
+        "target_node_id": _SEED_CODE_DIFF_ANALYZER,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "code-diff-analyzer",
-        "target_node_id": "comment-generator",
+        "source_node_id": _SEED_CODE_DIFF_ANALYZER,
+        "target_node_id": _SEED_COMMENT_GENERATOR,
         "edge_type": "normal",
     },
-    {"source_node_id": "comment-generator", "target_node_id": "hitl-gate", "edge_type": "normal"},
+    {"source_node_id": _SEED_COMMENT_GENERATOR, "target_node_id": _SEED_HITL_GATE, "edge_type": "normal"},
     {
-        "source_node_id": "hitl-gate",
+        "source_node_id": _SEED_HITL_GATE,
         "target_node_id": "pr-poster",
         "edge_type": "normal",
         "hitl_review_config": {
@@ -1673,21 +1715,21 @@ _RELEASE_TEMPLATE_NODES = [
         "position": {"x": 50, "y": 100},
     },
     {
-        "id": "changelog-generator",
+        "id": _SEED_CHANGELOG_GENERATOR,
         "node_type": "agent",
         "agent_index": 1,
         "label": _CHANGELOG_GENERATOR_NAME,
         "position": {"x": 350, "y": 100},
     },
     {
-        "id": "release-notes-writer",
+        "id": _SEED_RELEASE_NOTES_WRITER,
         "node_type": "agent",
         "agent_index": 2,
         "label": "Release Notes Writer",
         "position": {"x": 650, "y": 100},
     },
     {
-        "id": "hitl-gate",
+        "id": _SEED_HITL_GATE,
         "node_type": "manual",
         "label": "Release Gate",
         "position": {"x": 950, "y": 100},
@@ -1704,21 +1746,21 @@ _RELEASE_TEMPLATE_NODES = [
 _RELEASE_TEMPLATE_EDGES = [
     {
         "source_node_id": "version-bumper",
-        "target_node_id": "changelog-generator",
+        "target_node_id": _SEED_CHANGELOG_GENERATOR,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "changelog-generator",
-        "target_node_id": "release-notes-writer",
+        "source_node_id": _SEED_CHANGELOG_GENERATOR,
+        "target_node_id": _SEED_RELEASE_NOTES_WRITER,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "release-notes-writer",
-        "target_node_id": "hitl-gate",
+        "source_node_id": _SEED_RELEASE_NOTES_WRITER,
+        "target_node_id": _SEED_HITL_GATE,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "hitl-gate",
+        "source_node_id": _SEED_HITL_GATE,
         "target_node_id": "tag-creator",
         "edge_type": "normal",
         "hitl_review_config": {
@@ -1739,28 +1781,28 @@ _INCIDENT_TEMPLATE_NODES = [
         "position": {"x": 50, "y": 100},
     },
     {
-        "id": "severity-classifier",
+        "id": _SEED_SEVERITY_CLASSIFIER,
         "node_type": "agent",
         "agent_index": 1,
         "label": "Severity Classifier",
         "position": {"x": 350, "y": 100},
     },
     {
-        "id": "runbook-matcher",
+        "id": _SEED_RUNBOOK_MATCHER,
         "node_type": "agent",
         "agent_index": 2,
         "label": "Runbook Matcher",
         "position": {"x": 650, "y": 100},
     },
     {
-        "id": "remediation-agent",
+        "id": _SEED_REMEDIATION_AGENT,
         "node_type": "agent",
         "agent_index": 3,
         "label": "Remediation Agent",
         "position": {"x": 950, "y": 100},
     },
     {
-        "id": "hitl-gate",
+        "id": _SEED_HITL_GATE,
         "node_type": "manual",
         "label": "Verification Gate",
         "position": {"x": 1250, "y": 100},
@@ -1777,26 +1819,26 @@ _INCIDENT_TEMPLATE_NODES = [
 _INCIDENT_TEMPLATE_EDGES = [
     {
         "source_node_id": "alert-ingestor",
-        "target_node_id": "severity-classifier",
+        "target_node_id": _SEED_SEVERITY_CLASSIFIER,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "severity-classifier",
-        "target_node_id": "runbook-matcher",
+        "source_node_id": _SEED_SEVERITY_CLASSIFIER,
+        "target_node_id": _SEED_RUNBOOK_MATCHER,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "runbook-matcher",
-        "target_node_id": "remediation-agent",
+        "source_node_id": _SEED_RUNBOOK_MATCHER,
+        "target_node_id": _SEED_REMEDIATION_AGENT,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "remediation-agent",
-        "target_node_id": "hitl-gate",
+        "source_node_id": _SEED_REMEDIATION_AGENT,
+        "target_node_id": _SEED_HITL_GATE,
         "edge_type": "normal",
     },
     {
-        "source_node_id": "hitl-gate",
+        "source_node_id": _SEED_HITL_GATE,
         "target_node_id": "postmortem-generator",
         "edge_type": "normal",
         "hitl_review_config": {
@@ -1822,9 +1864,9 @@ _BUILTIN_PRIMITIVES.extend(
                 "edges": _PR_TEMPLATE_EDGES,
                 "connector_type_refs": ["github"],
                 "schema_refs": [],
-                "category": "code-review",
+                "category": _SEED_CODE_REVIEW,
             },
-            tags=["pipeline_template", "code-review", "pr", "github"],
+            tags=["pipeline_template", _SEED_CODE_REVIEW, "pr", "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-000000000081",
@@ -1862,10 +1904,10 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-000000000097",
             primitive_type="agent",
             name="PR Review Agent",
-            slug="pr-review-agent",
+            slug=_SEED_PR_REVIEW_AGENT,
             description=("Reviews a GitHub PR diff and returns a structured APPROVE/REQUEST_CHANGES verdict following the PR Review Decision schema."),
             content_json={
-                "output_schema": "pr-review-decision",
+                "output_schema": _SEED_PR_REVIEW_DECISION,
                 "prompt_template": (
                     "You are a senior code reviewer. Review the following"
                     " GitHub PR diff for bugs, security issues, style"
@@ -1884,7 +1926,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ),
                 "connector_type_refs": [{"connector_type": "github", "capabilities": ["read", "code_review"]}],
             },
-            tags=["agent", "code-review", "pr", "github"],
+            tags=["agent", _SEED_CODE_REVIEW, "pr", "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-000000000098",
@@ -1894,8 +1936,8 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Give a GitHub pull request a structured AI review in one install: a review agent, a decision schema, and a pipeline. For review depth that follows the risk of each change, use Review Every Pull Request."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "pr-review-decision", "version": "1.0"},
-                    {"slug": "pr-review-agent", "version": "1.0"},
+                    {"slug": _SEED_PR_REVIEW_DECISION, "version": "1.0"},
+                    {"slug": _SEED_PR_REVIEW_AGENT, "version": "1.0"},
                     {"slug": "pr-review-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -1911,7 +1953,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
-            tags=["library_collection", "code-review", "pr", "github", "quick-start"],
+            tags=["library_collection", _SEED_CODE_REVIEW, "pr", "github", "quick-start"],
         ),
         # -------------------------------------------------------------------
         # FAR-787: Prompt-to-PR bundle (FAR-781)
@@ -1946,7 +1988,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "retry_policy": {},
                 "token_budget": None,
             },
-            tags=["agent", "prompt-to-pr", "code-generation", "github", "sandbox"],
+            tags=["agent", _SEED_PROMPT_TO_PR, _SEED_CODE_GENERATION, "github", "sandbox"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-0000000000A1",
@@ -2018,21 +2060,21 @@ _BUILTIN_PRIMITIVES.extend(
                     },
                 ],
                 "connector_type_refs": ["github"],
-                "schema_refs": ["pr-review-decision"],
-                "category": "code-generation",
+                "schema_refs": [_SEED_PR_REVIEW_DECISION],
+                "category": _SEED_CODE_GENERATION,
             },
-            tags=["pipeline_template", "prompt-to-pr", "code-generation", "pr", "github"],
+            tags=["pipeline_template", _SEED_PROMPT_TO_PR, _SEED_CODE_GENERATION, "pr", "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-000000000099",
             primitive_type="library_collection",
             name="Turn a Ticket into a Pull Request",
-            slug="prompt-to-pr",
+            slug=_SEED_PROMPT_TO_PR,
             description=("Take a task description or ticket and produce a reviewed GitHub pull request: an implement agent, a review agent, and a pipeline that records how the change was made."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "pr-review-decision", "version": "1.0"},
-                    {"slug": "pr-review-agent", "version": "1.0"},
+                    {"slug": _SEED_PR_REVIEW_DECISION, "version": "1.0"},
+                    {"slug": _SEED_PR_REVIEW_AGENT, "version": "1.0"},
                     {"slug": "prompt-to-pr-implement-agent", "version": "1.0"},
                     {"slug": "prompt-to-pr-pipeline", "version": "1.0"},
                 ],
@@ -2050,7 +2092,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
-            tags=["library_collection", "code-generation", "pr", "github", "sandbox"],
+            tags=["library_collection", _SEED_CODE_GENERATION, "pr", "github", "sandbox"],
         ),
         # -------------------------------------------------------------------
         # FAR-787: Changelog Generator bundle (FAR-782)
@@ -2059,7 +2101,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000A2",
             primitive_type="agent",
             name=_CHANGELOG_AGENT_NAME,
-            slug="changelog-agent",
+            slug=_SEED_CHANGELOG_AGENT,
             description=("Reads merged PRs since a given tag and generates a conventional-commits markdown changelog grouped by type."),
             content_json={
                 "input_schema": None,
@@ -2111,14 +2153,14 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "changelog-agent",
+                        "id": _SEED_CHANGELOG_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _CHANGELOG_AGENT_NAME,
                         "position": {"x": 50, "y": 100},
                     },
                     {
-                        "id": "hitl-gate",
+                        "id": _SEED_HITL_GATE,
                         "node_type": "manual",
                         "label": _REVIEW_GATE_LABEL,
                         "position": {"x": 350, "y": 100},
@@ -2130,8 +2172,8 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "edges": [
                     {
-                        "source_node_id": "changelog-agent",
-                        "target_node_id": "hitl-gate",
+                        "source_node_id": _SEED_CHANGELOG_AGENT,
+                        "target_node_id": _SEED_HITL_GATE,
                         "edge_type": "normal",
                         "hitl_review_config": {
                             "label": "Approve Changelog",
@@ -2151,11 +2193,11 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-00000000009A",
             primitive_type="library_collection",
             name="Write a Changelog from Merged Pull Requests",
-            slug="changelog-generator",
+            slug=_SEED_CHANGELOG_GENERATOR,
             description=("Generate a conventional-commits changelog from merged pull requests, with a changelog agent and a pipeline that records the release it was built from."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "changelog-agent", "version": "1.0"},
+                    {"slug": _SEED_CHANGELOG_AGENT, "version": "1.0"},
                     {"slug": "changelog-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -2180,7 +2222,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000AA",
             primitive_type="agent",
             name=_RELEASE_NOTES_AGENT_NAME,
-            slug="release-notes-agent",
+            slug=_SEED_RELEASE_NOTES_AGENT,
             description=("Reads merged PRs and closed issues for a milestone and generates marketing-ready release notes with highlights, breaking changes, and categorized features/fixes."),
             content_json={
                 "input_schema": None,
@@ -2201,7 +2243,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "retry_policy": {},
                 "token_budget": None,
             },
-            tags=["agent", "release-notes", "github", "linear"],
+            tags=["agent", _SEED_RELEASE_NOTES, "github", "linear"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-00000000009F",
@@ -2229,14 +2271,14 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "release-notes-agent",
+                        "id": _SEED_RELEASE_NOTES_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _RELEASE_NOTES_AGENT_NAME,
                         "position": {"x": 50, "y": 100},
                     },
                     {
-                        "id": "hitl-gate",
+                        "id": _SEED_HITL_GATE,
                         "node_type": "manual",
                         "label": _REVIEW_GATE_LABEL,
                         "position": {"x": 350, "y": 100},
@@ -2248,8 +2290,8 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "edges": [
                     {
-                        "source_node_id": "release-notes-agent",
-                        "target_node_id": "hitl-gate",
+                        "source_node_id": _SEED_RELEASE_NOTES_AGENT,
+                        "target_node_id": _SEED_HITL_GATE,
                         "edge_type": "normal",
                         "hitl_review_config": {
                             "label": "Approve Release Notes",
@@ -2263,7 +2305,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "schema_refs": [],
                 "category": "release",
             },
-            tags=["pipeline_template", "release-notes", "github", "linear"],
+            tags=["pipeline_template", _SEED_RELEASE_NOTES, "github", "linear"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-00000000009B",
@@ -2273,7 +2315,7 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Turn merged pull requests and closed issues into release notes a customer can read, with a release-notes agent and a pipeline that records the source range."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "release-notes-agent", "version": "1.0"},
+                    {"slug": _SEED_RELEASE_NOTES_AGENT, "version": "1.0"},
                     {"slug": "release-notes-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -2289,7 +2331,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
-            tags=["library_collection", "release-notes", "github", "linear"],
+            tags=["library_collection", _SEED_RELEASE_NOTES, "github", "linear"],
         ),
         # -------------------------------------------------------------------
         # FAR-787: PR Description Writer bundle (FAR-784)
@@ -2298,7 +2340,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000A6",
             primitive_type="agent",
             name=_PR_DESCRIPTION_AGENT_NAME,
-            slug="pr-description-agent",
+            slug=_SEED_PR_DESCRIPTION_AGENT,
             description=("Reads a branch diff and writes a structured PR description with What/Why/How/Testing/Related Issues sections."),
             content_json={
                 "input_schema": None,
@@ -2322,7 +2364,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "retry_policy": {},
                 "token_budget": None,
             },
-            tags=["agent", "pr-description", "github"],
+            tags=["agent", _SEED_PR_DESCRIPTION, "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-0000000000A7",
@@ -2344,7 +2386,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "pr-description-agent",
+                        "id": _SEED_PR_DESCRIPTION_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _PR_DESCRIPTION_AGENT_NAME,
@@ -2354,9 +2396,9 @@ _BUILTIN_PRIMITIVES.extend(
                 "edges": [],
                 "connector_type_refs": ["github"],
                 "schema_refs": [],
-                "category": "pr-description",
+                "category": _SEED_PR_DESCRIPTION,
             },
-            tags=["pipeline_template", "pr-description", "github"],
+            tags=["pipeline_template", _SEED_PR_DESCRIPTION, "github"],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-00000000009C",
@@ -2366,7 +2408,7 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Generate a structured pull request description (what changed, why, how, and how it was tested) from the branch diff, with a PR description agent and a pipeline."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "pr-description-agent", "version": "1.0"},
+                    {"slug": _SEED_PR_DESCRIPTION_AGENT, "version": "1.0"},
                     {"slug": "pr-description-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -2382,7 +2424,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "trust_header": {"source": "modulo", "verified": True},
             },
-            tags=["library_collection", "pr-description", "github"],
+            tags=["library_collection", _SEED_PR_DESCRIPTION, "github"],
         ),
         # -------------------------------------------------------------------
         # FAR-787: Issue Triage bundle (FAR-785)
@@ -2391,7 +2433,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000A8",
             primitive_type="agent",
             name=_ISSUE_TRIAGE_AGENT_NAME,
-            slug="issue-triage-agent",
+            slug=_SEED_ISSUE_TRIAGE_AGENT,
             description=("Reads a new issue and categorizes it (bug/feature/question/docs), suggests priority P0-P3, writes acceptance criteria, and suggests labels."),
             content_json={
                 "input_schema": None,
@@ -2464,7 +2506,7 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "issue-triage-agent",
+                        "id": _SEED_ISSUE_TRIAGE_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _ISSUE_TRIAGE_AGENT_NAME,
@@ -2476,7 +2518,7 @@ _BUILTIN_PRIMITIVES.extend(
                         # comment through the GitHub connector; below it writes
                         # nothing. The `triage` marker selects the dedicated
                         # apply node (never a raw connector write).
-                        "id": "triage-apply",
+                        "id": _SEED_TRIAGE_APPLY,
                         "node_type": "connector",
                         "label": "Apply Triage",
                         "position": {"x": 350, "y": 100},
@@ -2492,7 +2534,7 @@ _BUILTIN_PRIMITIVES.extend(
                         },
                     },
                     {
-                        "id": "hitl-gate",
+                        "id": _SEED_HITL_GATE,
                         "node_type": "manual",
                         "label": "Triage Review Gate",
                         "position": {"x": 650, "y": 100},
@@ -2504,16 +2546,16 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "edges": [
                     {
-                        "source_node_id": "issue-triage-agent",
-                        "target_node_id": "triage-apply",
+                        "source_node_id": _SEED_ISSUE_TRIAGE_AGENT,
+                        "target_node_id": _SEED_TRIAGE_APPLY,
                         "edge_type": "normal",
                     },
                     {
                         # The human gate runs after the apply step: above the
                         # threshold it confirms assignment and priority; below
                         # it reviews the whole classification (nothing applied).
-                        "source_node_id": "triage-apply",
-                        "target_node_id": "hitl-gate",
+                        "source_node_id": _SEED_TRIAGE_APPLY,
+                        "target_node_id": _SEED_HITL_GATE,
                         "edge_type": "normal",
                         "hitl_review_config": {
                             "label": "Confirm Triage",
@@ -2537,7 +2579,7 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Classify new GitHub issues with a category, priority, acceptance criteria, and suggested labels. Applies labels automatically and keeps the reasoning and a human gate before anything that routes a person's work."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "issue-triage-agent", "version": "1.0"},
+                    {"slug": _SEED_ISSUE_TRIAGE_AGENT, "version": "1.0"},
                     {"slug": "issue-triage-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
@@ -2562,7 +2604,7 @@ _BUILTIN_PRIMITIVES.extend(
             pid="00000000-0000-0000-0000-0000000000A4",
             primitive_type="agent",
             name=_LICENSE_CHECKER_AGENT_NAME,
-            slug="license-checker-agent",
+            slug=_SEED_LICENSE_CHECKER_AGENT,
             description=("Scans dependency manifests (build.gradle, package.json, requirements.txt, go.mod, Cargo.toml, pyproject.toml), resolves licenses via SPDX/API, classifies by restrictiveness, and generates a structured report with commercial-use flags."),
             content_json={
                 "input_schema": None,
@@ -2624,14 +2666,14 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "graph_nodes": [
                     {
-                        "id": "license-checker-agent",
+                        "id": _SEED_LICENSE_CHECKER_AGENT,
                         "node_type": "agent",
                         "agent_index": 0,
                         "label": _LICENSE_CHECKER_AGENT_NAME,
                         "position": {"x": 50, "y": 100},
                     },
                     {
-                        "id": "hitl-gate",
+                        "id": _SEED_HITL_GATE,
                         "node_type": "manual",
                         "label": "Compliance Review Gate",
                         "position": {"x": 350, "y": 100},
@@ -2643,8 +2685,8 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "edges": [
                     {
-                        "source_node_id": "license-checker-agent",
-                        "target_node_id": "hitl-gate",
+                        "source_node_id": _SEED_LICENSE_CHECKER_AGENT,
+                        "target_node_id": _SEED_HITL_GATE,
                         "edge_type": "normal",
                         "hitl_review_config": {
                             "label": "Approve License Report",
@@ -2668,7 +2710,7 @@ _BUILTIN_PRIMITIVES.extend(
             description=("Scan a repository's dependency manifests for licence compliance, classify each dependency by restrictiveness, and flag commercial-use concerns. Produces a report with a human gate; use Block Forbidden and High-Severity Licences when you need a gate that blocks."),
             content_json={
                 "manifest_pins": [
-                    {"slug": "license-checker-agent", "version": "1.0"},
+                    {"slug": _SEED_LICENSE_CHECKER_AGENT, "version": "1.0"},
                     {"slug": "license-checker-pipeline", "version": "1.0"},
                 ],
                 "connector_requirements": [
