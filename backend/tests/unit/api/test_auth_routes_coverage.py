@@ -433,13 +433,25 @@ def _signed_in_as(account: MagicMock) -> dict[str, str]:
         ttl_minutes=5,
         client_kind=CLIENT_KIND_BROWSER,
     )
-    return {"Authorization": f"Bearer {token}"}
+    refresh = create_refresh_token(
+        "invited@example.com",
+        _VALID_32,
+        organisation_id="",
+        account_id=str(account.id),
+        org_role="",
+        token_family=str(uuid.uuid4()),
+        token_sequence=0,
+        ttl_hours=1,
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}", "Cookie": f"{REFRESH_COOKIE}={refresh}"}
 
 
 def test_accept_invite_passwordless_account_adopts_password(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     account = _make_account(password_hash=None)
     with (
+        patch(f"{_PREFIX}is_family_live", new=AsyncMock(return_value=True)),
         patch(f"{_PREFIX}get_valid_by_token_hash", new=AsyncMock(return_value=_invitation())),
         patch(f"{_PREFIX}hash_invitation_token", return_value="hash"),
         patch(f"{_PREFIX}get_account_by_email", new=AsyncMock(return_value=account)),

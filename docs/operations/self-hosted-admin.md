@@ -178,7 +178,19 @@ accept page, or accept while signed in as that account. Otherwise the request is
 refused (`403`), and repeated wrong passwords count towards the same lockout as
 sign-in. Single sign-on and SCIM accounts join through their identity provider
 instead. A local account that has no password can only accept while signed in as
-it.
+it. "Signed in" means a current browser session: a signed-out or revoked session
+does not count.
+
+**Linking single sign-on to an existing account.** A sign-in through an
+organisation's provider links to (or relinks) an existing account only when every
+membership of that account, removed ones included, is in the provider's
+organisation. An account that also belongs elsewhere keeps working with the
+identity already linked to it, but cannot be linked to a new one. An account with
+no memberships is only accepted with its already linked identity. Privileged
+accounts (system admin, break-glass) additionally need that identity to be linked
+already. A refused sign-in shows the generic sign-in failure, is recorded as
+`sso_link_refused` in the provider organisation's audit log, and leaves any
+pending invitation unused. Such a user signs in the way they did before.
 
 **Resetting passwords.** An organisation admin can reset the password of an
 account that belongs only to their organisation. Once the account has a

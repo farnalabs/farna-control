@@ -6,12 +6,13 @@ from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.dependencies import get_db_session
+from farna.api.routes.auth import REFRESH_COOKIE
 from farna.api.routes.auth import router as auth_router
-from farna.auth.jwt import CLIENT_KIND_BROWSER, CLIENT_KIND_PROGRAMMATIC, create_access_token
+from farna.auth.jwt import CLIENT_KIND_BROWSER, CLIENT_KIND_PROGRAMMATIC, create_access_token, create_refresh_token
 from farna.auth.login_lockout import LockoutVerdict
 from farna.auth.passwords import hash_password
 from farna.settings import Settings, get_settings
@@ -50,6 +51,7 @@ class _Harness:
         self.reset_failures = AsyncMock()
         self.limiter = MagicMock(record_failure=AsyncMock(), record_success=AsyncMock())
         self.lockout_enabled = lockout_enabled
+        self.family_live = AsyncMock(return_value=True)
 
     def settings(self) -> Settings:
         return Settings(
@@ -93,22 +95,42 @@ def _harness(
             "append_audit_event": harness.audit,
             "begin_login_attempt": harness.begin_attempt,
             "reset_account_failures": harness.reset_failures,
+            "is_family_live": harness.family_live,
         },
     ):
         yield TestClient(app), harness
 
 
-def _bearer(account_id: uuid.UUID, **claims: str) -> dict[str, str]:
+def _bearer(account_id: uuid.UUID, *, client_kind: str = CLIENT_KIND_BROWSER, org_id: str = "") -> dict[str, str]:
     token = create_access_token(
+        "invited@example.com",
+        _SECRET,
+        organisation_id=org_id,
+        account_id=str(account_id),
+        org_role="runner" if org_id else "",
+        ttl_minutes=5,
+        client_kind=client_kind,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _refresh_cookie(account_id: uuid.UUID) -> dict[str, str]:
+    token = create_refresh_token(
         "invited@example.com",
         _SECRET,
         organisation_id="",
         account_id=str(account_id),
         org_role="",
-        ttl_minutes=5,
-        client_kind=claims.get("client_kind", CLIENT_KIND_BROWSER),
+        token_family=str(uuid.uuid4()),
+        token_sequence=0,
+        ttl_hours=1,
+        client_kind=CLIENT_KIND_BROWSER,
     )
-    return {"Authorization": f"Bearer {token}"}
+    return {"Cookie": f"{REFRESH_COOKIE}={token}"}
+
+
+def _session(account_id: uuid.UUID, *, org_id: str = "") -> dict[str, str]:
+    return {**_bearer(account_id, org_id=org_id), **_refresh_cookie(account_id)}
 
 
 def _post(client: TestClient, password: str, headers: dict[str, str] | None = None) -> object:
@@ -155,7 +177,7 @@ def test_current_password_is_accepted_with_account_lockout_disabled() -> None:
 
 def test_signed_in_session_of_the_account_is_proof() -> None:
     with _harness(_account()) as (client, harness):
-        response = _post(client, _STRONG, _bearer(_ACCOUNT_ID))
+        response = _post(client, _STRONG, _session(_ACCOUNT_ID))
 
     assert response.status_code == 200
     assert harness.account.password_hash == _CURRENT_HASH
@@ -165,12 +187,16 @@ def test_signed_in_session_of_the_account_is_proof() -> None:
 @pytest.mark.parametrize(
     "headers",
     [
-        _bearer(uuid.uuid4()),
-        _bearer(_ACCOUNT_ID, client_kind=CLIENT_KIND_PROGRAMMATIC),
-        {"Authorization": "Bearer not-a-token"},
-        {"Authorization": "Basic abc"},
+        _session(uuid.uuid4()),
+        {**_bearer(_ACCOUNT_ID, client_kind=CLIENT_KIND_PROGRAMMATIC), **_refresh_cookie(_ACCOUNT_ID)},
+        {**_bearer(_ACCOUNT_ID), **_refresh_cookie(uuid.uuid4())},
+        _bearer(_ACCOUNT_ID),
+        _refresh_cookie(_ACCOUNT_ID),
+        {"Authorization": "Bearer not-a-token", **_refresh_cookie(_ACCOUNT_ID)},
+        {**_bearer(_ACCOUNT_ID), "Cookie": f"{REFRESH_COOKIE}=not-a-token"},
+        {"Authorization": "Basic abc", **_refresh_cookie(_ACCOUNT_ID)},
     ],
-    ids=["other-account", "programmatic", "garbage", "not-bearer"],
+    ids=["other-account", "programmatic", "mismatched-cookie", "no-cookie", "cookie-only", "garbage-bearer", "garbage-cookie", "not-bearer"],
 )
 def test_other_credentials_are_not_proof(headers: dict[str, str]) -> None:
     with _harness(_account()) as (client, harness):
@@ -180,9 +206,31 @@ def test_other_credentials_are_not_proof(headers: dict[str, str]) -> None:
     harness.create_membership.assert_not_awaited()
 
 
+def test_signed_out_session_is_not_proof() -> None:
+    with _harness(_account()) as (client, harness):
+        harness.family_live.return_value = False
+        response = _post(client, _STRONG, _session(_ACCOUNT_ID))
+
+    assert response.status_code == 403
+    harness.create_membership.assert_not_awaited()
+
+
+@pytest.mark.parametrize("rejected", [True, False], ids=["membership-revoked", "membership-live"])
+def test_org_session_goes_through_normal_session_validation(rejected: bool) -> None:
+    validate = AsyncMock(side_effect=HTTPException(status_code=401) if rejected else None)
+    with (
+        _harness(_account()) as (client, _),
+        patch(f"{_MODULE}.get_current_tenant_user", new=validate),
+    ):
+        response = _post(client, _STRONG, _session(_ACCOUNT_ID, org_id=str(_ORG_ID)))
+
+    assert response.status_code == (403 if rejected else 200)
+    validate.assert_awaited_once()
+
+
 def test_inactive_account_session_is_not_proof() -> None:
     with _harness(_account(active=False)) as (client, harness):
-        response = _post(client, _CURRENT, _bearer(_ACCOUNT_ID))
+        response = _post(client, _CURRENT, _session(_ACCOUNT_ID))
 
     assert response.status_code == 403
     harness.create_membership.assert_not_awaited()
@@ -199,7 +247,7 @@ def test_passwordless_account_cannot_be_claimed_with_a_new_password() -> None:
 
 def test_signed_in_passwordless_account_must_still_choose_a_strong_password() -> None:
     with _harness(_account(password_hash=None)) as (client, harness):
-        response = _post(client, "weak", _bearer(_ACCOUNT_ID))
+        response = _post(client, "weak", _session(_ACCOUNT_ID))
 
     assert response.status_code == 422
     assert harness.account.password_hash is None

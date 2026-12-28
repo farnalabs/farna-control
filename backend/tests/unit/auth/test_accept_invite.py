@@ -12,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_INTERNAL_SERVER_ERROR
 from farna.api.dependencies import _get_engine, get_db_session
+from farna.api.routes.auth import REFRESH_COOKIE
 from farna.api.routes.auth import router as auth_router
-from farna.auth.jwt import CLIENT_KIND_BROWSER, create_access_token
+from farna.auth.jwt import CLIENT_KIND_BROWSER, create_access_token, create_refresh_token
 from farna.auth.login_lockout import LockoutVerdict
 from farna.settings import Settings, get_settings
 
@@ -140,7 +141,18 @@ def _signed_in_as(account: MagicMock) -> dict[str, str]:
         ttl_minutes=5,
         client_kind=CLIENT_KIND_BROWSER,
     )
-    return {"Authorization": f"Bearer {token}"}
+    refresh = create_refresh_token(
+        "invited@example.com",
+        _VALID_32,
+        organisation_id="",
+        account_id=str(account.id),
+        org_role="",
+        token_family=str(uuid.uuid4()),
+        token_sequence=0,
+        ttl_hours=1,
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}", "Cookie": f"{REFRESH_COOKIE}={refresh}"}
 
 
 def test_accept_invite_creates_account_and_membership(client: TestClient) -> None:
@@ -270,6 +282,7 @@ def test_accept_invite_passwordless_local_account_is_adopted(client: TestClient)
         "farna.api.routes.auth.__dict__",
         {
             **patches,
+            "is_family_live": AsyncMock(return_value=True),
             "validate_password_strength": MagicMock(),
             "get_account_by_email": AsyncMock(return_value=account),
             "get_membership_by_account_and_org": AsyncMock(return_value=None),

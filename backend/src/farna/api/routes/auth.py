@@ -86,6 +86,7 @@ from farna.db.crud.token_family import (
     blacklist_family,
     consume_break_glass_credential,
     create_family,
+    is_family_live,
 )
 from farna.db.models.account import Account
 from farna.db.models.invitation import Invitation
@@ -1009,22 +1010,40 @@ async def _audit_invite_consumed_fail_open(
         _log.warning("auth.accept_invite.audit_failed", exc_info=True)
 
 
-def _session_account_id(request: Request, settings: Settings) -> uuid.UUID | None:
-    """Account id of the signed-in browser session on a pre-auth request, if any.
+async def _claimed_session(request: Request, settings: Settings) -> tuple[uuid.UUID, uuid.UUID] | None:
+    """(account id, refresh family) a pre-auth request says it is signed in with.
 
-    Only the ``Authorization`` header is read (never a cookie), and only a
-    browser access token counts. A missing or unusable token is simply "not
-    signed in", never a 401: the route stays pre-auth.
+    Needs the browser access token in the ``Authorization`` header (so a cookie
+    alone, which another site could ride, is never enough), validated like any
+    API call, AND the refresh cookie of the same account: its family is what
+    logout, password reset and deactivation revoke. Anything missing or unusable
+    is "not signed in", never a 401: the route stays pre-auth. The caller still
+    has to check that the family is live.
     """
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not token:
+    refresh_token = request.cookies.get(REFRESH_COOKIE)
+    if scheme.lower() != "bearer" or not token or not refresh_token:
         return None
     try:
         principal = decode_principal(token, settings.secret_key)
-    except JWTError:
-        _log.info("auth.accept_invite.session_token_unusable")
+        claims = _parse_refresh_token(refresh_token, settings)
+        if principal.client_kind != CLIENT_KIND_BROWSER or claims.account_id != str(principal.account_id):
+            return None
+        if principal.organisation_id is not None:
+            await get_current_tenant_user(principal)
+    except (JWTError, HTTPException):
+        _log.info("auth.accept_invite.session_not_usable", exc_info=True)
         return None
-    return principal.account_id if principal.client_kind == CLIENT_KIND_BROWSER else None
+    return principal.account_id, claims.family_uuid
+
+
+async def _live_session_account_id(session: AsyncSession, claimed: tuple[uuid.UUID, uuid.UUID] | None) -> uuid.UUID | None:
+    if claimed is None:
+        return None
+    account_id, family_id = claimed
+    async with bootstrap_read(session):
+        live = await is_family_live(session, family_id, account_id)
+    return account_id if live else None
 
 
 @dataclass(frozen=True)
@@ -1276,7 +1295,7 @@ async def accept_invite(
     """
     ip = _client_ip(request)
     limiter = get_auth_rate_limiter(settings)
-    session_account_id = _session_account_id(request, settings)
+    claimed_session = await _claimed_session(request, settings)
 
     try:
         async with session.begin():
@@ -1287,6 +1306,9 @@ async def accept_invite(
                 invitation = await get_valid_by_token_hash(session, hash_invitation_token(req.token))
             if invitation is None:
                 await _reject_invitation(limiter, ip)
+
+            # Read before the org scope is bound: a session's family may be in another org.
+            session_account_id = await _live_session_account_id(session, claimed_session)
 
             # The pre-authenticated holder acts on behalf of the inviting org.
             await set_rls_org(session, invitation.organisation_id)

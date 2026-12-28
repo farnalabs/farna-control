@@ -330,6 +330,16 @@ describe('AcceptInviteView', () => {
     })
   })
 
+  it('keeps showing the account and organisation being joined in current-password mode', async () => {
+    window.history.replaceState({}, '', '/accept-invite#token=tok')
+    const wrapper = await mountAndWaitForSubmit()
+
+    await wrapper.find('[data-testid="accept-invite-toggle-existing"]').trigger('click')
+
+    expect(wrapper.text()).toContain('invitee@example.com')
+    expect(wrapper.text()).toContain('Acme')
+  })
+
   it('returns to the new-password form when the toggle is pressed again', async () => {
     window.history.replaceState({}, '', '/accept-invite#token=tok')
     const wrapper = await mountAndWaitForSubmit()
