@@ -106,6 +106,10 @@ def test_committed_inventory_covers_every_manifest_component_and_delta_with_ever
     for component in inventory.components:
         assert component.name.strip()
         assert component.licence.strip()
+        assert component.licence_links
+        for link in component.licence_links:
+            assert link.licence.strip()
+            assert link.url.startswith("https://")
         assert component.curatorial_health.state in {"complete", "needs_attention", "pending"}
         assert component.digest_pinned is (component.digest is not None)
 

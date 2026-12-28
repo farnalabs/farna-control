@@ -2,8 +2,8 @@
 
 The Components page lists the installed components declared in the pinned
 version manifest (``farna.version_manifest``): each component's version or
-version source, digest, licence, pin source, supported stack tuple, capability
-deltas and curatorial health. The inventory is not hand-maintained: it is
+version source, digest, licence and licence or notices links, pin source,
+supported stack tuple, capability deltas and curatorial health. The inventory is not hand-maintained: it is
 rendered from the version manifest by
 ``scripts/generate_components_inventory.py`` into the committed artifact
 ``components_inventory.json`` beside this module, and the drift check fails when
@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Final, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -45,7 +46,7 @@ from farna.version_manifest import (
 )
 from farna.version_manifest import CapabilityDelta as ManifestCapabilityDelta
 
-SCHEMA_VERSION: Final[int] = 1
+SCHEMA_VERSION: Final[int] = 2
 INVENTORY_FILENAME: Final[str] = "components_inventory.json"
 CURATORIAL_HEALTH_SIGNAL: Final[str] = "curation_only"
 CURATORIAL_HEALTH_NOTE: Final[str] = "Curatorial health is a curation signal about the component record, not a readiness assessment."
@@ -64,6 +65,15 @@ class CuratorialHealth(BaseModel):
     reasons: tuple[str, ...] = ()
 
 
+class LicenceLinkRecord(BaseModel):
+    """One licence or notices link for an installed component."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    licence: str
+    url: str
+
+
 class ComponentRecord(BaseModel):
     """One installed component shown on the Components page."""
 
@@ -77,6 +87,7 @@ class ComponentRecord(BaseModel):
     digest: str | None = None
     digest_pinned: bool
     licence: str
+    licence_links: tuple[LicenceLinkRecord, ...] = Field(min_length=1)
     pin_source: str | None = None
     note: str | None = None
     pending_reason: str | None = None
@@ -149,6 +160,17 @@ def _require_text(value: str | None, label: str) -> str:
     return value
 
 
+def _require_licence_url(value: str | None, label: str) -> str:
+    if value is None or not value.strip():
+        raise ComponentsInventoryError(f"{label} must record a licence or notices link")
+    if value != value.strip() or any(character.isspace() for character in value):
+        raise ComponentsInventoryError(f"{label} licence link must not contain whitespace")
+    parsed = urlsplit(value)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ComponentsInventoryError(f"{label} licence link {value!r} must be an https URL")
+    return value
+
+
 def _curatorial_health(
     *,
     status: str,
@@ -174,6 +196,7 @@ def _curatorial_health(
 
 def _component_record(component: Component) -> ComponentRecord:
     label = f"component {component.id!r}"
+    licence = _require_text(component.licence, f"{label} licence")
     return ComponentRecord(
         id=_require_text(component.id, f"{label} id"),
         name=_require_text(component.name, f"{label} name"),
@@ -182,7 +205,8 @@ def _component_record(component: Component) -> ComponentRecord:
         version_source=component.version_source,
         digest=component.digest,
         digest_pinned=component.digest is not None,
-        licence=_require_text(component.licence, f"{label} licence"),
+        licence=licence,
+        licence_links=(LicenceLinkRecord(licence=licence, url=_require_licence_url(component.licence_url, label)),),
         pin_source=component.pin_source,
         note=component.note,
         pending_reason=component.pending_reason,
@@ -201,7 +225,9 @@ def _router_record(router: FarnaRouterComponent) -> ComponentRecord:
     label = f"component {router.id!r}"
     wrapped = _require_text(router.wrapped_gateway_licence, f"{label} wrapped gateway licence")
     wrapper = _require_text(router.wrapper_licence, f"{label} wrapper licence")
-    licence = f"{wrapped} (wrapped gateway); {wrapper} (wrapper)"
+    wrapped_label = f"{wrapped} (wrapped gateway)"
+    wrapper_label = f"{wrapper} (wrapper)"
+    licence = f"{wrapped_label}; {wrapper_label}"
     return ComponentRecord(
         id=_require_text(router.id, f"{label} id"),
         name=_require_text(router.name, f"{label} name"),
@@ -211,6 +237,10 @@ def _router_record(router: FarnaRouterComponent) -> ComponentRecord:
         digest=router.digest,
         digest_pinned=router.digest is not None,
         licence=licence,
+        licence_links=(
+            LicenceLinkRecord(licence=wrapped_label, url=_require_licence_url(router.wrapped_gateway_licence_url, f"{label} wrapped gateway")),
+            LicenceLinkRecord(licence=wrapper_label, url=_require_licence_url(router.wrapper_licence_url, f"{label} wrapper")),
+        ),
         pin_source=router.pin_source,
         note=router.note,
         pending_reason=router.pending_reason,
@@ -377,6 +407,7 @@ __all__ = [
     "ComponentsInventory",
     "ComponentsInventoryError",
     "CuratorialHealth",
+    "LicenceLinkRecord",
     "ReferenceStackRecord",
     "StackTupleRecord",
     "build_components_inventory",

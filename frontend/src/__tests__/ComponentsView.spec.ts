@@ -30,6 +30,12 @@ function component(overrides: Record<string, unknown> = {}) {
     digest: 'sha256:' + 'd'.repeat(64),
     digest_pinned: true,
     licence: 'BUSL-1.1',
+    licence_links: [
+      {
+        licence: 'BUSL-1.1',
+        url: 'https://github.com/farnalabs/farna-control/blob/main/LICENSE',
+      },
+    ],
     pin_source: 'published image ghcr.io/farnalabs/farna-control',
     note: null,
     pending_reason: null,
@@ -56,7 +62,7 @@ function delta(overrides: Record<string, unknown> = {}) {
 
 function inventory(overrides: Record<string, unknown> = {}) {
   return {
-    schema_version: 1,
+    schema_version: 2,
     reference_stack: {
       id: 'beta-reference-stack',
       name: 'Beta reference stack',
@@ -113,6 +119,12 @@ function inventory(overrides: Record<string, unknown> = {}) {
         digest: null,
         digest_pinned: false,
         licence: 'AGPLv3 / RSALv2 / SSPLv1',
+        licence_links: [
+          {
+            licence: 'AGPLv3 / RSALv2 / SSPLv1',
+            url: 'https://redis.io/legal/licenses/',
+          },
+        ],
         pin_source: null,
         note: 'The reference stack licence policy blocks this component.',
         curatorial_health: {
@@ -175,6 +187,14 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
     expect(application.get('[data-testid="components-item-version"]').text()).toBe('9.9.9')
     expect(application.get('[data-testid="components-item-digest"]').text()).toBe('sha256:' + 'd'.repeat(64))
     expect(application.get('[data-testid="components-item-licence"]').text()).toBe('BUSL-1.1')
+    const applicationLicenceLink = application.get('[data-testid="components-item-licence-link"]')
+    expect(applicationLicenceLink.attributes('href')).toBe('https://github.com/farnalabs/farna-control/blob/main/LICENSE')
+    expect(applicationLicenceLink.attributes('target')).toBe('_blank')
+    expect(applicationLicenceLink.attributes('rel')).toBe('noopener noreferrer')
+    expect(applicationLicenceLink.attributes('aria-label')).toBe(
+      'Licence link for Farna Control application: BUSL-1.1 (opens in a new tab)',
+    )
+    expect(applicationLicenceLink.text()).toBe('BUSL-1.1')
     expect(application.get('[data-testid="components-item-pin-source"]').text()).toBe('published image ghcr.io/farnalabs/farna-control')
     expect(application.get('[data-testid="components-item-curatorial-health"]').text()).toContain('Complete')
     expect(application.get('[data-testid="components-item-status"]').text()).toBe('Present')
@@ -183,6 +203,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
     expect(queue.get('[data-testid="components-item-version"]').text()).toBe('8-alpine')
     expect(queue.get('[data-testid="components-item-digest"]').text()).toBe('Not pinned')
     expect(queue.get('[data-testid="components-item-licence"]').text()).toBe('AGPLv3 / RSALv2 / SSPLv1')
+    expect(queue.get('[data-testid="components-item-licence-link"]').attributes('href')).toBe('https://redis.io/legal/licenses/')
     expect(queue.get('[data-testid="components-item-curatorial-health"]').text()).toContain('Needs attention')
     expect(queue.get('[data-testid="components-item-curatorial-health"]').text()).toContain('image digest is not pinned')
 
@@ -368,5 +389,45 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
     const note = wrapper.get('[data-testid="components-curatorial-health-note"]')
     expect(note.text()).toContain('curation signal')
     expect(note.text()).toContain('not a readiness assessment')
+  })
+
+  it('renders every safe licence link including a documented path and refuses an unsafe scheme', async () => {
+    mockGet.mockResolvedValue(
+      ok(
+        inventory({
+          components: [
+            component({
+              id: 'farna_router',
+              name: 'Farna Router gateway',
+              licence: 'MIT (wrapped gateway); BUSL-1.1 (wrapper)',
+              licence_links: [
+                { licence: 'MIT (wrapped gateway)', url: 'https://opensource.org/license/mit' },
+                { licence: 'BUSL-1.1 (wrapper)', url: '/docs/licence' },
+              ],
+            }),
+            component({
+              id: 'postgres',
+              name: 'PostgreSQL',
+              licence: 'PostgreSQL',
+              licence_links: [{ licence: 'PostgreSQL', url: 'javascript:alert(1)' }],
+            }),
+          ],
+        }),
+      ),
+    )
+
+    const wrapper = await mountView()
+
+    const router = wrapper.get('[data-testid="components-item-farna_router"]')
+    const links = router.findAll('[data-testid="components-item-licence-link"]')
+    expect(links).toHaveLength(2)
+    expect(links[0].attributes('href')).toBe('https://opensource.org/license/mit')
+    expect(links[1].attributes('href')).toBe('/docs/licence')
+    expect(router.get('[data-testid="components-item-licence"]').text()).toBe('MIT (wrapped gateway); BUSL-1.1 (wrapper)')
+    expect(links.every((link) => link.attributes('rel') === 'noopener noreferrer')).toBe(true)
+
+    const postgres = wrapper.get('[data-testid="components-item-postgres"]')
+    expect(postgres.find('[data-testid="components-item-licence-link"]').exists()).toBe(false)
+    expect(postgres.get('[data-testid="components-item-licence"]').text()).toBe('PostgreSQL')
   })
 })

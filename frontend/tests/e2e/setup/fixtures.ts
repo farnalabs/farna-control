@@ -453,7 +453,7 @@ const MOCK_PLUGINS = [
 // envelope, which is not a valid inventory and would put the page in its
 // error state during the route sweep.
 const MOCK_COMPONENTS_INVENTORY = {
-  schema_version: 1,
+  schema_version: 2,
   reference_stack: {
     id: 'beta-reference-stack',
     name: 'Beta reference stack',
@@ -472,6 +472,12 @@ const MOCK_COMPONENTS_INVENTORY = {
       digest: null,
       digest_pinned: false,
       licence: 'BUSL-1.1',
+      licence_links: [
+        {
+          licence: 'BUSL-1.1',
+          url: 'https://github.com/farnalabs/farna-control/blob/main/LICENSE',
+        },
+      ],
       pin_source: 'published image ghcr.io/farnalabs/farna-control',
       note: null,
       pending_reason: null,

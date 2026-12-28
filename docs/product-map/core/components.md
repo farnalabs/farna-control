@@ -37,8 +37,9 @@ manifest, a drift check fails when the committed artifact diverges from a fresh
 render, and `GET /api/v1/components` serves that generated artifact read-only.
 
 Each installed component shows its version or version source, digest (or "not
-pinned"), licence, pin source, status and curatorial health. The page also shows
-the reference stack and its declared stack tuple, the supported stack tuples
+pinned"), licence and licence/notices link, pin source, status and curatorial
+health. The page also shows
+the reference stack and its supported stack tuple, the supported stack tuples
 with their exact versions, support window and proof record, the declared stack
 tuples not yet supported, and the capability deltas. Curatorial health is a
 curation signal about the component record, never a readiness assessment.
@@ -54,7 +55,7 @@ copy avoids the excluded terminology.
 
 ## Behaviors
 
-- [x] COMP-01: The Components page lists every installed component from the pinned version manifest with its version or version source, digest, licence, supported stack tuple, capability deltas and curatorial health, served read-only from the generated inventory
+- [x] COMP-01: The Components page lists every installed component from the pinned version manifest with its version or version source, digest, licence and licence/notices link, supported stack tuple, capability deltas and curatorial health, served read-only from the generated inventory
       <!-- behaviour: components-01 | tests: backend/tests/unit/api/test_components_endpoint.py::test_get_components_interface_against_a_seeded_installation_shows_every_listed_field, backend/tests/unit/test_components_inventory.py::test_seeded_manifest_inventory_records_every_component_field_from_the_version_manifest, backend/tests/architecture/test_components_inventory.py::test_committed_components_inventory_matches_the_version_manifest, frontend/src/__tests__/ComponentsView.spec.ts::renders every installed component field from a seeded inventory -->
 - [x] COMP-02: Absent or degraded optional capabilities are rendered as named capability deltas in one plain sentence each naming the source identity, capability and effect, and an unreported field renders an explicit named placeholder instead of a silent unknown state
       <!-- behaviour: components-02 | tests: frontend/src/__tests__/ComponentsView.spec.ts::renders a seeded capability delta naming its source capability and effect in one sentence, frontend/src/__tests__/ComponentsView.spec.ts::renders explicit placeholders when a capability delta reports no source capability requirement or effect, backend/tests/unit/test_components_inventory.py::test_components_inventory_rejects_a_blank_capability_delta_field, backend/tests/unit/api/test_components_endpoint.py::test_get_components_interface_against_a_seeded_installation_shows_every_listed_field -->
@@ -70,4 +71,5 @@ copy avoids the excluded terminology.
 
 ## QA History
 
-- 2026-12-28: Added the generated Components inventory and drift check, the read-only `GET /api/v1/components` endpoint and `/components` page (version, digest, licence, supported stack tuples, capability deltas, curatorial health), plain-sentence capability deltas with explicit unreported placeholders, and the copy/conformance checks.
+- 2026-12-28: Added the generated Components inventory and drift check, the read-only `GET /api/v1/components` endpoint and `/components` page (version, digest, licence and licence/notices link, supported stack tuples, capability deltas, curatorial health), plain-sentence capability deltas with explicit unreported placeholders, and the copy/conformance checks.
+- 2026-12-28: Added per-component licence/notices link metadata (`licence_url` on manifest components, separate wrapped-gateway and wrapper links on the bundled router), threaded it through the generated inventory, API schema and Components page safe-link rendering, and covered it with backend, interface and frontend proof.

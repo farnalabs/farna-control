@@ -3988,7 +3988,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "disclosure": DETECTION_ONLY_DISCLOSURE,
     },
     "/api/v1/components": {
-        "schema_version": 1,
+        "schema_version": 2,
         "reference_stack": {
             "id": "beta-reference-stack",
             "name": "Beta reference stack",
@@ -4045,6 +4045,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "digest": "sha256:" + "a" * 64,
                 "digest_pinned": True,
                 "licence": "BUSL-1.1",
+                "licence_links": [
+                    {
+                        "licence": "BUSL-1.1",
+                        "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE",
+                    }
+                ],
                 "pin_source": "published image ghcr.io/farnalabs/farna-control",
                 "note": None,
                 "pending_reason": None,

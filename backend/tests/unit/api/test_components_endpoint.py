@@ -104,7 +104,7 @@ def test_get_components_interface_against_a_seeded_installation_shows_every_list
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["schema_version"] == 1
+    assert body["schema_version"] == 2
     assert body["curatorial_health_signal"] == "curation_only"
     assert "not a readiness assessment" in body["curatorial_health_note"]
     assert body["reference_stack"]["name"] == "Beta reference stack"
@@ -123,6 +123,12 @@ def test_get_components_interface_against_a_seeded_installation_shows_every_list
     assert application["digest"] == "sha256:" + "c" * 64
     assert application["digest_pinned"] is True
     assert application["licence"] == "BUSL-1.1"
+    assert application["licence_links"] == [
+        {
+            "licence": "BUSL-1.1",
+            "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE",
+        }
+    ]
     assert application["pin_source"] == "published image ghcr.io/farnalabs/farna-control"
     assert application["curatorial_health"]["state"] == "complete"
     queue = components["queue"]
@@ -134,6 +140,10 @@ def test_get_components_interface_against_a_seeded_installation_shows_every_list
     assert runner["pending_reason"]
     assert runner["curatorial_health"]["state"] == "pending"
     assert "MIT" in components["farna_router"]["licence"]
+    assert components["farna_router"]["licence_links"] == [
+        {"licence": "MIT (wrapped gateway)", "url": "https://opensource.org/license/mit"},
+        {"licence": "BUSL-1.1 (wrapper)", "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE"},
+    ]
 
     deltas = body["capability_deltas"]
     assert deltas

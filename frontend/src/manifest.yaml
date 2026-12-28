@@ -2519,6 +2519,9 @@ elements:
       - testid: components-item-licence
         type: element
         dynamic_testid: false
+      - testid: components-item-licence-link
+        type: link
+        dynamic_testid: false
       - testid: components-item-curatorial-health
         type: element
         dynamic_testid: false
@@ -10372,10 +10375,10 @@ features:
         deferrals:
             - "Proposal activation (creating or enabling a pipeline from an approved proposal) is deliberately out of scope: the contract and the review response pin activation_status to not_activated"
     feat-components:
-        description: Components page listing the installed components generated from the pinned version manifest, with version, digest, licence, supported stack tuple, capability deltas and curatorial health
+        description: Components page listing the installed components generated from the pinned version manifest, with version, digest, licence and licence/notices link, supported stack tuple, capability deltas and curatorial health
         status: covered
         behaviours:
-            - "[x] COMP-01: The /components page lists every installed component from the pinned version manifest with its version or version source, digest (or not pinned), licence, supported stack tuple, capability deltas and curatorial health; the inventory is served read-only from GET /api/v1/components (backend/src/farna/components_inventory.py, backend/src/farna/api/routes/components.py, frontend/src/views/ComponentsView.vue, backend/tests/unit/api/test_components_endpoint.py, frontend/src/__tests__/ComponentsView.spec.ts)"
+            - "[x] COMP-01: The /components page lists every installed component from the pinned version manifest with its version or version source, digest (or not pinned), licence and licence/notices link, supported stack tuple, capability deltas and curatorial health; the inventory is served read-only from GET /api/v1/components (backend/src/farna/components_inventory.py, backend/src/farna/api/routes/components.py, frontend/src/views/ComponentsView.vue, backend/tests/unit/api/test_components_endpoint.py, frontend/src/__tests__/ComponentsView.spec.ts)"
             - "[x] COMP-02: Each absent or degraded optional capability renders as a named capability delta in one plain sentence naming its source identity, capability and effect; a delta field that is not reported renders an explicit named placeholder instead of a silent unknown state (backend/src/farna/components_inventory.py, frontend/src/components/runs/CapabilityDeltaRow.vue, frontend/src/views/ComponentsView.vue, frontend/src/__tests__/ComponentsView.spec.ts)"
             - "[x] COMP-04: The Components inventory is generated from the pinned version manifest into backend/src/farna/components_inventory.json with no hand-maintained duplicate; the drift check regenerates it from the manifest and fails on divergence (scripts/generate_components_inventory.py, backend/tests/architecture/test_components_inventory.py)"
             - "[x] Buyer-facing Components copy avoids the excluded buyer terminology, curatorial health is labelled a curation signal and not a readiness check, every user-facing string is i18n-backed, and the route is registered in the manifest, navigation, roles and element inventory (backend/tests/architecture/test_components_page_copy.py, frontend/src/manifest.yaml, frontend/src/config/navigation.ts)"

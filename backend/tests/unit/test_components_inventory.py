@@ -77,7 +77,7 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
 
     inventory = build_components_inventory(seeded)
 
-    assert inventory.schema_version == 1
+    assert inventory.schema_version == 2
     assert inventory.reference_stack.id == "beta-reference-stack"
     assert inventory.reference_stack.name == "Beta reference stack"
     assert inventory.reference_stack.version == "1.0.0"
@@ -101,6 +101,9 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
     assert application.digest == "sha256:" + "a" * 64
     assert application.digest_pinned is True
     assert application.licence == "BUSL-1.1"
+    assert len(application.licence_links) == 1
+    assert application.licence_links[0].licence == "BUSL-1.1"
+    assert application.licence_links[0].url == "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
     assert application.pin_source == "published image ghcr.io/farnalabs/farna-control"
     assert application.curatorial_health.state == "complete"
     assert not application.curatorial_health.reasons
@@ -114,6 +117,7 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
     assert queue.digest is None
     assert queue.digest_pinned is False
     assert queue.licence == "AGPLv3 / RSALv2 / SSPLv1"
+    assert queue.licence_links[0].url == "https://redis.io/legal/licenses/"
     assert queue.curatorial_health.state == "needs_attention"
     assert "image digest is not pinned" in queue.curatorial_health.reasons
     assert "curator note recorded" in queue.curatorial_health.reasons
@@ -128,6 +132,11 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
     assert router.name == "Farna Router gateway"
     assert "MIT" in router.licence
     assert "BUSL-1.1" in router.licence
+    assert [link.licence for link in router.licence_links] == ["MIT (wrapped gateway)", "BUSL-1.1 (wrapper)"]
+    assert [link.url for link in router.licence_links] == [
+        "https://opensource.org/license/mit",
+        "https://github.com/farnalabs/farna-control/blob/main/LICENSE",
+    ]
     assert router.digest_pinned is False
     assert router.curatorial_health.state == "pending"
     assert router.curatorial_health.reasons == (router.pending_reason,)
@@ -185,6 +194,24 @@ def test_components_inventory_rejects_a_delta_with_an_unknown_requirement() -> N
     broken = manifest.model_copy(update={"capability_deltas": (broken_delta, *manifest.capability_deltas[1:])})
 
     with pytest.raises(ComponentsInventoryError, match="must be 'required' or 'optional'"):
+        build_components_inventory(broken)
+
+
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("  ", "must record a licence or notices link"),
+        ("https://example.com/a b", "must not contain whitespace"),
+        ("javascript:alert(1)", "must be an https URL"),
+        ("http://example.com/licence", "must be an https URL"),
+    ],
+)
+def test_components_inventory_rejects_an_unusable_licence_link(url: str, message: str) -> None:
+    manifest = load_manifest()
+    broken_component = manifest.components[0].model_copy(update={"licence_url": url})
+    broken = manifest.model_copy(update={"components": (broken_component, *manifest.components[1:])})
+
+    with pytest.raises(ComponentsInventoryError, match=message):
         build_components_inventory(broken)
 
 

@@ -163,7 +163,20 @@
               <div>
                 <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.ComponentsView.field_licence') }}</dt>
                 <dd class="mt-0.5 break-words font-medium" data-testid="components-item-licence">
-                  {{ component.licence }}
+                  <span v-if="safeLicenceLinks(component).length > 0">
+                    <span v-for="(link, index) in safeLicenceLinks(component)" :key="`${link.url}-${index}`">
+                      <span v-if="index > 0">; </span>
+                      <a
+                        :href="link.url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-primary-text underline underline-offset-2 hover:no-underline"
+                        data-testid="components-item-licence-link"
+                        :aria-label="$t('views.ComponentsView.licence_link_aria', { component: component.name, licence: link.licence })"
+                      >{{ link.licence }}</a>
+                    </span>
+                  </span>
+                  <span v-else>{{ component.licence }}</span>
                 </dd>
               </div>
               <div>
@@ -313,6 +326,19 @@ function versionText(component: ComponentItem): string {
   if (component.version) return component.version
   if (component.version_source) return t('views.ComponentsView.version_from_source', { source: component.version_source })
   return t('views.ComponentsView.not_recorded')
+}
+
+const SAFE_LICENCE_URL = /^https:\/\/[^\s]+$/i
+
+function isSafeLicenceUrl(url: string | null | undefined): boolean {
+  const trimmed = (url ?? '').trim()
+  if (trimmed.length === 0) return false
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//')
+  return SAFE_LICENCE_URL.test(trimmed)
+}
+
+function safeLicenceLinks(component: ComponentItem): ComponentItem['licence_links'] {
+  return (component.licence_links ?? []).filter((link) => isSafeLicenceUrl(link.url))
 }
 
 function curatorialHealthLabel(state: string): string {

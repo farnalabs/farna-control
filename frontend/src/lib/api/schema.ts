@@ -16580,6 +16580,8 @@ export interface components {
             digest_pinned: boolean;
             /** Licence */
             licence: string;
+            /** Licence Links */
+            licence_links: components["schemas"]["LicenceLinkRecord"][];
             /** Pin Source */
             pin_source?: string | null;
             /** Note */
@@ -16595,7 +16597,7 @@ export interface components {
         ComponentsInventory: {
             /**
              * Schema Version
-             * @default 1
+             * @default 2
              */
             schema_version: number;
             reference_stack: components["schemas"]["ReferenceStackRecord"];
@@ -19902,6 +19904,16 @@ export interface components {
             runnable: boolean;
             /** Unmet */
             unmet?: components["schemas"]["ReadinessRequirementResponse"][];
+        };
+        /**
+         * LicenceLinkRecord
+         * @description One licence or notices link for an installed component.
+         */
+        LicenceLinkRecord: {
+            /** Licence */
+            licence: string;
+            /** Url */
+            url: string;
         };
         /** LicenseInfo */
         LicenseInfo: {

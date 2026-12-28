@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "reference_stack": {
     "id": "beta-reference-stack",
     "name": "Beta reference stack",
@@ -56,6 +56,12 @@
       "digest": null,
       "digest_pinned": false,
       "licence": "BUSL-1.1",
+      "licence_links": [
+        {
+          "licence": "BUSL-1.1",
+          "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
+        }
+      ],
       "pin_source": "published image ghcr.io/farnalabs/farna-control",
       "note": null,
       "pending_reason": null,
@@ -75,6 +81,12 @@
       "digest": null,
       "digest_pinned": false,
       "licence": "BUSL-1.1",
+      "licence_links": [
+        {
+          "licence": "BUSL-1.1",
+          "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
+        }
+      ],
       "pin_source": "runs the shared backend image",
       "note": null,
       "pending_reason": null,
@@ -94,6 +106,12 @@
       "digest": null,
       "digest_pinned": false,
       "licence": "PostgreSQL",
+      "licence_links": [
+        {
+          "licence": "PostgreSQL",
+          "url": "https://www.postgresql.org/about/licence/"
+        }
+      ],
       "pin_source": "docker-compose.yml image tag; bundled native build pins 16.15 in scripts/bundle-versions.env",
       "note": null,
       "pending_reason": null,
@@ -113,6 +131,12 @@
       "digest": null,
       "digest_pinned": false,
       "licence": "AGPLv3 / RSALv2 / SSPLv1",
+      "licence_links": [
+        {
+          "licence": "AGPLv3 / RSALv2 / SSPLv1",
+          "url": "https://redis.io/legal/licenses/"
+        }
+      ],
       "pin_source": "docker-compose.yml image tag; bundled native build pins 8.0.2 in scripts/bundle-versions.env",
       "note": "The current stack uses Redis 8; the reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta.",
       "pending_reason": null,
@@ -133,6 +157,12 @@
       "digest": null,
       "digest_pinned": false,
       "licence": "BUSL-1.1",
+      "licence_links": [
+        {
+          "licence": "BUSL-1.1",
+          "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
+        }
+      ],
       "pin_source": "Existing runner-opencode image is published by the release pipeline and resolved to a digest at release time",
       "note": null,
       "pending_reason": "The Beta reference runner image (digest-pinned, baking pi, Node 22.22 or later, the bootstrapper, the enforcement point and the policy bundle) is not built yet.",
@@ -152,6 +182,12 @@
       "digest": null,
       "digest_pinned": false,
       "licence": "BUSL-1.1",
+      "licence_links": [
+        {
+          "licence": "BUSL-1.1",
+          "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
+        }
+      ],
       "pin_source": null,
       "note": null,
       "pending_reason": "Starts from the same digest-pinned reference runner image as the runner service, which is not built yet.",
@@ -171,6 +207,12 @@
       "digest": null,
       "digest_pinned": false,
       "licence": "BUSL-1.1",
+      "licence_links": [
+        {
+          "licence": "BUSL-1.1",
+          "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
+        }
+      ],
       "pin_source": null,
       "note": null,
       "pending_reason": "Not yet delivered in the reference stack; it carries the enforcement point and policy bundle for each job container.",
@@ -190,6 +232,16 @@
       "digest": null,
       "digest_pinned": false,
       "licence": "MIT (wrapped gateway); BUSL-1.1 (wrapper)",
+      "licence_links": [
+        {
+          "licence": "MIT (wrapped gateway)",
+          "url": "https://opensource.org/license/mit"
+        },
+        {
+          "licence": "BUSL-1.1 (wrapper)",
+          "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
+        }
+      ],
       "pin_source": null,
       "note": null,
       "pending_reason": "Not yet bundled in this repository; the router packaging work pins the wrapped MIT gateway by digest and records that digest here.",

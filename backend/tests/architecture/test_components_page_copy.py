@@ -74,6 +74,8 @@ def _inventory_buyer_strings() -> str:
             value = getattr(component, field)
             if value:
                 parts.append(str(value))
+        for link in component.licence_links:
+            parts.extend((link.licence, link.url))
     for delta in inventory.capability_deltas:
         parts.extend((delta.source_identity, delta.capability, delta.effect))
     for stack in (*inventory.supported_stack_tuples, *inventory.declared_stack_tuples):
