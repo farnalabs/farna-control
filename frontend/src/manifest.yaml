@@ -1998,6 +1998,21 @@ elements:
       - testid: run-field-provenance-value
         type: element
         dynamic_testid: false
+      - testid: run-governance-posture
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-row
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-class
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-qualifier
+        type: element
+        dynamic_testid: false
+      - testid: run-governance-posture-value
+        type: element
+        dynamic_testid: false
       - testid: run-binding-snapshot
         type: element
         dynamic_testid: false
