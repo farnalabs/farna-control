@@ -146,8 +146,8 @@ double submit with the same key converges to the same run and the same pipeline
 snapshot: the route takes a transaction-scoped advisory lock scoped to the
 organisation and calling account, returns the existing run when the key already
 created one for the same caller and pipeline, and refuses a different pipeline
-with 409 `idempotency_key_conflict` (audited as
-`onboarding_run_dispatch_refused`). The key is stored on the run's frozen
+with 409 `idempotency_key_conflict` (the run-triggered audit event records the error
+outcome). The key is stored on the run's frozen
 pipeline snapshot `config_json` (never in `input_payload` or the agent input
 context); the source contract travels engine-side on the request session and is
 never read from caller-controlled `input_payload`. Creation and replay emit

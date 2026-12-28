@@ -58,6 +58,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot import CapabilityDeltaRecord
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.core.audit_coverage import audited
+from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest.provenance import ProvenanceRecord
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
@@ -114,7 +115,9 @@ from farna.db.crud.observability import get_otel_config
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     WorkItemRefsRequiredError,
+    acquire_onboarding_idempotency_lock,
     count_active_runs_for_org,
+    find_run_by_onboarding_idempotency_key,
     get_child_run_rollup,
     get_org_run_concurrency_limit,
     get_run,
@@ -122,6 +125,7 @@ from farna.db.crud.run import (
     get_run_heatmap,
     get_run_stats,
     request_cancellation,
+    stamp_onboarding_idempotency_key,
 )
 from farna.db.crud.run import (
     list_runs as db_list_runs,
@@ -1317,10 +1321,6 @@ class TriggerRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class _OnboardingIdempotencyConflictError(Exception):
-    """The supplied Idempotency-Key already created a run for another pipeline."""
-
-
 class BindingSnapshotCapabilityDeltaResponse(BaseModel):
     """One named capability delta recorded on a snapshot slot."""
 
@@ -1973,68 +1973,15 @@ async def trigger_run(
     open to any org member with the ``run.trigger`` role floor.
     """
     org_id = principal.organisation_id
-    from farna.core.audit_logger import append_audit_event_isolated
-    from farna.db.crud.run import (
-        acquire_onboarding_idempotency_lock,
-        find_run_by_onboarding_idempotency_key,
-        stamp_onboarding_idempotency_key,
-    )
-
-    normalised_key = idempotency_key.strip() if idempotency_key is not None else None
-    if normalised_key == "":
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Idempotency-Key must not be blank")
-    manual_payload = {key: value for key, value in req.input_payload.items() if key != ONBOARDING_SOURCE_KEY}
-    session.info.pop(ONBOARDING_SOURCE_KEY, None)
-    if req.source is not None:
-        session.info[ONBOARDING_SOURCE_KEY] = req.source.model_dump(exclude_none=True)
+    normalised_key = _normalised_idempotency_key(idempotency_key)
     replayed = False
     run_id: uuid.UUID | None = None
-
     run_response: RunResponse | None = None
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            existing = None
-            if normalised_key is not None:
-                await acquire_onboarding_idempotency_lock(session, org_id=org_id, account_id=principal.account_id, idempotency_key=normalised_key)
-                existing = await find_run_by_onboarding_idempotency_key(session, org_id=org_id, account_id=principal.account_id, idempotency_key=normalised_key)
-            if existing is not None:
-                if existing.pipeline_id != req.pipeline_id:
-                    raise _OnboardingIdempotencyConflictError
-                run_id = existing.id
-                replayed = True
-                run_response = _build_run_response(existing, gate_fired=await _run_gate_fired(session, existing))
-            else:
-                try:
-                    run = await create_manual_run(
-                        session,
-                        principal,
-                        ManualRunCommand(
-                            pipeline_id=req.pipeline_id,
-                            input_payload=manual_payload,
-                            work_item_refs=req.work_item_refs,
-                        ),
-                    )
-                finally:
-                    session.info.pop(ONBOARDING_SOURCE_KEY, None)
-                if normalised_key is not None:
-                    await stamp_onboarding_idempotency_key(session, run, normalised_key)
-                run_id = run.id
-                run_response = _build_run_response(run, gate_fired=await _run_gate_fired(session, run))
-    except _OnboardingIdempotencyConflictError:
-        await append_audit_event_isolated(
-            session,
-            principal,
-            resource_type="run",
-            event_type="onboarding_run_dispatch_refused",
-            payload={"error_code": _IDEMPOTENCY_CONFLICT_CODE},
-            log_key="runs.onboarding_run_dispatch_refused_audit_failed",
-        )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={_ERROR_KEY: _IDEMPOTENCY_CONFLICT_CODE, _DETAIL_KEY: _IDEMPOTENCY_CONFLICT_DETAIL},
-        ) from None
+            run_response, run_id, replayed = await _create_or_replay_manual_run(session, principal, req, normalised_key)
     except IntegrityError:
         _log.exception(_CODE_RUNS_TRIGGER_RUN)
         raise HTTPException(
@@ -2115,22 +2062,7 @@ async def trigger_run(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
-    if normalised_key is not None and run_id is not None:
-        await append_audit_event_isolated(
-            session,
-            principal,
-            resource_type="run",
-            resource_id=run_id,
-            event_type="onboarding_run_dispatched",
-            payload={
-                _RUN_ID_KEY: str(run_id),
-                "pipeline_id": str(req.pipeline_id),
-                "replayed": replayed,
-            },
-            log_key="runs.onboarding_run_dispatched_audit_failed",
-        )
-    if not replayed:
-        await dispatch_run(str(run_id), str(org_id))
+    await _finalize_triggered_run(session, principal, req, normalised_key, run_id, replayed)
 
     return run_response
 
@@ -3595,7 +3527,6 @@ async def observe_run_node(
     Requires operator or admin role.  Idempotent — observing the same
     node multiple times returns the original observation timestamp.
     """
-    # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
     if principal.org_role not in ("admin", "operator"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -5169,7 +5100,6 @@ def _build_diff_lines(text_a: str, text_b: str) -> tuple[list[NodeOutputDiffLine
     "/{run_id}/schema-enforcement",
     status_code=status.HTTP_200_OK,
     responses={
-        # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
         404: {"description": "Run not found"},
         500: {"description": "Internal Server Error"},
     },
@@ -5263,7 +5193,7 @@ async def get_run_schema_enforcement(
         )
 
     return {
-        _RUN_ID_KEY: str(run_id),
+        "run_id": str(run_id),
         "schema_validator_mode": run.schema_validator_mode or mode,
         "schema_validation_outcome": run.schema_validation_outcome or outcome,
         "nodes": nodes_list,
@@ -5341,3 +5271,73 @@ _IDEMPOTENCY_CONFLICT_DETAIL = "Idempotency-Key was already used to create a run
 
 _ERROR_KEY = "error"
 _DETAIL_KEY = "detail"
+
+
+def _normalised_idempotency_key(idempotency_key: str | None) -> str | None:
+    if idempotency_key is None:
+        return None
+    key = idempotency_key.strip()
+    if not key:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Idempotency-Key must not be blank")
+    return key
+
+
+async def _create_or_replay_manual_run(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    req: TriggerRunRequest,
+    normalised_key: str | None,
+) -> tuple[RunResponse, uuid.UUID, bool]:
+    org_id = principal.organisation_id
+    existing = None
+    if normalised_key is not None:
+        await acquire_onboarding_idempotency_lock(session, org_id=org_id, account_id=principal.account_id, idempotency_key=normalised_key)
+        existing = await find_run_by_onboarding_idempotency_key(session, org_id=org_id, account_id=principal.account_id, idempotency_key=normalised_key)
+    if existing is not None:
+        if existing.pipeline_id != req.pipeline_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={_ERROR_KEY: _IDEMPOTENCY_CONFLICT_CODE, _DETAIL_KEY: _IDEMPOTENCY_CONFLICT_DETAIL},
+            )
+        return _build_run_response(existing, gate_fired=await _run_gate_fired(session, existing)), existing.id, True
+    manual_payload = {key: value for key, value in req.input_payload.items() if key != ONBOARDING_SOURCE_KEY}
+    session.info.pop(ONBOARDING_SOURCE_KEY, None)
+    if req.source is not None:
+        session.info[ONBOARDING_SOURCE_KEY] = req.source.model_dump(exclude_none=True)
+    try:
+        run = await create_manual_run(
+            session,
+            principal,
+            ManualRunCommand(pipeline_id=req.pipeline_id, input_payload=manual_payload, work_item_refs=req.work_item_refs),
+        )
+    finally:
+        session.info.pop(ONBOARDING_SOURCE_KEY, None)
+    if normalised_key is not None:
+        await stamp_onboarding_idempotency_key(session, run, normalised_key)
+    return _build_run_response(run, gate_fired=await _run_gate_fired(session, run)), run.id, False
+
+
+async def _finalize_triggered_run(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    req: TriggerRunRequest,
+    normalised_key: str | None,
+    run_id: uuid.UUID | None,
+    replayed: bool,
+) -> None:
+    if normalised_key is not None and run_id is not None:
+        await append_audit_event_isolated(
+            session,
+            principal,
+            resource_type="run",
+            resource_id=run_id,
+            event_type="onboarding_run_dispatched",
+            payload={
+                _RUN_ID_KEY: str(run_id),
+                "pipeline_id": str(req.pipeline_id),
+                "replayed": replayed,
+            },
+            log_key="runs.onboarding_run_dispatched_audit_failed",
+        )
+    if not replayed and run_id is not None:
+        await dispatch_run(str(run_id), str(principal.organisation_id))

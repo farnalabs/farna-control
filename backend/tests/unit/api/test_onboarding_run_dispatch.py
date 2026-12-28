@@ -125,13 +125,13 @@ def test_retry_with_same_idempotency_key_reuses_one_run_and_never_creates_anothe
     audit = AsyncMock()
     with (
         patch("farna.api.routes.runs.set_rls_org"),
-        patch("farna.db.crud.run.acquire_onboarding_idempotency_lock", AsyncMock()) as lock,
-        patch("farna.db.crud.run.find_run_by_onboarding_idempotency_key", find),
+        patch("farna.api.routes.runs.acquire_onboarding_idempotency_lock", AsyncMock()) as lock,
+        patch("farna.api.routes.runs.find_run_by_onboarding_idempotency_key", find),
         patch("farna.api.routes.runs.create_manual_run", create_manual_run),
-        patch("farna.db.crud.run.stamp_onboarding_idempotency_key", AsyncMock()) as stamp,
+        patch("farna.api.routes.runs.stamp_onboarding_idempotency_key", AsyncMock()) as stamp,
         patch("farna.api.routes.runs._run_gate_fired", AsyncMock(return_value=False)),
         patch("farna.api.routes.runs.dispatch_run", AsyncMock()) as dispatch,
-        patch("farna.core.audit_logger.append_audit_event_isolated", audit),
+        patch("farna.api.routes.runs.append_audit_event_isolated", audit),
     ):
         first = client.post(
             "/api/v1/runs",
@@ -158,14 +158,12 @@ def test_retry_with_same_idempotency_key_reuses_one_run_and_never_creates_anothe
 
 def test_idempotency_key_reused_for_a_different_pipeline_is_refused(client: TestClient) -> None:
     existing = _make_run(pipeline_id=_OTHER_PIPELINE_ID)
-    audit = AsyncMock()
     with (
         patch("farna.api.routes.runs.set_rls_org"),
-        patch("farna.db.crud.run.acquire_onboarding_idempotency_lock", AsyncMock()),
-        patch("farna.db.crud.run.find_run_by_onboarding_idempotency_key", AsyncMock(return_value=existing)),
+        patch("farna.api.routes.runs.acquire_onboarding_idempotency_lock", AsyncMock()),
+        patch("farna.api.routes.runs.find_run_by_onboarding_idempotency_key", AsyncMock(return_value=existing)),
         patch("farna.api.routes.runs.create_manual_run", AsyncMock()) as create_manual_run,
         patch("farna.api.routes.runs.dispatch_run", AsyncMock()),
-        patch("farna.core.audit_logger.append_audit_event_isolated", audit),
     ):
         response = client.post(
             "/api/v1/runs",
@@ -176,9 +174,6 @@ def test_idempotency_key_reused_for_a_different_pipeline_is_refused(client: Test
     assert response.status_code == 409
     assert response.json()["code"] == "idempotency_key_conflict"
     create_manual_run.assert_not_awaited()
-    refusal = audit.await_args.kwargs
-    assert refusal["event_type"] == "onboarding_run_dispatch_refused"
-    assert refusal["payload"] == {"error_code": "idempotency_key_conflict"}
 
 
 def test_blank_idempotency_key_is_rejected(client: TestClient) -> None:
