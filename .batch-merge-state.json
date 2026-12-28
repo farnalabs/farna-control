@@ -1,5 +1,205 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T11:01:01Z",
+  "attempt": 0,
+  "base_sha": "7359738fdaa32144614c2434931926e0738a8de2",
+  "batch_head_sha": "7359738fdaa32144614c2434931926e0738a8de2",
+  "batch_id": "1798461025-16e4a46e",
+  "branch": "batch/1798461025-16e4a46e",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T12:30:26Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "4f12628381d03a38469e6f656436afe4a7d3b8e4",
+      "number": 4857,
+      "reason": "not approved",
+      "title": "feat(FAR-3568): onboarding runner preflight and immutable run snapshot"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "3833c9d1b93794a459efbf6d4fbd760c8b618fcc",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "c1feced72b3bd99943392d95b7be6e31719defe3",
+      "number": 4880,
+      "reason": "not approved",
+      "title": "feat(FAR-3653) [partial]: cap attempts for transient infrastructure error codes"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3624-trigger-snapshot-ownership",
+      "head_sha": "3cfb247a79812cfd4ae7c61345f8994406e3685a",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: frontend"
+      ],
+      "number": 4823,
+      "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
+    },
+    {
+      "head_ref": "deliver/far-3643-breakglass-deactivate",
+      "head_sha": "568140e7b18ae27cacf577f8b99bf6de444a4b56",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "db: migrations",
+        "area: backend"
+      ],
+      "number": 4867,
+      "title": "fix(FAR-3643): repair break-glass function ownership on upgraded databases"
+    },
+    {
+      "head_ref": "deliver/far-1147-ci-log-redaction",
+      "head_sha": "5ea3ab9b79b7052bf5971676250a0dcf090a4b9e",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4869,
+      "title": "fix(FAR-1147): redact retrieved CI connector logs before persistence"
+    },
+    {
+      "head_ref": "deliver/far-3647-archived-view",
+      "head_sha": "86b7ca47023bc00c8c1e29a0a95838b038fa2163",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: frontend"
+      ],
+      "number": 4871,
+      "title": "feat(FAR-3647): show archived pipelines in the Pipelines list"
+    },
+    {
+      "head_ref": "sonarqube/cleanup-upgrade-markers",
+      "head_sha": "2ce348bbcf01061dfa693f2bdcc8b3559b07db8a",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "sonarqube"
+      ],
+      "number": 4873,
+      "title": "chore(FAR-366) [partial]: clean stale duplicate-literal markers in upgrade.py"
+    },
+    {
+      "head_ref": "dist/state-sweep",
+      "head_sha": "a9bf387fdf9a4db7581393226ace5794d9dbd9aa",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend"
+      ],
+      "number": 4874,
+      "title": "fix(tests): scope BDD conftest dependency overrides and close team clients [FAR-3660]"
+    },
+    {
+      "head_ref": "sonarqube/coverage-1",
+      "head_sha": "f5dffd71f4c46050535947e909fb9afbf96bfd90",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "sonarqube"
+      ],
+      "number": 4876,
+      "title": "test(FAR-366) [partial]: coverage - add audit_denials unit tests"
+    },
+    {
+      "head_ref": "sonarqube/coverage-2",
+      "head_sha": "32d2e54d7b28b2088baee2b77b90982524cc5681",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend",
+        "sonarqube"
+      ],
+      "number": 4877,
+      "title": "test(FAR-366) [partial]: coverage - cover useAssistantTabsStore branches"
+    },
+    {
+      "head_ref": "fix/deploy-1798450422",
+      "head_sha": "6c63031f0af5c9dcd05ec9926f7d4dad58f3b59f",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: ci"
+      ],
+      "number": 4878,
+      "title": "fix(deploy): skip backup acknowledgement gate in migration rehearsal"
+    },
+    {
+      "head_ref": "test/far-3239-okta-group-recordings",
+      "head_sha": "58b253e7d28c696d245728b097377dd13b89c80a",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4879,
+      "title": "test(FAR-3239) [partial]: add real Okta group change recordings"
+    },
+    {
+      "head_ref": "deliver/far-3652-event-exclude",
+      "head_sha": "b40c658b5ecda7b4e6ee7d86f8d4bfb1765937f9",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4881,
+      "title": "feat(FAR-3652) [partial]: event_exclude_filters trigger config for manual-delivery dispatch guard"
+    },
+    {
+      "head_ref": "fix/FAR-3108-bundle-publish-restore",
+      "head_sha": "c80cfe07cce9ca389fdb073d7b6c810974782e93",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4882,
+      "title": "fix(FAR-3664): restore the promote bundle-publish dispatch [FAR-3108]"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T12:30:26Z",
   "version": 1
 }
