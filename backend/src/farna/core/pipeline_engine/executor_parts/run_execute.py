@@ -1336,13 +1336,18 @@ class RunExecuteMixin(_ExecutorHost):
             DELIVER_STATUS_PUBLISH_FAILED,
         )
         from farna.core.onboarding_jobs.deliver_ticket_runtime import run_deliver_ticket_onboarding_job
-        from farna.core.onboarding_jobs.policy import parse_onboarding_job_policy
+        from farna.core.onboarding_jobs.policy import OnboardingJobPolicyError, parse_onboarding_job_policy
 
         raw_config = getattr(snapshot, "config_json", None)
-        if not isinstance(raw_config, dict):
+        policy: Any = None
+        policy_error: OnboardingJobPolicyError | None = None
+        try:
+            policy = parse_onboarding_job_policy(raw_config)
+        except OnboardingJobPolicyError as exc:
+            policy_error = exc
+        if policy is None and policy_error is None:
             return None
-        policy = parse_onboarding_job_policy(raw_config)
-        if policy is None or policy.job is not JobKind.DELIVER_A_TICKET:
+        if policy is not None and policy.job is not JobKind.DELIVER_A_TICKET:
             return None
         node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
         completed_node_outputs: dict[str, Any] = {}
@@ -1350,6 +1355,8 @@ class RunExecuteMixin(_ExecutorHost):
         error_code: str | None = None
         error_detail: str | None = None
         try:
+            if policy_error is not None:
+                raise policy_error
             outcome = await run_deliver_ticket_onboarding_job(
                 run_id=str(run_id),
                 org_id=org_id,
@@ -1361,7 +1368,7 @@ class RunExecuteMixin(_ExecutorHost):
                 graph_json=graph_json,
                 pipeline_owner_team_id=pipeline_owner_team_id,
             )
-            node_id = next(iter(node_ids), None)
+            node_id = next(iter(sorted(node_ids)), None)
             if node_id is not None:
                 completed_node_outputs[node_id] = outcome.to_dict()
             if outcome.status in {
@@ -1375,7 +1382,7 @@ class RunExecuteMixin(_ExecutorHost):
                 error_detail = outcome.message
         except Exception as exc:
             final_status = "failed"
-            error_code = str(getattr(exc, "error_code", "") or type(exc).__name__)
+            error_code = str(getattr(exc, "error_code", "") or getattr(exc, "reason", "") or type(exc).__name__)
             error_detail = str(exc)
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,

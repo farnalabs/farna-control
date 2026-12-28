@@ -13,7 +13,7 @@ from farna.core.graph_validator import GraphValidator, ValidationResult
 from farna.core.library_service import onboarding_deliver_ticket as bundle
 from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_CHECK_TAG
 from farna.core.library_service.install import CollectionInstallError, _build_bundle_from_pins
-from farna.core.onboarding_jobs import JobKind, parse_onboarding_job_policy
+from farna.core.onboarding_jobs import JobKind, allowed_scopes_for, parse_onboarding_job_policy
 from farna.core.onboarding_jobs import deliver_ticket as job
 from farna.core.pipeline_engine.sandbox_mode import (
     _validate_sandbox_git_credentials_config,
@@ -137,7 +137,7 @@ def test_pipeline_and_collection_shipping_versions_and_policy() -> None:
     policy = parse_onboarding_job_policy(content["config_json"])
     assert policy is not None
     assert policy.job is JobKind.DELIVER_A_TICKET
-    assert policy.credential_scopes == frozenset(job.LOCAL_CREDENTIAL_SCOPES)
+    assert policy.credential_scopes == allowed_scopes_for(JobKind.DELIVER_A_TICKET, open_pr=True)
     assert policy.open_pr is True
     assert policy.default_branch == "main"
     assert not policy.changed_path_scope
@@ -157,7 +157,7 @@ def test_local_provider_starter_passes_static_policy_and_input_validation(tmp_pa
     assert deliver_input.open_pr is False
     validated_scopes = job.validate_credential_scopes(JobKind.DELIVER_A_TICKET, frozenset(job.required_credential_scopes(CodeSourceProvider.LOCAL, deliver_input.open_pr)), open_pr=deliver_input.open_pr)
     assert validated_scopes == frozenset(job.LOCAL_CREDENTIAL_SCOPES)
-    assert policy.credential_scopes <= validated_scopes
+    assert validated_scopes <= policy.credential_scopes
     local_capabilities = _collection().content_json["required_code_source_capabilities"]["local"]
     assert set(local_capabilities) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.LOCAL, False)}
 

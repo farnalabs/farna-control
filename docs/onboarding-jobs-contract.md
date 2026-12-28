@@ -107,18 +107,23 @@ implements the change and runs checks. Changed paths must be repository-relative
 must not target workflow/CI-settings or `.git` paths, `changed_files` must match
 the supplied `files[].path` set, and the paths must satisfy any supplied
 `changed_path_scope`; agent output is validated as `agent_claims` only.
-The production runner executes checks with a scrubbed environment allowlist
-(no backend secrets or connector credentials), a bounded command count and
-command length, an executable allowlist (test, lint and type-check runners such
-as `pytest`, `python -m pytest`, `ruff check`, `mypy`, package-manager
-test/lint scripts, `go test`, `cargo test`, `make test`, `tox`/`nox`), no shell
-metacharacters or inline environment assignments, and per-command time bounded
-by the remaining job budget; a disallowed command fails validation before any
-process starts. `duration_seconds` and `cost_usd` must be finite and non-negative
-and the runner measures elapsed time from workspace preparation through checks.
-Checks over budget return status `budget_exceeded`; failed checks return
-`checks_failed`; a failed push returns `publish_failed`; a failed pull-request
-creation returns `pr_create_failed`. Each failure preserves the branch and diff in `observed`
+The production runner executes checks through the OS process sandbox
+(`ProcessSandbox` with workspace-only file access and network denied, failing
+closed when the sandbox executor is unavailable — never an unsandboxed host
+fallback), with a scrubbed environment allowlist (no backend secrets or
+connector credentials), a bounded command count and command length, an
+executable allowlist (test, lint and type-check runners such as `pytest`,
+`python -m pytest`, `ruff check`, `mypy`, package-manager test/lint scripts,
+`go test`, `cargo test`, `make test`, `tox`/`nox`), no shell metacharacters or
+inline environment assignments, and per-command time bounded by the remaining
+job budget; a disallowed command fails validation before any process starts.
+The model call is time-bounded, its token usage is costed at the server token
+rates for the cost budget, and `duration_seconds` covers workspace preparation
+through checks. Checks over budget return status `budget_exceeded`; failed
+checks return `checks_failed`; a failed push returns `publish_failed`; a failed
+pull-request creation returns `pr_create_failed`. A forge check/budget failure
+best-effort pushes the changed files to the dedicated branch before returning so
+the branch and diff are preserved. Each failure preserves the branch and diff in `observed`
 facts, reports `last_successful_step`, and emits a refusal audit event. A
 successful local run returns `local_branch` with the worktree path and never
 calls a forge write. A successful forge run with `open_pr=false` pushes the
@@ -153,13 +158,17 @@ for the supported code sources. The agent writes its `agent_claims` object to
 facts. The prompt template renders its job input through the `untrusted_data`
 sandbox template filter, which redacts secrets and wraps the value in
 `data_boundary` markers with spoofed boundary markers neutralised. The static
-pipeline policy declares the provider-neutral base credential scopes and omits
-`open_pr`: the runtime derives the selected provider's write scopes and
-publication mode from the chosen CodeSource (a forge needs `push`, plus
-`pr.create` only when opening a pull/merge request; a local workspace needs no
-forge publish scope). The collection's code-source connector references and
-requirements share the `code_source` alternative group, so one configured
-provider from the group satisfies install readiness.
+pipeline policy declares the complete `deliver-a-ticket` scope allowlist as a
+ceiling and omits `open_pr`: the runtime grants only the intersection of that
+declared ceiling with the selected provider's required scopes and publication
+mode (a forge needs `push`, plus `pr.create` only when opening a pull/merge
+request; a local workspace needs no forge publish scope), so an operator can
+narrow the declared scopes but cannot silently widen them. The collection's
+code-source connector references and requirements share the `code_source`
+alternative group, so one configured provider from the group satisfies install
+readiness. Forge and tracker connector selection fails closed when no visible
+active connector exists and when more than one visible active connector of the
+required type is configured, rather than choosing one arbitrarily.
 
 `backend/src/farna/core/onboarding_jobs/deliver_ticket_runtime.py` provides the
 production `DeliverSandboxRunner` and entry point

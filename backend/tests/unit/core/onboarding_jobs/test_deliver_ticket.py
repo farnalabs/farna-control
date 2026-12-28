@@ -270,6 +270,53 @@ def test_validate_input_rejects_non_mapping_and_unknown_fields() -> None:
         validate_deliver_input(_github_payload(extra="nope"))
 
 
+async def test_execute_normalises_provider_pull_request_response_shapes() -> None:
+    from farna.core.onboarding_jobs.deliver_ticket import _pr_payload
+
+    github = _pr_payload(
+        {"id": 7, "number": 7, "html_url": "https://github.test/acme/repo/pull/7", "state": "open", "head": {"ref": "onboarding/abc"}, "base": {"ref": "main"}},
+        branch="fallback",
+        target_ref="fallback-base",
+    )
+    assert github["id"] == "7"
+    assert github["number"] == "7"
+    assert github["url"] == "https://github.test/acme/repo/pull/7"
+    assert github["source_branch"] == "onboarding/abc"
+    assert github["target_branch"] == "main"
+
+    gitlab = _pr_payload(
+        {"id": 9, "iid": 12, "web_url": "https://gitlab.test/g/p/-/merge_requests/12", "state": "opened", "source_branch": "onboarding/abc", "target_branch": "main"},
+        branch="fallback",
+        target_ref="fallback-base",
+    )
+    assert gitlab["number"] == "12"
+    assert gitlab["url"] == "https://gitlab.test/g/p/-/merge_requests/12"
+    assert gitlab["source_branch"] == "onboarding/abc"
+
+    bitbucket = _pr_payload(
+        {"id": 3, "title": "PR", "state": "OPEN", "source": {"branch": {"name": "onboarding/abc"}}, "destination": {"branch": {"name": "main"}}, "links": {"html": {"href": "https://bitbucket.test/pr/3"}}},
+        branch="fallback",
+        target_ref="fallback-base",
+    )
+    assert bitbucket["url"] == "https://bitbucket.test/pr/3"
+    assert bitbucket["source_branch"] == "onboarding/abc"
+    assert bitbucket["target_branch"] == "main"
+
+    azure = _pr_payload(
+        {"pullRequestId": 4, "status": "active", "sourceRefName": "refs/heads/onboarding/abc", "targetRefName": "refs/heads/main", "url": "https://azure.test/pr/4"},
+        branch="fallback",
+        target_ref="fallback-base",
+    )
+    assert azure["id"] == "4"
+    assert azure["source_branch"] == "refs/heads/onboarding/abc"
+    assert azure["url"] == "https://azure.test/pr/4"
+
+    fallback = _pr_payload({}, branch="fallback", target_ref="fallback-base")
+    assert fallback["source_branch"] == "fallback"
+    assert fallback["target_branch"] == "fallback-base"
+    assert fallback["url"] is None
+
+
 @pytest.mark.parametrize(
     ("task", "message"),
     [
@@ -875,8 +922,10 @@ async def test_execute_checks_failure_preserves_branch_and_diff_and_reports_last
     assert outcome.observed["error_code"] == "checks_failed"
     assert outcome.observed["checks"] == [{"name": "unit", "status": "completed", "conclusion": "failure"}]
     assert outcome.agent_claims["claimed_checks"] == [{"name": "unit", "passed": True}]
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch"]
-    assert not outcome.operation_records
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch", "push_branch"]
+    assert len(outcome.operation_records) == 1
+    assert outcome.operation_records[0].operation == "branch.push"
+    assert outcome.operation_records[0].identifier == outcome.branch
     assert outcome.audit_event.event_type.value == "refusal"
     details = dict(outcome.audit_event.details)
     assert details["refusal_reason"] == "checks_failed"

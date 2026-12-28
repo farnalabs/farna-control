@@ -39,6 +39,7 @@ from farna.core.onboarding_jobs.deliver_ticket_runtime import (
     _response_text,
     _safe_target,
     _unified_diff,
+    _usage_cost,
     _validate_policy_scopes,
     _WorkspaceDeliverSandbox,
     resolve_code_source_adapter,
@@ -48,10 +49,30 @@ from farna.core.onboarding_jobs.deliver_ticket_runtime import (
 )
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.runtime_provider import ExecResult
+from farna.core.runtime_provider.process_sandbox import SandboxExecutorUnavailableError
 from farna.core.workspace_allowlist import RunnerWorkspaceFolder
 from farna.core.workspace_paths import SelectedWorkspaceFolder
 
 VALID_ORG_ID = uuid.uuid4()
+
+
+@dataclass
+class _FakeProcessSandbox:
+    results: list[Any] = field(default_factory=list)
+    calls: list[tuple[Any, list[str], str]] = field(default_factory=list)
+    error: Exception | None = None
+
+    async def run(self, policy: Any, command: list[str], *, container_id: str) -> ExecResult:
+        self.calls.append((policy, list(command), container_id))
+        if self.error is not None:
+            raise self.error
+        if self.results:
+            item = self.results.pop(0)
+            if callable(item):
+                return item(policy, command, container_id)
+            return item
+        return ExecResult(exit_code=0, stdout="ok", stderr="", duration_ms=1)
 
 
 class _Begin:
@@ -197,10 +218,14 @@ def test_apply_policy_payload_and_scope_validation() -> None:
     with pytest.raises(DeliverInputError, match="open_pr is not permitted"):
         _apply_policy_payload({"task": "Fix", "provider": "github", "open_pr": True}, closed)
 
-    assert _validate_policy_scopes(_policy(scopes=frozenset({"repository.read"})), CodeSourceProvider.LOCAL, False) == frozenset({"repository.read", "contents.write", "branch.create", "commit.create"})
-    with pytest.raises(DeliverJobError) as caught:
-        _validate_policy_scopes(_policy(scopes=frozenset({"push"})), CodeSourceProvider.LOCAL, False)
-    assert caught.value.error_code == "credential_scope_exceeded"
+    assert _validate_policy_scopes(_policy(scopes=frozenset({"repository.read"})), CodeSourceProvider.LOCAL, False) == frozenset({"repository.read"})
+    assert _validate_policy_scopes(_policy(scopes=frozenset({"push"})), CodeSourceProvider.LOCAL, False) == frozenset()
+    assert _validate_policy_scopes(
+        _policy(scopes=frozenset({"repository.read", "contents.write", "branch.create", "commit.create"})),
+        CodeSourceProvider.LOCAL,
+        False,
+    ) == frozenset({"repository.read", "contents.write", "branch.create", "commit.create"})
+    assert _validate_policy_scopes(_policy(scopes=frozenset({"repository.read", "contents.write"})), CodeSourceProvider.LOCAL, False) == frozenset({"repository.read", "contents.write"})
 
 
 async def test_resolve_selected_workspace_local_forge_and_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,7 +273,7 @@ async def test_resolve_code_source_adapter_local_forge_and_errors(tmp_path: Path
 
     row = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
     hub = MagicMock()
-    hub.get.side_effect = [ConnectorNotFoundError(row.id), MagicMock()]
+    hub.get.return_value = MagicMock()
     with (
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ConnectorInstance", MagicMock()),
@@ -259,12 +284,41 @@ async def test_resolve_code_source_adapter_local_forge_and_errors(tmp_path: Path
         async def _execute_rows(statement: Any) -> Any:
             del statement
             result = MagicMock()
-            result.scalars.return_value.all.return_value = [row, SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)]
+            result.scalars.return_value.all.return_value = [row]
             return result
 
         rows_factory.session.execute = _execute_rows  # type: ignore[method-assign]
         resolved = await resolve_code_source_adapter(forge_input, org_id=VALID_ORG_ID, session_factory=rows_factory, connector_hub=hub)
     assert resolved.provider is CodeSourceProvider.GITHUB
+
+    missing_hub = MagicMock()
+    missing_hub.get.side_effect = ConnectorNotFoundError(row.id)
+    with (
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ConnectorInstance", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
+        pytest.raises(DeliverJobError) as missing_connector,
+    ):
+        await resolve_code_source_adapter(forge_input, org_id=VALID_ORG_ID, session_factory=rows_factory, connector_hub=missing_hub)
+    assert missing_connector.value.error_code == "deliver_connector_unavailable"
+
+    ambiguous_factory = _session_factory([])
+
+    async def _execute_ambiguous(statement: Any) -> Any:
+        del statement
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [row, SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)]
+        return result
+
+    ambiguous_factory.session.execute = _execute_ambiguous  # type: ignore[method-assign]
+    with (
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ConnectorInstance", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
+        pytest.raises(DeliverJobError) as ambiguous,
+    ):
+        await resolve_code_source_adapter(forge_input, org_id=VALID_ORG_ID, session_factory=ambiguous_factory, connector_hub=hub)
+    assert ambiguous.value.error_code == "deliver_connector_ambiguous"
 
     team_only_factory = _session_factory([])
     private_row = SimpleNamespace(id=uuid.uuid4(), visibility="team", owner_team_id=uuid.uuid4())
@@ -304,7 +358,7 @@ async def test_resolve_deliver_agent_invokes_backend_and_resolves_active_fallbac
     backend_id = uuid.uuid4()
     agent_id = uuid.uuid4()
     agent = SimpleNamespace(model_backend_id=backend_id)
-    reply = SimpleNamespace(content='```json\n{"changes": [], "checks": []}\n```')
+    reply = SimpleNamespace(content='```json\n{"changes": [], "checks": []}\n```', usage_metadata={"input_tokens": 1000, "output_tokens": 1000})
     backend = SimpleNamespace(invoke=AsyncMock(return_value=reply))
     hub = SimpleNamespace(get=AsyncMock(return_value=backend))
     with (
@@ -321,6 +375,11 @@ async def test_resolve_deliver_agent_invokes_backend_and_resolves_active_fallbac
         )
         result = await invoke("PROMPT")
     assert result == {"changes": [], "checks": []}
+    assert cast("Any", invoke).last_cost_usd == pytest.approx(0.04)
+    assert _usage_cost(None) == 0.0
+    assert _usage_cost({"input_tokens": "bad"}) == 0.0
+    assert _usage_cost({"input_tokens": -1, "output_tokens": 2}) == 0.0
+    assert _usage_cost({"input_tokens": 0, "output_tokens": 0}) == 0.0
     hub.get.assert_awaited_once_with(backend_id)
     backend.invoke.assert_awaited_once()
 
@@ -588,7 +647,8 @@ async def test_local_sandbox_lifecycle_and_check_outcomes(tmp_path: Path, monkey
         prompts.append(prompt)
         return responses.pop(0)
 
-    sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke)
+    success_sandbox = _FakeProcessSandbox()
+    sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke, sandbox=success_sandbox)
     request = _request(root)
     preparation = await sandbox.prepare_workspace(request)
     assert preparation.clean is True
@@ -604,63 +664,58 @@ async def test_local_sandbox_lifecycle_and_check_outcomes(tmp_path: Path, monkey
     checks = await sandbox.run_checks(request)
     assert checks.passed is True
     assert checks.checks[0]["exit_code"] == 0
+    assert success_sandbox.calls[0][1] == ["python3", "-m", "pytest", "--version"]
+    assert success_sandbox.calls[0][0].allow_network is False
 
     await sandbox.prepare_workspace(request)
     second = await sandbox.implement(request)
     assert second.changed_files == ("src/app.py",)
     assert await sandbox.run_checks(request) is not None
 
-    empty_sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke)
+    empty_sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke, sandbox=_FakeProcessSandbox())
     await empty_sandbox.prepare_workspace(request)
     await empty_sandbox.implement(request)
     empty_checks = await empty_sandbox.run_checks(request)
     assert empty_checks.passed is False
     assert "no check commands" in empty_checks.checks[0]["output_excerpt"]
 
-    failing_sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke)
+    failing_exec = _FakeProcessSandbox(results=[ExecResult(exit_code=3, stdout="", stderr="fail", duration_ms=1)])
+    failing_sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke, sandbox=failing_exec)
     await failing_sandbox.prepare_workspace(request)
     await failing_sandbox.implement(request)
     failed = await failing_sandbox.run_checks(request)
     assert failed.passed is False
-    assert failed.checks[0]["exit_code"] != 0
+    assert failed.checks[0]["exit_code"] == 3
 
-    env_sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke)
+    env_sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke, sandbox=_FakeProcessSandbox())
     monkeypatch.setenv("FERNET_KEY", "backend-secret-value")
     safe_env = env_sandbox._safe_env()
     assert "FERNET_KEY" not in safe_env
     assert safe_env["HOME"] == str(root.resolve())
+    assert safe_env["GIT_CONFIG_GLOBAL"] == "/dev/null"
     code, output = await env_sandbox._run_command(["python3", "-m", "pytest", "--version"], timeout_seconds=10)
     assert code == 0
-    assert "pytest" in output.lower()
+    assert "ok" in output
 
-    class _SlowProcess:
-        returncode = None
-
-        def __init__(self) -> None:
-            self.killed = False
-
-        async def communicate(self) -> tuple[bytes, bytes]:
-            return b"", b""
-
-        def kill(self) -> None:
-            self.killed = True
-
-        async def wait(self) -> int:
-            return 0
-
-    process = _SlowProcess()
-
-    async def _timeout_wait_for(coro: Any, **kwargs: Any) -> Any:
-        del kwargs
-        coro.close()
-        raise TimeoutError
-
-    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.asyncio.create_subprocess_exec", AsyncMock(return_value=process))
-    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.asyncio.wait_for", _timeout_wait_for)
-    code, output = await env_sandbox._run_command(["pytest", "--version"], timeout_seconds=1)
-    assert code == 124
+    timeout_sandbox = _WorkspaceDeliverSandbox(root, local=True, invoke=_invoke, sandbox=_FakeProcessSandbox(results=[ExecResult(exit_code=-1, stdout="", stderr="Command timed out", duration_ms=1)]))
+    code, output = await timeout_sandbox._run_command(["pytest", "--version"], timeout_seconds=1)
+    assert code == -1
     assert "timed out" in output
-    assert process.killed is True
+
+    async def _unavailable_invoke(prompt: str) -> dict[str, Any]:
+        del prompt
+        return _agent_response()
+
+    unavailable_sandbox = _WorkspaceDeliverSandbox(
+        root,
+        local=False,
+        invoke=_unavailable_invoke,
+        sandbox=_FakeProcessSandbox(error=SandboxExecutorUnavailableError("missing executor", reason="missing")),
+    )
+    await unavailable_sandbox.prepare_workspace(_request(root, provider="github"))
+    await unavailable_sandbox.implement(_request(root, provider="github"))
+    with pytest.raises(SandboxExecutorUnavailableError, match="missing executor"):
+        await unavailable_sandbox.run_checks(_request(root, provider="github"))
 
 
 def _run_git_output(root: Path, *args: str) -> str:
@@ -876,6 +931,7 @@ async def test_run_deliver_ticket_job_local_end_to_end(tmp_path: Path, monkeypat
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_tracker_ticket", AsyncMock(return_value='{"identifier": "FAR-1", "title": "Fix"}'))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_deliver_agent", AsyncMock(return_value=_invoke))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._emit_audit_events", AsyncMock())
+    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.ProcessSandbox", lambda: _FakeProcessSandbox())
     policy = _policy(scopes=frozenset({"repository.read", "contents.write", "branch.create", "commit.create"}))
     with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
         outcome = await run_deliver_ticket_onboarding_job(
@@ -935,7 +991,8 @@ async def test_run_deliver_ticket_job_forge_end_to_end(monkeypatch: pytest.Monke
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_code_source_adapter", AsyncMock(return_value=adapter))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_deliver_agent", AsyncMock(return_value=_invoke))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._emit_audit_events", AsyncMock())
-    policy = _policy(scopes=frozenset({"repository.read", "contents.write", "branch.create", "commit.create"}))
+    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.ProcessSandbox", lambda: _FakeProcessSandbox())
+    policy = _policy()
     with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
         outcome = await run_deliver_ticket_onboarding_job(
             run_id="run-forge",
@@ -1000,6 +1057,7 @@ async def test_executor_dispatch_reaches_deliver_job_end_to_end(tmp_path: Path, 
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._resolve_selected_workspace", AsyncMock(return_value=selected))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_deliver_agent", AsyncMock(return_value=_invoke))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._emit_audit_events", AsyncMock())
+    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.ProcessSandbox", lambda: _FakeProcessSandbox())
     with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
         result = await executor._execute_run(
             run_id=run_id,
@@ -1121,6 +1179,12 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
     ):
         assert await executor._execute_onboarding_job_run(snapshot=bad_snapshot, **base) is None
 
+    executor._finalize_then_publish_completed.reset_mock()
+    await executor._execute_onboarding_job_run(snapshot=SimpleNamespace(config_json="not-a-dict"), **base)
+    kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    assert kwargs["final_status"] == "failed"
+    assert kwargs["error_code"] == "invalid_shape"
+
 
 def test_check_command_policy_allows_scoped_commands_and_rejects_others() -> None:
     assert _parse_check_command("pytest -q") == ["pytest", "-q"]
@@ -1193,7 +1257,7 @@ async def test_sandbox_enforces_time_budget_and_refuses_hostile_checks(tmp_path:
         del prompt
         return _agent_response(checks=["python3 -m pytest --version"])
 
-    sandbox = _WorkspaceDeliverSandbox(root, local=False, invoke=_one_check)
+    sandbox = _WorkspaceDeliverSandbox(root, local=False, invoke=_one_check, sandbox=_FakeProcessSandbox())
     request = _request(root, provider="github", max_runtime_seconds=10)
     await sandbox.prepare_workspace(request)
     await sandbox.implement(request)
@@ -1210,7 +1274,7 @@ async def test_sandbox_enforces_time_budget_and_refuses_hostile_checks(tmp_path:
         del prompt
         return _agent_response(checks=["python3 -m pytest --version", "python3 -m pytest --version"])
 
-    second_sandbox = _WorkspaceDeliverSandbox(root, local=False, invoke=_two_checks)
+    second_sandbox = _WorkspaceDeliverSandbox(root, local=False, invoke=_two_checks, sandbox=_FakeProcessSandbox())
     await second_sandbox.prepare_workspace(request)
     await second_sandbox.implement(request)
     second_checks = await second_sandbox.run_checks(request)
@@ -1258,13 +1322,23 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
         return result
 
     factory.session.execute = _rows  # type: ignore[method-assign]
-    connector = SimpleNamespace(resolve=AsyncMock(return_value={"identifier": "FAR-1", "title": "Fix"}))
+    connector = SimpleNamespace(
+        resolve=AsyncMock(return_value={"identifier": "FAR-1", "title": "Fix"}),
+        get_issue_body=AsyncMock(return_value="Ticket body details"),
+    )
     hub = SimpleNamespace(get=MagicMock(return_value=connector))
     with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
         ticket = await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub)
     assert ticket is not None
     assert "FAR-1" in ticket
+    assert "Ticket body details" in ticket
     connector.resolve.assert_awaited_once_with("FAR-1")
+    connector.get_issue_body.assert_awaited_once_with("FAR-1")
+
+    bodyless = SimpleNamespace(resolve=AsyncMock(return_value={"identifier": "FAR-1", "title": "Fix"}))
+    bodyless_hub = SimpleNamespace(get=MagicMock(return_value=bodyless))
+    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
+        assert await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=bodyless_hub) is not None
 
     jira_input = validate_deliver_input({"task": "Fix", "provider": "github", "owner": "o", "repository": "r", "tracker_provider": "jira", "tracker_issue": "ABC-1"})
     jira_connector = SimpleNamespace(query=AsyncMock(return_value=SimpleNamespace(records=[{"key": "ABC-1", "fields": {"summary": "Fix"}}])))
@@ -1337,6 +1411,20 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
     ):
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub, pipeline_owner_team_id=uuid.uuid4())
     assert mismatch.value.error_code == "connector_team_mismatch"
+
+    async def _ambiguous_rows(statement: Any) -> Any:
+        del statement
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [row, SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)]
+        return result
+
+    factory.session.execute = _ambiguous_rows  # type: ignore[method-assign]
+    with (
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        pytest.raises(DeliverJobError) as ambiguous_tracker,
+    ):
+        await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub)
+    assert ambiguous_tracker.value.error_code == "deliver_tracker_ambiguous"
 
     event = build_audit_event(AuditEventType.REFUSAL, job="deliver-a-ticket", details={"refusal_reason": "checks_failed"})
     outcome = DeliverJobOutcome(

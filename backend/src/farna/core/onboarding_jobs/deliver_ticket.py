@@ -747,14 +747,36 @@ def _as_optional_str(value: Any) -> str | None:
     return str(value) if value is not None else None
 
 
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _first_text(data: Mapping[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = data.get(key)
+        if value is not None:
+            text = str(value).strip()
+            if text:
+                return text
+    return None
+
+
 def _pr_payload(data: Mapping[str, Any], *, branch: str, target_ref: str) -> dict[str, Any]:
+    source = _as_mapping(data.get("source"))
+    destination = _as_mapping(data.get("destination"))
+    head = _as_mapping(data.get("head"))
+    base = _as_mapping(data.get("base"))
+    links = _as_mapping(data.get("links"))
+    html_link = _as_mapping(links.get("html"))
+    source_name = _first_text(_as_mapping(source.get("branch")), "name") or _first_text(head, "ref") or _first_text(data, "source_branch", "sourceRefName", "headRefName")
+    target_name = _first_text(_as_mapping(destination.get("branch")), "name") or _first_text(base, "ref") or _first_text(data, "target_branch", "targetRefName", "baseRefName")
     return {
-        "id": _as_optional_str(data.get("id", data.get("number"))),
-        "number": _as_optional_str(data.get("number")),
-        "url": _as_optional_str(data.get("url")),
-        "state": _as_optional_str(data.get("state")),
-        "source_branch": _as_optional_str(data.get("source_branch")) or branch,
-        "target_branch": _as_optional_str(data.get("target_branch")) or target_ref,
+        "id": _first_text(data, "id", "pullRequestId", "number", "iid"),
+        "number": _first_text(data, "number", "iid", "pullRequestId"),
+        "url": _first_text(data, "url", "html_url", "web_url") or _first_text(html_link, "href"),
+        "state": _first_text(data, "state", "status"),
+        "source_branch": source_name or branch,
+        "target_branch": target_name or target_ref,
     }
 
 
@@ -1297,6 +1319,19 @@ async def _publish_pull_request(
     )
 
 
+async def _preserve_forge_changes(
+    adapter: CodeSourceAdapter,
+    facts: _RunFacts,
+    implementation: DeliverImplementation,
+) -> tuple[OperationRecord, ...]:
+    if facts.deliver_input.provider is CodeSourceProvider.LOCAL:
+        return ()
+    push_failure = await _push_changed_files(adapter, facts, implementation)
+    if push_failure is not None:
+        return ()
+    return (OperationRecord(key=facts.branch_push_key, operation=OPERATION_BRANCH_PUSH, identifier=facts.branch),)
+
+
 async def _run_steps(
     adapter: CodeSourceAdapter,
     sandbox: DeliverSandboxRunner,
@@ -1324,6 +1359,7 @@ async def _run_steps(
     cost_usd = _finite_non_negative(checks_result.cost_usd, "cost_usd")
     over_budget = bool(checks_result.budget_exceeded) or duration_seconds > deliver_input.max_runtime_seconds or cost_usd > deliver_input.max_cost_usd
     if over_budget:
+        preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
         return _failure(
             facts,
             status=DELIVER_STATUS_BUDGET_EXCEEDED,
@@ -1338,8 +1374,10 @@ async def _run_steps(
             duration_seconds=duration_seconds,
             cost_usd=cost_usd,
             error_code="budget_exceeded",
+            operation_records=preserved_records,
         )
     if not checks_passed:
+        preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
         return _failure(
             facts,
             status=DELIVER_STATUS_CHECKS_FAILED,
@@ -1354,6 +1392,7 @@ async def _run_steps(
             duration_seconds=duration_seconds,
             cost_usd=cost_usd,
             error_code="checks_failed",
+            operation_records=preserved_records,
         )
     if not deliver_input.open_pr:
         if deliver_input.provider is CodeSourceProvider.LOCAL:

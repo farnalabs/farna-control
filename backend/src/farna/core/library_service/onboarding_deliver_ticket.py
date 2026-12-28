@@ -6,13 +6,12 @@ from collections.abc import Callable
 from typing import Any
 
 from farna.connectors.code_source import CodeSourceProvider
-from farna.core.onboarding_jobs.contracts import JobKind
+from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.deliver_ticket import (
     DEFAULT_MAX_COST_USD,
     DEFAULT_MAX_RUNTIME_SECONDS,
     DELIVER_INPUT_SCHEMA,
     DELIVER_RESULT_SCHEMA,
-    LOCAL_CREDENTIAL_SCOPES,
     MAX_COST_USD,
     MAX_RUNTIME_SECONDS,
     SUPPORTED_CODE_SOURCE_PROVIDERS,
@@ -43,7 +42,7 @@ AGENT_COMMANDS = [AGENT_COMMAND]
 ONBOARDING_JOB_CONFIG: dict[str, Any] = {
     "onboarding_job": {
         "job": JobKind.DELIVER_A_TICKET.value,
-        "credential_scopes": list(LOCAL_CREDENTIAL_SCOPES),
+        "credential_scopes": sorted(allowed_scopes_for(JobKind.DELIVER_A_TICKET, open_pr=True)),
     }
 }
 

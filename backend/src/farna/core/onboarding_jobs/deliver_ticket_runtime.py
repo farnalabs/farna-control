@@ -25,6 +25,7 @@ from farna.connectors.code_source import (
     CodeSourceProvider,
 )
 from farna.core.connector_hub import ConnectorNotFoundError
+from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT_TOKEN_RATE
 from farna.core.library_service.onboarding_deliver_ticket import LOCAL_CONNECTOR_TYPE
 from farna.core.onboarding_jobs.branch_safety import (
     BranchSafetyError,
@@ -49,6 +50,8 @@ from farna.core.onboarding_jobs.deliver_ticket import (
 )
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.onboarding_jobs.untrusted import data_boundary, redact_secrets
+from farna.core.runtime_provider import ExecResult
+from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxPolicy
 from farna.core.team_visibility import connector_team_mismatch
 from farna.core.workspace_paths import (
     SelectedWorkspaceFolder,
@@ -141,10 +144,7 @@ def _apply_policy_payload(input_payload: Mapping[str, Any], policy: OnboardingJo
 
 def _validate_policy_scopes(policy: OnboardingJobPolicy, provider: CodeSourceProvider, open_pr: bool) -> frozenset[str]:
     required = required_credential_scopes(provider, open_pr)
-    excess = policy.credential_scopes - required
-    if excess:
-        raise DeliverJobError(f"onboarding policy grants scopes outside the selected provider: {sorted(excess)}", error_code="credential_scope_exceeded")
-    return required
+    return frozenset(policy.credential_scopes & required)
 
 
 async def _resolve_selected_workspace(
@@ -210,11 +210,14 @@ async def resolve_code_source_adapter(
             .all()
         )
     visible_rows = _visible_connector_rows(rows, pipeline_owner_team_id=pipeline_owner_team_id)
-    for row in visible_rows:
+    if len(visible_rows) > 1:
+        raise DeliverJobError(f"multiple active {deliver_input.provider.value} connectors are configured; select exactly one", error_code="deliver_connector_ambiguous")
+    if visible_rows:
+        row = visible_rows[0]
         try:
             connector = connector_hub.get(row.id)
         except ConnectorNotFoundError:
-            continue
+            raise DeliverJobError(f"no active {deliver_input.provider.value} connector is available", error_code="deliver_connector_unavailable") from None
         return CodeSourceAdapter(
             connector,
             deliver_input.provider,
@@ -254,11 +257,14 @@ async def resolve_tracker_ticket(
             .all()
         )
     visible_rows = _visible_connector_rows(rows, pipeline_owner_team_id=pipeline_owner_team_id)
-    for row in visible_rows:
+    if len(visible_rows) > 1:
+        raise DeliverJobError(f"multiple active {deliver_input.tracker_provider} tracker connectors are configured; select exactly one", error_code="deliver_tracker_ambiguous")
+    if visible_rows:
+        row = visible_rows[0]
         try:
             connector = connector_hub.get(row.id)
         except ConnectorNotFoundError:
-            continue
+            raise DeliverJobError(f"no active {deliver_input.tracker_provider} tracker connector is available", error_code="deliver_tracker_unavailable") from None
         try:
             ticket = await _read_tracker_ticket(connector, deliver_input.tracker_provider, deliver_input.tracker_issue)
         except DeliverJobError:
@@ -279,7 +285,13 @@ async def _read_tracker_ticket(connector: Any, provider: str, issue_ref: str) ->
         ticket = await resolver(issue_ref)
         if not isinstance(ticket, Mapping):
             raise DeliverJobError("tracker ticket response must be an object", error_code="deliver_tracker_read_failed")
-        return {str(key): value for key, value in ticket.items()}
+        payload = {str(key): value for key, value in ticket.items()}
+        body_reader = getattr(connector, "get_issue_body", None)
+        if callable(body_reader):
+            body = await body_reader(issue_ref)
+            if isinstance(body, str):
+                payload["description"] = body
+        return payload
     from farna.connectors.base import ConnectorQuery
 
     result = await connector.query(ConnectorQuery(resource="issue", filters={"issue_key": issue_ref}))
@@ -314,6 +326,30 @@ async def _resolve_backend_id(*, org_id: uuid.UUID, session_factory: Callable[[]
     return cast(uuid.UUID, backend.id)
 
 
+def _usage_cost(usage: Any) -> float:
+    if not isinstance(usage, Mapping):
+        return 0.0
+    try:
+        input_tokens = float(usage.get("input_tokens") or 0)
+        output_tokens = float(usage.get("output_tokens") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if input_tokens < 0 or output_tokens < 0:
+        return 0.0
+    return input_tokens * float(INPUT_TOKEN_RATE) + output_tokens * float(OUTPUT_TOKEN_RATE)
+
+
+class _DeliverModelInvoker:
+    def __init__(self, backend: Any) -> None:
+        self._backend = backend
+        self.last_cost_usd = 0.0
+
+    async def __call__(self, prompt: str) -> dict[str, Any]:
+        reply = await self._backend.invoke([HumanMessage(content=prompt)])
+        self.last_cost_usd = _usage_cost(getattr(reply, "usage_metadata", None))
+        return _extract_json_object(_response_text(reply))
+
+
 async def resolve_deliver_agent(
     *,
     org_id: uuid.UUID,
@@ -325,12 +361,7 @@ async def resolve_deliver_agent(
         raise DeliverJobError("no model backend hub is available for the deliver-a-ticket agent", error_code="deliver_model_backend_unavailable")
     backend_id = await _resolve_backend_id(org_id=org_id, session_factory=session_factory, graph_json=graph_json)
     backend = await model_backend_hub.get(backend_id)
-
-    async def _invoke(prompt: str) -> dict[str, Any]:
-        reply = await backend.invoke([HumanMessage(content=prompt)])
-        return _extract_json_object(_response_text(reply))
-
-    return _invoke
+    return _DeliverModelInvoker(backend)
 
 
 def _now() -> float:
@@ -465,14 +496,16 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
 async def _materialize_forge_workspace(adapter: CodeSourceAdapter, ref: str, root: Path) -> None:
     items: list[Mapping[str, Any]] = []
     cursor: str | None = None
+    seen_cursors: set[str] = set()
     while True:
         page = await adapter.list_files(ref=ref, limit=100, cursor=cursor)
         raw_items = getattr(page, "items", None)
         if isinstance(raw_items, list):
             items.extend(item for item in raw_items if isinstance(item, Mapping))
         next_cursor = getattr(page, "next_cursor", None)
-        if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
             break
+        seen_cursors.add(next_cursor)
         cursor = next_cursor
     written = 0
     for item in items:
@@ -505,12 +538,14 @@ def _render_agent_prompt(request: DeliverSandboxRequest, files: Sequence[tuple[s
 
 
 class _WorkspaceDeliverSandbox:
-    def __init__(self, root: Path, *, local: bool, invoke: Callable[[str], Awaitable[dict[str, Any]]]) -> None:
+    def __init__(self, root: Path, *, local: bool, invoke: Callable[[str], Awaitable[dict[str, Any]]], sandbox: ProcessSandbox | None = None) -> None:
         self._root = root.resolve()
         self._local = local
         self._invoke = invoke
+        self._sandbox = sandbox if sandbox is not None else ProcessSandbox()
         self._check_commands: list[tuple[str, list[str]]] = []
         self._started_at: float | None = None
+        self._cost_usd = 0.0
 
     def _safe_env(self) -> dict[str, str]:
         env: dict[str, str] = {}
@@ -523,7 +558,14 @@ class _WorkspaceDeliverSandbox:
         env["HOME"] = str(self._root)
         env["TMPDIR"] = str(self._root)
         env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_CONFIG_SYSTEM"] = os.devnull
         env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_CONFIG_COUNT"] = "2"
+        env["GIT_CONFIG_KEY_0"] = "core.hooksPath"
+        env["GIT_CONFIG_VALUE_0"] = os.devnull
+        env["GIT_CONFIG_KEY_1"] = "core.fsmonitor"
+        env["GIT_CONFIG_VALUE_1"] = "false"
         return env
 
     def _elapsed(self) -> float:
@@ -608,6 +650,7 @@ class _WorkspaceDeliverSandbox:
             response = await asyncio.wait_for(self._invoke(_render_agent_prompt(request, files)), timeout=remaining)
         except TimeoutError:
             raise DeliverJobError("the implementation call exceeded its time budget", error_code="budget_exceeded") from None
+        self._cost_usd = float(getattr(self._invoke, "last_cost_usd", 0.0) or 0.0)
         if not isinstance(response, Mapping):
             raise DeliverValidationError("agent response must be a JSON object")
         raw_changes = response.get("changes")
@@ -653,23 +696,14 @@ class _WorkspaceDeliverSandbox:
         )
 
     async def _run_command(self, argv: Sequence[str], *, timeout_seconds: float) -> tuple[int, str]:
-        process = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=str(self._root),
-            env=self._safe_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        policy = SandboxPolicy(
+            workspace_dir=str(self._root),
+            allow_network=False,
+            command_timeout_seconds=max(1.0, timeout_seconds),
         )
-        try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=max(1.0, timeout_seconds))
-            exit_code = int(process.returncode or 0)
-            output = (stdout + stderr).decode("utf-8", errors="replace")
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            exit_code = 124
-            output = "check command timed out"
-        return exit_code, output[-_MAX_COMMAND_OUTPUT_BYTES:]
+        result: ExecResult = await self._sandbox.run(policy, list(argv), container_id=f"farna-deliver-{uuid.uuid4().hex[:16]}")
+        output = result.stdout + result.stderr
+        return int(result.exit_code), output[-_MAX_COMMAND_OUTPUT_BYTES:]
 
     async def run_checks(self, request: DeliverSandboxRequest) -> DeliverChecks:
         if self._started_at is None:
@@ -678,7 +712,7 @@ class _WorkspaceDeliverSandbox:
         if not self._check_commands:
             results.append({"command": "", "exit_code": 1, "passed": False, "output_excerpt": "no check commands were provided by the agent"})
         passed = bool(self._check_commands)
-        budget_exceeded = False
+        budget_exceeded = self._cost_usd > float(request.max_cost_usd)
         for command, argv in self._check_commands:
             remaining = self._remaining(request)
             if remaining <= 0:
@@ -701,7 +735,7 @@ class _WorkspaceDeliverSandbox:
             passed=passed and not budget_exceeded,
             checks=tuple(results),
             duration_seconds=duration,
-            cost_usd=0.0,
+            cost_usd=self._cost_usd,
             budget_exceeded=budget_exceeded,
         )
 
