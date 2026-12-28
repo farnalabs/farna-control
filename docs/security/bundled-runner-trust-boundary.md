@@ -206,11 +206,15 @@ farna`, `nginx -t`) only, with no vulnerability gate. Until the automated
 trivy/grype image gate lands (the GA/CI item below), scanning a published
 image tag is a manual operator step:
 `trivy image ghcr.io/farnalabs/farna-control:<version>`. The shipped
-image reference is not a second hand-maintained source of truth: the release
-job builds and pushes the release's `runner-opencode` image, bakes the resolved
-digest into `BUNDLED_RUNNER_IMAGE_REF` in the CI checkout, and gates it with
-`scripts/check_released_runner_image_ref.py` before the remaining images are
-built. The committed default on `main` is the all-zero placeholder digest (it
+image reference is not a second hand-maintained source of truth: the
+`release-prepare` job validates and tags the RC, the native build jobs
+(`build-runner-image`, `assemble-runner-image`) build, smoke-check and assemble
+the release's two-architecture `runner-opencode` image, the
+`build-release-images` job bakes the resolved digest into
+`BUNDLED_RUNNER_IMAGE_REF` in the CI checkout and gates it with
+`scripts/check_released_runner_image_ref.py` before building the remaining
+images, and the `release` job re-verifies the published manifest digest. The
+committed default on `main` is the all-zero placeholder digest (it
 never names a real pin), and a released digest reaches ordinary rows through
 template drift – a row still pointing at the first-party runner repository at
 any digest advances on apply. The CI rig's proxy pin in
@@ -347,9 +351,12 @@ mechanically guarded here:
 
 - **Image scanning and attestation at publish** (structure test, trivy/grype
   fail high/critical, cosign/SBOM attest) – GA/CI item. The digest bake is not
-  pending: the release job resolves the pushed runner image's manifest digest,
-  bakes it into `BUNDLED_RUNNER_IMAGE_REF` in the CI checkout, and gates it
-  with `scripts/check_released_runner_image_ref.py`.
+  pending: `release-prepare` validates and tags the RC, `build-runner-image`
+  and `assemble-runner-image` build and resolve the pushed two-architecture
+  runner image's manifest digest, `build-release-images` bakes it into
+  `BUNDLED_RUNNER_IMAGE_REF` in the CI checkout and gates it with
+  `scripts/check_released_runner_image_ref.py`, and the `release` job
+  re-verifies the published digest.
 - **The compose overlay CI guard** (no `privileged: true`, no host
   network/pid/ipc, no unrestricted `cap_add` in overlay services; no host
   ports for the proxy) – the overlay conforms today; the CI job that
