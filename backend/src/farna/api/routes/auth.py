@@ -114,6 +114,7 @@ _MSG_INVALID_OR_EXPIRED_INVITATION = "Invalid or expired invitation"
 _CODE_AUTH_ACCEPT_INVITE = "auth.accept_invite"
 _CODE_AUTH_ACCEPT_INVITE_VALIDATE = "auth.accept_invite_validate"
 _MSG_INVITE_PROOF_REQUIRED = "This invitation could not be accepted. If an account already exists for this email, enter its current password or sign in as it first, or ask a system administrator for help."
+_RETRY_AFTER_HEADER = "Retry-After"
 _MSG_INVITE_NOT_LOCAL_ACCOUNT = "This email belongs to an SSO account. Sign in with your identity provider instead."
 
 
@@ -742,7 +743,7 @@ async def login(
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=_MSG_TOO_MANY_LOGIN_ATTEMPTS,
-                headers={"Retry-After": str(lockout.retry_after_seconds)},
+                headers={_RETRY_AFTER_HEADER: str(lockout.retry_after_seconds)},
             )
         ctx = await _run_login_transaction(
             session,
@@ -1126,7 +1127,7 @@ async def _refuse_unproven_invite(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=_MSG_TOO_MANY_LOGIN_ATTEMPTS,
-            headers={"Retry-After": str(lockout.retry_after_seconds)},
+            headers={_RETRY_AFTER_HEADER: str(lockout.retry_after_seconds)},
         )
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_MSG_INVITE_PROOF_REQUIRED)
 
@@ -1393,7 +1394,7 @@ async def _check_invite_validate_rate_limit(limiter: AuthRateLimiter | None, ip:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many invitation checks. Try again later.",
-            headers={"Retry-After": str(retry_after)},
+            headers={_RETRY_AFTER_HEADER: str(retry_after)},
         )
 
 
