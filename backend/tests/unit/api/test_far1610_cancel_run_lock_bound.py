@@ -93,6 +93,7 @@ async def test_cancel_run_route_maps_lock_timeout_to_409() -> None:
 
     with (
         patch("farna.api.routes.runs.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.runs.set_rls_user_context", new=AsyncMock()),
         patch(
             "farna.api.routes.runs._cancel_run",
             new=AsyncMock(side_effect=_lock_timeout_error()),
@@ -112,6 +113,7 @@ async def test_cancel_run_route_non_lock_db_error_stays_503() -> None:
 
     with (
         patch("farna.api.routes.runs.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.runs.set_rls_user_context", new=AsyncMock()),
         patch(
             "farna.api.routes.runs._cancel_run",
             new=AsyncMock(side_effect=OperationalError("SELECT runs", {}, RuntimeError("db down"))),
