@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import InputText from 'primevue/inputtext'
 import { usePlanStore } from '../stores/planStore'
+
+type InputTextInstance = InstanceType<typeof InputText>
 
 const apiState = vi.hoisted(() => ({
   orgLimit: 100,
@@ -269,7 +272,7 @@ describe('AdminSpendLimitsView', () => {
 
   it('updates org limit value and handles empty or null input', async () => {
     const wrapper = await mountWithFeatures()
-    const input = wrapper.findComponent<any>('[data-testid="admin-spend-limits-org-limit"]')
+    const input = wrapper.findComponent<InputTextInstance>('[data-testid="admin-spend-limits-org-limit"]')
     expect(input.exists()).toBe(true)
 
     const vm = wrapper.vm as unknown as { orgLimit: number | null }
@@ -362,17 +365,17 @@ describe('AdminSpendLimitsView', () => {
       teams: Array<{ id: string; editingLimit: number | null }>
     }
 
-    const maxRun = wrapper.findComponent<any>('[data-testid="admin-spend-limits-max-run-cost"]')
+    const maxRun = wrapper.findComponent<InputTextInstance>('[data-testid="admin-spend-limits-max-run-cost"]')
     await maxRun.vm.$emit('update:modelValue', '7.5')
     expect(vm.ceilingMaxRun).toBe(7.5)
     await maxRun.vm.$emit('update:modelValue', '')
     expect(vm.ceilingMaxRun).toBe(null)
 
-    const spend = wrapper.findComponent<any>('[data-testid="admin-spend-limits-spend-ceiling"]')
+    const spend = wrapper.findComponent<InputTextInstance>('[data-testid="admin-spend-limits-spend-ceiling"]')
     await spend.vm.$emit('update:modelValue', '250')
     expect(vm.ceilingSpend).toBe(250)
 
-    const teamInput = wrapper.findComponent<any>('[data-testid="admin-spend-limits-team-limit-team-1"]')
+    const teamInput = wrapper.findComponent<InputTextInstance>('[data-testid="admin-spend-limits-team-limit-team-1"]')
     await teamInput.vm.$emit('update:modelValue', '12.5')
     expect(vm.teams.find((team) => team.id === 'team-1')?.editingLimit).toBe(12.5)
     wrapper.unmount()
