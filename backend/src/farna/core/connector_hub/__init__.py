@@ -66,6 +66,7 @@ from farna.connectors.datadog import DatadogConnector
 from farna.connectors.discord import DiscordConnector
 from farna.connectors.dropbox_paper import DropboxPaperConnector
 from farna.connectors.filesystem import FilesystemConnector
+from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
@@ -1348,6 +1349,7 @@ def _definition_single_credential_types() -> tuple[frozenset[str], dict[str, str
 _HUB_NATIVE_TOKEN_TYPES: frozenset[str] = frozenset(
     {
         "gitea",
+        "forgejo",
         "azure_repos",
         "github",
         "github_actions_ci",
@@ -1484,6 +1486,7 @@ _HUB_BUILT_TYPE_IDS: frozenset[str] = frozenset(
     {
         "filesystem",
         "gitea",
+        "forgejo",
         "azure_repos",
         "bitbucket",
         "github",
@@ -1562,6 +1565,9 @@ def _build_connector(
         case "gitea":
             base_url = config.get("base_url", "https://codeberg.org")
             return GiteaConnector(token=_get_cred(creds, "token", type_id), base_url=base_url)
+        case "forgejo":
+            base_url = config.get("base_url", "https://codeberg.org")
+            return ForgejoConnector(token=_get_cred(creds, "token", type_id), base_url=base_url)
         case "azure_repos":
             organization = _require_config(config, "organization", "AzureReposConnector")
             return AzureReposConnector(token=_get_cred(creds, "token", type_id), organization=organization)

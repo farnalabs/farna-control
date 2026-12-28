@@ -71,6 +71,7 @@ _CONNECTOR_TYPE_CATEGORY: dict[ConnectorType, str] = {
     ConnectorType.GITLAB: "git-host",
     ConnectorType.BITBUCKET: "git-host",
     ConnectorType.GITEA: "git-host",
+    ConnectorType.FORGEJO: "git-host",
     ConnectorType.AZURE_REPOS: "git-host",
     ConnectorType.CIRCLECI: "ci-runner",
     ConnectorType.BUILDKITE: "ci-runner",

@@ -17,6 +17,7 @@ Declared capabilities column below and fails if it differs from
 | `github` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
 | `gitlab` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
 | `gitea` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
+| `forgejo` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
 | `bitbucket` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
 | `azure_repos` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request` | `post_pull_request_review`, `tracker_read` |
 | `local` | `read_file`, `list_files` | `resolve_ref`, `repository_metadata`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` |
@@ -34,6 +35,7 @@ Repos resolve branches only through their branch endpoint in this release.
 | `github` | repository | pull request | review |
 | `gitlab` | project | merge request | approval |
 | `gitea` | repository | pull request | review |
+| `forgejo` | repository | pull request | review |
 | `bitbucket` | repository | pull request | review |
 | `azure_repos` | repository | pull request | approval |
 | `local` | repository | pull request | review |

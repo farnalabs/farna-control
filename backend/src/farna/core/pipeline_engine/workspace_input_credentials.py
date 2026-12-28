@@ -88,6 +88,7 @@ _TOKEN_CREDENTIAL_TYPES: frozenset[str] = frozenset(
         "gitlab",
         "bitbucket",
         "gitea",
+        "forgejo",
         "azure_repos",
     }
 )

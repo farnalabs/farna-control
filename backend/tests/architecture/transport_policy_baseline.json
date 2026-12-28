@@ -88,6 +88,7 @@
     "tests/unit/connectors/test_discord.py",
     "tests/unit/connectors/test_dropbox_paper.py",
     "tests/unit/connectors/test_gitea.py",
+    "tests/unit/connectors/test_gitea_required_check.py",
     "tests/unit/connectors/test_github.py",
     "tests/unit/connectors/test_github_circuit_breaker.py",
     "tests/unit/connectors/test_github_create_branch.py",
