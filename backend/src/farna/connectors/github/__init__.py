@@ -68,6 +68,8 @@ from farna.core.ssrf import pinned_async_client_sync
 #: the API's credential-verification warning (FAR-1762) — spell it once.
 DEFAULT_BASE_URL = "https://api.github.com"
 _API_VERSION = "2022-11-28"
+_API_VERSION_HEADER = "X-GitHub-Api-Version"
+_GITHUB_ACCEPT = "application/vnd.github+json"
 
 
 def _cursor_page(cursor: str | None) -> int | None:
@@ -834,8 +836,8 @@ class GitHubConnector(ConnectorBase):
 
     def _headers(self) -> dict[str, str]:
         headers = {
-            "X-GitHub-Api-Version": _API_VERSION,
-            "Accept": "application/vnd.github+json",
+            _API_VERSION_HEADER: _API_VERSION,
+            "Accept": _GITHUB_ACCEPT,
         }
         if self._token is not None:
             headers["Authorization"] = f"Bearer {self._token}"
@@ -851,8 +853,8 @@ class GitHubConnector(ConnectorBase):
             )
         headers = {
             "Authorization": f"Bearer {self._app.app_jwt()}",
-            "X-GitHub-Api-Version": _API_VERSION,
-            "Accept": "application/vnd.github+json",
+            _API_VERSION_HEADER: _API_VERSION,
+            "Accept": _GITHUB_ACCEPT,
         }
         if self._agent_identity is not None:
             headers[AGENT_IDENTITY_HEADER] = self._agent_identity.header_value
@@ -861,8 +863,8 @@ class GitHubConnector(ConnectorBase):
     def _bearer_headers(self, token: str) -> dict[str, str]:
         headers = {
             "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": _API_VERSION,
-            "Accept": "application/vnd.github+json",
+            _API_VERSION_HEADER: _API_VERSION,
+            "Accept": _GITHUB_ACCEPT,
         }
         if self._agent_identity is not None:
             headers[AGENT_IDENTITY_HEADER] = self._agent_identity.header_value

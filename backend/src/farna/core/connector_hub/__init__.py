@@ -114,6 +114,7 @@ logger = logging.getLogger(__name__)
 _SAMPLE_LIMIT: int = 200
 _SKIP_SUMMARY_LIMIT: int = 2000
 _OTEL_ATTR_CONNECTOR_RESOURCE = "connector.resource"
+_OTEL_ATTR_CONNECTOR_ORG_ID = "connector.org_id"
 
 
 def _code_source_list_payload(result: CodeSourceList) -> dict[str, Any]:
@@ -935,7 +936,7 @@ class _TracedConnector(ConnectorBase):
         self.credential_class = getattr(inner, "credential_class", ConnectorBase.credential_class)
         self._base_attrs: dict[str, str] = {}
         if org_id is not None:
-            self._base_attrs["connector.org_id"] = org_id
+            self._base_attrs[_OTEL_ATTR_CONNECTOR_ORG_ID] = org_id
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -1260,7 +1261,7 @@ class _TracedConnector(ConnectorBase):
         return _TracedConnector(
             wrapped,
             tracer=self._tracer,
-            org_id=self._base_attrs.get("connector.org_id"),
+            org_id=self._base_attrs.get(_OTEL_ATTR_CONNECTOR_ORG_ID),
             acl=self._acl,
         )
 
@@ -1271,7 +1272,7 @@ class _TracedConnector(ConnectorBase):
         return _TracedConnector(
             wrapped,
             tracer=self._tracer,
-            org_id=self._base_attrs.get("connector.org_id"),
+            org_id=self._base_attrs.get(_OTEL_ATTR_CONNECTOR_ORG_ID),
             acl=self._acl,
         )
 
