@@ -150,6 +150,14 @@ def test_an_execution_context_grant_silences_the_tripwire(caplog: pytest.LogCapt
     assert not [record for record in caplog.records if record.name == _LOGGER]
 
 
+def test_an_org_scoped_credential_grant_silences_the_tripwire(caplog: pytest.LogCaptureFixture) -> None:
+    """The org-scoped API-key arm is an authorised credential, not a missing context."""
+    with caplog.at_level(logging.ERROR, logger=_LOGGER):
+        tripwire._rls_context_tripwire(_state(info={"credential_scope": "org"}))
+
+    assert not [record for record in caplog.records if record.name == _LOGGER]
+
+
 def test_a_non_team_table_is_ignored(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.ERROR, logger=_LOGGER):
         tripwire._rls_context_tripwire(_state(info={}, statement=select(Agent)))

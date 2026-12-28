@@ -73,7 +73,7 @@ from farna.api.team_scope import (
     team_membership_exists,
     validate_owner_team_for_create,
 )
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import (
     PermissionDenied,
@@ -348,6 +348,7 @@ async def _set_rls_context(session: AsyncSession, principal: TenantPrincipal) ->
     """Establish the RLS org + user context for a request transaction."""
     await set_rls_org(session, principal.organisation_id)
     await set_rls_user_context(session, principal.account_id, principal.org_role)
+    await apply_principal_credential_scope(session, principal)
 
 
 def _raise_db_migration_error(exc: ProgrammingError) -> None:

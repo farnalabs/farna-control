@@ -31,7 +31,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.routes.runs import _capability_delta_display_rows
 from farna.api.run_scope import load_run_in_scope
-from farna.auth.dependencies import get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import RUNS_AGENT_ACTIVITY_PERMISSION
 from farna.capture.activity import (
@@ -133,6 +133,7 @@ async def get_run_agent_activity_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         run = await load_run_in_scope(session, principal, run_id)
         if run is None:
             raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
@@ -144,6 +145,7 @@ async def get_run_agent_activity_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             snapshot_rows = await _load_binding_snapshot_rows(session, run_id)
         capability_deltas = _capability_delta_display_rows(snapshot_rows) if snapshot_rows else []
     except Exception:

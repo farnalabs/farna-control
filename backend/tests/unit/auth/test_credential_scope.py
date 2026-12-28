@@ -18,6 +18,7 @@ import ast
 import inspect
 import re
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -32,7 +33,37 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.db.rls import CREDENTIAL_SCOPE_GUC, CREDENTIAL_SCOPE_ORG
 
 _SRC_DIR = Path(__file__).resolve().parents[3] / "src" / "farna"
-_SWEPT_REQUEST_MODULES = ("api/routes/runs.py", "api/routes/checks.py")
+_RUN_MODELS = frozenset({"Run", "RunAttempt", "RunNodeOutput", "RunEvidence"})
+_RUN_MODEL_MODULES = frozenset(
+    {
+        "farna.db.models.run",
+        "farna.db.models.run_attempt",
+        "farna.db.models.run_node_outputs",
+        "farna.db.models.run_evidence",
+    }
+)
+_RUN_TABLE_LITERALS = frozenset({"run_evidence", "run_attempts", "run_node_outputs"})
+_API_KEY_AUTH_MARKERS = frozenset(
+    {
+        "require_permission_any_credential",
+        "require_system_permission_any_credential",
+        "require_feature_any_credential",
+        "get_current_tenant_user_or_api_key",
+        "get_current_user_or_api_key",
+    }
+)
+_ROUTE_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace", "api_route"})
+_REQUIRED_DISCOVERY_MODULES = frozenset(
+    {
+        "farna.api.routes.activity_reports",
+        "farna.api.routes.agent_activity",
+        "farna.api.routes.analytics",
+        "farna.api.routes.detection_only",
+        "farna.api.routes.runs",
+        "farna.api.routes.triggers",
+        "farna.api.routes.workspace_rules",
+    }
+)
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000101")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000102")
@@ -163,11 +194,11 @@ class _SessionFactory:
 
 
 async def test_runs_request_path_transaction_threads_the_resolved_principal() -> None:
-    """A swept runs.py transaction calls the principal-bound helper.
+    """A swept runs.py transaction threads the resolved principal.
 
-    ``_do_get_child_run_rollup`` is a request-path transaction that sets only
-    the org context; with an org-scoped teamless API key it must bind the
-    credential scope from the principal, and with a browser JWT it must not.
+    ``_do_get_child_run_rollup`` binds the user context and credential scope
+    from the resolved principal; an org-scoped teamless API key gets the scope
+    binding while a browser JWT never triggers the raw scope setter.
     """
     from farna.api.routes import runs as runs_module
 
@@ -181,26 +212,30 @@ async def test_runs_request_path_transaction_threads_the_resolved_principal() ->
     principal = _org_scoped_teamless_key()
     with (
         patch.object(runs_module, "set_rls_org", new=AsyncMock()) as set_org,
+        patch.object(runs_module, "set_rls_user_context", new=AsyncMock()) as set_user,
         patch.object(runs_module, "get_child_run_rollup", new=AsyncMock(return_value={})),
         patch.object(runs_module, "apply_principal_credential_scope", new=AsyncMock()) as apply_scope,
     ):
         await runs_module._do_get_child_run_rollup(_SessionFactory(session), principal, uuid.uuid4())
 
     set_org.assert_awaited_once_with(session, _ORG_ID)
+    set_user.assert_awaited_once_with(session, _ACCOUNT_ID, "runner")
     apply_scope.assert_awaited_once_with(session, principal)
 
     jwt_principal = _tenant_principal(via_api_key=False)
     with (
         patch.object(runs_module, "set_rls_org", new=AsyncMock()),
+        patch.object(runs_module, "set_rls_user_context", new=AsyncMock()) as set_user_jwt,
         patch.object(runs_module, "get_child_run_rollup", new=AsyncMock(return_value={})),
         patch("farna.db.rls.set_rls_credential_scope", new=AsyncMock()) as raw_setter,
     ):
         await runs_module._do_get_child_run_rollup(_SessionFactory(session), jwt_principal, uuid.uuid4())
+    set_user_jwt.assert_awaited_once_with(session, _ACCOUNT_ID, "runner")
     raw_setter.assert_not_awaited()
 
 
 async def test_otel_endpoint_helper_threads_the_principal_and_returns_the_endpoint() -> None:
-    """The org-only helper now takes the resolved principal and derives the scope."""
+    """The OTLP helper takes the resolved principal and binds both contexts."""
     from farna.api.routes import runs as runs_module
 
     session = MagicMock(spec=AsyncSession)
@@ -212,6 +247,7 @@ async def test_otel_endpoint_helper_threads_the_principal_and_returns_the_endpoi
     principal = _org_scoped_teamless_key()
     with (
         patch.object(runs_module, "set_rls_org", new=AsyncMock()) as set_org,
+        patch.object(runs_module, "set_rls_user_context", new=AsyncMock()) as set_user,
         patch.object(runs_module, "apply_principal_credential_scope", new=AsyncMock()) as apply_scope,
         patch.object(runs_module, "get_otel_config", new=AsyncMock(return_value={"otlp_endpoint": "http://otel:4317"})),
     ):
@@ -219,6 +255,7 @@ async def test_otel_endpoint_helper_threads_the_principal_and_returns_the_endpoi
 
     assert endpoint == "http://otel:4317"
     set_org.assert_awaited_once_with(session, _ORG_ID)
+    set_user.assert_awaited_once_with(session, _ACCOUNT_ID, "runner")
     apply_scope.assert_awaited_once_with(session, principal)
 
 
@@ -278,25 +315,54 @@ def test_no_api_module_imports_the_raw_credential_scope_setter() -> None:
     assert not offenders, f"api module imports the raw credential-scope setter: {offenders}"
 
 
-def test_every_swept_request_path_org_context_site_threads_the_principal() -> None:
-    """Every set_rls_org in runs.py/checks.py also binds the credential scope.
+def test_api_key_reachable_run_readers_bind_user_context_and_credential_scope() -> None:
+    """Sweep every API-key-reachable reader of the four flipping run tables.
 
-    This is the structural sweep guard: a new request-path transaction that
-    sets only the org context fails here until it threads its resolved
-    principal into ``apply_principal_credential_scope``.
+    Discovery follows the real request surface: route handlers guarded by an
+    any-credential dependency whose call graph reaches a run-family table. Each
+    local transaction in that handler's closure must bind the org, user and
+    credential context, so a newly added API-key reader fails here until it
+    threads its resolved principal.
     """
-    offenders: list[str] = []
-    for rel in _SWEPT_REQUEST_MODULES:
-        tree = ast.parse((_SRC_DIR / rel).read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            calls = [call for call in ast.walk(node) if isinstance(call, ast.Call)]
-            names = [_call_name(call) for call in calls]
-            if "set_rls_org" in names and "apply_principal_credential_scope" not in names:
-                offenders.append(f"{rel}:{node.lineno} {node.name}")
+    modules = _module_sources()
+    defs = _function_defs(modules)
+    aliases = {mod: _module_import_aliases(tree, mod, is_pkg) for mod, (tree, _path, is_pkg) in modules.items()}
+    run_functions = _run_reading_functions(modules, defs, aliases)
+    readers = _discovered_api_key_run_readers(modules, defs, aliases, run_functions)
 
-    assert not offenders, f"request-path transaction(s) missing the credential-scope binding: {offenders}"
+    discovered_modules = {reader.module for reader in readers}
+    missing = sorted(_REQUIRED_DISCOVERY_MODULES - discovered_modules)
+    assert not missing, f"API-key run-reader discovery missed expected modules: {missing}"
+
+    offenders: list[str] = []
+    for reader in readers:
+        handler = defs[(reader.module, reader.handler)]
+        for key, transaction in _local_transaction_functions(handler, reader.module, defs):
+            names = _call_names(transaction)
+            if "set_rls_user_context" not in names:
+                offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing set_rls_user_context")
+            if "apply_principal_credential_scope" not in names:
+                offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing apply_principal_credential_scope")
+
+    assert not offenders, f"API-key run-reader transactions missing principal context: {offenders}"
+
+
+def test_every_runs_request_path_transaction_binds_both_contexts() -> None:
+    """Every runs.py transaction binds the user context and credential scope."""
+    tree = ast.parse((_SRC_DIR / "api" / "routes" / "runs.py").read_text(encoding="utf-8"))
+    offenders: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        names = _call_names(node)
+        if "set_rls_org" not in names:
+            continue
+        if "set_rls_user_context" not in names:
+            offenders.append(f"runs.py:{node.lineno} {node.name} missing set_rls_user_context")
+        if "apply_principal_credential_scope" not in names:
+            offenders.append(f"runs.py:{node.lineno} {node.name} missing apply_principal_credential_scope")
+
+    assert not offenders, f"runs.py request-path transaction(s) missing context: {offenders}"
 
 
 def test_credential_scope_calls_pass_the_resolved_principal_not_client_input() -> None:
@@ -328,6 +394,224 @@ def _call_name(node: ast.Call) -> str | None:
     if isinstance(func, ast.Attribute):
         return func.attr
     return None
+
+
+def _call_names(node: ast.AST) -> list[str]:
+    return [name for call in ast.walk(node) if isinstance(call, ast.Call) if (name := _call_name(call)) is not None]
+
+
+@dataclass(frozen=True)
+class _DiscoveredReader:
+    module: str
+    handler: str
+    line: int
+
+
+def _module_sources() -> dict[str, tuple[ast.Module, Path, bool]]:
+    modules: dict[str, tuple[ast.Module, Path, bool]] = {}
+    for path in _python_sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        rel_parts = list(path.relative_to(_SRC_DIR).with_suffix("").parts)
+        is_package = rel_parts[-1] == "__init__"
+        if is_package:
+            rel_parts = rel_parts[:-1]
+        module = ".".join(["farna", *rel_parts]) if rel_parts else "farna"
+        modules[module] = (tree, path, is_package)
+    return modules
+
+
+def _resolve_import_from(module: str, is_package: bool, node: ast.ImportFrom) -> str:
+    if node.level == 0:
+        return node.module or ""
+    package = module if is_package else module.rsplit(".", 1)[0]
+    package_parts = package.split(".")
+    keep = len(package_parts) - node.level + 1
+    base = ".".join(package_parts[:keep])
+    if node.module is None:
+        return base
+    return f"{base}.{node.module}"
+
+
+def _module_import_aliases(tree: ast.Module, module: str, is_package: bool) -> dict[str, tuple[str, str | None]]:
+    aliases: dict[str, tuple[str, str | None]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            target = _resolve_import_from(module, is_package, node)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                aliases[alias.asname or alias.name] = (target, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname is None:
+                    continue
+                aliases[alias.asname] = (alias.name, None)
+    return aliases
+
+
+def _function_defs(modules: dict[str, tuple[ast.Module, Path, bool]]) -> dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef]:
+    defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for module, (tree, _path, _is_package) in modules.items():
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                defs[(module, node.name)] = node
+    return defs
+
+
+def _direct_run_reference(node: ast.AST, aliases: dict[str, tuple[str, str | None]]) -> bool:
+    model_aliases = {name for name, (target, imported) in aliases.items() if target in _RUN_MODEL_MODULES and imported in _RUN_MODELS}
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name) and (child.id in _RUN_MODELS or child.id in model_aliases):
+            return True
+        if isinstance(child, ast.Attribute) and child.attr in _RUN_MODELS:
+            return True
+        if isinstance(child, ast.Constant) and isinstance(child.value, str) and child.value in _RUN_TABLE_LITERALS:
+            return True
+    return False
+
+
+def _resolve_call_target(
+    call: ast.Call,
+    module: str,
+    aliases: dict[str, tuple[str, str | None]],
+    defs: dict[tuple[str, str], ast.AST],
+) -> tuple[str, str] | None:
+    func = call.func
+    if isinstance(func, ast.Name):
+        if (module, func.id) in defs:
+            return (module, func.id)
+        alias = aliases.get(func.id)
+        if alias is not None:
+            target_module, target_name = alias
+            if target_name is not None and (target_module, target_name) in defs:
+                return (target_module, target_name)
+        return None
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        alias = aliases.get(func.value.id)
+        if alias is None:
+            return None
+        target_module, target_name = alias
+        if target_name is None and (target_module, func.attr) in defs:
+            return (target_module, func.attr)
+    return None
+
+
+def _function_edge_targets(
+    node: ast.AST,
+    module: str,
+    aliases: dict[str, tuple[str, str | None]],
+    defs: dict[tuple[str, str], ast.AST],
+) -> set[tuple[str, str]]:
+    targets: set[tuple[str, str]] = set()
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            target = _resolve_call_target(child, module, aliases, defs)
+            if target is not None:
+                targets.add(target)
+        elif isinstance(child, ast.Name):
+            if (module, child.id) in defs:
+                targets.add((module, child.id))
+            alias = aliases.get(child.id)
+            if alias is not None:
+                target_module, target_name = alias
+                if target_name is not None and (target_module, target_name) in defs:
+                    targets.add((target_module, target_name))
+    return targets
+
+
+def _run_reading_functions(
+    modules: dict[str, tuple[ast.Module, Path, bool]],
+    defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+    aliases: dict[str, dict[str, tuple[str, str | None]]],
+) -> set[tuple[str, str]]:
+    run_functions = {key for key, node in defs.items() if _direct_run_reference(node, aliases[key[0]])}
+    changed = True
+    while changed:
+        changed = False
+        for key, node in defs.items():
+            if key in run_functions:
+                continue
+            targets = _function_edge_targets(node, key[0], aliases[key[0]], defs)
+            if targets & run_functions:
+                run_functions.add(key)
+                changed = True
+    return run_functions
+
+
+def _is_route_handler(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and decorator.func.attr in _ROUTE_METHODS for decorator in node.decorator_list)
+
+
+def _is_api_key_reachable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    roots: list[ast.AST | None] = list(node.decorator_list)
+    roots.extend(arg.annotation for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs])
+    roots.extend(node.args.defaults)
+    roots.extend(node.args.kw_defaults)
+    for root in roots:
+        if root is None:
+            continue
+        for child in ast.walk(root):
+            if isinstance(child, ast.Name) and child.id in _API_KEY_AUTH_MARKERS:
+                return True
+            if isinstance(child, ast.Attribute) and child.attr in _API_KEY_AUTH_MARKERS:
+                return True
+    return False
+
+
+def _discovered_api_key_run_readers(
+    modules: dict[str, tuple[ast.Module, Path, bool]],
+    defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+    aliases: dict[str, dict[str, tuple[str, str | None]]],
+    run_functions: set[tuple[str, str]],
+) -> list[_DiscoveredReader]:
+    readers: list[_DiscoveredReader] = []
+    for module, (tree, _path, _is_package) in modules.items():
+        if not module.startswith("farna.api.routes."):
+            continue
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            if not _is_route_handler(node):
+                continue
+            if not _is_api_key_reachable(node):
+                continue
+            if (module, node.name) in run_functions:
+                readers.append(_DiscoveredReader(module=module, handler=node.name, line=node.lineno))
+    return readers
+
+
+def _nodes_outside_except_handlers(node: ast.AST) -> list[ast.AST]:
+    nodes: list[ast.AST] = [node]
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.ExceptHandler):
+            continue
+        nodes.extend(_nodes_outside_except_handlers(child))
+    return nodes
+
+
+def _local_transaction_functions(
+    handler: ast.FunctionDef | ast.AsyncFunctionDef,
+    module: str,
+    defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+) -> list[tuple[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef]]:
+    transactions: list[tuple[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef]] = []
+    seen: set[tuple[str, str]] = set()
+    stack: list[tuple[str, str]] = [(module, handler.name)]
+    while stack:
+        key = stack.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        node = handler if key == (module, handler.name) else defs[key]
+        if "set_rls_org" in _call_names(node):
+            transactions.append((key, node))
+        for child in _nodes_outside_except_handlers(node):
+            if not isinstance(child, ast.Call) or not isinstance(child.func, ast.Name):
+                continue
+            target = (module, child.func.id)
+            if target in defs and target not in seen:
+                stack.append(target)
+    return transactions
 
 
 def test_credential_scope_guc_is_the_documented_name() -> None:

@@ -174,7 +174,9 @@ def _has_identity_or_grant(session_info: object) -> bool:
         return True
     if session_info.get("user_id") is not None:
         return True
-    return bool(session_info.get("execution_context"))
+    if session_info.get("execution_context"):
+        return True
+    return bool(session_info.get("credential_scope"))
 
 
 def _bind_dialect(execute_state: ORMExecuteState) -> str | None:

@@ -27,6 +27,7 @@ from farna.api.constants import MSG_RUN_NOT_FOUND
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.run_scope import load_run_in_scope
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import TenantPrincipal
 from farna.db.crud.detection_only import list_detection_only_outputs
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -87,6 +88,7 @@ async def list_detection_only_outputs_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         run = await load_run_in_scope(session, principal, run_id)
         if run is None:
             raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)

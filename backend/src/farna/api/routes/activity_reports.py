@@ -14,7 +14,7 @@ from farna.api.dependencies import (
     require_permission,
     require_permission_any_credential,
 )
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.reports.activity_report import (
@@ -24,7 +24,7 @@ from farna.core.reports.activity_report import (
 from farna.core.reports.scheduler import compute_next_send
 from farna.db.crud.digest_report import create_weekly_digest_scheduled_report
 from farna.db.crud.scheduled_report import create_activity_scheduled_report
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 
 router = APIRouter(prefix="/api/v1/activity-reports", tags=["activity-reports"])
 
@@ -146,6 +146,8 @@ async def get_activity_report(
     config: dict[str, Any] = {"format": format, "start": start.isoformat() if start else None, "end": end.isoformat()}
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         try:
             report = await generate_activity_report(session, principal.organisation_id, config)
         except ValueError as exc:
@@ -187,6 +189,8 @@ async def create_activity_report_schedule(
         recipient_config = _build_digest_recipient_config(request.recipients)
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             report = await create_weekly_digest_scheduled_report(
                 session,
                 organisation_id=principal.organisation_id,
@@ -208,6 +212,8 @@ async def create_activity_report_schedule(
         }
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             report = await create_activity_scheduled_report(
                 session,
                 organisation_id=principal.organisation_id,

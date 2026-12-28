@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_RUN_NOT_FOUND
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.run_scope import load_run_in_scope
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.composition_root.workspace_rules import build_workspace_rules_view
@@ -153,6 +154,8 @@ async def get_workspace_rules(
     """Return the read-only compiled rule artefact, source and named drift state."""
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         row = await load_workspace_rules(session, organisation_id=principal.organisation_id)
         view = build_workspace_rules_view(
             repository_url=getattr(row, "repository_url", None),
@@ -176,6 +179,7 @@ async def get_run_workspace_rules(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         run = await load_run_in_scope(session, principal, run_id)
         if run is None:
             raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)

@@ -98,6 +98,7 @@ async def _call(**overrides: Any) -> route.TriageFallbackRateResponse:
     with (
         patch.object(route, "_analytics_session_factory", return_value=_factory()),
         patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+        patch.object(route, "set_rls_user_context", new=AsyncMock(return_value=None)),
         patch.object(
             route,
             "query_fallback_rate",
@@ -124,6 +125,7 @@ class TestTriageFallbackRoute:
         with (
             patch.object(route, "_analytics_session_factory", return_value=_factory()),
             patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(route, "set_rls_user_context", new=AsyncMock(return_value=None)),
             patch.object(
                 route,
                 "query_fallback_rate",
@@ -166,6 +168,7 @@ class TestTriageFallbackRoute:
         with (
             patch.object(route, "_analytics_session_factory", return_value=_factory()),
             patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(route, "set_rls_user_context", new=AsyncMock(return_value=None)),
             patch.object(
                 route,
                 "query_fallback_rate",
@@ -188,6 +191,7 @@ class TestTriageFallbackRoute:
         with (
             patch.object(route, "_analytics_session_factory", return_value=_factory()),
             patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(route, "set_rls_user_context", new=AsyncMock(return_value=None)),
             patch.object(route, "_resolve_scoped_team_ids", new=AsyncMock(return_value=(team,))) as resolve,
             patch.object(
                 route,
@@ -220,6 +224,7 @@ class TestTriageFallbackRoute:
         with (
             patch.object(route, "_analytics_session_factory", return_value=MagicMock(return_value=session)),
             patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(route, "set_rls_user_context", new=AsyncMock(return_value=None)),
             patch.object(
                 route,
                 "query_fallback_rate",
@@ -246,6 +251,7 @@ class TestTriageFallbackRoute:
         with (
             patch.object(route, "_analytics_session_factory", return_value=MagicMock(return_value=session)),
             patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(route, "set_rls_user_context", new=AsyncMock(return_value=None)),
             patch.object(
                 route,
                 "query_fallback_rate",
@@ -280,6 +286,7 @@ class TestTriageFallbackRoute:
         with (
             patch.object(route, "_analytics_session_factory", return_value=_factory()),
             patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(route, "set_rls_user_context", new=AsyncMock(return_value=None)),
             patch.object(
                 route,
                 "query_fallback_rate",
@@ -302,6 +309,7 @@ class TestTriageFallbackRoute:
         with (
             patch.object(route, "_analytics_session_factory", return_value=_factory()),
             patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(route, "set_rls_user_context", new=AsyncMock(return_value=None)),
             patch.object(
                 route,
                 "query_fallback_rate",

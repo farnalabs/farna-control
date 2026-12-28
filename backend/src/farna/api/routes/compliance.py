@@ -157,13 +157,6 @@ async def get_evidence_index_endpoint(
             await set_rls_org(session, organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             await apply_principal_credential_scope(session, principal)
-            # ADR 070 Phase 1B: the evidence index reads the
-            # organisation's evidence set WHOLE (runs, snapshots, check results,
-            # HITL decisions, audit chain). Widening the team clause inside the
-            # org keeps a future non-admin holder of this permission from
-            # getting an index silently narrowed by their team GUC; the org
-            # gate is re-asserted by the helper and every query still filters
-            # on organisation_id explicitly.
             async with team_blind_org_scope(session, organisation_id):
                 await _bound_statement_timeout(session)
                 return await build_evidence_index(

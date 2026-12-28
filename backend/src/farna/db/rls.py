@@ -47,8 +47,6 @@ _RLS_CONFIG_NAMES: tuple[str, ...] = (
     "app.org_role",
     "app.execution_context",
     "app.bootstrap_context",
-    # ADR 070 §5: the org-scoped-credential arm. Transaction-local, but listed
-    # here so a session-level value can never survive a pool checkout.
     "app.credential_scope",
 )
 
@@ -400,8 +398,8 @@ async def set_rls_credential_scope(session: AsyncSession, scope: str) -> None:
 
     if dialect == "postgresql":
         await session.execute(
-            text("SELECT set_config('app.credential_scope', :scope, true)"),
-            {"scope": scope},
+            text("SELECT set_config(:guc, :scope, true)"),
+            {"guc": CREDENTIAL_SCOPE_GUC, "scope": scope},
         )
     _record_context_marker(session, "credential_scope", scope)
 

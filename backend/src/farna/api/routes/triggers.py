@@ -60,7 +60,7 @@ from farna.api.team_scope import (
     resolve_pipeline_team_scope,
     resolve_trigger_team_scope,
 )
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import encrypt_stored_secret, is_encrypted_secret
 from farna.core.audit_coverage import audited
@@ -722,6 +722,7 @@ async def list_triggers(
             # membership/admin arms need app.user_id/app.org_role; set_rls_org
             # alone leaves them empty and hides team-private pipelines.
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             base_filter = Trigger.organisation_id == principal.organisation_id
             trigger_filter = _trigger_type_and_pipeline_filters(base_filter, pipeline_id, trigger_type)
             # ADR 070 §5 / FAR-681: a team-scoped key carries a HARD team
@@ -1365,6 +1366,7 @@ async def create_trigger(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             # FAR-1513: re-verify the pipeline team gate atomically with the
             # insert (no trigger row exists yet — the gate targets the
             # pipeline directly).
@@ -1604,6 +1606,7 @@ async def update_trigger(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             trigger = await _load_trigger_for_update(session, principal.organisation_id, trigger_id)
             # FAR-1513: re-verify the team gate atomically with the mutation.
             pipeline_row = await _require_team_gate_in_txn(session, principal, trigger.pipeline_id)

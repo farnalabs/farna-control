@@ -512,8 +512,8 @@ class TestSetRlsCredentialScope:
         session.execute.assert_awaited_once()
         call_args = session.execute.await_args
         assert call_args is not None
-        assert str(call_args[0][0]) == "SELECT set_config('app.credential_scope', :scope, true)"
-        assert call_args[0][1] == {"scope": CREDENTIAL_SCOPE_ORG}
+        assert str(call_args[0][0]) == "SELECT set_config(:guc, :scope, true)"
+        assert call_args[0][1] == {"guc": CREDENTIAL_SCOPE_GUC, "scope": CREDENTIAL_SCOPE_ORG}
 
     async def test_generic_backend_records_the_session_info_marker(self) -> None:
         session = _make_session(dialect="sqlite")
