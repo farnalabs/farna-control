@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -30,6 +32,7 @@ from farna.core.onboarding_jobs.deliver_ticket import (
     DEFAULT_MAX_RUNTIME_SECONDS,
     DELIVER_RESULT_SCHEMA,
     DELIVER_STATUS_ALREADY_OPENED,
+    DELIVER_STATUS_BRANCH_PUSHED,
     DELIVER_STATUS_BUDGET_EXCEEDED,
     DELIVER_STATUS_CHECKS_FAILED,
     DELIVER_STATUS_LOCAL_BRANCH,
@@ -67,12 +70,23 @@ from farna.core.onboarding_jobs.deliver_ticket import (
     validate_deliver_input,
 )
 from farna.core.onboarding_jobs.untrusted import DATA_END, DATA_START
+from farna.core.workspace_paths import SelectedWorkspaceFolder
 
 GITHUB_TARGET = "owner/repo"
 FULL_SCOPES = ["repository.read", "contents.write", "branch.create", "commit.create", "push", "pr.create"]
+FORGE_NO_PR_SCOPES = ["repository.read", "contents.write", "branch.create", "commit.create", "push"]
 LOCAL_SCOPES = ["repository.read", "contents.write", "branch.create", "commit.create"]
 SECRET_TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
 DEFAULT_DIFF = "diff --git a/src/app.py b/src/app.py\n+value = 1\n"
+
+
+def _selected_workspace(path: Any) -> SelectedWorkspaceFolder:
+    return SelectedWorkspaceFolder(
+        id=uuid.uuid4(),
+        name="workspace",
+        path=str(Path(path).resolve()),
+        read_only=False,
+    )
 
 
 @dataclass
@@ -87,6 +101,8 @@ class _List:
 class FakeDeliverAdapter:
     provider: CodeSourceProvider = CodeSourceProvider.GITHUB
     open_pull_requests: list[dict[str, Any]] = field(default_factory=list)
+    open_pull_request_pages: list[list[dict[str, Any]]] = field(default_factory=list)
+    branches: list[dict[str, Any]] = field(default_factory=list)
     pull_request_result: Any = field(
         default_factory=lambda: {
             "id": 41,
@@ -101,8 +117,18 @@ class FakeDeliverAdapter:
     calls: list[tuple[Any, ...]] = field(default_factory=list)
 
     async def list_open_pull_requests(self, *, repository: str | None = None, owner: str | None = None, limit: int = 50, cursor: str | None = None) -> _List:
-        self.calls.append(("list_open_pull_requests", repository, owner))
+        self.calls.append(("list_open_pull_requests", repository, owner, cursor))
+        if self.open_pull_request_pages:
+            index = 0 if cursor is None else int(cursor)
+            if index >= len(self.open_pull_request_pages):
+                return _List(self.provider, [], None, limit)
+            next_cursor = str(index + 1) if index + 1 < len(self.open_pull_request_pages) else None
+            return _List(self.provider, [dict(item) for item in self.open_pull_request_pages[index]], next_cursor, limit)
         return _List(self.provider, [dict(item) for item in self.open_pull_requests])
+
+    async def list_branches(self, *, repository: str | None = None, owner: str | None = None, limit: int = 50, cursor: str | None = None) -> _List:
+        self.calls.append(("list_branches", repository, owner, cursor))
+        return _List(self.provider, [dict(item) for item in self.branches], None, limit)
 
     async def create_branch(self, branch: str, *, from_ref: str = "main", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         self.calls.append(("create_branch", branch, from_ref, repository, owner))
@@ -338,14 +364,20 @@ def test_validate_input_coerces_integer_cost_budget() -> None:
 
 
 def test_required_scopes_and_capabilities_follow_provider_and_open_pr() -> None:
-    assert required_credential_scopes(True) == frozenset(FORGE_CREDENTIAL_SCOPES)
-    assert required_credential_scopes(False) == frozenset(LOCAL_CREDENTIAL_SCOPES)
+    assert required_credential_scopes(CodeSourceProvider.GITHUB, True) == frozenset(FORGE_CREDENTIAL_SCOPES)
+    assert required_credential_scopes(CodeSourceProvider.GITHUB, False) == frozenset(FORGE_NO_PR_SCOPES)
+    assert required_credential_scopes(CodeSourceProvider.LOCAL, True) == frozenset(LOCAL_CREDENTIAL_SCOPES)
+    assert required_credential_scopes(CodeSourceProvider.LOCAL, False) == frozenset(LOCAL_CREDENTIAL_SCOPES)
     forge_caps = required_code_source_capabilities(CodeSourceProvider.GITHUB, True)
     assert CodeSourceCapability.CREATE_PULL_REQUEST in forge_caps
     assert CodeSourceCapability.PUSH_BRANCH in forge_caps
+    assert CodeSourceCapability.LIST_PULL_REQUESTS in forge_caps
+    assert CodeSourceCapability.LIST_BRANCHES in forge_caps
     forge_no_pr = required_code_source_capabilities(CodeSourceProvider.AZURE_REPOS, False)
     assert CodeSourceCapability.CREATE_PULL_REQUEST not in forge_no_pr
-    assert CodeSourceCapability.PUSH_BRANCH not in forge_no_pr
+    assert CodeSourceCapability.LIST_PULL_REQUESTS not in forge_no_pr
+    assert CodeSourceCapability.PUSH_BRANCH in forge_no_pr
+    assert CodeSourceCapability.LIST_BRANCHES in forge_no_pr
     local_caps = required_code_source_capabilities(CodeSourceProvider.LOCAL, True)
     assert local_caps == frozenset({CodeSourceCapability.READ_FILE, CodeSourceCapability.LIST_FILES})
     for provider in CodeSourceProvider:
@@ -388,6 +420,7 @@ def test_validate_agent_claims_accepts_none_instance_and_defaults() -> None:
     empty = validate_agent_claims(None)
     assert empty == AgentClaims.empty()
     assert empty.to_dict() == {"summary": "", "claimed_files": [], "claimed_checks": []}
+    assert validate_agent_claims(AgentClaims.empty()) == AgentClaims.empty()
     provided = AgentClaims(summary=f"done {SECRET_TOKEN}", claimed_files=("a.py",))
     validated = validate_agent_claims(provided)
     assert validated == AgentClaims(summary="done [REDACTED]", claimed_files=("a.py",))
@@ -514,13 +547,13 @@ async def test_execute_forge_success_opens_pr_with_observed_and_claimed_facts_se
     assert outcome.operation_records[1].key == pr_key
     assert outcome.operation_records[1].identifier == "41"
     call_names = [call[0] for call in adapter.calls]
-    assert call_names == ["list_open_pull_requests", "create_branch", "push_branch", "create_pull_request"]
-    assert adapter.calls[1][1] == expected_branch
-    assert adapter.calls[1][2] == "main"
-    assert adapter.calls[2][2] == "src/app.py"
-    assert adapter.calls[2][3] == "value = 1\n"
-    assert adapter.calls[3][1] == "Deliver: Add a friendly greeting to the app"
-    body = adapter.calls[3][4]
+    assert call_names == ["list_open_pull_requests", "list_branches", "create_branch", "push_branch", "create_pull_request"]
+    assert adapter.calls[2][1] == expected_branch
+    assert adapter.calls[2][2] == "main"
+    assert adapter.calls[3][2] == "src/app.py"
+    assert adapter.calls[3][3] == "value = 1\n"
+    assert adapter.calls[4][1] == "Deliver: Add a friendly greeting to the app"
+    body = adapter.calls[4][4]
     assert pr_marker(pr_key) in body
     assert "src/app.py" in body
     assert "Added greeting" in body
@@ -592,6 +625,28 @@ async def test_execute_retry_detects_existing_open_pr_by_source_branch() -> None
     assert outcome.operation_records[0].identifier == "7"
 
 
+async def test_execute_existing_pr_detection_paginates_open_pull_requests() -> None:
+    branch = generate_branch_name(job=JobKind.DELIVER_A_TICKET.value, run_id="run-pages", target=GITHUB_TARGET)
+    adapter = FakeDeliverAdapter(
+        open_pull_request_pages=[
+            [{"id": 1, "source_branch": "unrelated"}],
+            [{"id": 2, "number": 2, "url": "https://forge.test/owner/repo/pull/2", "state": "open", "source_branch": branch}],
+        ]
+    )
+    outcome = await execute_deliver_job(
+        adapter,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-pages",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+    )
+    assert outcome.status == DELIVER_STATUS_ALREADY_OPENED
+    assert outcome.pr_id == "2"
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_open_pull_requests"]
+    assert [call[3] for call in adapter.calls] == [None, "1"]
+
+
 async def test_execute_retry_detects_existing_open_pr_by_body_marker() -> None:
     pr_key = operation_key(job=JobKind.DELIVER_A_TICKET, target=GITHUB_TARGET, operation="pr.create", run_id="run-3")
     adapter = FakeDeliverAdapter(
@@ -632,6 +687,7 @@ async def test_execute_local_job_returns_worktree_without_forge_writes(tmp_path:
         run_id="run-local",
         payload=_local_payload(str(workspace)),
         credential_scopes=LOCAL_SCOPES,
+        selected_workspace=_selected_workspace(workspace),
     )
     canonical_workspace = str(workspace.resolve())
     canonical_worktree = str(worktree.resolve())
@@ -667,27 +723,60 @@ async def test_execute_local_refuses_invalid_workspace_and_worktree_paths(tmp_pa
     outside = tmp_path / "outside"
     outside.mkdir()
     adapter = FakeDeliverAdapter(provider=CodeSourceProvider.LOCAL)
+    selected = _selected_workspace(workspace)
     missing_payload = _local_payload(str(tmp_path / "missing"))
     with pytest.raises(DeliverRepositoryContextError) as caught:
-        await execute_deliver_job(adapter, FakeDeliverSandbox(), connector_type="filesystem", run_id="run-local", payload=missing_payload, credential_scopes=LOCAL_SCOPES)
+        await execute_deliver_job(adapter, FakeDeliverSandbox(), connector_type="filesystem", run_id="run-local", payload=missing_payload, credential_scopes=LOCAL_SCOPES, selected_workspace=_selected_workspace(tmp_path / "missing"))
     assert caught.value.reason == "invalid_workspace_path"
     missing_worktree = FakeDeliverSandbox(preparation=DeliverWorkspacePreparation(clean=True, worktree_path=None))
     with pytest.raises(DeliverJobError) as missing:
-        await execute_deliver_job(adapter, missing_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES)
+        await execute_deliver_job(adapter, missing_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES, selected_workspace=selected)
     assert missing.value.error_code == "missing_worktree_path"
     blank_worktree = FakeDeliverSandbox(preparation=DeliverWorkspacePreparation(clean=True, worktree_path="   "))
     with pytest.raises(DeliverJobError) as blank:
-        await execute_deliver_job(adapter, blank_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES)
+        await execute_deliver_job(adapter, blank_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES, selected_workspace=selected)
     assert blank.value.error_code == "missing_worktree_path"
     outside_worktree = FakeDeliverSandbox(preparation=DeliverWorkspacePreparation(clean=True, worktree_path=str(outside)))
     with pytest.raises(DeliverJobError) as escaped:
-        await execute_deliver_job(adapter, outside_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES)
+        await execute_deliver_job(adapter, outside_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES, selected_workspace=selected)
     assert escaped.value.error_code == "invalid_worktree_path"
     nonexistent_worktree = FakeDeliverSandbox(preparation=DeliverWorkspacePreparation(clean=True, worktree_path=str(workspace / "absent")))
     with pytest.raises(DeliverJobError) as absent:
-        await execute_deliver_job(adapter, nonexistent_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES)
+        await execute_deliver_job(adapter, nonexistent_worktree, connector_type="filesystem", run_id="run-local", payload=_local_payload(str(workspace)), credential_scopes=LOCAL_SCOPES, selected_workspace=selected)
     assert absent.value.error_code == "invalid_worktree_path"
     assert not adapter.calls
+
+
+async def test_execute_local_refuses_workspace_outside_the_selected_allowlisted_folder(tmp_path: Any) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "etc-like"
+    outside.mkdir()
+    adapter = FakeDeliverAdapter(provider=CodeSourceProvider.LOCAL)
+    sandbox = FakeDeliverSandbox()
+    with pytest.raises(DeliverRepositoryContextError) as wrong_folder:
+        await execute_deliver_job(
+            adapter,
+            sandbox,
+            connector_type="filesystem",
+            run_id="run-local-outside",
+            payload=_local_payload(str(outside)),
+            credential_scopes=LOCAL_SCOPES,
+            selected_workspace=_selected_workspace(workspace),
+        )
+    assert wrong_folder.value.reason == "workspace_not_allowlisted"
+    with pytest.raises(DeliverRepositoryContextError) as missing_selection:
+        await execute_deliver_job(
+            adapter,
+            sandbox,
+            connector_type="filesystem",
+            run_id="run-local-unselected",
+            payload=_local_payload(str(workspace)),
+            credential_scopes=LOCAL_SCOPES,
+        )
+    assert missing_selection.value.reason == "workspace_not_allowlisted"
+    assert not adapter.calls
+    assert not sandbox.calls
 
 
 async def test_execute_checks_failure_preserves_branch_and_diff_and_reports_last_step() -> None:
@@ -724,7 +813,7 @@ async def test_execute_checks_failure_preserves_branch_and_diff_and_reports_last
     assert outcome.observed["error_code"] == "checks_failed"
     assert outcome.observed["checks"] == [{"name": "unit", "status": "completed", "conclusion": "failure"}]
     assert outcome.agent_claims["claimed_checks"] == [{"name": "unit", "passed": True}]
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "create_branch"]
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch"]
     assert not outcome.operation_records
     assert outcome.audit_event.event_type.value == "refusal"
     details = dict(outcome.audit_event.details)
@@ -772,7 +861,7 @@ async def test_execute_budget_exceeded_preserves_work_and_skips_publishing(budge
     assert outcome.observed["budget"]["cost_usd"] == cost
     assert not outcome.observed["changed_files"]
     assert not outcome.agent_claims["summary"]
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "create_branch"]
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch"]
     assert outcome.audit_event.event_type.value == "refusal"
     assert dict(outcome.audit_event.details)["refusal_reason"] == "budget_exceeded"
     assert not list(_schema_validator().iter_errors(outcome.to_dict()))
@@ -797,7 +886,7 @@ async def test_execute_push_failure_preserves_branch_and_diff_and_redacts_error(
     assert outcome.observed["checks_passed"] is True
     assert SECRET_TOKEN not in outcome.message
     assert "[REDACTED]" in outcome.message
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "create_branch", "push_branch"]
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch", "push_branch"]
     assert not outcome.operation_records
     details = dict(outcome.audit_event.details)
     assert details["refusal_reason"] == "publish_failed"
@@ -824,7 +913,7 @@ async def test_execute_pr_creation_failure_preserves_branch_and_diff_and_records
     assert len(outcome.operation_records) == 1
     assert outcome.operation_records[0].operation == "branch.push"
     assert outcome.operation_records[0].identifier == outcome.branch
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "create_branch", "push_branch", "create_pull_request"]
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch", "push_branch", "create_pull_request"]
     assert dict(outcome.audit_event.details)["refusal_reason"] == "pr_create_failed"
     assert not list(_schema_validator().iter_errors(outcome.to_dict()))
 
@@ -951,7 +1040,7 @@ async def test_execute_refuses_over_scoped_and_missing_credentials() -> None:
             payload=_github_payload(),
             credential_scopes=[*FULL_SCOPES, "merge"],
         )
-    with pytest.raises(CredentialScopeError, match="push"):
+    with pytest.raises(CredentialScopeError, match=r"pr\.create"):
         await execute_deliver_job(
             adapter,
             sandbox,
@@ -959,6 +1048,16 @@ async def test_execute_refuses_over_scoped_and_missing_credentials() -> None:
             run_id="run-1",
             payload=_github_payload(open_pr=False),
             credential_scopes=FULL_SCOPES,
+        )
+    with pytest.raises(CredentialScopeError, match="push"):
+        await execute_deliver_job(
+            FakeDeliverAdapter(provider=CodeSourceProvider.LOCAL),
+            sandbox,
+            connector_type="filesystem",
+            run_id="run-local",
+            payload=_local_payload(str(Path("/tmp/workspace"))),
+            credential_scopes=[*LOCAL_SCOPES, "push"],
+            selected_workspace=_selected_workspace(Path("/tmp")),
         )
     with pytest.raises(DeliverJobError) as missing:
         await execute_deliver_job(
@@ -1047,8 +1146,8 @@ async def test_execute_uses_bounded_redacted_title_and_keeps_claims_out_of_obser
         credential_scopes=FULL_SCOPES,
         credential_identity="bot-identity",
     )
-    title = adapter.calls[3][1]
-    body = adapter.calls[3][4]
+    title = adapter.calls[4][1]
+    body = adapter.calls[4][4]
     assert title.startswith("Deliver: Fix [REDACTED] regression ")
     assert len(title) <= 100
     assert SECRET_TOKEN not in title
@@ -1078,8 +1177,8 @@ async def test_execute_pr_body_uses_fallback_summary_and_no_files_text() -> None
         credential_scopes=FULL_SCOPES,
     )
     assert outcome.status == DELIVER_STATUS_PR_OPENED
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "create_branch", "create_pull_request"]
-    body = adapter.calls[2][4]
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch", "create_pull_request"]
+    body = adapter.calls[3][4]
     assert "Delivered by the onboarding deliver-a-ticket job." in body
     assert "none recorded" in body
     assert not outcome.agent_claims["summary"]
@@ -1098,4 +1197,276 @@ async def test_execute_accepts_validated_deliver_input_and_create_branch_failure
             payload=validated,
             credential_scopes=FULL_SCOPES,
         )
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "create_branch"]
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch"]
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        ".github/workflows/ci.yml",
+        "./.github/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        ".git/config",
+        "Jenkinsfile",
+        "nested/.git/config",
+    ],
+)
+async def test_execute_refuses_forbidden_workflow_and_git_paths_with_empty_caller_scope(bad_path: str) -> None:
+    adapter = FakeDeliverAdapter()
+    sandbox = FakeDeliverSandbox(
+        implementation=DeliverImplementation(
+            changed_files=(bad_path,),
+            diff="diff",
+            files=(DeliverChangedFile(path=bad_path, content="x"),),
+        )
+    )
+    with pytest.raises(BranchSafetyError, match="protected"):
+        await execute_deliver_job(
+            adapter,
+            sandbox,
+            connector_type="github",
+            run_id="run-forbidden",
+            payload=_github_payload(),
+            credential_scopes=FULL_SCOPES,
+        )
+    called = [call[0] for call in adapter.calls]
+    assert "push_branch" not in called
+    assert "create_branch" not in called
+
+
+async def test_execute_handles_a_listing_page_without_an_items_list() -> None:
+    class _OpaquePage:
+        next_cursor = None
+
+    class _OpaquePageAdapter(FakeDeliverAdapter):
+        async def list_open_pull_requests(self, *, repository: str | None = None, owner: str | None = None, limit: int = 50, cursor: str | None = None) -> Any:
+            self.calls.append(("list_open_pull_requests", repository, owner, cursor))
+            return _OpaquePage()
+
+    outcome = await execute_deliver_job(
+        _OpaquePageAdapter(),
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-opaque-page",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+    )
+    assert outcome.status == DELIVER_STATUS_PR_OPENED
+
+
+async def test_execute_refuses_changed_files_and_file_paths_mismatch() -> None:
+    sandbox = FakeDeliverSandbox(
+        implementation=DeliverImplementation(
+            changed_files=("src/app.py",),
+            diff="diff",
+            files=(DeliverChangedFile(path="src/other.py", content="x"),),
+        )
+    )
+    with pytest.raises(BranchSafetyError, match="changed_files must match"):
+        await execute_deliver_job(
+            FakeDeliverAdapter(),
+            sandbox,
+            connector_type="github",
+            run_id="run-mismatch",
+            payload=_github_payload(),
+            credential_scopes=FULL_SCOPES,
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("duration_seconds", float("nan")),
+        ("duration_seconds", float("inf")),
+        ("duration_seconds", -1.0),
+        ("duration_seconds", "1.0"),
+        ("cost_usd", float("nan")),
+        ("cost_usd", float("inf")),
+        ("cost_usd", -0.1),
+        ("cost_usd", True),
+    ],
+    ids=[
+        "duration-nan",
+        "duration-inf",
+        "duration-negative",
+        "duration-not-number",
+        "cost-nan",
+        "cost-inf",
+        "cost-negative",
+        "cost-bool",
+    ],
+)
+async def test_execute_rejects_non_finite_or_negative_budget_measurements(field_name: str, value: Any) -> None:
+    checks_kwargs: dict[str, Any] = {"passed": True, "checks": ()}
+    checks_kwargs[field_name] = value
+    adapter = FakeDeliverAdapter()
+    with pytest.raises(DeliverValidationError, match=field_name):
+        await execute_deliver_job(
+            adapter,
+            FakeDeliverSandbox(checks=DeliverChecks(**checks_kwargs)),
+            connector_type="github",
+            run_id="run-budget-invalid",
+            payload=_github_payload(),
+            credential_scopes=FULL_SCOPES,
+        )
+    assert "push_branch" not in [call[0] for call in adapter.calls]
+
+
+async def test_execute_forge_open_pr_false_pushes_branch_without_pull_request() -> None:
+    branch = generate_branch_name(job=JobKind.DELIVER_A_TICKET.value, run_id="run-forge-branch", target=GITHUB_TARGET)
+    adapter = FakeDeliverAdapter()
+    outcome = await execute_deliver_job(
+        adapter,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-forge-branch",
+        payload=_github_payload(open_pr=False),
+        credential_scopes=FORGE_NO_PR_SCOPES,
+    )
+    assert outcome.status == DELIVER_STATUS_BRANCH_PUSHED
+    assert outcome.last_successful_step == DELIVER_STEP_BRANCH_PUSHED
+    assert outcome.observed["branch"] == branch
+    assert outcome.observed["worktree_path"] is None
+    assert outcome.observed["preserved"] is True
+    assert outcome.observed["pull_request"] is None
+    assert outcome.observed["changed_files"] == ["src/app.py"]
+    assert outcome.operation_records[0].operation == "branch.push"
+    assert outcome.operation_records[0].identifier == branch
+    assert [call[0] for call in adapter.calls] == ["list_branches", "create_branch", "push_branch"]
+    assert outcome.audit_event.event_type.value == "workspace_decision"
+    assert dict(outcome.audit_event.details)["workspace_decision"] == "branch-only"
+    assert not list(_schema_validator().iter_errors(outcome.to_dict()))
+
+
+async def test_execute_forge_open_pr_false_push_failure_preserves_branch_and_diff() -> None:
+    adapter = FakeDeliverAdapter(push_error=CodeSourceProviderError("push exploded"))
+    outcome = await execute_deliver_job(
+        adapter,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-forge-branch-fail",
+        payload=_github_payload(open_pr=False),
+        credential_scopes=FORGE_NO_PR_SCOPES,
+    )
+    assert outcome.status == DELIVER_STATUS_PUBLISH_FAILED
+    assert outcome.last_successful_step == DELIVER_STEP_CHECKS_RUN
+    assert outcome.observed["preserved"] is True
+    assert outcome.observed["pull_request"] is None
+    assert not outcome.operation_records
+    assert [call[0] for call in adapter.calls] == ["list_branches", "create_branch", "push_branch"]
+
+
+async def test_execute_forge_open_pr_false_retry_with_branch_record_skips_push() -> None:
+    branch = generate_branch_name(job=JobKind.DELIVER_A_TICKET.value, run_id="run-forge-branch-retry", target=GITHUB_TARGET)
+    key = operation_key(job=JobKind.DELIVER_A_TICKET, target=GITHUB_TARGET, operation="branch.push", run_id="run-forge-branch-retry")
+    record = OperationRecord(key=key, operation="branch.push", identifier=branch)
+    adapter = FakeDeliverAdapter()
+    outcome = await execute_deliver_job(
+        adapter,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-forge-branch-retry",
+        payload=_github_payload(open_pr=False),
+        credential_scopes=FORGE_NO_PR_SCOPES,
+        records=[record],
+    )
+    assert outcome.status == DELIVER_STATUS_BRANCH_PUSHED
+    assert outcome.operation_records == (record,)
+    assert not adapter.calls
+
+
+async def test_execute_forge_open_pr_false_requires_push_scope() -> None:
+    with pytest.raises(DeliverJobError) as missing:
+        await execute_deliver_job(
+            FakeDeliverAdapter(),
+            FakeDeliverSandbox(),
+            connector_type="github",
+            run_id="run-forge-branch",
+            payload=_github_payload(open_pr=False),
+            credential_scopes=LOCAL_SCOPES,
+        )
+    assert missing.value.error_code == "missing_credential_scope"
+
+
+async def test_execute_retry_after_publish_failed_reuses_branch_and_pushes() -> None:
+    branch = generate_branch_name(job=JobKind.DELIVER_A_TICKET.value, run_id="run-retry-publish", target=GITHUB_TARGET)
+    first = FakeDeliverAdapter(push_error=CodeSourceProviderError("push failed"))
+    failed = await execute_deliver_job(
+        first,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-retry-publish",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+    )
+    assert failed.status == DELIVER_STATUS_PUBLISH_FAILED
+    second = FakeDeliverAdapter(branches=[{"name": branch}])
+    retried = await execute_deliver_job(
+        second,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-retry-publish",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+        records=failed.operation_records,
+    )
+    assert retried.status == DELIVER_STATUS_PR_OPENED
+    names = [call[0] for call in second.calls]
+    assert "list_branches" in names
+    assert "create_branch" not in names
+    assert "push_branch" in names
+    assert "create_pull_request" in names
+
+
+async def test_execute_retry_after_checks_failed_reuses_branch() -> None:
+    branch = generate_branch_name(job=JobKind.DELIVER_A_TICKET.value, run_id="run-retry-checks", target=GITHUB_TARGET)
+    first = FakeDeliverSandbox(checks=DeliverChecks(passed=False, checks=(), duration_seconds=1.0, cost_usd=0.0))
+    failed = await execute_deliver_job(
+        FakeDeliverAdapter(),
+        first,
+        connector_type="github",
+        run_id="run-retry-checks",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+    )
+    assert failed.status == DELIVER_STATUS_CHECKS_FAILED
+    second = FakeDeliverAdapter(branches=[{"name": branch}])
+    retried = await execute_deliver_job(
+        second,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-retry-checks",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+    )
+    assert retried.status == DELIVER_STATUS_PR_OPENED
+    names = [call[0] for call in second.calls]
+    assert "list_branches" in names
+    assert "create_branch" not in names
+    assert "push_branch" in names
+
+
+async def test_execute_retry_after_pr_create_failed_skips_push_and_retries_pr() -> None:
+    first = FakeDeliverAdapter(pr_error=ConnectorPermissionError("permission denied"))
+    failed = await execute_deliver_job(
+        first,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-retry-pr",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+    )
+    assert failed.status == DELIVER_STATUS_PR_CREATE_FAILED
+    assert [record.operation for record in failed.operation_records] == ["branch.push"]
+    second = FakeDeliverAdapter()
+    retried = await execute_deliver_job(
+        second,
+        FakeDeliverSandbox(),
+        connector_type="github",
+        run_id="run-retry-pr",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+        records=failed.operation_records,
+    )
+    assert retried.status == DELIVER_STATUS_PR_OPENED
+    assert [call[0] for call in second.calls] == ["list_open_pull_requests", "create_pull_request"]

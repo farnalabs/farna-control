@@ -9,6 +9,40 @@ from collections.abc import Iterable
 _DEFAULT_BRANCHES = frozenset({"main", "master", "trunk", "develop"})
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$")
 
+# Paths an onboarding job must never write, even when a caller supplies an
+# otherwise-empty or wide changed-path scope: repository workflow/CI settings
+# can execute arbitrary code or widen permissions, and git metadata controls
+# what a checkout records.
+_FORBIDDEN_CHANGED_PREFIXES: tuple[str, ...] = (
+    ".github/workflows/",
+    ".github/actions/",
+    ".gitlab/",
+    ".circleci/",
+    ".buildkite/",
+)
+_FORBIDDEN_CHANGED_FILES: frozenset[str] = frozenset(
+    {
+        ".gitlab-ci.yml",
+        ".github/dependabot.yml",
+        ".github/settings.yml",
+        ".github/codeowners",
+        "codeowners",
+        "azure-pipelines.yml",
+        "bitbucket-pipelines.yml",
+        "jenkinsfile",
+        ".travis.yml",
+        "appveyor.yml",
+        ".drone.yml",
+    }
+)
+
+
+def _normalised_changed_path(path: str) -> str:
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.lower()
+
 
 class BranchSafetyError(ValueError):
     """Raised when a job would violate branch or preservation rules."""
@@ -56,6 +90,20 @@ def assert_changed_paths_in_scope(changed_paths: Iterable[str], allowed_prefixes
         normalized = path.replace("\\", "/")
         if not normalized or normalized.startswith("/") or ":" in normalized or ".." in normalized.split("/") or not any(normalized.startswith(prefix) for prefix in prefixes):
             raise BranchSafetyError(f"changed path is outside the declared scope: {path!r}")
+
+
+def assert_changed_paths_not_forbidden(changed_paths: Iterable[str]) -> None:
+    """Refuse workflow, CI-settings and git-metadata paths regardless of scope.
+
+    Runs on every changed path before any branch write, so an empty or wide
+    caller-supplied scope can never authorise repository workflow/settings
+    edits.
+    """
+    for path in changed_paths:
+        normalized = _normalised_changed_path(path)
+        parts = normalized.split("/")
+        if any(prefix in normalized for prefix in _FORBIDDEN_CHANGED_PREFIXES) or normalized in _FORBIDDEN_CHANGED_FILES or ".git" in parts:
+            raise BranchSafetyError(f"changed path is a protected workflow, setting or git metadata path: {path!r}")
 
 
 def assert_no_merge_capability(granted: Iterable[str]) -> None:

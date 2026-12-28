@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from farna.connectors.code_source import CodeSourceProvider
 from farna.core.onboarding_jobs.contracts import JobKind
 from farna.core.onboarding_jobs.deliver_ticket import (
     DEFAULT_MAX_COST_USD,
     DEFAULT_MAX_RUNTIME_SECONDS,
     DELIVER_INPUT_SCHEMA,
     DELIVER_RESULT_SCHEMA,
-    FORGE_CREDENTIAL_SCOPES,
     LOCAL_CREDENTIAL_SCOPES,
     MAX_COST_USD,
     MAX_RUNTIME_SECONDS,
@@ -20,6 +20,8 @@ from farna.core.onboarding_jobs.deliver_ticket import (
     TASK_MAX_LENGTH,
     TASK_MIN_LENGTH,
     TRACKER_REFERENCE_MAX_LENGTH,
+    required_code_source_capabilities,
+    required_credential_scopes,
 )
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -30,14 +32,21 @@ PIPELINE_SLUG = "onboarding-deliver-ticket-pipeline"
 COLLECTION_SLUG = "onboarding-deliver-ticket"
 COLLECTION_NAME = "Deliver a Ticket"
 AGENT_NAME = "Ticket Implementer"
+MODEL_CLASS = "builder"
+LOCAL_CONNECTOR_TYPE = "filesystem"
 
-AGENT_COMMANDS = ["opencode run --format json"]
+AGENT_COMMAND = "opencode run --model {{ model }} --auto --format json < /home/user/prompt.md"
+AGENT_COMMANDS = [AGENT_COMMAND]
 
+# The static policy declares the provider-neutral base scopes only and omits
+# ``open_pr``: the runtime derives the selected provider's write scopes and
+# publication mode from the chosen CodeSource (a forge needs ``push``, plus
+# ``pr.create`` only when opening a pull/merge request; a local workspace needs
+# no forge publish scope).
 ONBOARDING_JOB_CONFIG: dict[str, Any] = {
     "onboarding_job": {
         "job": JobKind.DELIVER_A_TICKET.value,
-        "credential_scopes": list(FORGE_CREDENTIAL_SCOPES),
-        "open_pr": True,
+        "credential_scopes": list(LOCAL_CREDENTIAL_SCOPES),
     }
 }
 
@@ -67,6 +76,8 @@ _CONNECTOR_REQUIREMENTS: list[dict[str, Any]] = [
     for forge in SUPPORTED_FORGE_PROVIDERS
 ]
 
+_CONNECTOR_REFS: list[dict[str, Any]] = [{"connector_type": forge, "capabilities": ["read", "write"]} for forge in SUPPORTED_FORGE_PROVIDERS] + [{"connector_type": LOCAL_CONNECTOR_TYPE, "capabilities": ["read", "write"]}]
+
 DELIVER_AGENT: dict[str, Any] = {
     "name": AGENT_NAME,
     "description": (
@@ -75,7 +86,8 @@ DELIVER_AGENT: dict[str, Any] = {
         "or settings, or accesses secrets."
     ),
     "prompt_template": DELIVER_PROMPT,
-    "connector_type_refs": [],
+    "connector_type_refs": _CONNECTOR_REFS,
+    "model_class": MODEL_CLASS,
     "agent_commands": list(AGENT_COMMANDS),
     "output_schema": SCHEMA_SLUG,
 }
@@ -85,6 +97,7 @@ _EMBEDDED_AGENT: dict[str, Any] = {
     "description": DELIVER_AGENT["description"],
     "prompt_template": DELIVER_AGENT["prompt_template"],
     "connector_type_refs": DELIVER_AGENT["connector_type_refs"],
+    "model_class": MODEL_CLASS,
     "agent_commands": DELIVER_AGENT["agent_commands"],
     "output_schema": SCHEMA_SLUG,
 }
@@ -94,10 +107,10 @@ DELIVER_PIPELINE: dict[str, Any] = {
     "description": (
         "Take a freeform task description or ticket text and turn it into a code change on a dedicated branch. The job selects one code "
         "source (a git forge or an allowlisted local host workspace), implements the change through the sandbox runner, runs checks and "
-        "tests, and opens a pull request or merge request, or leaves a local branch and worktree path. It never merges, tags, releases, "
-        "force-pushes, changes workflows or settings, or accesses secrets. It refuses missing or ambiguous repository context, preserves "
-        "the branch and diff when a check or pull request step fails, reports the last successful step, and detects an existing pull "
-        "request on retry."
+        "tests, and opens a pull request or merge request, pushes a branch without a pull request when requested, or leaves a local branch "
+        "and worktree path. It never merges, tags, releases, force-pushes, changes workflows or settings, or accesses secrets. It refuses "
+        "missing or ambiguous repository context, preserves the branch and diff when a check or pull request step fails, reports the last "
+        "successful step, and detects an existing pull request or branch on retry."
     ),
     "version": VERSION,
     "author": AUTHOR,
@@ -113,17 +126,18 @@ DELIVER_PIPELINE: dict[str, Any] = {
             "position": {"x": 50, "y": 100},
             "template_id": "opencode",
             "mode": "llm",
+            "model_class": MODEL_CLASS,
             "agent_commands": list(AGENT_COMMANDS),
             "agent_prompt": DELIVER_PROMPT,
             "timeout_seconds": DEFAULT_MAX_RUNTIME_SECONDS,
             "single_pr_per_run": True,
-            "git_credentials": "none",
+            "git_credentials": "scoped",
             "input_schema_json": DELIVER_INPUT_SCHEMA,
             "output_schema_json": DELIVER_RESULT_SCHEMA,
         }
     ],
     "edges": [],
-    "connector_type_refs": list(SUPPORTED_FORGE_PROVIDERS),
+    "connector_type_refs": [*SUPPORTED_FORGE_PROVIDERS, LOCAL_CONNECTOR_TYPE],
     "schema_refs": [SCHEMA_SLUG],
     "category": "code-generation",
     "config_json": ONBOARDING_JOB_CONFIG,
@@ -133,10 +147,11 @@ DELIVER_COLLECTION: dict[str, Any] = {
     "name": COLLECTION_NAME,
     "description": (
         "Take a freeform task description or ticket text and turn it into a code change with a dedicated branch, checks and tests, and a "
-        "pull request or merge request, or a local branch and worktree path. The task text is required and must be freeform content; an "
-        "optional tracker reference is accepted as untrusted text only. The job refuses missing or ambiguous repository context, never "
-        "merges, tags, releases, force-pushes, changes workflows or settings, or accesses secrets, preserves the branch and diff when a "
-        "check or pull request step fails, reports the last successful step, and detects an existing pull request on retry."
+        "pull request or merge request, a pushed branch without a pull request, or a local branch and worktree path. The task text is "
+        "required and must be freeform content; an optional tracker reference is accepted as untrusted text only. The job refuses missing "
+        "or ambiguous repository context, never merges, tags, releases, force-pushes, changes workflows or settings, or accesses secrets, "
+        "preserves the branch and diff when a check or pull request step fails, reports the last successful step, and detects an existing "
+        "pull request or branch on retry."
     ),
     "version": VERSION,
     "author": AUTHOR,
@@ -150,21 +165,14 @@ DELIVER_COLLECTION: dict[str, Any] = {
     "required_runner": "sandbox_runner",
     "required_model": "model_backend",
     "required_code_source_capabilities": {
-        "forge_open_pr": [
-            "resolve_ref",
-            "repository_metadata",
-            "read_file",
-            "list_files",
-            "create_branch",
-            "push_branch",
-            "create_pull_request",
-        ],
-        "forge_no_open_pr": ["resolve_ref", "repository_metadata", "read_file", "list_files", "create_branch"],
-        "local": ["read_file", "list_files"],
+        "forge_open_pr": sorted(capability.value for capability in required_code_source_capabilities(CodeSourceProvider.GITHUB, True)),
+        "forge_no_open_pr": sorted(capability.value for capability in required_code_source_capabilities(CodeSourceProvider.GITHUB, False)),
+        "local": sorted(capability.value for capability in required_code_source_capabilities(CodeSourceProvider.LOCAL, False)),
     },
     "required_credential_scopes": {
-        "forge_open_pr": list(FORGE_CREDENTIAL_SCOPES),
-        "local": list(LOCAL_CREDENTIAL_SCOPES),
+        "forge_open_pr": sorted(required_credential_scopes(CodeSourceProvider.GITHUB, True)),
+        "forge_no_open_pr": sorted(required_credential_scopes(CodeSourceProvider.GITHUB, False)),
+        "local": sorted(required_credential_scopes(CodeSourceProvider.LOCAL, False)),
     },
     "task_input": {
         "field": "task",

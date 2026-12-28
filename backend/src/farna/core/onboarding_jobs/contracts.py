@@ -22,7 +22,9 @@ class JobKind(StrEnum):
 
 
 _READ_AND_LOCAL_WRITE: Final[frozenset[str]] = frozenset({"repository.read", "contents.write", "branch.create", "commit.create"})
-_PUBLISH_PAIR: Final[frozenset[str]] = frozenset({"push", "pr.create"})
+_PUSH_SCOPE: Final[frozenset[str]] = frozenset({"push"})
+_PR_SCOPE: Final[frozenset[str]] = frozenset({"pr.create"})
+_PUBLISH_PAIR: Final[frozenset[str]] = _PUSH_SCOPE | _PR_SCOPE
 FORBIDDEN_DELIVERY_SCOPES: Final[frozenset[str]] = frozenset(
     {
         "merge",
@@ -45,7 +47,10 @@ def allowed_scopes_for(job: JobKind | str, *, open_pr: bool = True) -> frozenset
         return _READ_AND_LOCAL_WRITE | (_PUBLISH_PAIR if open_pr else frozenset())
     if selected is JobKind.REVIEW_A_PR:
         return frozenset({"pr.review"})
-    return _READ_AND_LOCAL_WRITE | (_PUBLISH_PAIR if open_pr else frozenset())
+    # Deliver a ticket may publish a branch without opening a pull request
+    # (forge open_pr=false), so ``push`` is allowed even when ``open_pr`` is
+    # false; ``pr.create`` remains gated on ``open_pr``.
+    return _READ_AND_LOCAL_WRITE | _PUSH_SCOPE | (_PR_SCOPE if open_pr else frozenset())
 
 
 def validate_credential_scopes(

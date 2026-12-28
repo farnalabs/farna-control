@@ -170,11 +170,12 @@ and the collection entry for the supported code sources (GitHub, GitLab, Gitea,
 Bitbucket, Azure Repos and an allowlisted local host workspace). The job takes
 a required freeform task text (an optional tracker reference is untrusted text
 only), creates a dedicated branch, implements the change, runs checks and opens
-a pull request/merge request or leaves a local branch and worktree path. It
-never merges, tags, releases, force-pushes, changes workflows or settings, or
-accesses secrets; missing or ambiguous repository context is refused, a failed
-check or publish preserves the branch and diff and reports the last successful
-step, and a retry detects an existing pull request. It is exercised by
+a pull request/merge request, pushes a branch without a pull request, or leaves
+a local branch and worktree path. It never merges, tags, releases, force-pushes,
+changes workflow/CI settings or `.git` paths, or accesses secrets; missing or
+ambiguous repository context is refused, a failed check or publish preserves the
+branch and diff and reports the last successful step, and a retry detects an
+existing pull request or reuses an existing branch. It is exercised by
 `backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
 and `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.
 

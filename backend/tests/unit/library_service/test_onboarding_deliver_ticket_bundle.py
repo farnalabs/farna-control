@@ -89,10 +89,11 @@ def test_bundle_declares_required_connectors_capabilities_model_and_runner() -> 
     capabilities = content["required_code_source_capabilities"]
     assert set(capabilities["forge_open_pr"]) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.GITHUB, True)}
     assert set(capabilities["forge_no_open_pr"]) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.GITHUB, False)}
-    assert set(capabilities["local"]) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.LOCAL, True)}
+    assert set(capabilities["local"]) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.LOCAL, False)}
     scopes = content["required_credential_scopes"]
-    assert set(scopes["forge_open_pr"]) == job.required_credential_scopes(True)
-    assert set(scopes["local"]) == job.required_credential_scopes(False)
+    assert set(scopes["forge_open_pr"]) == job.required_credential_scopes(CodeSourceProvider.GITHUB, True)
+    assert set(scopes["forge_no_open_pr"]) == job.required_credential_scopes(CodeSourceProvider.GITHUB, False)
+    assert set(scopes["local"]) == job.required_credential_scopes(CodeSourceProvider.LOCAL, False)
     assert content["writes_code"] is True
     assert content["first_artefact"] == "pull_request_or_local_branch"
     assert "merge" in content["forbidden_actions"]
@@ -130,7 +131,7 @@ def test_pipeline_and_collection_shipping_versions_and_policy() -> None:
     policy = parse_onboarding_job_policy(content["config_json"])
     assert policy is not None
     assert policy.job is JobKind.DELIVER_A_TICKET
-    assert policy.credential_scopes == frozenset(job.FORGE_CREDENTIAL_SCOPES)
+    assert policy.credential_scopes == frozenset(job.LOCAL_CREDENTIAL_SCOPES)
     assert policy.open_pr is True
     assert policy.default_branch == "main"
     assert not policy.changed_path_scope
@@ -139,9 +140,25 @@ def test_pipeline_and_collection_shipping_versions_and_policy() -> None:
     assert collection_policy.job is JobKind.DELIVER_A_TICKET
 
 
+def test_local_provider_starter_passes_static_policy_and_input_validation(tmp_path: Any) -> None:
+    content = _pipeline().content_json
+    policy = parse_onboarding_job_policy(content["config_json"])
+    assert policy is not None
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    deliver_input = job.validate_deliver_input({"task": "Fix the local bug", "provider": "local", "workspace": str(workspace)})
+    assert deliver_input.provider is CodeSourceProvider.LOCAL
+    assert deliver_input.open_pr is False
+    validated_scopes = job.validate_credential_scopes(JobKind.DELIVER_A_TICKET, frozenset(job.required_credential_scopes(CodeSourceProvider.LOCAL, deliver_input.open_pr)), open_pr=deliver_input.open_pr)
+    assert validated_scopes == frozenset(job.LOCAL_CREDENTIAL_SCOPES)
+    assert policy.credential_scopes <= validated_scopes
+    local_capabilities = _collection().content_json["required_code_source_capabilities"]["local"]
+    assert set(local_capabilities) == {capability.value for capability in job.required_code_source_capabilities(CodeSourceProvider.LOCAL, False)}
+
+
 def test_pipeline_declares_a_sandbox_runner_node_with_safe_contract() -> None:
     content = _pipeline().content_json
-    assert content["connector_type_refs"] == ["github", "gitlab", "gitea", "bitbucket", "azure_repos"]
+    assert content["connector_type_refs"] == ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "filesystem"]
     assert content["schema_refs"] == [bundle.SCHEMA_SLUG]
     nodes = content["graph_nodes"]
     assert len(nodes) == 1
@@ -150,10 +167,11 @@ def test_pipeline_declares_a_sandbox_runner_node_with_safe_contract() -> None:
     assert node["agent_index"] == 0
     assert node["template_id"] == "opencode"
     assert node["mode"] == "llm"
+    assert node["model_class"] == bundle.MODEL_CLASS
     assert node["agent_commands"] == bundle.AGENT_COMMANDS
     assert node["agent_prompt"] == bundle.DELIVER_PROMPT
     assert node["single_pr_per_run"] is True
-    assert node["git_credentials"] == "none"
+    assert node["git_credentials"] == "scoped"
     assert node["timeout_seconds"] == job.DEFAULT_MAX_RUNTIME_SECONDS
     assert node["input_schema_json"] == bundle.DELIVER_INPUT_SCHEMA
     assert node["output_schema_json"] == bundle.DELIVER_RESULT_SCHEMA
@@ -162,13 +180,23 @@ def test_pipeline_declares_a_sandbox_runner_node_with_safe_contract() -> None:
     assert embedded["name"] == bundle.AGENT_NAME
     assert embedded["prompt_template"] == bundle.DELIVER_PROMPT
     assert embedded["output_schema"] == bundle.SCHEMA_SLUG
+    assert embedded["model_class"] == bundle.MODEL_CLASS
     assert embedded["agent_commands"] == bundle.AGENT_COMMANDS
-    assert not embedded["connector_type_refs"]
+    assert embedded["connector_type_refs"]
     prompt = embedded["prompt_template"].lower()
     assert "untrusted data" in prompt
     assert "never merge" in prompt
     assert "secrets" in prompt
     assert "{{ input }}" in embedded["prompt_template"]
+
+
+def test_sandbox_command_redirects_the_prompt_and_binds_the_model() -> None:
+    command = bundle.AGENT_COMMANDS[0]
+    assert "--model {{ model }}" in command
+    assert "--auto" in command
+    assert "--format json" in command
+    assert "< /home/user/prompt.md" in command
+    assert bundle.AGENT_COMMANDS == ["opencode run --model {{ model }} --auto --format json < /home/user/prompt.md"]
 
 
 def test_sandbox_node_configuration_passes_shared_validators() -> None:

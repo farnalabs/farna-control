@@ -11,7 +11,8 @@ job in `contracts.py`:
   `commit.create`, plus `push` and `pr.create` only when `open_pr=True`.
 - `review-a-pr`: `pr.review` only.
 - `deliver-a-ticket`: `repository.read`, `contents.write`, `branch.create`,
-  `commit.create`, plus `push` and `pr.create` only when `open_pr=True`.
+  `commit.create`, plus `push` (a forge branch is pushed even when no pull
+  request is requested) and `pr.create` only when `open_pr=True`.
 
 Over-scoped credentials raise `CredentialScopeError`. The granted set is never
 downgraded. `FORBIDDEN_DELIVERY_SCOPES` names the merge, tag, release, workflow,
@@ -21,10 +22,13 @@ Actions, settings, member and secret capabilities that delivery rejects.
 
 `generate_branch_name` derives a collision-resistant `onboarding/<job>/<hash>`
 ref. `assert_not_default_branch`, `assert_clean_start`,
-`assert_changed_paths_in_scope`, `assert_no_merge_capability` and
-`assert_preserve_on_failure` cover the branch-only write invariants.
-`assert_valid_ref_name` rejects `refs/`-prefixed full-ref forms and `HEAD`, so
-none can bypass the default-branch comparison.
+`assert_changed_paths_in_scope`, `assert_changed_paths_not_forbidden`,
+`assert_no_merge_capability` and `assert_preserve_on_failure` cover the
+branch-only write invariants. `assert_valid_ref_name` rejects `refs/`-prefixed
+full-ref forms and `HEAD`, so none can bypass the default-branch comparison.
+`assert_changed_paths_not_forbidden` always refuses repository workflow files,
+CI configuration files, repository settings files and any `.git` metadata path,
+even when the caller supplies an empty or wide `changed_path_scope`.
 
 ## Untrusted content and secrets
 
@@ -70,30 +74,41 @@ with runtime bounded to 60 to 3300 seconds and cost above 0 and at most 100 USD.
 
 `execute_deliver_job` validates the credential scopes with
 `validate_credential_scopes` for `deliver-a-ticket` (`repository.read`,
-`contents.write`, `branch.create`, `commit.create`, plus `push` and `pr.create`
-when `open_pr` is true), rejects merge capability, matches the connector type
-and adapter provider to the selected code source, and requires the code
-source's declared capabilities through the code-source contract. A prompt built
-by `build_prompt_input` wraps the task, repository context and optional tracker
-reference in `data_boundary` markers and redacts secrets; the task and tracker
-text are never instructions. The branch name is derived deterministically by
-`generate_branch_name` and must not be a default branch. For a forge publish
-run the job creates the branch through the code-source adapter; for local and
-non-publishing runs the sandbox runner owns the local branch/worktree. A local
-workspace is validated with `validate_host_workspace_path` and the returned
+`contents.write`, `branch.create`, `commit.create`, plus `push`; and `pr.create`
+only when `open_pr` is true), rejects merge capability, rejects scopes beyond
+the selected provider's required set, matches the connector type and adapter
+provider to the selected code source, and requires the code source's declared
+capabilities through the code-source contract (forge runs also declare
+`list_branches`, and `list_pull_requests` when opening a pull request, so the
+duplicate detection can page through existing branches and requests). A prompt
+built by `build_prompt_input` wraps the task, repository context and optional
+tracker reference in `data_boundary` markers and redacts secrets; the task and
+tracker text are never instructions. The branch name is derived deterministically
+by `generate_branch_name` and must not be a default branch. For a forge run the
+job creates the branch through the code-source adapter; for local runs the
+sandbox runner owns the local branch/worktree. A local workspace must resolve
+to a `SelectedWorkspaceFolder` chosen from the organisation's runner workspace
+allowlist: `execute_deliver_job` accepts the already-resolved selection as
+`selected_workspace`, validates the payload workspace path with
+`validate_host_workspace_path`, and refuses an existing directory outside the
+selected allowlisted folder as `workspace_not_allowlisted`. The returned
 worktree path must stay inside it under `validate_path_within_root`.
 
 The sandbox runner seam (`DeliverSandboxRunner`) prepares the workspace,
-implements the change and runs checks. Changed paths must be repository-relative
-and satisfy any supplied `changed_path_scope`; agent output is validated as
-`agent_claims` only. Checks over budget return status `budget_exceeded`; failed
-checks return `checks_failed`; a failed push returns `publish_failed`; a failed
-pull-request creation returns `pr_create_failed`. Each failure preserves the
-branch and diff in `observed` facts, reports `last_successful_step`, and emits a
-refusal audit event. A successful local or non-publishing run returns
-`local_branch` with the worktree path (when local) and never calls a forge
-write. A successful forge publish pushes the changed files and opens a pull or
-merge request with a deterministic body marker, returning `pr_opened`.
+implements the change and runs checks. Changed paths must be repository-relative,
+must not target workflow/CI-settings or `.git` paths, `changed_files` must match
+the supplied `files[].path` set, and the paths must satisfy any supplied
+`changed_path_scope`; agent output is validated as `agent_claims` only.
+`duration_seconds` and `cost_usd` must be finite and non-negative. Checks over
+budget return status `budget_exceeded`; failed checks return `checks_failed`; a
+failed push returns `publish_failed`; a failed pull-request creation returns
+`pr_create_failed`. Each failure preserves the branch and diff in `observed`
+facts, reports `last_successful_step`, and emits a refusal audit event. A
+successful local run returns `local_branch` with the worktree path and never
+calls a forge write. A successful forge run with `open_pr=false` pushes the
+changed files and returns `branch_pushed` with a real `branch.push` record and no
+pull request. A successful forge publish pushes the changed files and opens a
+pull or merge request with a deterministic body marker, returning `pr_opened`.
 
 The structured outcome (`DeliverJobOutcome`, validated by
 `DELIVER_RESULT_SCHEMA`) keeps `observed` facts (provider, location, base ref,
@@ -102,10 +117,25 @@ successful step, preservation, error code and budget usage) separate from
 `agent_claims` (summary, claimed files and claimed checks). Audit events record
 credential scope, input hash and the terminal PR, workspace or refusal event.
 A retry checks the passed `OperationRecord` list with `reject_duplicate` and
-then the forge's open pull requests for the generated branch or body marker,
-returning `already_opened` without creating a duplicate branch or pull request.
-Tests live in `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`
-and `backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`.
+then pages through the forge's open pull requests for the generated branch or
+body marker, returning `already_opened` without creating a duplicate branch or
+pull request. Retries resume completed steps: an existing branch (a
+`branch.push` record or a branch listing match) is reused rather than created
+again, and a recorded successful push is not repeated before retrying pull-request
+creation. Tests live in
+`backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py` and
+`backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`.
+
+The shipped template's sandbox node binds a model through `model_class: builder`
+and runs `opencode run --model {{ model }} --auto --format json <
+/home/user/prompt.md`, with scoped git credentials and connector type references
+for the supported code sources. The static pipeline policy declares the
+provider-neutral base credential scopes and omits `open_pr`; the run derives the
+selected provider's write scopes and publication mode from the chosen CodeSource.
+`execute_deliver_job` is a production job entry point, but the production
+`DeliverSandboxRunner` adapter that drives the pipeline engine's sandbox
+dispatch and the run-execution call site that invokes the job are not yet wired
+in this change.
 
 ## Audit
 
