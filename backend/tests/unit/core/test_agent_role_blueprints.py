@@ -539,6 +539,34 @@ async def test_stack_specialization_composes_onto_its_base(session: AsyncSession
     assert imported_resolved["model"]["modelClass"] == resolved["model"]["modelClass"]
 
 
+async def test_shared_cross_cutting_lens_reuses_one_snippet_version(session: AsyncSession, registry: None) -> None:
+    from farna.db.models.snippet import SnippetVersion
+
+    for base_slug in ("implementer-base", "reviewer-base"):
+        await _materialize_blueprint(session, base_slug)
+    resolved_guidance: dict[str, dict[str, Any]] = {}
+    for slug in ("python-implementer", "python-reviewer"):
+        primitive = _seed_blueprint_primitive(slug)
+        entry = _agent_bundle_entry(primitive, {})
+        child_agent = await seed_agent(session, name=primitive.name, slug=f"{slug}-reuse-source", kind="harness")
+        child_version = await materialize_agent_version(
+            session,
+            org_id=ORG_ID,
+            created_by=ACCOUNT_ID,
+            agent=child_agent,
+            ad=entry,
+            resolved_agent_fields={"kind": "harness"},
+            secret_use_actor=_SECRET_ACTOR,
+        )
+        assert child_version is not None
+        resolved_guidance[slug] = {item["targetKey"]: item for item in (child_version.resolved_json or {})["guidanceSnippets"]}
+    for lens_slug in ("security-review-lens", "sql-migration-safety-lens"):
+        rows = (await session.execute(select(SnippetVersion).join(Snippet, SnippetVersion.snippet_id == Snippet.id).where(Snippet.slug == lens_slug))).scalars().all()
+        assert len(rows) == 1
+        shared_ids = {resolved_guidance[slug][lens_slug]["snippetVersionId"] for slug in resolved_guidance}
+        assert shared_ids == {str(rows[0].id)}
+
+
 def test_non_executable_blueprint_is_never_bound_to_install_graph_nodes() -> None:
     base_primitive = _seed_blueprint_primitive("implementer-base")
     bundle = _build_bundle_from_pins([base_primitive])
