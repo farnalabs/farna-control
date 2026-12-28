@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "594f2b8b37b583496446307957d648759fcbc74b",
-  "batch_head_sha": "9d5fa5eb3effd3788ac26618eaa7374cb6c41a7a",
+  "batch_head_sha": "8ce6e95fc6ed5d47f5377d095439388d80a285a3",
   "batch_id": "1798430665-3366d657",
   "branch": "batch/1798430665-3366d657",
   "checkpointed_at": "2026-12-28T04:04:45Z",
@@ -25,14 +25,14 @@
   "continuation_run_id": "1e695d8c-931a-46d5-896b-2611230698e3",
   "created_at": "2026-12-28T04:04:25Z",
   "deterministic_repair": {
-    "at": "2026-12-28T04:28:31Z",
-    "attempt": 1,
+    "at": "2026-12-28T05:18:50Z",
+    "attempt": 2,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: integration shard 3/4')",
-    "run_id": 52221480678,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 4/6)')",
+    "run_id": 52225661085,
     "status": "fallback",
     "transforms": []
   },
@@ -182,11 +182,36 @@
       "group_total": 6,
       "partial": false,
       "sha": "9d5fa5eb3effd3788ac26618eaa7374cb6c41a7a"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend unit (shard 4/6)",
+      "group_total": 1,
+      "partial": false,
+      "sha": "8ce6e95fc6ed5d47f5377d095439388d80a285a3"
     }
   ],
-  "repair_commit": "9d5fa5eb3effd3788ac26618eaa7374cb6c41a7a",
+  "repair_commit": "8ce6e95fc6ed5d47f5377d095439388d80a285a3",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend unit (shard 4/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 4/6)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend unit (shard 4/6)"
+    ],
+    "run_id": 52225661085
+  },
   "run_id": 52225661085,
-  "updated_at": "2026-12-28T05:00:23Z",
+  "updated_at": "2026-12-28T05:22:17Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4852,
   "version": 1
