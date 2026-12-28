@@ -360,6 +360,7 @@ class TestTakeSnapshotEdgeArms:
         with pytest.raises(UpgradeError) as excinfo:
             take_upgrade_snapshot(_DB_URL, output_dir)
         assert str(excinfo.value) == f"pre-upgrade dump FAILED — upgrade ABORTED, no binary swap was made: {raised}"
+        assert excinfo.value.__cause__ is raised
         assert not list(output_dir.glob(f"{SNAPSHOT_PREFIX}*"))
 
     def test_a_dump_raising_upgrade_error_is_swept_and_reraised(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -424,6 +425,11 @@ class TestMainArgumentContract:
     def test_both_sources_at_once_are_refused(self, tmp_path: Path) -> None:
         with pytest.raises(SystemExit):
             upgrade_module.main(["--db-url", _DB_URL, "--output-dir", str(tmp_path), "--data-dir", str(tmp_path)])
+
+
+class TestBootDataDir:
+    def test_the_space_separated_data_dir_flag_resolves(self) -> None:
+        assert upgrade_module._boot_data_dir(["launcher", "start", "--data-dir", "/srv/data"]) == Path("/srv/data")
 
 
 class TestDiskUsageUnreadable:
