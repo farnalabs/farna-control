@@ -209,22 +209,22 @@ class _PlanStub:
 
 
 class TestAuditEvidenceEntitlement:
-    async def test_an_entitled_plan_is_allowed(self) -> None:
-        result = await compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, True))
+    def test_an_entitled_plan_is_allowed(self) -> None:
+        result = compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, True))
 
         assert result is None
 
-    async def test_a_plan_without_the_entitlement_is_refused(self) -> None:
+    def test_a_plan_without_the_entitlement_is_refused(self) -> None:
         with pytest.raises(ProblemException) as caught:
-            await compliance._require_audit_evidence_entitlement(_PlanStub(set(), True))
+            compliance._require_audit_evidence_entitlement(_PlanStub(set(), True))
 
         assert caught.value.status_code == 402
         assert caught.value.problem.instance == "audit_evidence"
         assert "not available on your plan" in caught.value.detail
 
-    async def test_a_plan_whose_flags_are_all_switched_off_is_refused(self) -> None:
+    def test_a_plan_whose_flags_are_all_switched_off_is_refused(self) -> None:
         with pytest.raises(ProblemException) as caught:
-            await compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, False))
+            compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, False))
 
         assert caught.value.status_code == 402
         assert caught.value.problem.instance == "audit_evidence"

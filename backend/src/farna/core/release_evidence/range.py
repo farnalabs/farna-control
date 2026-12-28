@@ -33,8 +33,8 @@ _FAR_ID_RE = re.compile(r"\bFAR-(\d+)\b", re.IGNORECASE)
 
 #: A ``Co-authored-by:`` commit trailer line, and the addresses inside it.
 _CO_AUTHOR_LINE_RE = re.compile(r"^[ \t]*co-authored-by:(.*)$", re.IGNORECASE | re.MULTILINE)
-_BRACKETED_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
-_BARE_EMAIL_RE = re.compile(r"[^<>\s,;]+@[^<>\s,;]+")
+_BRACKETED_EMAIL_RE = re.compile(r"<([^<>\s@]+@[^<>\s@]+)>")
+_BARE_EMAIL_RE = re.compile(r"[^<>\s,;@]+@[^<>\s,;@]+")
 
 #: Field/record separators for ``git log``. Chosen so a commit subject or body
 #: cannot collide with the framing.
