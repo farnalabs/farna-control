@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
-  "batch_head_sha": "a447b51eaa9f5f745be0b51d2a8a2aad31d56004",
+  "batch_head_sha": "594f2b8b37b583496446307957d648759fcbc74b",
   "batch_id": "1798427066-69fb1396",
   "branch": "batch/1798427066-69fb1396",
   "checkpointed_at": "2026-12-28T03:04:54Z",
@@ -37,6 +37,152 @@
     }
   ],
   "created_at": "2026-12-28T03:04:26Z",
+  "deterministic_repair": {
+    "at": "2026-12-28T03:33:17Z",
+    "attempt": 1,
+    "attempted_transforms": [
+      "ruff"
+    ],
+    "changed_paths": [
+      "backend/src/farna/cli/apply/agent_apply.py",
+      "backend/src/farna/cli/apply/pipeline_apply.py"
+    ],
+    "commands": [
+      {
+        "args": [
+          "ruff",
+          "--version"
+        ],
+        "detail": "ruff: not found",
+        "returncode": 127,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "python3",
+          "-m",
+          "ruff",
+          "--version"
+        ],
+        "detail": "/usr/local/bin/python3: No module named ruff",
+        "returncode": 1,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "--version"
+        ],
+        "detail": "uvx 0.12.21 (x86_64-unknown-linux-gnu)",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "--version"
+        ],
+        "detail": "ruff 0.15.18\nDownloading ruff (11.0MiB)\n Downloaded ruff\nInstalled 1 package in 1ms",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "check",
+          "--fix",
+          "backend/src/farna/cli/apply/__init__.py",
+          "backend/src/farna/cli/apply/agent_apply.py",
+          "backend/src/farna/cli/apply/pipeline_apply.py",
+          "backend/src/farna/core/check_engine/builtin_operators.py",
+          "backend/src/farna/core/check_engine/typed_judge/envelope.py",
+          "backend/src/farna/core/check_engine/typed_judge/errors.py",
+          "backend/tests/unit/cli/test_apply_agents.py",
+          "backend/tests/unit/cli/test_apply_cli.py",
+          "backend/tests/unit/cli/test_farna_io.py",
+          "backend/tests/unit/core/check_engine/test_set_relation_operator.py",
+          "backend/tests/unit/test_promote_resume.py"
+        ],
+        "detail": "Found 2 errors (2 fixed, 0 remaining).\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "format",
+          "backend/src/farna/cli/apply/__init__.py",
+          "backend/src/farna/cli/apply/agent_apply.py",
+          "backend/src/farna/cli/apply/pipeline_apply.py",
+          "backend/src/farna/core/check_engine/builtin_operators.py",
+          "backend/src/farna/core/check_engine/typed_judge/envelope.py",
+          "backend/src/farna/core/check_engine/typed_judge/errors.py",
+          "backend/tests/unit/cli/test_apply_agents.py",
+          "backend/tests/unit/cli/test_apply_cli.py",
+          "backend/tests/unit/cli/test_farna_io.py",
+          "backend/tests/unit/core/check_engine/test_set_relation_operator.py",
+          "backend/tests/unit/test_promote_resume.py"
+        ],
+        "detail": "11 files left unchanged\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "check",
+          "backend/src/farna/cli/apply/__init__.py",
+          "backend/src/farna/cli/apply/agent_apply.py",
+          "backend/src/farna/cli/apply/pipeline_apply.py",
+          "backend/src/farna/core/check_engine/builtin_operators.py",
+          "backend/src/farna/core/check_engine/typed_judge/envelope.py",
+          "backend/src/farna/core/check_engine/typed_judge/errors.py",
+          "backend/tests/unit/cli/test_apply_agents.py",
+          "backend/tests/unit/cli/test_apply_cli.py",
+          "backend/tests/unit/cli/test_farna_io.py",
+          "backend/tests/unit/core/check_engine/test_set_relation_operator.py",
+          "backend/tests/unit/test_promote_resume.py"
+        ],
+        "detail": "All checks passed!\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "format",
+          "--check",
+          "backend/src/farna/cli/apply/__init__.py",
+          "backend/src/farna/cli/apply/agent_apply.py",
+          "backend/src/farna/cli/apply/pipeline_apply.py",
+          "backend/src/farna/core/check_engine/builtin_operators.py",
+          "backend/src/farna/core/check_engine/typed_judge/envelope.py",
+          "backend/src/farna/core/check_engine/typed_judge/errors.py",
+          "backend/tests/unit/cli/test_apply_agents.py",
+          "backend/tests/unit/cli/test_apply_cli.py",
+          "backend/tests/unit/cli/test_farna_io.py",
+          "backend/tests/unit/core/check_engine/test_set_relation_operator.py",
+          "backend/tests/unit/test_promote_resume.py"
+        ],
+        "detail": "11 files already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+        "returncode": 0,
+        "timed_out": false
+      }
+    ],
+    "outcome": "applied",
+    "reason": "deterministic repair cleared classified failures",
+    "run_id": 52214176449,
+    "sha": "594f2b8b37b583496446307957d648759fcbc74b",
+    "status": "succeeded",
+    "transforms": [
+      "ruff"
+    ]
+  },
   "dispatched_at": "2026-12-28T03:05:10Z",
   "excluded": [
     {
@@ -158,8 +304,41 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "deterministic": true,
+      "group_index": 1,
+      "group_key": "deterministic",
+      "group_total": 1,
+      "partial": false,
+      "sha": "594f2b8b37b583496446307957d648759fcbc74b",
+      "transforms": [
+        "ruff"
+      ]
+    }
+  ],
+  "repair_commit": "594f2b8b37b583496446307957d648759fcbc74b",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend lint"
+        ],
+        "key": "job:Validation: backend lint",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend lint"
+    ],
+    "run_id": 52214176449
+  },
   "run_id": 52214176449,
-  "updated_at": "2026-12-28T03:32:38Z",
+  "updated_at": "2026-12-28T03:33:17Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4851,
   "version": 1
