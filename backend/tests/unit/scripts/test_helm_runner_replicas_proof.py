@@ -926,7 +926,7 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
         assert set(paths) == expected_paths
         assert "scripts/**" not in paths
     for job_name in ("runner-replicas", "runner-tls", "runner-distinct-engines"):
-        assert workflow["jobs"][job_name]["runs-on"] == "ubicloud-standard-2"
+        assert workflow["jobs"][job_name]["runs-on"] == "ubicloud-standard-4"
     assert workflow["env"]["KIND_VERSION"] == "v0.33.0"
     assert workflow["env"]["KUBECTL_VERSION"] == "v1.36.0"
     assert workflow["env"]["HELM_VERSION"] == "v3.21.4"
