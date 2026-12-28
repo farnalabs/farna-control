@@ -111,6 +111,7 @@ _DUMP_NAME = "database.sql"
 _PGDATA_DIRNAME = "pgdata"
 _PG_VERSION_FILE = "PG_VERSION"
 _POSTGRES_HOST = "127.0.0.1"
+_DATA_DIR_FLAG = "--data-dir"
 # APP_DB_NAME (the app database name) is imported from farna.launcher.entry — the
 # single definition (FAR-2561). The pre-upgrade dump must target the SAME
 # database the launcher creates; a local copy here was one of three independent
@@ -949,7 +950,7 @@ def take_upgrade_snapshot(
             try:
                 pg_dump_exe = assert_pg_dump_supports_server(db_url, _resolve_pg_dump(bin_dir))
                 size = plain_dump.dump_plain_sql(db_url, dump_path, pg_dump=pg_dump_exe)
-            except (plain_dump.DumpError, ValueError) as exc:
+            except ValueError as exc:
                 raise UpgradeError(f"pre-upgrade dump FAILED — upgrade ABORTED, no binary swap was made: {exc}") from exc
             except UpgradeError:
                 raise
@@ -1321,7 +1322,7 @@ def main(argv: list[str] | None = None) -> int:
     half-written dump all have to be legible to whoever is watching the boot.
     """
     parser = argparse.ArgumentParser(prog="python -m farna.launcher.upgrade", description="Pre-upgrade database snapshot")
-    parser.add_argument("--data-dir", type=Path, default=None, help="Bundled launcher data dir (native path)")
+    parser.add_argument(_DATA_DIR_FLAG, type=Path, default=None, help="Bundled launcher data dir (native path)")
     parser.add_argument("--bin-dir", type=Path, default=None, help="Bundled pg/ binaries dir override (packaging seam)")
     parser.add_argument("--db-url", default=None, help="Database URL to dump — use the OWNER/admin role (container path)")
     parser.add_argument("--output-dir", type=Path, default=None, help="Directory that holds snapshot directories (container path; e.g. /backups)")
@@ -2407,7 +2408,7 @@ def _bundled_boot_argv(install_root: Path, data_dir: Path) -> list[str]:
     launcher = install_root / "current" / _LAUNCHER_NAME
     if not launcher.is_file():
         raise UpgradeError(f"the NEW bundle carries no launcher hook ({launcher}) - refusing to boot (the FAR-671 bundle layout is in place, but the launcher hook is absent)")
-    return [str(launcher), "start", "--data-dir", str(data_dir), "--upgrade-boot"]
+    return [str(launcher), "start", _DATA_DIR_FLAG, str(data_dir), "--upgrade-boot"]
 
 
 def _spawn_boot(boot_argv: list[str]) -> tuple[subprocess.Popen[bytes], IO[bytes]]:
@@ -2550,7 +2551,7 @@ def _boot_data_dir(boot_argv: list[str]) -> Path | None:
     not a launcher boot and gets the process-group teardown only.
     """
     for index, token in enumerate(boot_argv):
-        if token == "--data-dir":
+        if token == _DATA_DIR_FLAG:
             following = boot_argv[index + 1] if index + 1 < len(boot_argv) else ""
             return Path(following) if following else None
         if token.startswith("--data-dir="):

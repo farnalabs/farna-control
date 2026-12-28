@@ -758,6 +758,10 @@ docs/quickstart.md	1
 docs/rebrand-persisted-values-migration.md	85
 docs/reviewer-independence-audit.md	2
 docs/schemas/bundle-v2-schema.json	2
+# FAR-3239: a recorded live response carries the problem-type URN the server
+# returns (urn:problem:modulo:...); it is an internal identifier, and editing
+# the recording would break the evidence.
+docs/scim/evidence/2026-12-28-signoff/front-door.json	1
 docs/security/bundled-runner-operator-guide.md	11
 docs/security/bundled-runner-trust-boundary.md	3
 docs/security/incident-response-playbook.md	7
@@ -940,6 +944,9 @@ scripts/run_check_e2e_route_methods.py	1
 scripts/run_coverage_gate.py	1
 scripts/run_generate_api_types.py	2
 scripts/run_release_preflight.py	6
+# FAR-3239: the import-relay forbidden-domain detector matches the retired
+# company domain as an internal identifier, not brand copy.
+scripts/scim_conformance/relay_import.py	1
 scripts/smoke-compose.sh	3
 scripts/support-bundle.sh	13
 scripts/test-windows-installer.ps1	39

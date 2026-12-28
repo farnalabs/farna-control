@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -2287,3 +2288,116 @@ class TestVariantBindingRefusal:
         assert exc_info.value.status_code == 409
         assert error.slot in exc_info.value.detail
         assert error.requirement in exc_info.value.detail
+
+
+@pytest.mark.parametrize(
+    ("handler", "runner"),
+    [(run_variant, "run_variant_weighted"), (run_batch, "run_variant_batch")],
+)
+async def test_variant_run_with_foreign_snapshot_returns_409(handler: Any, runner: str) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    group = MagicMock()
+    group.variants = [{"id": "v1", "snapshot_id": str(uuid.uuid4()), "run_context_overrides": {}}]
+    body = MagicMock()
+    body.input_payload = {}
+
+    with (
+        patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=group),
+        patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+        patch("farna.api.routes.variants.check_pipeline_run_quota", new_callable=AsyncMock, return_value=True),
+        patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+        patch(f"farna.api.routes.variants.{runner}", new_callable=AsyncMock, side_effect=SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())),
+        pytest.raises(HTTPException) as exc,
+    ):
+        await handler(uuid.uuid4(), body, make_session_mock(), make_mock_principal())
+
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+class TestGroupSnapshotPipelineRejection:
+    _MISMATCH = "variants[].snapshot_id must refer to a snapshot of this variant group's pipeline"
+
+    def _request(self, pipeline_id: uuid.UUID, snapshot_id: str | uuid.UUID | None = None) -> CreateVariantGroupRequest:
+        return CreateVariantGroupRequest(
+            pipeline_id=pipeline_id,
+            name="test",
+            variants=[VariantDef(snapshot_id=snapshot_id or uuid.uuid4(), name="control")],
+        )
+
+    def _session_matching(self, *snapshot_ids: uuid.UUID) -> AsyncMock:
+        session = make_session_mock()
+        session.execute.return_value.scalars.return_value = list(snapshot_ids)
+        return session
+
+    def _queried_values(self, session: AsyncMock) -> list[Any]:
+        return list(session.execute.await_args.args[0].compile().params.values())
+
+    async def test_create_rejects_snapshot_of_another_pipeline(self) -> None:
+        mock_session = self._session_matching()
+        pipeline_id = uuid.uuid4()
+
+        with (
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.create_variant_group", new_callable=AsyncMock) as mock_create,
+            pytest.raises(HTTPException) as exc,
+        ):
+            await create_group(self._request(pipeline_id), mock_session, make_mock_principal())
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == self._MISMATCH
+        assert pipeline_id in self._queried_values(mock_session)
+        mock_create.assert_not_called()
+
+    async def test_create_accepts_snapshot_of_the_requested_pipeline(self) -> None:
+        snapshot_id = uuid.uuid4()
+
+        with (
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.create_variant_group", new_callable=AsyncMock) as mock_create,
+            patch("farna.api.routes.variants._variant_to_response", return_value={}),
+        ):
+            await create_group(self._request(uuid.uuid4(), snapshot_id), self._session_matching(snapshot_id), make_mock_principal())
+
+        mock_create.assert_awaited_once()
+
+    async def test_create_rejects_non_uuid_snapshot_id(self) -> None:
+        with (
+            patch("farna.api.routes.variants.create_variant_group", new_callable=AsyncMock) as mock_create,
+            pytest.raises(HTTPException) as exc,
+        ):
+            await create_group(self._request(uuid.uuid4(), "not-a-uuid"), self._session_matching(), make_mock_principal())
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == "variants[].snapshot_id must be a UUID"
+        mock_create.assert_not_called()
+
+    async def test_update_rejects_snapshot_outside_the_stored_group_pipeline(self) -> None:
+        mock_session = self._session_matching()
+        stored_pipeline_id = uuid.uuid4()
+
+        with (
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
+            patch("farna.api.routes.variants.update_variant_group", new_callable=AsyncMock) as mock_update,
+        ):
+            mock_get.return_value.pipeline_id = stored_pipeline_id
+            with pytest.raises(HTTPException) as exc:
+                await update_group(uuid.uuid4(), self._request(uuid.uuid4()), mock_session, make_mock_principal())
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == self._MISMATCH
+        assert stored_pipeline_id in self._queried_values(mock_session)
+        mock_update.assert_not_called()
+
+    async def test_update_of_missing_group_returns_404(self) -> None:
+        with (
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=None),
+            patch("farna.api.routes.variants.update_variant_group", new_callable=AsyncMock, return_value=None),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await update_group(uuid.uuid4(), self._request(uuid.uuid4()), self._session_matching(), make_mock_principal())
+
+        assert exc.value.status_code == 404

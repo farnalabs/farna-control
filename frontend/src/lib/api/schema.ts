@@ -6629,6 +6629,15 @@ export interface paths {
          *     has no replay window; payload dedup bounds replays. If any Farna Control
          *     header is present, the Farna Control scheme is used.
          *
+         *     For an ``observability_alert`` trigger the delivery is authenticated with
+         *     the provider signature header instead of the Farna Control headers: Sentry
+         *     ``Sentry-Hook-Signature`` (HMAC-SHA256 of the raw body keyed by the
+         *     connector's ``webhook_signing_secret`` / Integration Client Secret), or
+         *     Datadog ``X-Datadog-Webhook-Signature`` (the connector's dedicated signing
+         *     secret as a constant-time shared-secret custom header value, or an
+         *     HMAC-SHA256 body digest keyed by it). An invalid or missing provider
+         *     signature returns 401 with no run.
+         *
          *     ADR 047 exempt-channel: this route is CSRF-exempt via the audited
          *     ``/api/v1/triggers/`` prefix and exempt from the org-role sweep because it
          *     authenticates via the trigger's shared-secret HMAC (or is public run
@@ -14286,6 +14295,8 @@ export interface components {
             autonomy_level?: string | null;
             /** Benign */
             benign?: boolean | null;
+            /** Alert Provider */
+            alert_provider?: string | null;
             /** Created At */
             created_at: string;
         };
@@ -14341,7 +14352,7 @@ export interface components {
          * AnalyticsTriggerType
          * @enum {string}
          */
-        AnalyticsTriggerType: "manual" | "webhook" | "cron" | "polling" | "agent_signal" | "ongoing" | "correction";
+        AnalyticsTriggerType: "manual" | "webhook" | "cron" | "polling" | "agent_signal" | "ongoing" | "correction" | "observability_alert";
         /** AnomalyResponse */
         AnomalyResponse: {
             /** Id */

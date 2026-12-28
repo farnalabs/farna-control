@@ -49,6 +49,31 @@ a multi-tenant or shared-deployment feature.
 - There is no SCIM admin UI. Provisioning is driven entirely by the identity
   provider.
 
+## Protected accounts
+
+SCIM does not take over accounts it should not control.
+
+| Request | Target account | Result |
+|---|---|---|
+| `POST /Users` | A system admin | `409` `uniqueness`, no change |
+| `POST /Users` | A local-password account that is not a member of the target organisation | `409` `uniqueness`, no change |
+| `PUT`, `PATCH`, `DELETE /Users/{id}` | A system admin | `403`, no change |
+
+The `409` is the same response as any other `userName` collision. Each refusal
+is recorded in the audit log with the reason `system_admin_protected` or
+`local_account_protected`. System admins who are members stay readable and can
+still be added to or removed from SCIM groups. This changes their team
+membership and can change their team role: a group replace (`PUT`) re-adds each
+member as `viewer`. A `PUT` or `PATCH` on a system admin returns `403` even when
+it would change nothing, so an identity provider may report a sync error for
+that user. To deprovision a system admin, remove the system admin grant first.
+
+Accepting an invite link cannot reactivate a system admin's deactivated
+membership.
+
+Accounts created by SCIM or SSO without a local password, existing members, and
+re-creating a user after `DELETE` work as before.
+
 ## Enabling the surface
 
 The router is mounted only when all of the following hold:
@@ -255,12 +280,17 @@ when `emails` is explicitly unassigned.
   `name.givenName`), a multi-valued attribute with a value filter (for example
   `members[value eq "<user-id>"]`), or the exact enterprise extension schema
   URN for the whole extension object. Schema URN prefixes are parsed.
-- An operation may omit `path` and carry a value object.
+- An operation may omit `path` and carry a value object. In an `add` or
+  `replace` value object, an `id` equal to the target resource's own id (Okta
+  sends it on group updates) is ignored; a different `id`, or `id` as an
+  explicit `path`, returns `400` with `scimType: mutability`.
+- A `display` on a `members` entry in a PATCH is accepted and ignored.
 - Unknown paths return `400` with `scimType: invalidPath`; read-only or required
   attributes targeted by PATCH remove return `400` with `scimType: mutability`.
   An unsupported operation verb returns `400` with
   `scimType: invalidSyntax`. An invalid value returns `400` with
-  `scimType: invalidValue`. No path is silently ignored.
+  `scimType: invalidValue`. No path is silently ignored, apart from the
+  echoed `id` described above.
 - PATCH remove of a writable optional User attribute unassigns it: top-level
   `displayName`, `name`, `emails` and `active` are omitted from the response and
   later reads (a removed `name` sub-attribute renders as `null` within the
@@ -315,7 +345,7 @@ Group attributes:
 
 - `displayName` (required, server-unique within the organisation).
 - `members`: `value` (required), `$ref` and `type` are returned; `display` is
-  not returned.
+  accepted on writes but neither stored nor returned.
 - `externalId` and `meta`.
 
 ### `externalId` idempotency
@@ -460,9 +490,10 @@ conformance runs pass.
 
 ## Conformance status
 
-No live Okta or Microsoft Entra conformance run has been performed yet; every
-criterion in [baseline.md](baseline.md) is recorded as **blocked**. The IdP
-setup guides ([okta-setup.md](okta-setup.md) and
-[entra-setup.md](entra-setup.md)) are drafts pending the FAR-3239 runs. Do not
+Partial live recordings of Okta and Microsoft Entra traffic exist under
+[evidence/](evidence/), but no conformance run has passed: every criterion in
+[baseline.md](baseline.md) is still **blocked**. The IdP setup guides
+([okta-setup.md](okta-setup.md) and [entra-setup.md](entra-setup.md)) remain
+drafts. Do not
 present SCIM as validated or available until those runs pass and the external
 claim flip is approved.

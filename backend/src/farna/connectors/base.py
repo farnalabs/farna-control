@@ -6,8 +6,15 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 
+from farna.connectors.ci_log_redaction import (
+    redact_ci_lines,
+    redact_ci_log,
+    redact_ci_payload,
+    redact_ci_run,
+    redact_ci_runs,
+)
 from farna.connectors.security import CredentialRedactor
 
 logger = logging.getLogger(__name__)
@@ -1114,6 +1121,8 @@ class CIRunLog:
 class ConnectorBase(ABC):
     """Abstract base for all external tool connectors."""
 
+    ci_redaction_profile: str | None = None
+
     # FAR-1650: the TLS context for this connector's egress clients, built at
     # most once per instance by ``farna.connectors._egress.egress_ssl_context``
     # (the ``None`` class default means an instance that never makes an outbound
@@ -1152,6 +1161,29 @@ class ConnectorBase(ABC):
         ``tests/unit/connectors/test_health_detail_credential_redaction.py``.
         """
         return CredentialRedactor(self._credential_values()).redact(text)
+
+    def _redact_retrieved_run(self, run: CIRun) -> CIRun:
+        return redact_ci_run(self.ci_redaction_profile, run, self._credential_values())
+
+    def _redact_retrieved_runs(self, runs: Sequence[CIRun]) -> list[CIRun]:
+        return redact_ci_runs(self.ci_redaction_profile, runs, self._credential_values())
+
+    def _redact_retrieved_lines(self, lines: Sequence[str]) -> list[str]:
+        return redact_ci_lines(self.ci_redaction_profile, lines, self._credential_values())
+
+    def _redact_retrieved_log(self, log: CIRunLog) -> CIRunLog:
+        return redact_ci_log(self.ci_redaction_profile, log, self._credential_values())
+
+    def _redact_retrieved_payload(self, value: Any) -> Any:
+        return redact_ci_payload(self.ci_redaction_profile, value, self._credential_values())
+
+    def _redact_retrieved_result(self, result: ConnectorResult) -> ConnectorResult:
+        return ConnectorResult(
+            records=cast("list[dict[str, Any]]", self._redact_retrieved_payload(result.records)),
+            next_cursor=result.next_cursor,
+            total=result.total,
+            metadata=cast("dict[str, Any]", self._redact_retrieved_payload(result.metadata)),
+        )
 
     @abstractmethod
     async def health_check(self) -> HealthResult:  # NOSONAR python:S7503 — async connector capability contract

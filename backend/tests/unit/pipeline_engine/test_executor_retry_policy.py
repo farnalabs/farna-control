@@ -744,6 +744,21 @@ def _make_failure_compiled() -> MagicMock:
     return _mock_compiled_raising(_GenericFailureError("boom"))
 
 
+class _UncappedFailureError(Exception):
+    """A generic failure whose terminal code carries NO class attempt cap.
+
+    ``harness.executor_failed`` is capped at two executions (FAR-3653), so the
+    budget/backoff tests that must observe MORE than two executions use the
+    retryable, uncapped ``harness.worker_failed`` code instead.
+    """
+
+    error_code = "harness.worker_failed"
+
+
+def _make_uncapped_failure_compiled() -> MagicMock:
+    return _mock_compiled_raising(_UncappedFailureError("boom"))
+
+
 def _enter_execute_patches(
     stack: ExitStack,
     factory: MagicMock,
@@ -856,14 +871,21 @@ async def test_execute_retry_policy_max_retries_5_retries_all_five():
 
     Attempts 1..5 (count 1..5 <= budget 5) re-dispatch; attempt 6 (count 6 > 5)
     terminal-fails. The old ``<`` comparison terminal-failed after the 5th
-    attempt, yielding only four retries.
+    attempt, yielding only four retries. The failure code is the UNCAPPED
+    ``harness.worker_failed`` class: the default generic failure now carries a
+    two-execution cap (FAR-3653) and would stop the ladder at attempt 2.
     """
 
     policy = {"on": ["failure"], "max_retries": 5}
+    compiled = _make_uncapped_failure_compiled()
     retried = 0
     terminal_result = None
     for attempt in range(1, 7):
-        kind, payload, statements, mock_finalize = await _run_single_retry_attempt(node_attempt_count=attempt, retry_policy=policy)
+        kind, payload, statements, mock_finalize = await _run_single_retry_attempt(
+            node_attempt_count=attempt,
+            retry_policy=policy,
+            compiled=compiled,
+        )
         if attempt <= 5:
             assert kind == "retry", f"attempt {attempt} should retry; got {kind}"
             assert payload.max_retries == 5
@@ -875,10 +897,37 @@ async def test_execute_retry_policy_max_retries_5_retries_all_five():
             assert kind == "terminal", f"attempt 6 should be terminal; got {kind}"
             mock_finalize.assert_awaited_once()
             assert mock_finalize.await_args.kwargs["status"] == "failed"
+            assert mock_finalize.await_args.kwargs["error_code"] == "harness.worker_failed"
             terminal_result = payload
 
     assert retried == 5
     assert terminal_result is not None
+
+
+async def test_execute_retry_policy_harness_infrastructure_cap_grants_one_retry():
+    """FAR-3653: ``harness.executor_failed`` is capped at two EXECUTIONS on the
+    run-level retry_policy path.
+
+    Attempt 1 (execution 1 spent) still re-dispatches — the second execution is
+    granted. Attempt 2 (execution 2 spent) is refused: no third execution, no
+    fenced pending-reset, and the run terminal-fails with the class code while
+    the policy budget (5) still has room.
+    """
+    policy = {"on": ["failure"], "max_retries": 5}
+
+    kind1, exc, statements1, finalize1 = await _run_single_retry_attempt(node_attempt_count=1, retry_policy=policy)
+    assert kind1 == "retry"
+    assert exc.max_retries == 5
+    assert any("status='pending'" in s for s in statements1)
+    finalize1.assert_not_awaited()
+
+    kind2, result, statements2, finalize2 = await _run_single_retry_attempt(node_attempt_count=2, retry_policy=policy)
+    assert kind2 == "terminal"
+    assert not any("status='pending'" in s for s in statements2)
+    finalize2.assert_awaited_once()
+    assert finalize2.await_args.kwargs["status"] == "failed"
+    assert finalize2.await_args.kwargs["error_code"] == "harness.executor_failed"
+    assert result is not None
 
 
 async def test_execute_retry_policy_exhausted_boundary_terminal_no_redispatch():
@@ -1200,7 +1249,7 @@ async def test_execute_retry_policy_applies_backoff_delay():
     factory = _make_session_factory(session)
     registry = _mock_registry()
     settings = MagicMock(saq_run_retries=5)
-    compiled = _make_failure_compiled()
+    compiled = _make_uncapped_failure_compiled()
 
     sleep_mock = AsyncMock()
     with ExitStack() as stack:
@@ -1446,7 +1495,7 @@ async def test_execute_retry_policy_schedule_fail_open_end_to_end():
     factory = _make_session_factory(session)
     registry = _mock_registry()
     settings = MagicMock(saq_run_retries=5, saq_retry_delay=60)
-    compiled = _make_failure_compiled()
+    compiled = _make_uncapped_failure_compiled()
 
     sleep_mock = AsyncMock()
     with ExitStack() as stack:

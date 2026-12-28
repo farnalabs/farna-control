@@ -2488,7 +2488,7 @@ import {
   codePointLength,
   findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
 } from '../composables/legacyHitlIssues'
-import { formatApiError, isFeatureRequiredProblem, throwOnError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
 
 import FormDialog from '../components/shared/FormDialog.vue'
@@ -2542,14 +2542,16 @@ import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEn
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
-  isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
-  type EditableConnectorBinding, type EditorEdge, type EditorNode, type ModelBackendRecord, type ParameterDefinition,
-  type ParameterSchemaRecord, type ParameterSetRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
+  type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
+  type EditorEdge, type EditorNode, type ModelBackendRecord,
+  type PipelineRecord, type SchemaRecord, type SnapshotRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
-import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
+import { narrowValueMap, onTextInput, textValue } from './parameterValues'
+import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
+import { usePipelineEditorPipelineSettings } from '../composables/usePipelineEditorPipelineSettings'
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -2862,18 +2864,7 @@ watch(runPrompt, () => {
   }
 })
 
-const maxDurationInput = ref<number | undefined>(undefined)
-// FAR-1163: pipeline autonomy ceiling. null = inherit (effective ceiling is
-// the pipeline's default_autonomy_level).
-const maxAutonomyInput = ref<string | null>(null)
-
-// FAR-1182: monthly spend circuit breaker. '' = disabled (null on the API).
-const circuitBreakerInput = ref<string | number>('')
-const resettingCircuitBreaker = ref(false)
-const { orgRole, isSystemAdmin, isOperator } = useCurrentUser()
-// Mirrors the backend reset gate: POST /admin/costs/circuit-breaker/{id}/reset
-// requires the org-admin `cost.manage` permission (no plan gate).
-const canResetCircuitBreaker = computed(() => orgRole.value === 'admin')
+const { isSystemAdmin, isOperator } = useCurrentUser()
 // FAR-2855: which write controls this role may use. `graphReadOnly` is the one
 // switch for everything that changes the graph: the historic view is read-only
 // for everyone, the latest view for a role without `pipeline.graph.update`.
@@ -2888,99 +2879,37 @@ const {
 } = usePipelineEditorPermissions()
 const graphReadOnly = computed(() => isViewing.value || !canEditGraph.value)
 
-// FAR-1257: per-pipeline HITL review window override (seconds; 60..604800).
-// '' = no override (inherit the org default). Empty on save sends an explicit
-// null so the backend's exclude_unset path CLEARS the column rather than
-// leaving it untouched.
-const HITL_WINDOW_MIN_SECONDS = 60
-const HITL_WINDOW_MAX_SECONDS = 604800
-const hitlReviewWindowInput = ref<string | number>('')
-
-function syncHitlReviewWindowFromPipeline() {
-  const stored = (pipeline.value as { hitl_review_window_seconds?: number | null } | null)?.hitl_review_window_seconds
-  hitlReviewWindowInput.value = stored ?? ''
-}
-
-async function updateHitlReviewWindow() {
-  if (!canUpdatePipeline.value) return
-  const raw = String(hitlReviewWindowInput.value ?? '').trim()
-  let seconds: number | null
-  if (raw === '') {
-    seconds = null
-  } else {
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < HITL_WINDOW_MIN_SECONDS || parsed > HITL_WINDOW_MAX_SECONDS) {
-      saveGraphError.value = t('views.PipelineEditorView.hitl_review_window_out_of_range', {
-        min: HITL_WINDOW_MIN_SECONDS,
-        max: HITL_WINDOW_MAX_SECONDS,
-      })
-      // Never display a value the server would reject — restore the stored one.
-      syncHitlReviewWindowFromPipeline()
-      return
-    }
-    seconds = parsed
-  }
-  try {
-    await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { hitl_review_window_seconds: seconds },
-      signal,
-    }))
-    if (pipeline.value) pipeline.value.hitl_review_window_seconds = seconds
-    hitlReviewWindowInput.value = seconds ?? ''
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.hitl_review_window_update_failed', { error: formatApiError(e) })
-    syncHitlReviewWindowFromPipeline()
-  }
-}
-
-// FAR-1883: per-pipeline capacity-queue timeout (seconds; 1..604800).
-// '' = never (the default - a capacity-queued run waits indefinitely). Empty
-// on save sends an explicit null so the backend's exclude_unset path CLEARS
-// the column rather than leaving it untouched.
-const QUEUE_TIMEOUT_MIN_SECONDS = 1
-const QUEUE_TIMEOUT_MAX_SECONDS = 604800
-const queueTimeoutInput = ref<string | number>('')
-
-function syncQueueTimeoutFromPipeline() {
-  const stored = (pipeline.value as { queue_timeout_seconds?: number | null } | null)?.queue_timeout_seconds
-  queueTimeoutInput.value = stored ?? ''
-}
-
-async function updateQueueTimeout() {
-  if (!canUpdatePipeline.value) return
-  const raw = String(queueTimeoutInput.value ?? '').trim()
-  let seconds: number | null
-  if (raw === '') {
-    seconds = null
-  } else {
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < QUEUE_TIMEOUT_MIN_SECONDS || parsed > QUEUE_TIMEOUT_MAX_SECONDS) {
-      saveGraphError.value = t('views.PipelineEditorView.queue_timeout_out_of_range', {
-        min: QUEUE_TIMEOUT_MIN_SECONDS,
-        max: QUEUE_TIMEOUT_MAX_SECONDS,
-      })
-      // Never display a value the server would reject - restore the stored one.
-      syncQueueTimeoutFromPipeline()
-      return
-    }
-    seconds = parsed
-  }
-  try {
-    await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { queue_timeout_seconds: seconds },
-      signal,
-    }))
-    if (pipeline.value) pipeline.value.queue_timeout_seconds = seconds
-    queueTimeoutInput.value = seconds ?? ''
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.queue_timeout_update_failed', { error: formatApiError(e) })
-    syncQueueTimeoutFromPipeline()
-  }
-}
+const {
+  maxDurationInput,
+  updateMaxDuration,
+  circuitBreakerInput,
+  resettingCircuitBreaker,
+  canResetCircuitBreaker,
+  updateCircuitBreakerThreshold,
+  resetCircuitBreaker,
+  maxAutonomyInput,
+  maxAutonomyOptions,
+  updateMaxAutonomyLevel,
+  hitlReviewWindowInput,
+  updateHitlReviewWindow,
+  syncHitlReviewWindowFromPipeline,
+  queueTimeoutInput,
+  updateQueueTimeout,
+  syncQueueTimeoutFromPipeline,
+  ownerTeamInput,
+  ownerTeamSelectOptions,
+  ownerTeamError,
+  ownerTeamStatus,
+  teamNamesById,
+  syncOwnerTeamFromPipeline,
+  loadOwnerTeamsIfEntitled,
+  updateOwnerTeam,
+} = usePipelineEditorPipelineSettings({
+  pipelineId,
+  pipeline,
+  canUpdatePipeline,
+  saveGraphError,
+})
 
 // FAR-1257: does ANYONE own this pipeline? A human-only gate with no required
 // team on an unowned pipeline has no assignable reviewer — it can only age out
@@ -3159,364 +3088,63 @@ function schemaName(schemaId: string): string | undefined {
   return s?.name
 }
 
-function connectorName(binding: { type: string; instance_id: string } | null | undefined): string {
-  if (!binding) return '-'
-  const conn = connectors.value.find((c) => c.id === binding.instance_id)
-  if (conn) return `${conn.name} (${binding.type})`
-  return binding.instance_id ? `${binding.type} / ${shortId(binding.instance_id)}` : binding.type
-}
-
-// FAR-1395: connector-node authoring — the binding's query/write payload.
-// ``node_runner._connector_inputs`` reads ``resource`` / ``filters`` / ``data``
-// off the node's ``connector_binding``; without them a query falls back to
-// ``resource="command"``, which connectors do not serve, so a connector node
-// authored without these inputs could never complete a real run. The JSON
-// fields are edited as TEXT and only a parseable JSON object is committed to
-// the node, so a transiently-invalid draft never corrupts the graph.
-const connectorNodeFiltersText = ref('')
-const connectorNodeDataText = ref('')
-const connectorNodeJsonError = ref<string | null>(null)
-
-/**
- * The connector binding helpers below mutate `EditableConnectorBinding` (typed
- * at the top of this script) rather than the generated wire type, so these
- * helpers cannot widen to `any | null`.
- */
-function loadConnectorNodeFields(
-  node: { connector_binding?: EditableConnectorBinding | null } | null,
-): void {
-  connectorNodeJsonError.value = null
-  const binding = node?.connector_binding
-  connectorNodeFiltersText.value = JSON.stringify(binding?.filters ?? {}, null, 2)
-  connectorNodeDataText.value = JSON.stringify(binding?.data ?? {}, null, 2)
-}
-
-function ensureConnectorNodeBinding(): EditableConnectorBinding | null {
-  const node = selectedNodeData.value
-  if (!node) return null
-  if (!node.connector_binding || typeof node.connector_binding !== 'object') {
-    node.connector_binding = { type: '', instance_id: '', operation: 'query' }
-  }
-  return node.connector_binding
-}
-
-// AppSelect option lists for the connector node's binding controls (both were
-// native <select> elements).
-const connectorNodeInstanceOptions = computed(() => [
-  { value: '', label: t('views.PipelineEditorView.connector_node_select_connector') },
-  ...connectors.value.map((c) => ({
-    value: c.id,
-    label: `${c.name} (${c.connector_type_id})`,
-  })),
-])
-
-const connectorNodeOperationOptions = computed(() => [
-  { value: 'query', label: t('views.PipelineEditorView.connector_node_operation_query') },
-  { value: 'write', label: t('views.PipelineEditorView.connector_node_operation_write') },
-])
-
-function onConnectorNodeInstanceChange(value: unknown): void {
-  if (graphReadOnly.value) return
-  const id = String(value)
-  const binding = ensureConnectorNodeBinding()
-  if (!binding) return
-  const connector = connectors.value.find((c) => c.id === id)
-  binding.instance_id = id
-  binding.type = connector?.connector_type_id ?? ''
-  connectorNodeJsonError.value = null
-}
-
-function onConnectorNodeOperationChange(selected: unknown): void {
-  if (graphReadOnly.value) return
-  const binding = ensureConnectorNodeBinding()
-  if (!binding) return
-  binding.operation = selected === 'write' ? 'write' : 'query'
-}
-
-function onConnectorNodeResourceInput(event: Event): void {
-  if (graphReadOnly.value) return
-  const value = (event.target as HTMLInputElement).value
-  const binding = ensureConnectorNodeBinding()
-  if (!binding) return
-  if (value.trim()) binding.resource = value
-  else delete binding.resource
-}
-
-function onConnectorNodeJsonInput(field: 'filters' | 'data', event: Event): void {
-  if (graphReadOnly.value) return
-  const text = (event.target as HTMLTextAreaElement).value
-  if (field === 'filters') connectorNodeFiltersText.value = text
-  else connectorNodeDataText.value = text
-  let parsed: unknown
-  try {
-    parsed = text.trim() === '' ? {} : JSON.parse(text)
-  } catch {
-    connectorNodeJsonError.value = t('views.PipelineEditorView.connector_node_json_invalid', { field })
-    return
-  }
-  if (!isPlainRecord(parsed)) {
-    connectorNodeJsonError.value = t('views.PipelineEditorView.connector_node_json_must_be_object', { field })
-    return
-  }
-  connectorNodeJsonError.value = null
-  const binding = ensureConnectorNodeBinding()
-  if (!binding) return
-  binding[field] = parsed
-}
-
-// FAR-437: node-level capability_scope authoring (narrow-not-widen)
-const nodeCapabilityScope = reactive<{ allowed_connectors: string[]; allowed_tools: string[]; context_scope: string[] }>({
-  allowed_connectors: [],
-  allowed_tools: [],
-  context_scope: [],
+const {
+  connectorName,
+  connectorNodeFiltersText,
+  connectorNodeDataText,
+  connectorNodeJsonError,
+  loadConnectorNodeFields,
+  ensureConnectorNodeBinding,
+  connectorNodeInstanceOptions,
+  connectorNodeOperationOptions,
+  onConnectorNodeInstanceChange,
+  onConnectorNodeOperationChange,
+  onConnectorNodeResourceInput,
+  onConnectorNodeJsonInput,
+  nodeCapabilityScope,
+  capabilityToolInput,
+  capabilityContextInput,
+  availableConnectorsForNode,
+  outOfScopeConnectors,
+  syncCapabilityScopeToNode,
+  addCapabilityEntry,
+  removeCapabilityEntry,
+  resetCapabilityScope,
+  syncNodeToFlow,
+  bindAgentToSelectedNode,
+  unboundAgentNodeLabels,
+  paramSchemas,
+  paramSets,
+  selectedNodeParamSetId,
+  selectedNodeOverrides,
+  agentParamSchema,
+  agentParamSchemaName,
+  availableParamSets,
+  paramSetOverridesKeys,
+  paramDefByKey,
+  paramDefLabel,
+  paramSetOptions,
+  BOOLEAN_OVERRIDE_OPTIONS,
+  selectOverrideOptions,
+  modelBackendOverrideOptions,
+  schemaOverrideOptions,
+  setOverride,
+  onParamSetChange,
+  saveAsNewParamSet,
+  loadParamSets,
+} = usePipelineEditorNodeInspector({
+  rawNodes,
+  flowNodes,
+  selectedNodeData,
+  agents,
+  connectors,
+  modelBackends,
+  schemas,
+  graphReadOnly,
+  canCreateParamSet,
+  runError,
+  runErrorNeedsModelBackend,
 })
-const capabilityToolInput = ref('')
-const capabilityContextInput = ref('')
-
-function nodeAgent(node: EditorNode | null): AgentRecord | undefined {
-  return agents.value.find((a) => a.id === node?.agent_id)
-}
-
-/** The connector TYPES an agent may bind, from its free-form `connector_type_refs`. */
-function agentConnectorTypes(agent: AgentRecord | undefined): Set<unknown> {
-  const refs = agent?.connector_type_refs ?? []
-  return new Set(refs.map((r) => r.connector_type))
-}
-
-const availableConnectorsForNode = computed(() => {
-  const agent = nodeAgent(selectedNodeData.value)
-  const types = agentConnectorTypes(agent)
-  if (types.size === 0) return []
-  return connectors.value.filter((c) => types.has(c.connector_type_id))
-})
-
-const outOfScopeConnectors = computed(() => {
-  const available = new Set(availableConnectorsForNode.value.map((c) => c.id))
-  return nodeCapabilityScope.allowed_connectors.filter((v) => !available.has(v))
-})
-
-function syncCapabilityScopeToNode() {
-  if (graphReadOnly.value) return
-  if (!selectedNodeData.value) return
-  const cs = nodeCapabilityScope
-  const hasAny = cs.allowed_connectors.length > 0 || cs.allowed_tools.length > 0 || cs.context_scope.length > 0
-  const capability_scope = hasAny
-    ? {
-        ...(cs.allowed_connectors.length > 0 ? { allowed_connectors: [...cs.allowed_connectors] } : {}),
-        ...(cs.allowed_tools.length > 0 ? { allowed_tools: [...cs.allowed_tools] } : {}),
-        ...(cs.context_scope.length > 0 ? { context_scope: [...cs.context_scope] } : {}),
-      }
-    : null
-  selectedNodeData.value.capability_scope = capability_scope
-  const fn = flowNodes.value.find((n) => n.id === selectedNodeData.value?.id)
-  if (fn) {
-    fn.data = { ...fn.data, hasCapabilityScope: hasAny }
-  }
-}
-
-watch(nodeCapabilityScope, () => syncCapabilityScopeToNode(), { deep: true })
-
-function addCapabilityEntry(field: 'allowed_tools' | 'context_scope') {
-  const input = field === 'allowed_tools' ? capabilityToolInput.value : capabilityContextInput.value
-  const trimmed = input.trim()
-  if (!trimmed) return
-  const arr = nodeCapabilityScope[field]
-  if (!arr.includes(trimmed)) arr.push(trimmed)
-  if (field === 'allowed_tools') capabilityToolInput.value = ''
-  else capabilityContextInput.value = ''
-}
-
-function removeCapabilityEntry(field: 'allowed_tools' | 'context_scope', value: string) {
-  const arr = nodeCapabilityScope[field]
-  const idx = arr.indexOf(value)
-  if (idx >= 0) arr.splice(idx, 1)
-}
-
-function resetCapabilityScope() {
-  nodeCapabilityScope.allowed_connectors = []
-  nodeCapabilityScope.allowed_tools = []
-  nodeCapabilityScope.context_scope = []
-}
-
-function syncNodeToFlow() {
-  const selected = selectedNodeData.value
-  if (graphReadOnly.value || !selected) return
-  const fn = flowNodes.value.find((n) => n.id === selected.id)
-  if (fn) {
-    fn.data = { ...fn.data, label: selected.label ?? '', description: selected.description || '', hasCapabilityScope: doesNodeHaveCapabilityScope(selected) }
-  }
-}
-
-// FAR-2872: bind an agent to an agent node that arrived unbound (for example
-// a pipeline created from a library workflow whose sibling-agent slug did not
-// resolve in this org). `selectedNodeData` is the live raw-node object when the
-// graph is writable, so the assignment flows straight into the save payload;
-// the canvas mirror is refreshed so any node summary stays in sync. Guarded by
-// `graphReadOnly` (the same switch every node-panel write control uses) so a
-// run-only role cannot fake a binding that would never persist.
-function bindAgentToSelectedNode(agentId: unknown): void {
-  if (graphReadOnly.value) return
-  if (typeof agentId !== 'string' || !agentId) return
-  const node = selectedNodeData.value
-  if (node?.node_type !== 'agent') return
-  node.agent_id = agentId
-  syncNodeToFlow()
-  // A binding clears the "cannot run yet: missing agent" refusal.
-  if (runError.value) {
-    runError.value = null
-    runErrorNeedsModelBackend.value = false
-  }
-}
-
-/** Labels of ``agent`` nodes that have no agent bound (FAR-2872).
- *
- * A ``sandbox_agent`` node is intentionally excluded: it requires a
- * ``template_id``, not an ``agent_id``, so it is never "missing an agent".
- */
-function unboundAgentNodeLabels(): string[] {
-  return rawNodes.value
-    .filter((n) => n.node_type === 'agent' && !n.agent_id)
-    .map((n) => n.label || n.id)
-}
-
-// Parameter schema + set support
-const paramSchemas = ref<ParameterSchemaRecord[]>([])
-const paramSets = ref<ParameterSetRecord[]>([])
-const selectedNodeParamSetId = ref<string | undefined>(undefined)
-
-/**
- * Per-key node parameter overrides; `undefined` is the "no override" sentinel.
- * The narrowing accessors live in the shared `parameterValues` module so the
- * pipeline editor and the parameter-schema editor bind the same union type
- * through one implementation.
- */
-const selectedNodeOverrides = ref<ParameterValueMap>({})
-
-function agentParamSchema(agentId: string | null | undefined): ParameterSchemaRecord | undefined {
-  const agent = agents.value.find((a) => a.id === agentId)
-  if (!agent?.parameter_schema_id) return undefined
-  return paramSchemas.value.find((ps) => ps.id === agent.parameter_schema_id)
-}
-
-function agentParamSchemaName(agentId: string): string | undefined {
-  return agentParamSchema(agentId)?.name
-}
-
-const availableParamSets = computed(() => {
-  const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  if (!schema) return []
-  return paramSets.value.filter((ps) => ps.parameter_schema_id === schema.id)
-})
-
-const paramSetOverridesKeys = computed(() => Object.keys(selectedNodeOverrides.value))
-
-function paramDefByKey(key: string): ParameterDefinition | undefined {
-  // `parameters` is free-form on the wire; the route stores `ParameterDef` models.
-  const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  return (schema?.parameters ?? []).find((p) => p.name === key) as ParameterDefinition | undefined
-}
-
-function paramDefLabel(key: string): string {
-  const def = paramDefByKey(key)
-  return def?.label || def?.name || key
-}
-
-// AppSelect option lists for the node parameter controls (they were native
-// <select> elements). `undefined` is the explicit "no override / no set" value
-// the native `<option :value="undefined">` carried.
-// A null option value is the "no set / no override" entry (the native control
-// used `undefined`); `setOverride` maps the sentinel back to `undefined` so the
-// node payload shape is unchanged.
-const paramSetOptions = computed(() => [
-  { value: null, label: t('views.PipelineEditorView.no_set') },
-  ...availableParamSets.value.map((ps) => ({ value: ps.id, label: ps.name })),
-])
-
-const BOOLEAN_OVERRIDE_OPTIONS = [
-  { value: null, label: '' },
-  { value: true, label: 'true' },
-  { value: false, label: 'false' },
-]
-
-function selectOverrideOptions(key: string) {
-  const options = paramDefByKey(key)?.options || []
-  return [{ value: null, label: '' }, ...options.map((opt) => ({ value: opt, label: opt }))]
-}
-
-const modelBackendOverrideOptions = computed(() => [
-  { value: null, label: '' },
-  ...modelBackends.value.map((mb) => ({
-    value: mb.id,
-    label: mb.display_name || mb.name || shortId(mb.id),
-  })),
-])
-
-const schemaOverrideOptions = computed(() => [
-  { value: null, label: '' },
-  ...schemas.value.map((sch) => ({ value: sch.id, label: sch.name || shortId(sch.id) })),
-])
-
-function setOverride(key: string, value: unknown) {
-  setValue(selectedNodeOverrides.value, key, value === null ? undefined : value)
-}
-
-function onParamSetChange(value?: unknown) {
-  // The AppSelect emits the chosen set id (or null for the "no set" entry); an
-  // omitted argument keeps the current selection, which is how callers that
-  // only need the side effect (and the pre-AppSelect contract) invoke it.
-  if (value !== undefined) {
-    selectedNodeParamSetId.value = (value ?? undefined) as string | undefined
-  }
-  if (!selectedNodeParamSetId.value) {
-    selectedNodeOverrides.value = {}
-    return
-  }
-  const set = paramSets.value.find((ps) => ps.id === selectedNodeParamSetId.value)
-  selectedNodeOverrides.value = narrowValueMap(set?.values)
-  // Also update the backend node data
-  if (selectedNodeData.value) {
-    selectedNodeData.value.parameter_set_id = selectedNodeParamSetId.value
-    selectedNodeData.value.parameter_overrides = { ...selectedNodeOverrides.value }
-  }
-}
-
-async function saveAsNewParamSet() {
-  if (!canCreateParamSet.value) return
-  const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  if (!schema) return
-  const name = prompt('Name for new parameter set:')
-  if (!name?.trim()) return
-  try {
-    const resp = await api.POST('/api/v1/parameter-schemas/{schema_id}/sets', {
-      params: { path: { schema_id: schema.id } },
-      body: { name: name.trim(), description: null, values: selectedNodeOverrides.value },
-    })
-    if (resp.error) {
-      console.warn('Failed to create param set:', formatApiError(resp.error))
-      return
-    }
-    await loadParamSets()
-  } catch (err: unknown) {
-    console.warn('Failed to create param set:', err)
-  }
-}
-
-async function loadParamSets() {
-  const schema = agentParamSchema(selectedNodeData.value?.agent_id)
-  if (!schema) return
-  try {
-    const resp = await api.GET('/api/v1/parameter-schemas/{schema_id}/sets', {
-      params: { path: { schema_id: schema.id } },
-    })
-    if (resp.data) {
-      // A bare list is the contract; an `{ items }` envelope is also tolerated.
-      const payload: { items?: ParameterSetRecord[] } = Array.isArray(resp.data) ? { items: resp.data } : resp.data
-      paramSets.value = payload.items ?? []
-    }
-  } catch (e) {
-    console.warn('Failed to load param sets:', e)
-  }
-}
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
 
@@ -4356,216 +3984,9 @@ async function handleDelete() {
   }
 }
 
-async function updateMaxDuration() {
-  if (!canUpdatePipeline.value) return
-  const val = maxDurationInput.value && maxDurationInput.value > 0 ? maxDurationInput.value : undefined
-  try {
-    await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { max_duration_seconds: val },
-      signal,
-    }))
-    if (pipeline.value) pipeline.value.max_duration_seconds = val
-    saveGraphError.value = null
-  } catch (e) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_update_max_duration', { error: formatApiError(e) })
-  }
-}
-
-async function updateCircuitBreakerThreshold() {
-  if (!canUpdatePipeline.value) return
-  const raw = circuitBreakerInput.value
-  const empty = raw === '' || raw === null || raw === undefined
-  const parsed = empty ? null : Number(raw)
-  if (parsed !== null && (!Number.isFinite(parsed) || parsed <= 0)) {
-    saveGraphError.value = t('views.PipelineEditorView.spend_circuit_breaker_invalid')
-    return
-  }
-  try {
-    const { data } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { circuit_breaker_threshold: parsed },
-      signal,
-    }))
-    if (pipeline.value) pipeline.value.circuit_breaker_threshold = data?.circuit_breaker_threshold ?? parsed
-    circuitBreakerInput.value = data?.circuit_breaker_threshold ?? parsed ?? ''
-    saveGraphError.value = null
-  } catch (e) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_update_spend_circuit_breaker', { error: formatApiError(e) })
-  }
-}
-
-async function resetCircuitBreaker() {
-  if (!canResetCircuitBreaker.value) return
-  resettingCircuitBreaker.value = true
-  try {
-    await withTimeout((signal) => api.POST('/api/v1/admin/costs/circuit-breaker/{pipeline_id}/reset', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }))
-    if (pipeline.value) {
-      pipeline.value.circuit_breaker_tripped = false
-      pipeline.value.circuit_breaker_tripped_at = null
-    }
-    saveGraphError.value = null
-  } catch (e) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_reset_circuit_breaker', { error: formatApiError(e) })
-  } finally {
-    resettingCircuitBreaker.value = false
-  }
-}
-
-async function updateMaxAutonomyLevel(selected: unknown) {
-  if (!canUpdatePipeline.value) return
-  // The control emits a level string (or null); narrow explicitly so an object
-  // can never stringify into "[object Object]" as a level value.
-  const raw = typeof selected === 'string' ? selected : ''
-  const val = raw === '' ? null : raw
-  maxAutonomyInput.value = val
-  try {
-    const { error, response } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { max_autonomy_level: val },
-      signal,
-    }))
-    if (error) {
-      // A 422 means the ceiling is below the pipeline's default level.
-      saveGraphError.value = response?.status === 422
-        ? t('views.PipelineEditorView.max_autonomy_below_default', { error: formatApiError(error) })
-        : t('views.PipelineEditorView.failed_to_update_max_autonomy', { error: formatApiError(error) })
-      // The optimistic set above must not outlive a failed PATCH — restore the
-      // control to the persisted value (pipeline.value was never updated).
-      maxAutonomyInput.value = pipeline.value?.max_autonomy_level ?? null
-      return
-    }
-    if (pipeline.value) pipeline.value.max_autonomy_level = val
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_update_max_autonomy', { error: formatApiError(e) })
-    // Timeout / network failure: same revert — never display a value the
-    // server rejected.
-    maxAutonomyInput.value = pipeline.value?.max_autonomy_level ?? null
-  }
-}
-
-// FAR-2279: owner team. The select is the only send site: "" sends an
-// explicit null (org-wide), a team id assigns it. The server re-validates team
-// membership and the environment-profile binding, so a refusal reverts the
-// control and shows an alert rather than failing silently.
-const ownerTeamInput = ref('')
-const ownerTeams = ref<Array<{ id: string; name: string }>>([])
-const ownerTeamLoadError = ref<string | null>(null)
-const ownerTeamUpdateError = ref<string | null>(null)
-const ownerTeamStatus = ref<string | null>(null)
-
-const ownerTeamOptions = computed(() => {
-  const rows = ownerTeams.value.map((tm) => ({ id: tm.id, label: tm.name }))
-  const current = ownerTeamInput.value
-  if (current && !rows.some((row) => row.id === current)) {
-    rows.unshift({ id: current, label: t('views.PipelineEditorView.owner_team_unavailable') })
-  }
-  return rows
-})
-
-// AppSelect option lists for the editor chrome. Each control was a native
-// <select>; the leading empty entry is the same "none / inherit" choice.
-const maxAutonomyOptions = computed(() => [
-  { value: '', label: t('views.PipelineEditorView.max_autonomy_level_inherit') },
-  { value: 'manual_approval', label: t('views.PipelineEditorView.autonomy_manual_approval') },
-  { value: 'notify_on_complete', label: t('views.PipelineEditorView.autonomy_notify_on_complete') },
-  { value: 'fully_autonomous', label: t('views.PipelineEditorView.autonomy_fully_autonomous') },
-])
-
-const ownerTeamSelectOptions = computed(() => [
-  { value: '', label: t('views.PipelineEditorView.owner_team_none') },
-  ...ownerTeamOptions.value.map((row) => ({ value: row.id, label: row.label })),
-])
-
-// Resolves a HITL gate's team ID to the name only from teams this editor has
-// already loaded, so a node's gate pill never invents or fetches a team name.
-const teamNamesById = computed<Record<string, string>>(() =>
-  Object.fromEntries(ownerTeams.value.map((tm) => [tm.id, tm.name])),
-)
-// Vue Flow renders node cards through `nodeTypes`, which cannot forward
-// arbitrary props, so the extracted cards inject this map instead.
 provide(PIPELINE_TEAM_NAMES_KEY, teamNamesById)
-// The node cards also inject the editor's loaded connectors so a bound node's
-// semantic badge can resolve the connector's allowed operations.
 provide(PIPELINE_CONNECTORS_KEY, connectors)
-
-const ownerTeamError = computed(() => {
-  if (ownerTeamUpdateError.value) return ownerTeamUpdateError.value
-  // FAR-2855: a list that cannot be read only matters to someone choosing from
-  // it; a read-only user still sees the stored value.
-  if (ownerTeamLoadError.value && canUpdatePipeline.value) {
-    return t('views.PipelineEditorView.owner_team_load_failed', { error: ownerTeamLoadError.value })
-  }
-  return null
-})
-
-function syncOwnerTeamFromPipeline() {
-  const stored = (pipeline.value as { owner_team_id?: string | null } | null)?.owner_team_id
-  ownerTeamInput.value = stored ?? ''
-}
-
-async function loadOwnerTeamsIfEntitled() {
-  if (!planStore.loaded) await planStore.fetchPlan()
-  if (planStore.loaded && !planStore.hasEntitlement('identity')) return
-  try {
-    const { data, error, response } = await api.GET('/api/v1/teams', { params: { query: { page_size: 100 } } })
-    if (error) {
-      if (isFeatureRequiredProblem(error, response)) return
-      ownerTeamLoadError.value = formatApiError(error)
-      return
-    }
-    ownerTeams.value = (data?.items ?? []).map((tm) => ({ id: tm.id, name: tm.name }))
-  } catch (e: unknown) {
-    ownerTeamLoadError.value = formatApiError(e)
-  }
-}
 void loadOwnerTeamsIfEntitled()
-
-function ownerTeamLabelForId(id: string): string {
-  return ownerTeams.value.find((tm) => tm.id === id)?.name ?? id
-}
-
-async function updateOwnerTeam(selected: unknown) {
-  if (!canUpdatePipeline.value) return
-  // The control emits a team id string (or null); narrow explicitly so an
-  // object can never stringify into "[object Object]" as a team id.
-  const raw = typeof selected === 'string' ? selected : ''
-  const val = raw === '' ? null : raw
-  ownerTeamInput.value = raw
-  ownerTeamUpdateError.value = null
-  ownerTeamStatus.value = null
-  try {
-    const { data, error } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { owner_team_id: val },
-      signal,
-    }))
-    if (error) {
-      ownerTeamUpdateError.value = t('views.PipelineEditorView.owner_team_update_failed', {
-        error: formatApiError(error),
-      })
-      syncOwnerTeamFromPipeline()
-      return
-    }
-    if (pipeline.value) (pipeline.value as { owner_team_id?: string | null }).owner_team_id = val
-    const rebind = Boolean((data as { connector_rebind_required?: boolean } | undefined)?.connector_rebind_required)
-    ownerTeamStatus.value = val
-      ? t('views.PipelineEditorView.owner_team_set', { label: ownerTeamLabelForId(val) })
-      : t('views.PipelineEditorView.owner_team_cleared')
-    if (rebind) {
-      ownerTeamStatus.value += ' ' + t('views.PipelineEditorView.owner_team_rebind_required')
-    }
-  } catch (e: unknown) {
-    ownerTeamUpdateError.value = t('views.PipelineEditorView.owner_team_update_failed', {
-      error: formatApiError(e),
-    })
-    syncOwnerTeamFromPipeline()
-  }
-}
 
 const environmentProfilesStore = useEnvironmentProfilesStore()
 const showEnvironmentProfileControl = computed(() =>
@@ -5019,6 +4440,10 @@ defineExpose({
   autonomyPanelToggleRef,
   autonomyPanelDialogRef,
   onAutonomyPanelKeydown,
+  paramSets,
+  availableParamSets,
+  ensureConnectorNodeBinding,
+  syncCapabilityScopeToNode,
 })
 
 // Re-resolve whenever the query (or the snapshot list behind a version alias)

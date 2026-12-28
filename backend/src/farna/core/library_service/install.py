@@ -59,7 +59,13 @@ from farna.core.licence_gate.scanner import collect_dependencies
 from farna.core.licence_gate.verdict import Finding, evaluate
 from farna.core.secret_use import SecretUseActor
 from farna.core.team_visibility import install_visible_to_viewer
-from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
+from farna.core.wire_keys import CONFIG_JSON_KEY, OBSERVABILITY_ALERT, TRIGGER_TYPE_KEY, WEBHOOK
+from farna.core.workflow_import_export import (
+    BUNDLE_FORMAT_VERSION,
+    _non_executable_bundle_agent_binding_message,
+    materialize_import,
+    resolve_connector_type,
+)
 from farna.db.models.agent import Agent
 from farna.db.models.check import CHECK_TYPE_VALUES, Check
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
@@ -223,7 +229,7 @@ TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset(
 # ``ck_triggers_type`` DB CHECK enforces; a declaration naming anything else is
 # refused before any write so an install can never smuggle an unpersistable row.
 _KNOWN_TRIGGER_TYPES: frozenset[str] = frozenset(
-    {"manual", "webhook", "cron", "polling", "agent_signal", "ongoing", "slack_app_mention"},
+    {"manual", WEBHOOK, "cron", "polling", "agent_signal", "ongoing", "slack_app_mention", OBSERVABILITY_ALERT},
 )
 
 # Guidance for routes that build a pipeline DIRECTLY from a template, bypassing
@@ -629,7 +635,16 @@ async def _validate_trigger_declarations_pre_write(
     seen_names: set[str] = set()
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
-        _validate_trigger_config_keys(fields["config_json"], owner=owner, name=fields["name"])
+        _validate_trigger_config_keys(fields[CONFIG_JSON_KEY], owner=owner, name=fields["name"])
+        if fields[CONFIG_JSON_KEY].get("snapshot_id"):
+            raise CollectionInstallError(f"trigger '{fields['name']}' of '{owner}' cannot pin a snapshot_id: the installed pipeline has no snapshot to pin")
+        if fields[TRIGGER_TYPE_KEY] == OBSERVABILITY_ALERT:
+            from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+
+            try:
+                await resolve_alert_provider_from_config(session, config=fields[CONFIG_JSON_KEY], org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                raise CollectionInstallError(f"trigger {fields['name']!r} of {owner!r} is invalid: {exc.reason}") from exc
         selector = _validate_trigger_work_selector(fields["config_json"], owner=owner, name=fields["name"])
         await _validate_trigger_connector_scope(
             session,
@@ -735,6 +750,15 @@ async def _materialise_bundle_triggers(
     seen_names: set[str] = set()
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
+        if fields[TRIGGER_TYPE_KEY] == OBSERVABILITY_ALERT:
+            from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+
+            try:
+                provider = await resolve_alert_provider_from_config(session, config=fields[CONFIG_JSON_KEY], org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                raise CollectionInstallError(f"trigger {fields['name']!r} of {owner!r} is invalid: {exc.reason}") from exc
+            fields[TRIGGER_TYPE_KEY] = WEBHOOK
+            fields["alert_provider"] = provider
         trigger = Trigger(
             id=uuid.uuid4(),
             organisation_id=org_id,
@@ -1486,6 +1510,15 @@ def _build_bundle_from_pins(
     )
 
 
+def _reject_non_executable_agent_bindings(
+    graph_nodes: list[dict[str, Any]],
+    agents: list[dict[str, Any]],
+) -> None:
+    message = _non_executable_bundle_agent_binding_message(graph_nodes, agents)
+    if message is not None:
+        raise CollectionInstallError(message)
+
+
 def _assemble_bundle(
     *,
     graph_nodes: list[dict[str, Any]],
@@ -1507,6 +1540,7 @@ def _assemble_bundle(
     materialises pipelines/agents/schemas, never triggers) and creates the
     ``Trigger`` rows against the freshly created pipeline.
     """
+    _reject_non_executable_agent_bindings(graph_nodes, agents)
     return {
         "format_version": BUNDLE_FORMAT_VERSION,
         "pipeline": {
@@ -1697,6 +1731,9 @@ def _agent_bundle_entry(
         "retry_policy": content.get("retry_policy"),
         "token_budget": content.get("token_budget"),
         "kind": content.get("kind", "inline_llm"),
+        "is_executable": content.get("is_executable", True),
+        "parent_version_id": content.get("parent_version_id"),
+        "extends": copy.deepcopy(content.get("extends")),
         "agent_version_id": content.get("agent_version_id"),
         "agent_version": content.get("agent_version"),
         "agent_version_source": content.get(
@@ -1716,17 +1753,58 @@ def _agent_bundle_entry(
         "mcp_servers": copy.deepcopy(list(content.get("mcp_servers") or [])),
         "secret_refs": copy.deepcopy(list(content.get("secret_refs") or [])),
     }
+    _apply_agent_schema_refs(entry, content, schema_ids_by_slug)
+    _validate_agent_bundle_entry(pin, content, entry)
+    return entry
+
+
+def _apply_agent_schema_refs(
+    entry: dict[str, Any],
+    content: Mapping[str, Any],
+    schema_ids_by_slug: dict[str, str],
+) -> None:
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = content.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:
             entry[id_key] = schema_ids_by_slug[slug_ref]
+
+
+def _agent_primitive_label(
+    pin: LibraryPrimitive | SimpleNamespace,
+    content: Mapping[str, Any],
+    entry: Mapping[str, Any],
+) -> str:
+    for candidate in (
+        getattr(pin, "slug", None),
+        content.get("slug"),
+        getattr(pin, "name", None),
+        entry.get("name"),
+    ):
+        if candidate:
+            return str(candidate)
+    return "<unknown>"
+
+
+def _is_valid_agent_version(raw_version: Any) -> bool:
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int):
+        return False
+    return raw_version >= 1
+
+
+def _validate_agent_bundle_entry(
+    pin: LibraryPrimitive | SimpleNamespace,
+    content: Mapping[str, Any],
+    entry: dict[str, Any],
+) -> None:
     # A versioned library agent needs an explicit positive version number when
     # it declares snippet/file/secret composition; legacy entries simply omit it.
     raw_version = entry["agent_version"]
-    if raw_version is not None and (not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version < 1):
-        label = getattr(pin, "slug", None) or content.get("slug") or getattr(pin, "name", None) or entry.get("name") or "<unknown>"
+    if raw_version is not None and not _is_valid_agent_version(raw_version):
+        label = _agent_primitive_label(pin, content, entry)
         raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid agent_version")
-    return entry
+    if not isinstance(entry["is_executable"], bool):
+        label = _agent_primitive_label(pin, content, entry)
+        raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid is_executable")
 
 
 def _append_agent_pin(
@@ -1736,7 +1814,10 @@ def _append_agent_pin(
     schema_ids_by_slug: dict[str, str],
 ) -> None:
     """Contribute a standalone ``agent`` pin's definition and graph node."""
-    agents.append(_agent_bundle_entry(pin, schema_ids_by_slug))
+    entry = _agent_bundle_entry(pin, schema_ids_by_slug)
+    agents.append(entry)
+    if entry["is_executable"] is False:
+        return
 
     node_id = str(uuid.uuid4())
     graph_nodes.append(
@@ -1818,6 +1899,9 @@ def _template_agent_entry(
     )
     for key in (
         "kind",
+        "is_executable",
+        "parent_version_id",
+        "extends",
         "agent_version_id",
         "agent_version",
         "agent_version_source",
@@ -2018,23 +2102,32 @@ def schema_entity_fingerprint(
     )
 
 
+def _agent_entity_fingerprint_payload(agent: Agent, *, include_is_executable: bool) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "name": agent.name,
+        "description": agent.description,
+        "prompt_template": agent.prompt_template,
+        "connector_type_refs": agent.connector_type_refs,
+        "checks": agent.checks,
+        "retry_policy": agent.retry_policy,
+        "token_budget": agent.token_budget,
+        "input_schema_id": str(agent.input_schema_id) if agent.input_schema_id else None,
+        "output_schema_id": str(agent.output_schema_id) if agent.output_schema_id else None,
+        "input_schema_version": agent.input_schema_version,
+        "output_schema_version": agent.output_schema_version,
+    }
+    if include_is_executable:
+        payload["is_executable"] = bool(getattr(agent, "is_executable", True))
+    return payload
+
+
 def agent_entity_fingerprint(agent: Agent) -> str:
     """Content fingerprint of an installed agent entity."""
-    return _canonical_hash(
-        {
-            "name": agent.name,
-            "description": agent.description,
-            "prompt_template": agent.prompt_template,
-            "connector_type_refs": agent.connector_type_refs,
-            "checks": agent.checks,
-            "retry_policy": agent.retry_policy,
-            "token_budget": agent.token_budget,
-            "input_schema_id": str(agent.input_schema_id) if agent.input_schema_id else None,
-            "output_schema_id": str(agent.output_schema_id) if agent.output_schema_id else None,
-            "input_schema_version": agent.input_schema_version,
-            "output_schema_version": agent.output_schema_version,
-        }
-    )
+    return _canonical_hash(_agent_entity_fingerprint_payload(agent, include_is_executable=True))
+
+
+def legacy_agent_entity_fingerprint(agent: Agent) -> str:
+    return _canonical_hash(_agent_entity_fingerprint_payload(agent, include_is_executable=False))
 
 
 def check_entity_fingerprint(check_row: Check) -> str:

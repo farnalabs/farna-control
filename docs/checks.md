@@ -111,11 +111,13 @@ trusted to enforce.
 ## Built-in deterministic operators
 
 A `custom_function` check resolves its `function` name from
-`config["functions"]` (in-memory callables) first, then from the shipped
-built-in deterministic operator registry in
-`core/check_engine/builtin_operators.py`. Built-in operators
-are deterministic, need no model backend, and can be stored in a persisted check
-definition because the operator lives in code and the config is plain JSON.
+`config["functions"]` (callables supplied in-process at evaluation time; a JSON
+persisted definition cannot carry Python callables) first, then from the
+shipped built-in deterministic operator registry in
+`core/check_engine/builtin_operators.py`. A built-in operator is referenced by
+name in a persisted check definition because its implementation lives in code,
+so the persisted config stays plain JSON; built-in operators are deterministic
+and need no model backend.
 
 ### `set_relation`
 
@@ -154,8 +156,9 @@ values.
   operator config still fails closed when the operator is evaluated.
 
 The operator fails CLOSED: a malformed config, an unresolvable `left_field` or
-`right_field`, a value that is not a list, or a non-JSON element produces an
-`error` outcome (no verdict, `passed=false`). Empty lists are valid sets: an
+`right_field`, a value that is not a list, or a non-JSON-safe element (including
+a Python-only tuple or a mapping with non-string keys) produces an `error`
+outcome (no verdict, `passed=false`). Empty lists are valid sets: an
 empty left list is a subset of any list and disjoint with any list, and equals
 only an empty right list. A well-defined relation that does not hold produces a
 normal `fail` verdict (`score=0.0`). When the check's `failure_behaviour`

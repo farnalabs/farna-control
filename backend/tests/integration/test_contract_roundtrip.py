@@ -70,6 +70,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 import sqlalchemy
+from cryptography.fernet import Fernet
 from httpx import AsyncClient
 from sqlalchemy import text
 
@@ -77,6 +78,7 @@ from farna.auth.jwt import create_access_token, decode_principal
 from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
+from farna.settings import get_settings
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -451,6 +453,18 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
+        "path": "/api/v1/pipelines/{pipeline_id}/triggers",
+        "method": "post",
+        "operation_id": "create_trigger_api_v1_pipelines__pipeline_id__triggers_post",
+        "seed": "observability_alert_create",
+        "request_json": {
+            "name": "contract-observability-alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": "00000000-0000-0000-0000-0000000000c1"},
+        },
+        "expected_status": 201,
+    },
+    {
         # FAR-2924 added the scheduled activity-report export. It is a live
         # write against the fresh ``write_org`` (like the environment-profile
         # create sample) and returns ``ActivityReportScheduleResponse``.
@@ -559,6 +573,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "delete",
         "operation_id": "remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete",
     },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/polling",
+        "method": "patch",
+        "operation_id": "update_polling_config_api_v1_triggers__trigger_id__polling_patch",
+        "seed": "polling_trigger",
+        "request_json": {"poll_interval_seconds": 120},
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/ongoing",
+        "method": "patch",
+        "operation_id": "update_ongoing_config_api_v1_triggers__trigger_id__ongoing_patch",
+        "seed": "ongoing_trigger",
+        "request_json": {"scan_interval_seconds": 120},
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -586,6 +614,36 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/onboarding/runner-preflight",
         "method": "post",
         "operation_id": "runner_preflight_api_v1_onboarding_runner_preflight_post",
+    },
+    {
+        # FAR-3671 changed ``accept_invite``. A live call needs a freshly seeded
+        # invitation and consumes it, so the wire shape is pinned
+        # deterministically against ``AcceptInviteResponse``.
+        "path": "/api/v1/auth/accept-invite",
+        "method": "post",
+        "operation_id": "accept_invite_api_v1_auth_accept_invite_post",
+    },
+    {
+        # FAR-3671 swapped a permission literal for its constant in this
+        # handler signature; system-admin only, pinned deterministically.
+        "path": "/api/v1/admin/telemetry",
+        "method": "get",
+        "operation_id": "get_telemetry_status_api_v1_admin_telemetry_get",
+    },
+    {
+        "path": "/api/v1/admin/telemetry",
+        "method": "put",
+        "operation_id": "set_telemetry_status_api_v1_admin_telemetry_put",
+    },
+    {
+        "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock",
+        "method": "get",
+        "operation_id": "get_pipeline_snapshot_lock_api_v1_admin_pipelines__pipeline_id__snapshot_lock_get",
+    },
+    {
+        "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock/release",
+        "method": "post",
+        "operation_id": "release_pipeline_snapshot_lock_api_v1_admin_pipelines__pipeline_id__snapshot_lock_release_post",
     },
     {
         "path": "/api/v1/onboarding/starter-pipeline",
@@ -2147,6 +2205,16 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
         "token_type": "bearer",
     },
+    "/api/v1/auth/accept-invite": {
+        "detail": "Invitation accepted",
+        "existing_account": False,
+    },
+    "/api/v1/admin/telemetry": {"enabled": False},
+    "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock": {
+        "held": True,
+        "holders": [{"pid": 4242, "application_name": "farna", "state": "idle", "granted": True}],
+    },
+    "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock/release": {"released": 1, "pids": [4242]},
     # FAR-3325: the invite-token probe's VALID verdict is the only state that
     # carries identity, so it is the representative payload the deterministic
     # checks pin against ``AcceptInviteValidateResponse`` and the generated
@@ -2328,6 +2396,32 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
     },
+    "/api/v1/pipelines/{pipeline_id}/triggers": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "name": "obs-alerts",
+        "trigger_type": "observability_alert",
+        "active": True,
+        "max_concurrent_runs": 1,
+        "daily_spend_limit": None,
+        "config_json": {},
+        "cron_expression": None,
+        "cron_timezone": None,
+        "last_fired_at": None,
+        "next_fire_at": None,
+        "in_flight": 0,
+        "streak_status": {
+            "enabled": False,
+            "streak": 0,
+            "threshold": 0,
+            "state": "unconfigured",
+            "deactivated_reason": None,
+            "last_outcomes": [],
+        },
+        "input_template": None,
+    },
+    "/api/v1/triggers/{trigger_id}/polling": {"id": "00000000-0000-0000-0000-000000000010", "active": True},
+    "/api/v1/triggers/{trigger_id}/ongoing": {"id": "00000000-0000-0000-0000-000000000010", "active": True},
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
@@ -6024,20 +6118,18 @@ async def _seed_tier_backend_mapping_install(
     return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
 
 
-async def _seed_webhook_trigger(
-    url: str,
+_TRIGGER_CONFIG_SEEDS = {"polling_trigger": "polling", "ongoing_trigger": "ongoing"}
+
+
+async def _seed_minimal_pipeline(
     db_engine: Any,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
-) -> str:
-    """Seed a runnable pipeline + an HMAC-protected webhook trigger.
-
-    The pipeline carries the minimal manual node ``create_snapshot_from_live_graph``
-    needs; the trigger stores the sample's HMAC secret so the signed delivery
-    authenticates. Returns the sample URL with ``{trigger_id}`` filled in.
-    """
+    *,
+    name_prefix: str,
+) -> uuid.UUID:
+    """Seed a runnable pipeline carrying the minimal manual node."""
     pipeline_id = uuid.uuid4()
-    trigger_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         from tests.helpers.run_binding import insert_local_profile
 
@@ -6053,26 +6145,83 @@ async def _seed_webhook_trigger(
             {
                 "id": str(pipeline_id),
                 "oid": str(org_id),
-                "name": f"contract-webhook-{pipeline_id.hex[:8]}",
+                "name": f"{name_prefix}-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
                 "profile": str(profile_id),
             },
         )
+    return pipeline_id
+
+
+async def _seed_webhook_trigger(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    trigger_type: str = "webhook",
+) -> str:
+    """Seed a runnable pipeline + an HMAC-protected webhook trigger.
+
+    The pipeline carries the minimal manual node ``create_snapshot_from_live_graph``
+    needs; the trigger stores the sample's HMAC secret so the signed delivery
+    authenticates. Returns the sample URL with ``{trigger_id}`` filled in.
+    """
+    pipeline_id = await _seed_minimal_pipeline(db_engine, org_id, account_id, name_prefix="contract-webhook")
+    trigger_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind) VALUES (:id, :oid, :pid, :name, 'webhook', true, 1, (:config)::jsonb, :uid, 'run')",
+                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind, daily_spend_limit) VALUES (:id, :oid, :pid, :name, :trigger_type, true, 1, (:config)::jsonb, :uid, 'run', :spend_limit)",
             ),
             {
                 "id": str(trigger_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "name": f"contract-webhook-{trigger_id.hex[:8]}",
+                "trigger_type": trigger_type,
+                "spend_limit": 5 if trigger_type == "ongoing" else None,
                 "config": json.dumps({"hmac_secret": _WEBHOOK_HMAC_SECRET}),
                 "uid": str(account_id),
             },
         )
-    return url.replace("{trigger_id}", str(trigger_id))
+    return url.replace("{trigger_id}", str(trigger_id)).replace("{pipeline_id}", str(pipeline_id))
+
+
+async def _seed_observability_alert_create(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> tuple[str, str]:
+    """Seed a runnable pipeline + Sentry connector for the live trigger-create sample.
+
+    Returns the URL with ``{pipeline_id}`` filled and the connector's id string
+    (injected into the sample's ``config_json.connector_instance_id``).
+    """
+    pipeline_id = await _seed_minimal_pipeline(db_engine, org_id, account_id, name_prefix="contract-obs-alert")
+    connector_id = uuid.uuid4()
+    credentials = {
+        "token": "contract-sentry-token",
+        "webhook_signing_secret": "contract-sentry-client-secret",
+    }
+    ciphertext = Fernet(get_settings().fernet_key.encode()).encrypt(json.dumps(credentials).encode("utf-8"))
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status, visibility) VALUES (:id, :oid, :name, :ctype, :aid, :cred, (:config)::json, '[]'::json, 'active', 'org')",
+            ),
+            {
+                "id": str(connector_id),
+                "oid": str(org_id),
+                "name": f"contract-obs-sentry-{connector_id.hex[:8]}",
+                "ctype": "sentry",
+                "aid": str(account_id),
+                "cred": ciphertext,
+                "config": json.dumps({"organization": "contract", "base_url": "https://sentry.io"}),
+            },
+        )
+    return url.replace("{pipeline_id}", str(pipeline_id)), str(connector_id)
 
 
 async def _seed_run_start(
@@ -6304,6 +6453,14 @@ async def test_live_response_matches_openapi_and_generated_type(
         url = await _seed_tier_backend_mapping_install(url, db_engine, org_id, account_id)
     elif sample.get("seed") == "webhook_trigger":
         url = await _seed_webhook_trigger(url, db_engine, org_id, account_id)
+    elif sample.get("seed") == "observability_alert_create":
+        url, connector_instance_id = await _seed_observability_alert_create(url, db_engine, org_id, account_id)
+        request_json = {
+            **(request_json or {}),
+            "config_json": {"connector_instance_id": connector_instance_id},
+        }
+    elif sample.get("seed") in _TRIGGER_CONFIG_SEEDS:
+        url = await _seed_webhook_trigger(url, db_engine, org_id, account_id, _TRIGGER_CONFIG_SEEDS[sample["seed"]])
     elif sample.get("seed") == "refresh_session":
         # The refresh credential is the httpOnly cookie a real password login
         # mints; log in through the same API so the client carries that cookie.

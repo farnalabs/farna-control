@@ -113,6 +113,15 @@ class RateLimitConflictError(RuntimeError):
 PIPELINE_NOT_RUNNABLE_SKIP_REASON = "pipeline_not_runnable"
 
 
+SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON = "snapshot_pipeline_mismatch"
+
+
+class SnapshotPipelineMismatchError(RuntimeError):
+    def __init__(self, *, pipeline_id: uuid.UUID) -> None:
+        self.pipeline_id = pipeline_id
+        super().__init__("cannot create run: the requested snapshot does not belong to this pipeline")
+
+
 class PipelineNotRunnableError(RuntimeError):
     """Raised by ``create_run`` when the pipeline's lifecycle state refuses a run.
 

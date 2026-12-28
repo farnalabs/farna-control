@@ -28,7 +28,7 @@ from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.api.constants import MSG_INTERNAL_SERVER_ERROR
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     _get_engine,
@@ -50,6 +50,7 @@ from farna.core.error_tracking import ErrorIngestionService
 from farna.core.exceptions import (
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
     TriggersPausedError,
 )
 from farna.core.run_provenance import run_provenance_fields
@@ -514,6 +515,29 @@ async def _record_slack_rate_limit_refusal(
     )
 
 
+async def _record_slack_snapshot_mismatch(
+    exc: SnapshotPipelineMismatchError,
+    *,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID | None,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+) -> None:
+    _log.warning("slack.receive_event.snapshot_pipeline_mismatch trigger=%s pipeline=%s", trigger_id, exc.pipeline_id)
+    if org_id is None:
+        return
+    await _record_refused_delivery(
+        trigger_id=trigger_id,
+        org_id=org_id,
+        trigger_type="slack_app_mention",
+        validation_result="validation_failed",
+        error_detail=str(exc),
+        payload_hash=sha256_hex(raw_body),
+        raw_body=raw_body,
+        raw_payload=raw_payload,
+    )
+
+
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): the principal here
 # is OPTIONAL - the event authenticates with Slack's X-Slack-Signature, not a
 # Modulo credential, so there is no guaranteed actor for
@@ -685,6 +709,9 @@ async def receive_slack_event(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(exc),
         ) from exc
+    except SnapshotPipelineMismatchError as exc:
+        await _record_slack_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
+        raise snapshot_mismatch_http(exc) from None
     except ProgrammingError:
         _log.exception(_CODE_SLACK_RECEIVE_EVENT)
         raise HTTPException(

@@ -76,12 +76,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     openssh-client \
     openssl \
     procps \
+    python3 \
     tini \
     unzip \
     vim-tiny \
     wget \
     xz-utils \
-    python3 \
     && rm -rf /var/lib/apt/lists/*
 
 

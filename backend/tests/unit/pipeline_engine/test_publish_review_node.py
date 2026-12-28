@@ -411,6 +411,24 @@ def test_human_gate_demoted_publish_posts_once_a_human_approves():
     assert refusal is None
 
 
+def test_human_gate_recommendation_cannot_raise_publish_above_earned_level():
+    state = {
+        "run_context": {
+            "_pipeline_default_autonomy": "manual_approval",
+            "_pipeline_max_autonomy": "fully_autonomous",
+            "autonomy_recommendation": "fully_autonomous",
+        }
+    }
+    refusal = prv._human_gate_refusal(
+        state,
+        node_id="pub",
+        binding=_node_def()["connector_binding"],
+        earned_live="manual_approval",
+        gating_enabled=True,
+    )
+    assert refusal is not None
+
+
 def test_human_gate_promotion_does_not_loosen_an_in_flight_run():
     # ADR 062 section 3: a promotion applies only to NEW runs. min(pinned-at-
     # start, live) keeps this run at the pinned manual level even though the

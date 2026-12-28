@@ -1,0 +1,25 @@
+-- Provenance: observed. Run on the install's app machine (flyctl ssh console), asyncpg, READ ONLY transaction,
+-- with app.organisation_id set to the test organisation. Real account and organisation ids are fixed placeholders.
+
+== BEFORE any SCIM write ==
+-- break_glass
+SELECT a.id, a.active, a.is_break_glass, m.role, m.organisation_id, m.deactivated_at, m.scim_deleted_at FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.is_break_glass;
+-- parameters: 00000000-0000-4000-8000-000000000001
+{"id": "00000000-0000-4000-8000-0000000000b9", "active": true, "is_break_glass": true, "role": "admin", "organisation_id": "00000000-0000-4000-8000-000000000001", "deactivated_at": null, "scim_deleted_at": null}
+
+
+== AFTER all captures, including the two SCIM requests aimed at the break-glass id ==
+-- break_glass
+SELECT a.id, a.active, a.is_break_glass, m.role, m.organisation_id, m.deactivated_at, m.scim_deleted_at FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.is_break_glass;
+-- parameters: 00000000-0000-4000-8000-000000000001
+{"id": "00000000-0000-4000-8000-0000000000b9", "active": true, "is_break_glass": true, "role": "admin", "organisation_id": "00000000-0000-4000-8000-000000000001", "deactivated_at": null, "scim_deleted_at": null}
+
+== AFTER the replays ==
+-- break_glass
+SELECT a.id, a.active, a.is_break_glass, m.role, m.organisation_id, m.deactivated_at, m.scim_deleted_at FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.is_break_glass;
+-- parameters: 00000000-0000-4000-8000-000000000001
+{"id": "00000000-0000-4000-8000-0000000000b9", "active": true, "is_break_glass": true, "role": "admin", "organisation_id": "00000000-0000-4000-8000-000000000001", "deactivated_at": null, "scim_deleted_at": null}
+
+-- redacted: some columns that were read, and one other query in the first batch, are not shown.
+-- derived: all three break_glass reads are identical, including the columns not shown (unchanged: True).
+-- derived from the live GET /Users?count=100 response before redaction (break-glass.json): {"totalResults": 5, "itemsPerPage": 5, "break_glass_id_present": false}

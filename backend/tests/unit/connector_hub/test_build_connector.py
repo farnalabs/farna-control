@@ -8,6 +8,8 @@ regression-tested automatically.
 """
 
 import asyncio
+import hashlib
+import hmac
 from typing import Any
 from unittest.mock import patch
 
@@ -22,10 +24,12 @@ from farna.connectors.base import (
     HealthResult,
 )
 from farna.connectors.ci_runner import GitHubActionsCIRunner, WoodpeckerCIRunner
+from farna.connectors.datadog import DatadogConnector
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.jira import JiraConnector
 from farna.connectors.plane import PlaneConnector
+from farna.connectors.sentry import SentryConnector
 from farna.core.connector_hub import _build_connector
 from tests.unit.connector_hub._fixtures import BUILD_CASES
 
@@ -301,3 +305,35 @@ def test_build_jira_missing_instance_and_base_url_raises() -> None:
 def test_build_unknown_type_raises() -> None:
     with pytest.raises(ValueError, match="Unknown connector type"):
         _build_connector("definitely-not-a-connector", {}, {})
+
+
+def test_build_sentry_passes_webhook_signing_secret_to_verifier() -> None:
+    """The hub passes the dedicated signing credential (never the REST token)."""
+    body = b"payload"
+    secret = "sentry-client-secret"
+    signing_sig = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    token_sig = hmac.new(b"sentry-api-token", body, hashlib.sha256).hexdigest()
+    connector = _build_connector(
+        "sentry",
+        {"organization": "acme"},
+        {"token": "sentry-api-token", "webhook_signing_secret": secret},
+    )
+    assert isinstance(connector, SentryConnector)
+    assert connector.verify_webhook_signature(body, {"Sentry-Hook-Signature": signing_sig}) is True
+    assert connector.verify_webhook_signature(body, {"Sentry-Hook-Signature": token_sig}) is False
+
+
+def test_build_datadog_passes_webhook_signing_secret_to_verifier() -> None:
+    """The hub passes the dedicated signing credential (never DD-API-KEY)."""
+    body = b"payload"
+    secret = "datadog-webhook-secret"
+    signing_sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    api_key_sig = "sha256=" + hmac.new(b"dd-api-key", body, hashlib.sha256).hexdigest()
+    connector = _build_connector(
+        "datadog",
+        {"site": "us"},
+        {"api_key": "dd-api-key", "application_key": "dd-app-key", "webhook_signing_secret": secret},
+    )
+    assert isinstance(connector, DatadogConnector)
+    assert connector.verify_webhook_signature(body, {"X-Datadog-Webhook-Signature": signing_sig}) is True
+    assert connector.verify_webhook_signature(body, {"X-Datadog-Webhook-Signature": api_key_sig}) is False

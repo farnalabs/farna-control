@@ -218,16 +218,27 @@ describe('CheckEditorView', () => {
         mocks: { $t: (key: string) => key },
       },
     })
+    await flush()
 
-    const vm = wrapper.vm as unknown as {
-      onDeterministicTypeChange: (value: string) => void
-      form: { check_type: string; config_json: string }
-    }
-    vm.onDeterministicTypeChange('custom_function')
-    await nextTick()
+    const mechanismSelect = wrapper.find('[data-testid="check-editor-check-type"]')
+    await mechanismSelect.trigger('click')
+    await flush()
+    const deterministicOption = wrapper.find('.p-select-option [data-value="deterministic"]')
+    await deterministicOption.trigger('mousedown')
+    await deterministicOption.trigger('click')
+    await flush()
 
-    expect(vm.form.check_type).toBe('custom_function')
-    const seeded = JSON.parse(vm.form.config_json) as {
+    const typeSelect = wrapper.find('[data-testid="check-editor-deterministic-type"]')
+    await typeSelect.trigger('click')
+    await flush()
+    const customFunctionOption = wrapper.find('.p-select-option [data-value="custom_function"]')
+    await customFunctionOption.trigger('mousedown')
+    await customFunctionOption.trigger('click')
+    await flush()
+
+    const textarea = wrapper.find('textarea[data-testid="check-editor-config"]')
+    expect(textarea.exists()).toBe(true)
+    const seeded = JSON.parse((textarea.element as HTMLTextAreaElement).value) as {
       function: string
       function_config: { left_field: string; right_field: string; relation: string }
     }

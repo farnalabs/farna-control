@@ -35,13 +35,23 @@ class ErrorCodeSpec:
     ``max_attempts`` (FAR-2562) is the class-level EXECUTION cap: the most
     executions of a run's graph this failure class may consume, the attempt that
     just failed included (so ``2`` means exactly one retry). ``None`` — the
-    default for every entry — means no class-specific cap: the run's retry
-    budgets alone bound the attempts, which is the pre-FAR-2562 behaviour.
+    default — means no class-specific cap: the run's retry budgets alone bound
+    the attempts. The capped entries are ``sandbox.no_output_json`` and the
+    harness infrastructure classes ``harness.executor_failed``,
+    ``harness.dispatch_failed``, ``harness.heartbeat_stale`` and
+    ``harness.worker_lost``, each capped at two executions.
 
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
-    non-retryable is never re-enabled by also carrying a cap. Only the run-level
-    retry decision reads it (``pipeline_engine.retry_policy``); presentation,
-    notification and analytics code continue to read ``retryable`` alone.
+    non-retryable is never re-enabled by also carrying a cap. Presentation,
+    notification and analytics code continue to read ``retryable`` alone. The
+    executor retry paths enforce the cap directly through
+    ``pipeline_engine.retry_policy`` (``_failure_class_attempt_cap`` /
+    ``_attempt_cap_reached``); the worker handoff re-run gate, the
+    heartbeat-stale slot-reconciliation reset and the dispatcher-reconcile
+    re-enqueue backstop enforce it through the shared rule
+    ``cron_helpers._spent_class_attempt_cap``. The watchdog retry path
+    (``_can_retry_after_policy``) does not consult it; direct terminalisation
+    writers grant no retry, so the cap does not apply to them.
     """
 
     error_class: str
@@ -417,6 +427,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Executor failed during dispatch.",
+        max_attempts=2,
     ),
     "harness.executor_heartbeat_lost": ErrorCodeSpec(
         error_class="harness",
@@ -429,6 +440,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Run was never dispatched.",
+        max_attempts=2,
     ),
     # FAR-604 P1: registered (and aliased in LEGACY_ALIASES as the raw
     # ``heartbeat_stale`` spelling the sweep writes) so the heartbeat-stale
@@ -442,6 +454,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Heartbeat stale past threshold; concurrency slot force-released by reconciliation.",
+        max_attempts=2,
     ),
     # FAR-1627: registered so the shutdown handoff's dotted spelling passes
     # through unchanged (never ``harness.unknown``) and analytics bucket it as
@@ -454,6 +467,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance=("Worker executing the run was shut down (deploy or restart); claim released and run handed back for re-dispatch."),
+        max_attempts=2,
     ),
     # FAR-2076: the reconcile re-enqueue backstop found a pending run whose
     # retry budget was already consumed, so it terminal-failed the row instead

@@ -1,5 +1,3 @@
-"""FAR-1706: MCP run-status governance posture reads through the shared composer."""
-
 from __future__ import annotations
 
 import uuid
@@ -11,7 +9,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from farna.api.mcp_tools import runs as mcp_runs_module
-from farna.core.governance_posture import REASON_POSTURE_READ_FAILED, serialize_governance_posture
+from farna.core.governance_posture import (
+    REASON_POSTURE_NOT_SUPPLIED,
+    REASON_POSTURE_READ_FAILED,
+    serialize_governance_posture,
+)
 from farna.core.run_field_provenance import serialize_run_agent_provenance
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -137,6 +139,21 @@ async def test_load_governance_posture_reads_frozen_snapshot_and_binding_records
     assert posture["egress_posture"]["value"]["posture"] == "enforced_by_substrate"
 
 
+async def test_load_governance_posture_marks_malformed_frozen_pins_unverifiable() -> None:
+    snapshot = _snapshot()
+    snapshot.environment_profile_pins_json = {"schemaVersion": 1, "leaves": {_NODE: "corrupt-leaf"}}
+    run = _run(snapshot)
+    binding_snapshot = _binding_snapshot(run)
+    session = _FakeSession(snapshot)
+    with (
+        patch("farna.binding_snapshot.load_run_binding_snapshot_in_session", AsyncMock(return_value=("rows",))),
+        patch("farna.core.binding_snapshot_render.render_binding_snapshot_payload", return_value=binding_snapshot),
+    ):
+        posture = await mcp_runs_module._load_governance_posture(session, run, _ORG)
+
+    assert posture["launched_config_verification"]["value"]["verification_state"] == "unverifiable"
+
+
 async def test_load_governance_posture_ignores_a_snapshot_from_another_organisation() -> None:
     foreign = _snapshot(org_id=uuid.uuid4())
     run = _run(None)
@@ -180,9 +197,9 @@ async def test_load_governance_posture_logs_and_degrades_when_the_frozen_read_fa
     warning.assert_called_once()
     assert posture["requested_target"]["provenance_class"] == "unavailable"
     assert posture["credential_scope"]["provenance_class"] == "unavailable"
-    assert posture["credential_scope"]["reason"] == "The run's frozen snapshot records could not be read for this governance posture."
-    assert posture["egress_posture"]["reason"] == "The run's frozen snapshot records could not be read for this governance posture."
-    assert posture["launched_config_verification"]["reason"] == "The run's frozen snapshot records could not be read for this governance posture."
+    assert posture["credential_scope"]["reason"] == REASON_POSTURE_READ_FAILED
+    assert posture["egress_posture"]["reason"] == REASON_POSTURE_READ_FAILED
+    assert posture["launched_config_verification"]["reason"] == REASON_POSTURE_READ_FAILED
 
 
 async def test_load_governance_posture_propagates_programming_error() -> None:
@@ -243,5 +260,6 @@ def test_run_status_base_composes_an_honest_default_posture_when_not_supplied() 
     assert posture["run_id"] == str(run.id)
     assert posture["requested_target"]["provenance_class"] == "unavailable"
     assert posture["credential_scope"]["provenance_class"] == "unavailable"
-    assert posture["credential_scope"]["reason"] == REASON_POSTURE_READ_FAILED
-    assert posture["run_scope"]["reason"] == REASON_POSTURE_READ_FAILED
+    assert posture["credential_scope"]["reason"] == REASON_POSTURE_NOT_SUPPLIED
+    assert posture["run_scope"]["reason"] == REASON_POSTURE_NOT_SUPPLIED
+    assert posture["egress_posture"]["reason"] == REASON_POSTURE_NOT_SUPPLIED

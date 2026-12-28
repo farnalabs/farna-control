@@ -1,18 +1,19 @@
 name: "Bundle: single-install artifact (bundle-v*)"
 
 # FAR-670 -- P1a bundle pipeline for the single-install native distribution
-# (ADR 031). This workflow is a reusable workflow_call invoked by
-# release-unified.yml (FAR-1869). It builds the linux-amd64 tar.gz artifact,
-# generates SHA256SUMS and signs the release manifest.
+# (ADR 031). release-unified.yml invokes it as a reusable workflow_call for the
+# cut/recut and rehearsal paths (FAR-1869) and dispatches it for the promote
+# publish (FAR-3108). It builds the linux-amd64 tar.gz artifact, generates
+# SHA256SUMS and signs the release manifest.
 #
-# FAR-3105 adds two publication shapes, both reusing this ONE build:
-#   * workflow_call with `publish_release: true` - the promote path in
-#     release-unified.yml publishes the bundle-v* GitHub Release and tag from
-#     this run's artefacts. If bundle-v<version> already exists, the build is
-#     skipped and the published assets are verified instead.
-#   * workflow_dispatch - the documented post-hoc recovery for an ALREADY
-#     promoted version (no new cut, no new RC). Same verify-if-published
-#     behaviour, then publishes when it is absent.
+# FAR-3105 adds the publish path, reusing this ONE build: the promote path in
+# release-unified.yml dispatches this workflow with `publish_release: true`
+# (FAR-3108) to publish the bundle-v* GitHub Release and tag from this run's
+# artefacts, and the post-hoc recovery for an ALREADY promoted version (no new
+# cut, no new RC) uses the same `workflow_dispatch` entry point. If
+# bundle-v<version> already exists, the build is skipped and the published
+# assets are verified instead. A `workflow_call` with `publish_release: true`
+# remains supported for an inline caller, though no current caller sets it.
 # The cut/recut caller passes no `publish_release`, so its contract is
 # unchanged: it always builds and release-unified.yml publishes.
 
@@ -42,7 +43,7 @@ on:
         required: false
         default: true
       publish_release:
-        description: "Publish (or, when bundle-v<version> already exists, verify) the bundle-v* GitHub Release from this run. The cut/recut caller leaves this false; promote sets it true."
+        description: "Publish (or, when bundle-v<version> already exists, verify) the bundle-v* GitHub Release from this run. The cut/recut caller leaves this false; the promote dispatch (workflow_dispatch) and the recovery set it true."
         type: boolean
         required: false
         default: false
@@ -93,8 +94,8 @@ on:
 
 concurrency:
   # FAR-3105: keyed on the version alone, not on the caller workflow, so a
-  # promote call and a manual dispatch for the same version serialize instead of
-  # racing to build/publish the same bundle-v release.
+  # promote dispatch and a manual dispatch for the same version serialize instead
+  # of racing to build/publish the same bundle-v release.
   group: bundle-${{ inputs.version }}
   cancel-in-progress: false
 
@@ -107,7 +108,7 @@ permissions:
 
 jobs:
   existing-release:
-    # FAR-3105: only the publish path (a promote caller or a manual dispatch)
+    # FAR-3105: only the publish path (a promote dispatch or a manual dispatch)
     # may reuse a published release. The cut/recut caller passes no
     # `publish_release`, so this job is skipped there and the contract is
     # unchanged. Detection lives in scripts/bundle_release_state.py so the
@@ -1543,8 +1544,8 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # FAR-3105: publish the bundle-v* GitHub Release from THIS run's artefacts.
-  # Called by the promote path in release-unified.yml, and by the dispatch
-  # recovery for an already-promoted version. The build itself is the `bundle`
+  # Called by the promote-bundle dispatch from release-unified.yml, and by the
+  # dispatch recovery for an already-promoted version. The build itself is the `bundle`
   # job above (the single implementation); this job only attests and publishes,
   # in the cut path's order: every binary asset first, then SHA256SUMS, then the
   # manifest, then its signature LAST. It never overwrites an existing release -

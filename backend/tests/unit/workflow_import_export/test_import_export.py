@@ -980,6 +980,7 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "retry_policy": {"on": ["failure"], "max_retries": 1},
             "token_budget": 100,
             "kind": "inline_llm",
+            "is_executable": True,
         }
     ]
     assert bundle["schemas"] == [
@@ -1145,6 +1146,7 @@ async def test_export_pipeline_bundle_agent_without_refs(monkeypatch: pytest.Mon
             "retry_policy": {},
             "token_budget": None,
             "kind": "inline_llm",
+            "is_executable": True,
         }
     ]
     assert not bundle["schemas"]
@@ -1697,6 +1699,12 @@ def _no_existing_schema_result() -> MagicMock:
     return result
 
 
+def _empty_rows_result() -> MagicMock:
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    return result
+
+
 async def test_materialize_rejects_unsupported_format_version() -> None:
     bundle = _make_bundle(format_version="99")
     with pytest.raises(ValueError, match="Unsupported bundle format version"):
@@ -1774,7 +1782,7 @@ async def test_materialize_syncs_node_agent_commands_into_bound_agent_row(
     empty_rows = MagicMock()
     empty_rows.all.return_value = []
     empty_rows.scalars.return_value = []
-    fake_session = _FakeSession(agent_row_result, agent_fetch, empty_rows, empty_rows)
+    fake_session = _FakeSession(_empty_rows_result(), agent_row_result, agent_fetch, empty_rows, empty_rows)
     await materialize_import(
         fake_session,
         _ORG_ID,
@@ -1870,7 +1878,7 @@ async def test_materialize_rejects_a_script_node_whose_bound_agent_commands_conf
 
     # WRITE path: the import must reach the SAME verdict before persisting.
     with pytest.raises(ValueError, match="mutually exclusive") as write_exc:
-        await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+        await materialize_import(_FakeSession(_empty_rows_result(), agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
     # FAR-3203: the bundle node carried only ``script_command``; the conflicting
     # ``agent_commands`` came from the bound Agent, so the refusal names the row
     # the author has to fix.
@@ -1911,7 +1919,7 @@ async def test_materialize_never_syncs_a_pre_existing_agent_the_bundle_does_not_
         agents=[],
     )
 
-    await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+    await materialize_import(_FakeSession(_empty_rows_result()), _ORG_ID, _ACCOUNT_ID, bundle)
 
     created["agent"].assert_not_awaited()
     sync_mock.assert_awaited_once()
@@ -1994,7 +2002,7 @@ async def test_materialize_strips_malformed_node_agent_commands_before_the_sync(
         ],
     )
 
-    result = await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+    result = await materialize_import(_FakeSession(_empty_rows_result(), agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
 
     imported_nodes = created["pipeline"].return_value.graph_nodes_json
     assert len(imported_nodes) == 1
@@ -2128,7 +2136,7 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
             }
         ],
     )
-    result = await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    result = await materialize_import(_FakeSession(_empty_rows_result(), _no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
 
     assert not result["warnings"]
     assert result["pipeline_id"] == str(created["pipeline"].return_value.id)
@@ -2294,7 +2302,7 @@ async def test_materialize_rewires_connector_binding_overrides(monkeypatch: pyte
         edges=[],
     )
     await materialize_import(
-        _FakeSession(_no_existing_schema_result()),
+        _FakeSession(_empty_rows_result(), _no_existing_schema_result()),
         _ORG_ID,
         _ACCOUNT_ID,
         bundle,
@@ -3448,3 +3456,72 @@ async def test_materialize_import_denies_versioned_agent_secret_refs_without_sec
     )
     with pytest.raises(PermissionDenied, match=r"secret\.use"):
         await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
+def test_agent_export_dicts_carry_is_executable() -> None:
+    agent = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Blueprint",
+        description="desc",
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        prompt_template="Base role.",
+        model_backend_id=None,
+        connector_type_refs=[],
+        checks=[],
+        retry_policy={},
+        token_budget=None,
+        kind="inline_llm",
+        template_id=None,
+        agent_commands=None,
+        is_executable=False,
+    )
+    assert mod._agent_export_dict(agent)["is_executable"] is False
+    assert mod._v2_agent_entry(agent)["is_executable"] is False
+
+
+async def test_materialize_rejects_graph_node_bound_to_non_executable_bundle_agent() -> None:
+    export_agent_id = uuid.uuid4()
+    bundle = _make_bundle(
+        pipeline={
+            "name": "Imported",
+            "description": "d",
+            "graph_nodes_json": [
+                {
+                    "id": str(uuid.uuid4()),
+                    "node_type": "agent",
+                    "agent_id": str(export_agent_id),
+                }
+            ],
+            "retry_policy": {},
+            "node_timeout_seconds": 900,
+            "run_context_defaults": {},
+        },
+        agents=[
+            {
+                "id": str(export_agent_id),
+                "name": "Blueprint Agent",
+                "prompt_template": "Base role.",
+                "kind": "inline_llm",
+                "is_executable": False,
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="non-executable blueprint agent"):
+        await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)
+
+
+def test_reject_non_executable_bundle_agent_bindings_covers_node_shapes() -> None:
+    agents: list[dict[str, Any]] = [
+        {"id": "bp", "name": "Blueprint", "is_executable": False},
+        {"id": "ex", "name": "Executable", "is_executable": True},
+    ]
+    mod._reject_non_executable_bundle_agent_bindings(
+        ["not-a-node", {"id": "no-agent"}, {"id": "exec-bound", "agent_id": "ex"}],
+        agents,
+    )
+    with pytest.raises(ValueError, match="Blueprint") as exc_info:
+        mod._reject_non_executable_bundle_agent_bindings([{"id": "bp-bound", "agent_id": "bp"}], agents)
+    assert "bp-bound" in str(exc_info.value)

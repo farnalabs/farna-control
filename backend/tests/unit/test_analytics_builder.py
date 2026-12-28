@@ -2048,3 +2048,29 @@ def test_docker_error_alias_filter_and_dimension_agree() -> None:
     assert "DockerError" in known_error_codes()
     _unknown_stmt, unknown_params = build_facts_query(_query(error_code="harness.unknown"))
     assert "DockerError" in unknown_params["error_codes"]
+
+
+class TestObservabilityAlertAnalyticsProvenance:
+    def test_observability_alert_filter_matches_alert_provider_rows(self) -> None:
+        stmt, _params = build_facts_query(_query(trigger_type=AnalyticsTriggerType.OBSERVABILITY_ALERT))
+        sql = str(stmt.compile(dialect=postgresql.dialect()))
+        assert "alert_provider IS NOT NULL" in sql
+
+    def test_webhook_filter_excludes_observability_alert_rows(self) -> None:
+        stmt, params = build_facts_query(_query(trigger_type=AnalyticsTriggerType.WEBHOOK))
+        sql = str(stmt.compile(dialect=postgresql.dialect()))
+        assert "alert_provider IS NULL" in sql
+        assert params["trigger_type"] == "webhook"
+        assert "'webhook'" not in sql
+
+    def test_trigger_type_dimension_groups_on_the_logical_type(self) -> None:
+        stmt, _params = build_facts_query(
+            _query(dimension=AnalyticsDimension.TRIGGER_TYPE),
+        )
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        assert "CASE WHEN" in sql
+        assert "alert_provider IS NOT NULL" in sql
+        assert "ELSE run_daily_facts.trigger_type" in sql
+        assert "AS trigger_type" in sql
+        assert "observability_alert" in compiled.params.values()

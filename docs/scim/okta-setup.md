@@ -1,11 +1,16 @@
 # Okta SCIM 2.0 setup guide (DRAFT)
 
-> **Status: DRAFT. Not validated.** This guide is pending the FAR-3239 Okta
-> conformance run. No live Okta tenant has driven this surface yet, so do not
-> present this guide as validated. Any step marked **verify in the FAR-3239
-> run** must be confirmed against the real Okta tenant before this guide is
-> published or sent to an operator. SCIM is disabled by default and planned for
-> Beta; see [provisioning.md](provisioning.md).
+> **Status: DRAFT. Partly checked, not validated.** A live Okta tenant drove
+> user create, update, deactivate and reactivate and group create on 2026-12-27
+> (see the [evidence manifest](evidence/2026-12-27-okta/evidence-manifest.md)).
+> Group membership updates failed then; the live re-run on 2026-12-28 passed,
+> and member removal, group rename and group delete were observed (see the
+> [second manifest](evidence/2026-12-28-okta/evidence-manifest.md)). Adding a new
+> member by `PATCH` has not been observed. A removal
+> made while pushes are failing may never be re-sent (FAR-3656, section 6).
+> Console labels and menu paths were not recorded. Any step marked **verify in
+> the FAR-3239 run** is still unconfirmed. SCIM is disabled by default and
+> planned for Beta; see [provisioning.md](provisioning.md).
 
 This guide walks an operator through configuring Okta SCIM 2.0 provisioning
 against a self-hosted Farna Control install. Routes, payloads and limits come
@@ -191,12 +196,13 @@ Expected: `201`, `Content-Type: application/scim+json`, `active` true. A
 repeated POST with the same `externalId` returns `200` with the existing
 resource.
 
-Deactivate (`PATCH /scim/v2/Users/{id}`):
+Deactivate (`PATCH /scim/v2/Users/{id}`). Okta sends a `replace` with no `path`
+(observed):
 
 ```json
 {
   "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-  "Operations": [{"op": "replace", "path": "active", "value": false}]
+  "Operations": [{"op": "replace", "value": {"active": false}}]
 }
 ```
 
@@ -204,10 +210,12 @@ Expected: `200`; a following `GET` returns `200` with `active` false and the
 user stays in `GET /Users`; an `active eq true` filter excludes the user while
 `active eq false` matches it.
 
-Reactivate the same way with `"value": true`. Expected: `200`; a following
+Reactivate the same way with `"active": true`. Expected: `200`; a following
 `GET` shows `active` true. A revival never lifts an operator-level ban.
 
-Delete (`DELETE /scim/v2/Users/{id}`). Expected: `204`; a following `GET` by id
+Delete (`DELETE /scim/v2/Users/{id}`). Okta deactivates users and does not send
+this (operator-reported), so a user removed in Okta stays visible and inactive.
+If another client sends it, expected: `204`; a following `GET` by id
 returns `404` with a SCIM error envelope and the user is absent from lists. A
 repeated DELETE is an idempotent `204`.
 
@@ -221,9 +229,9 @@ Filters Okta uses (all return `200` with the matching resource or resources):
 An unsupported filter returns `400` with `scimType: invalidFilter` and no
 resource data.
 
-Okta profile update: Okta sends PATCH operations with `add`, `replace` or
-`remove` (case-insensitive). Every attribute name is resolved against the
-schema; an unknown path returns `400` with `scimType: invalidPath`, and an
+Okta profile update: Okta sends the whole user with `PUT /scim/v2/Users/{id}`
+(observed). For PATCH requests (`add`, `replace` or `remove`, case-insensitive)
+every attribute name is resolved against the schema; an unknown path returns `400` with `scimType: invalidPath`, and an
 unsupported verb returns `400` with `scimType: invalidSyntax`.
 
 ## 6. Group push
@@ -234,7 +242,14 @@ unsupported verb returns `400` with `scimType: invalidSyntax`.
 2. Okta creates a group with `POST /scim/v2/Groups` and a `displayName`. That
    group maps to one Farna Control team in the target organisation. A duplicate
    live `displayName` returns `409` with `scimType: uniqueness`.
-3. Members are added and removed with PATCH:
+3. Okta sends the members on the create, then a member `PATCH` whose entries
+   carry `display`, and a path-less `replace` echoing the group's own `id`
+   (observed). Builds without PR #4835 answered both with `400`; the live re-run
+   on 2026-12-28 got `200` for both. Both live `add` requests named users who
+   were already members, so adding a new member by `PATCH` has **not** been
+   observed against real Okta. Okta removes a member with the value
+   selector below and renames a group with the same path-less `replace`
+   (observed). The PATCH forms the server accepts:
    - Add: `{"op": "add", "path": "members", "value": [{"value": "<user-id>"}]}`
    - Remove by value selector:
      `{"op": "remove", "path": "members[value eq \"<user-id>\"]"}`
@@ -246,7 +261,19 @@ unsupported verb returns `400` with `scimType: invalidSyntax`.
    from the Okta payload.
 6. Group membership is org-scoped: one SCIM group maps to one team, with no
    fan-out to multiple teams.
-7. `DELETE /scim/v2/Groups/{group_id}` removes the team and returns `204`.
+7. `DELETE /scim/v2/Groups/{group_id}` removes the team and returns `204`
+   (observed from Okta).
+
+Known gaps, both observed against a live tenant:
+
+- **Check membership after a failed push (FAR-3656).** A member removed in Okta
+  while pushes were failing was not re-sent by "Retry All Groups", and stayed in
+  the Farna Control group until added and removed again in Okta
+  (operator-reported). Okta's "Push Now" has not been tested. After any failed
+  push, compare the team's members with the Okta group.
+- A group's `meta.lastModified` did not change when members were removed
+  (FAR-3658), so do not use it to confirm a removal arrived. Its behaviour when a
+  new member is added has not been observed.
 
 ## 7. Record the conformance evidence
 
@@ -270,15 +297,13 @@ tenant id to a fixture or a repository file.
 
 ## Verify in the FAR-3239 run
 
-These items need confirmation against the real Okta tenant and must not be
-presented as validated until then:
+Still unconfirmed against the real Okta tenant:
 
 - Every Okta admin console label, menu path and step in sections 2 and 6.
-- The Okta unique-identifier option and the attribute mapping UI.
-- Okta's handling of the `/scim/v2` base path and bearer token field.
-- Okta group push behaviour, including the PATCH form it emits for member
-  additions and removals.
-- The Okta provisioning log format and the full-cycle exchange captured by
-  `scim_conformance`.
-- The status of AC1, AC3 to AC12 and AC14 in [baseline.md](baseline.md), which
-  remain **blocked** until the live capture is recorded.
+- The Okta unique-identifier option and the attribute mapping UI. The recording
+  shows only that Okta looks users up with `userName eq` and sends its user id as
+  `externalId`.
+- Adding a new member to an already pushed group by `PATCH`.
+- Whether Okta's "Push Now" re-sends a removal that failed to push (FAR-3656).
+- The Okta provisioning log format.
+- The criteria in [baseline.md](baseline.md), all still **blocked**.

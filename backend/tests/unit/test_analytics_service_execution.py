@@ -436,6 +436,15 @@ class TestExportFilters:
         assert len(conditions) == 8  # org, date_from, date_to + 5 optional filters
         assert needs_join is False  # no team boundary → no Pipeline join needed
 
+    def test_observability_alert_filter_uses_alert_provider(self) -> None:
+        from_, to_ = self._bounds()
+        params = svc.AnalyticsParams(trigger_type=svc.AnalyticsTriggerType.OBSERVABILITY_ALERT)
+        conditions, bind, needs_join = _export_filters(org_id=_ORG, params=params, effective_from=from_, effective_to=to_)
+        assert "trigger_type" not in bind
+        assert len(conditions) == 4
+        assert "alert_provider IS NOT NULL" in str(conditions[-1])
+        assert needs_join is False
+
     def test_check_failed_status_filter_uses_legacy_storage_spelling(self) -> None:
         from_, to_ = self._bounds()
         params = svc.AnalyticsParams(status=AnalyticsStatus.CHECK_FAILED)

@@ -630,7 +630,11 @@ below 1.
   chart README "Running multiple `saq-runner` replicas"). Run the proof locally
   with `bash scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence`
   (allow for the five-minute reconciler tick; socket-proxy mode also runs the
-  crash-induced orphan proof described below).
+  crash-induced orphan proof described below). The three kind-hosted CI jobs
+  run on `ubicloud-standard-4`: all three failed on `ubicloud-standard-2` at
+  `kind load` with `no space left on device` importing the dependency image
+  archive (observed 2026-12-28), so the smaller runner cannot hold the built
+  backend/frontend images together with the three kind nodes.
 - **TLS-only remote Docker endpoint inside the Helm runner-replica kind rehearsal**
   (`scripts/helm-runner-replicas-test.sh --mode tls`, the `runner-tls` job in
   `.github/workflows/helm-runner-replicas.yml`). Observed on dev-1

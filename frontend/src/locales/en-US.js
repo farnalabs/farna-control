@@ -704,6 +704,8 @@ export default {
       "table_view": "Table view",
       "card_view": "Card view",
       "archived": "Archived",
+      "show_archived": "Show archived",
+      "showing_first_loaded_of_total": "Showing {loaded} of {total} pipelines. Folder counts reflect the loaded pipelines only.",
       "no_description": "No description",
       "folders": "Folders",
       "all_pipelines": "All Pipelines",
@@ -2083,7 +2085,7 @@ export default {
       "max_duration_s": "Max Duration (s)",
       "max_autonomy_level": "Autonomy ceiling",
       "max_autonomy_level_inherit": "Inherit pipeline default",
-      "max_autonomy_level_hint": "Hard cap on any agent autonomy recommendation. Recommendations can lower autonomy, but cannot raise it above this ceiling (or the pipeline default when inherited) unless you raise the ceiling here.",
+      "max_autonomy_level_hint": "Agent recommendations can lower autonomy, but cannot raise it above this ceiling (the default level if inherited). With autonomy gating on and an earned level set, they cannot raise it above the earned level either.",
       "governance_visibility_label": "Governance visibility",
       "governance_autonomy_chip": "Ceiling: {level}",
       "governance_autonomy_label": "Autonomy ceiling: {level}",
@@ -2576,6 +2578,7 @@ export default {
       "trigger_ongoing": "Ongoing",
       "trigger_correction": "Correction",
       "trigger_rerun": "Rerun",
+      "trigger_observability_alert": "Observability Alert",
     },
     "AuthCallbackView": {
       "signing_in": "Signing you in..."
@@ -4184,7 +4187,9 @@ export default {
       "template_agents": "Template Agent definitions ({count})",
       "creating": "Creating...",
       "cancel": "Cancel",
-      "pipeline_ready": "{name} is ready."
+      "pipeline_ready": "{name} is ready.",
+      "model_backend": "Model backend",
+      "model_backend_placeholder": "Select a model backend"
     },
     "SettingsMcpView": {
       "mcp_configuration": "MCP Configuration",
@@ -5256,6 +5261,7 @@ export default {
       "polling": "Polling",
       "agent_signal": "Agent Signal",
       "manual": "Manual",
+      "observability_alert": "Observability Alert",
       "type_label": "Type",
       "url": "URL",
       "url_placeholder": "https://example.com/webhook",
@@ -5271,6 +5277,7 @@ export default {
       "input_template_placeholder": "{'{'} \"key\": \"value\" {'}'}",
       "connector_instance_id": "Connector Instance ID",
       "connector_instance_id_placeholder": "uuid",
+      "connector_instance_id_required": "Connector Instance ID is required for observability alert triggers.",
       "query": "Query",
       "query_placeholder": "SELECT * FROM table WHERE status = 'pending'",
       "poll_interval_seconds": "Poll Interval (seconds)",
@@ -5376,6 +5383,7 @@ export default {
       "cron": "Cron",
       "polling": "Polling",
       "ongoing": "Ongoing",
+      "observability_alert": "Observability Alert",
       "result": "Result",
       "accepted": "Accepted",
       "passed": "Passed",
@@ -7412,6 +7420,7 @@ export default {
       "ongoing": "Ongoing",
       "correction": "Correction",
       "slack_app_mention": "Slack Mention",
+      "observability_alert": "Observability Alert",
       "rerun": "Rerun"
     },
     "heartbeat": {

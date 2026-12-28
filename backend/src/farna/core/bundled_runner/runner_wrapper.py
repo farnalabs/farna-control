@@ -85,7 +85,6 @@ _BUNDLE_KEYS = frozenset({"schemaVersion", "agentId", "agentVersionId", "harness
 _BUNDLE_FILE_KEYS = frozenset({"path", "content"})
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _PERSONA_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-_BOOTSTRAPPER_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _BOOTSTRAPPER_CODE_RE = re.compile(r"\b(F\d{3}_[A-Z0-9_]+)\b")
 _TOKEN_RE = re.compile(r"abg_[A-Za-z0-9_-]{20,}")
 _SECRET_REFERENCE_RE = re.compile(r"(?i)(?:secretref://|\{\{\s*secrets\.|\"(?:secretref|secretrefs|secret_ref|secret_refs|vaultkey|vaultkeys|vault_key|vault_keys)\"\s*:)")
@@ -271,8 +270,35 @@ def _probe_bootstrapper() -> tuple[str | None, str | None]:
         return None, None
     if result.returncode != 0:
         return None, None
-    match = _BOOTSTRAPPER_VERSION_RE.search((result.stdout or "") + (result.stderr or ""))
-    return path, match.group(0) if match else None
+    return path, _extract_bootstrapper_version((result.stdout or "") + (result.stderr or ""))
+
+
+def _digit_run_end(text: str, start: int) -> int:
+    end = start
+    while end < len(text) and text[end].isdecimal():
+        end += 1
+    return end
+
+
+def _parse_version_at(text: str, start: int) -> str | None:
+    position = start
+    for _ in range(2):
+        position = _digit_run_end(text, position)
+        if position + 1 >= len(text) or text[position] != "." or not text[position + 1].isdecimal():
+            return None
+        position += 1
+    return text[start : _digit_run_end(text, position)]
+
+
+def _extract_bootstrapper_version(text: str) -> str | None:
+    """Return the first ``major.minor.patch`` version in *text*, else ``None``."""
+    for start in range(len(text)):
+        precedes_digit = start > 0 and text[start - 1].isdecimal()
+        if text[start].isdecimal() and not precedes_digit:
+            version = _parse_version_at(text, start)
+            if version is not None:
+                return version
+    return None
 
 
 def _parse_version(version: str) -> tuple[int, int, int]:
@@ -367,7 +393,7 @@ def _verify_and_parse_bundle(raw: bytes, manifest: RunnerManifest) -> dict[str, 
         raise WrapperError(_ERR_AGENT_BUNDLE_INVALID, "bundle response must not start with a BOM")
     try:
         payload = json.loads(text, object_pairs_hook=_strict_object, parse_constant=_reject_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except ValueError as exc:
         raise WrapperError(_ERR_AGENT_BUNDLE_INVALID, "bundle response is not strict JSON") from exc
     if not isinstance(payload, dict) or set(payload.keys()) != _BUNDLE_KEYS:
         raise WrapperError(_ERR_AGENT_BUNDLE_INVALID, "bundle must contain exactly the schema fields")
@@ -458,7 +484,7 @@ def _run_bootstrapper(manifest: RunnerManifest, output_dir: Path, bootstrapper_p
         manifest.persona,
     ]
     try:
-        result = subprocess.run(  # noqa: S603 - resolved bootstrapper binary, fixed argv
+        result = subprocess.run(  # noqa: S603 - resolved bootstrapper binary with fixed argv
             command,
             cwd=output_dir,
             env=_bootstrapper_env(),

@@ -1040,6 +1040,10 @@ async def test_mcp_graph_writer_syncs_agent_rows_before_the_graph_write() -> Non
         def scalar_one_or_none(self) -> Any:
             return pipeline
 
+    class _EmptyScalars(list[Any]):
+        def all(self) -> list[Any]:
+            return []
+
     class _AgentQueryResult:
         """FAR-3144: the FAR-3144 overlay loader issues a second ``execute`` (the
         bound-Agent select) after the sync. It reads ``scalars().all()``, which
@@ -1048,7 +1052,7 @@ async def test_mcp_graph_writer_syncs_agent_rows_before_the_graph_write() -> Non
         overlay evaluates each node's OWN commands (present here) and passes."""
 
         def scalars(self) -> Any:
-            return SimpleNamespace(all=list)
+            return _EmptyScalars()
 
     async def _record_pipeline_lock(stmt: Any, *_args: Any, **_kwargs: Any) -> Any:
         # FAR-1845: capture the statement, not just the ordering. Without this

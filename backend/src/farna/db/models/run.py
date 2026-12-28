@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Final
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Index,
@@ -15,14 +16,18 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    case,
+    literal_column,
     text,
 )
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import expression
 from sqlalchemy.sql.compiler import SQLCompiler
 
 from farna.db.models.base import JSONB_COL, JSONB_COL_NONE_AS_NULL, ONDELETE_SET_NULL, OrgScoped
+from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE
 from farna.lifecycle import (
     ACTIVE_RUN_STATUSES,
     ALL_RUN_STATUSES,
@@ -234,6 +239,10 @@ class Run(OrgScoped):
             name="ck_runs_trigger_type",
         ),
         CheckConstraint(
+            "alert_provider IS NULL OR alert_provider IN ('sentry', 'datadog')",
+            name="ck_runs_alert_provider",
+        ),
+        CheckConstraint(
             CK_RUNS_STATUS_SQL,
             name="ck_runs_status",
         ),
@@ -382,7 +391,29 @@ class Run(OrgScoped):
     )
     snapshot_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey("pipeline_snapshots.id", ondelete="RESTRICT"), nullable=False, index=True)
     trigger_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("triggers.id", ondelete=ONDELETE_SET_NULL), index=True)
-    trigger_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    stored_trigger_type: Mapped[str] = mapped_column("trigger_type", String(20), nullable=False)
+    alert_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+    @hybrid_property
+    def trigger_type(self) -> str:
+        if self.alert_provider is not None:
+            return OBSERVABILITY_ALERT_TRIGGER_TYPE
+        return self.stored_trigger_type
+
+    @trigger_type.inplace.setter
+    def _trigger_type_setter(self, value: str) -> None:
+        if value == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+            raise ValueError("observability_alert runs use stored trigger_type webhook with alert_provider set; create one through create_run with alert_provider")
+        self.stored_trigger_type = value
+
+    @trigger_type.inplace.expression
+    @classmethod
+    def _trigger_type_expression(cls) -> ColumnElement[str]:
+        return case(
+            (cls.alert_provider.isnot(None), literal_column("'observability_alert'")),
+            else_=cls.stored_trigger_type,
+        )
+
     # FAR-1141 / ADR-042: the run-level execution origin — ONE of
     # EXECUTION_ORIGIN_VALUES, or NULL for "executed by Modulo / recorded
     # before this shipped". Stamped once by ``crud.run.create_run`` from the

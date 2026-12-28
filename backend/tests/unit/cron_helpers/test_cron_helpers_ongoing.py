@@ -463,6 +463,24 @@ class TestOngoingTopup:
         assert mock_cr.await_count == 1
 
 
+class TestOngoingForeignSnapshot:
+    @pytest.mark.asyncio
+    async def test_foreign_pinned_snapshot_is_logged_counted_and_skipped(self) -> None:
+        from farna.core.exceptions import SnapshotPipelineMismatchError
+
+        pinned = uuid.uuid4()
+        session = _RoutedSession(trigger=_make_trigger(config_json={"snapshot_id": str(pinned)}), snapshot=pinned)
+        create_run = AsyncMock(side_effect=SnapshotPipelineMismatchError(pipeline_id=PIPELINE_ID))
+        outcome: dict[str, Any] = {}
+        with patch.object(ch, "_bump_ongoing_failure", new_callable=AsyncMock) as bump:
+            created, _, log_event = await _run_topup(session, now=datetime.now(UTC), outcome=outcome, create_run=create_run)
+
+        assert created == []
+        assert outcome == {"status": "skipped", "reason": "snapshot_pipeline_mismatch"}
+        assert log_event.await_args.kwargs["result"] == "validation_failed"
+        bump.assert_awaited_once()
+
+
 # ---------------------------------------------------------------------------
 # _ongoing_topup — snapshot resolution
 # ---------------------------------------------------------------------------

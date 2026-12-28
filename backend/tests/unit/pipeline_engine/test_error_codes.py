@@ -266,6 +266,36 @@ def test_is_retryable_transient_codes_true():
         assert is_retryable(code) is True, code
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "harness.worker_lost",
+        "harness.executor_failed",
+        "harness.dispatch_failed",
+        "harness.heartbeat_stale",
+    ],
+)
+def test_transient_infrastructure_harness_codes_capped_at_two_executions(code: str):
+    """FAR-3653: the four transient infrastructure harness classes stay
+    RETRYABLE and carry a two-execution class cap (exactly one retry)."""
+    spec = ERROR_CODE_REGISTRY[code]
+    assert spec.retryable is True
+    assert spec.max_attempts == 2
+
+
+def test_attempt_cap_is_only_on_the_enumerated_transient_classes():
+    """FAR-3653: the cap set is narrow — the four harness infrastructure classes
+    plus FAR-2562's ``sandbox.no_output_json``, and nothing else."""
+    capped = {code for code, spec in ERROR_CODE_REGISTRY.items() if spec.max_attempts is not None}
+    assert capped == {
+        "harness.worker_lost",
+        "harness.executor_failed",
+        "harness.dispatch_failed",
+        "harness.heartbeat_stale",
+        "sandbox.no_output_json",
+    }
+
+
 def test_non_idempotent_suppression_is_dispatch_site_guard():
     """FAR-295 (merged with #1587): the non-idempotent retry suppression is
     enforced at the executor dispatch site via the graph_idempotent guard, not

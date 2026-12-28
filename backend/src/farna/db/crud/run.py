@@ -32,6 +32,7 @@ from farna.core.exceptions import (
     OrgDeletedError,
     PipelineNotRunnableError,
     RateLimitConflictError,
+    SnapshotPipelineMismatchError,
 )
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
@@ -80,6 +81,11 @@ from farna.db.models.run import (
     RUN_STATUS_WHITELIST,
     TERMINAL_STATUSES,
     Run,
+)
+from farna.db.models.trigger import (
+    OBSERVABILITY_ALERT_PROVIDERS,
+    OBSERVABILITY_ALERT_STORED_TYPE,
+    OBSERVABILITY_ALERT_TRIGGER_TYPE,
 )
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
@@ -1062,6 +1068,13 @@ async def _enforce_pipeline_state_gate(session: AsyncSession, pipeline_id: uuid.
         raise PipelineNotRunnableError(pipeline_id=pipeline_id, state=state)
 
 
+async def _enforce_snapshot_ownership_gate(session: AsyncSession, *, snapshot_id: uuid.UUID, pipeline_id: uuid.UUID) -> None:
+    result = await session.execute(select(PipelineSnapshot.pipeline_id).where(PipelineSnapshot.id == snapshot_id))
+    owning_pipeline_id = result.scalar_one_or_none()
+    if owning_pipeline_id is not None and owning_pipeline_id != pipeline_id:
+        raise SnapshotPipelineMismatchError(pipeline_id=pipeline_id)
+
+
 async def _read_guardrails_kill_switch(session: AsyncSession, org_id: uuid.UUID) -> bool:
     """Guardrails kill-switch (FAR-223 item 9) — pinned at run start.
 
@@ -1099,7 +1112,7 @@ DEPLOYMENT_DRAIN_CONFIG_KEY = "deployment_drain"
 #: re-delivered, an agent-signal child is dropped, and a Slack mention gets no
 #: reply. An interactive caller, by contrast, is present and can retry, so a
 #: clear 409 is better than a silently deferred surprise run minutes later.
-DRAIN_DEFERRABLE_TRIGGER_TYPES = frozenset({"cron", "polling", "ongoing", "webhook", "agent_signal", "slack_app_mention"})
+DRAIN_DEFERRABLE_TRIGGER_TYPES = frozenset({"cron", "polling", "ongoing", "webhook", "agent_signal", "slack_app_mention", "observability_alert"})
 
 
 async def _deployment_drain_defers(session: AsyncSession, snapshot_id: uuid.UUID, *, trigger_type: str) -> bool:
@@ -2425,6 +2438,7 @@ class CreateRunOptions(TypedDict, total=False):
     run_group_kind: str | None
     thread_id: str | None
     connector_binding_resolver: Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]] | None
+    alert_provider: str | None
 
 
 @dataclass(frozen=True)
@@ -2461,6 +2475,7 @@ class _CreateRunOptionsView:
     run_group_kind: str | None
     thread_id: str | None
     connector_binding_resolver: Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]] | None
+    alert_provider: str | None
 
 
 def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView:
@@ -2488,7 +2503,18 @@ def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView
         run_group_kind=options.get("run_group_kind"),
         thread_id=options.get("thread_id"),
         connector_binding_resolver=options.get("connector_binding_resolver"),
+        alert_provider=options.get("alert_provider"),
     )
+
+
+def _validate_run_alert_provider(trigger_type: str, alert_provider: str | None) -> str | None:
+    if trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+        if alert_provider not in OBSERVABILITY_ALERT_PROVIDERS:
+            raise ValueError("observability_alert runs require an alert_provider in ('sentry', 'datadog')")
+        return alert_provider
+    if alert_provider is not None:
+        raise ValueError("alert_provider is only valid for observability_alert runs")
+    return None
 
 
 async def create_run(
@@ -2504,6 +2530,7 @@ async def create_run(
     """Create a run; optional run metadata rides on :class:`CreateRunOptions`."""
     _reject_unknown_options(options, CreateRunOptions.__annotations__, "create_run")
     opts = _read_create_run_options(options)
+    _validate_run_alert_provider(trigger_type, opts.alert_provider)
     # FAR-153 / §15.1 — validate the grouping kwargs at the persist boundary
     # BEFORE any DB write (the ``run_idempotency_key`` fail-loud pattern).
     await _validate_run_grouping_kwargs(
@@ -2715,6 +2742,7 @@ async def _enforce_run_creation_gates(
     await enforce_capacity_gate()
 
     await _enforce_pipeline_state_gate(session, pipeline_id, org_id)
+    await _enforce_snapshot_ownership_gate(session, snapshot_id=snapshot_id, pipeline_id=pipeline_id)
     admission_deferred = await _deployment_drain_defers(session, snapshot_id, trigger_type=trigger_type)
     guardrails_kill_switch = await _read_guardrails_kill_switch(session, org_id)
     await _enforce_pause_gate(
@@ -2980,12 +3008,14 @@ def _build_created_run(
     A guardrail-blocked run becomes terminal at creation and is NOT stamped:
     it never needs a dispatch, so holding it for the drain would be a lie.
     """
+    stored_trigger_type = OBSERVABILITY_ALERT_STORED_TYPE if trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE else trigger_type
     run = Run(
         id=run_id,
         organisation_id=org_id,
         pipeline_id=pipeline_id,
         snapshot_id=snapshot_id,
-        trigger_type=trigger_type,
+        stored_trigger_type=stored_trigger_type,
+        alert_provider=options.alert_provider,
         execution_origin=execution_origin,
         input_hash=_input_hash(stored_payload),
         input_payload=stored_payload,
