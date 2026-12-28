@@ -1280,14 +1280,15 @@ def _shared_no_team_license(request) -> None:
 @when(parsers.parse("I GET /api/v1/teams"))
 def _shared_get_teams(request, client) -> None:
     plan = getattr(request.node, "_plan_context", None)
-    extra_patches = []
     if plan is not None:
         from farna.api.dependencies import get_plan_context
         from farna.api.main import app
 
-        extra_patches.append(patch.dict(app.dependency_overrides, {get_plan_context: lambda: plan}))
+        plan_patch: contextlib.AbstractContextManager[Any] = patch.dict(app.dependency_overrides, {get_plan_context: lambda: plan})
+    else:
+        plan_patch = contextlib.nullcontext()
     with (
-        *extra_patches,
+        plan_patch,
         patch("farna.api.routes.teams.list_teams", new_callable=AsyncMock, return_value=MagicMock(items=[], total=0)),
         patch("farna.api.routes.teams.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.teams.set_rls_user_context", new_callable=AsyncMock),
