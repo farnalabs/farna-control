@@ -17,6 +17,24 @@ const i18n = createI18n({
   messages: { 'en-US': enUS },
 })
 
+function isMessageGroup(node: unknown): node is Record<string, unknown> {
+  return typeof node === 'object' && node !== null
+}
+
+function localeMessage(...path: string[]): string {
+  let node: unknown = enUS
+  for (const key of path) {
+    if (!isMessageGroup(node) || !(key in node)) {
+      throw new Error(`missing i18n message: ${path.join('.')}`)
+    }
+    node = node[key]
+  }
+  if (typeof node !== 'string') {
+    throw new Error(`i18n message ${path.join('.')} is not a string`)
+  }
+  return node
+}
+
 function mountBar(
   filters: Partial<AnalyticsFilters> = {},
   options: { measure?: AnalyticsMeasure; folders?: { id: string; name: string }[]; pipelines?: { id: string; name: string }[] } = {},
@@ -81,8 +99,7 @@ describe('AnalyticsFilterBar dimension picker (FAR-1141)', () => {
 
     expect(origin).toBeDefined()
     const label = origin!.label
-    const messages = enUS as Record<string, any>
-    expect(label).toBe(messages.views.AnalyticsView.dimension_execution_origin)
+    expect(label).toBe(localeMessage('views', 'AnalyticsView', 'dimension_execution_origin'))
     // the resolved label is real copy, not the raw key leaking through
     expect(label).not.toContain('dimension_execution_origin')
   })
@@ -93,7 +110,7 @@ describe('AnalyticsFilterBar dimension picker (FAR-1141)', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { dimension?: string | null }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.dimension).toBe('execution_origin')
   })
 })
@@ -112,8 +129,7 @@ describe('AnalyticsFilterBar dimension picker (FAR-1567: trigger_id)', () => {
 
     expect(triggerId).toBeDefined()
     const label = triggerId!.label
-    const messages = enUS as Record<string, any>
-    expect(label).toBe(messages.views.AnalyticsView.dimension_trigger_id)
+    expect(label).toBe(localeMessage('views', 'AnalyticsView', 'dimension_trigger_id'))
     expect(label).not.toContain('dimension_trigger_id')
   })
 
@@ -123,7 +139,7 @@ describe('AnalyticsFilterBar dimension picker (FAR-1567: trigger_id)', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { dimension?: string | null }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.dimension).toBe('trigger_id')
   })
 
@@ -168,7 +184,7 @@ describe('AnalyticsFilterBar timespan buttons', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { timespan?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.timespan).toBe('24h')
   })
 
@@ -178,7 +194,7 @@ describe('AnalyticsFilterBar timespan buttons', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { timespan?: string; groupBy?: string; dimension?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.timespan).toBe('1h')
     expect(last.groupBy).toBe('week')
     expect(last.dimension).toBe('status')
@@ -218,7 +234,7 @@ describe('AnalyticsFilterBar groupBy buttons', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { groupBy?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.groupBy).toBe('week')
   })
 })
@@ -255,7 +271,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { dimension?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.dimension).toBe('status')
   })
 
@@ -265,7 +281,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { dimension?: string | null }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.dimension).toBeNull()
   })
 
@@ -275,7 +291,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { folderId?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.folderId).toBe('f1')
   })
 
@@ -285,7 +301,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { folderId?: string | null }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.folderId).toBeNull()
   })
 
@@ -295,7 +311,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { pipelineId?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.pipelineId).toBe('p1')
   })
 
@@ -305,7 +321,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { triggerType?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.triggerType).toBe('cron')
   })
 
@@ -315,7 +331,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { status?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.status).toBe('failed')
   })
 
@@ -327,7 +343,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { errorCode?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.errorCode).toBe('provider.rate_limit')
   })
 
@@ -339,7 +355,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { errorCode?: string | null }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.errorCode).toBeNull()
   })
 
@@ -351,7 +367,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
 
     const emitted = wrapper.emitted('update:filters')
     expect(emitted).toBeTruthy()
-    const last = emitted![emitted!.length - 1][0] as { errorCode?: string }
+    const last = emitted![emitted!.length - 1][0]
     expect(last.errorCode).toBe('provider.rate_limit')
   })
 
@@ -369,7 +385,7 @@ describe('AnalyticsFilterBar filter select handlers', () => {
     await choose(wrapper, 'analytics-filter-status', 'complete')
 
     const emitted = wrapper.emitted('update:filters')
-    const last = emitted![emitted!.length - 1][0] as unknown as Record<string, unknown>
+    const last = emitted![emitted!.length - 1][0]
     expect(last.status).toBe('complete')
     expect(last.dimension).toBe('status')
     expect(last.folderId).toBe('f1')
@@ -396,7 +412,7 @@ describe('AnalyticsFilterBar AppSelect edge handling', () => {
 
     const lastEmitted = () => {
       const emitted = wrapper.emitted('update:filters')!
-      return emitted[emitted.length - 1][0] as unknown as Record<string, unknown>
+      return emitted[emitted.length - 1][0]
     }
 
     await choose(wrapper, 'analytics-filter-pipeline', '')
@@ -417,7 +433,7 @@ describe('AnalyticsFilterBar AppSelect edge handling', () => {
     await nextTick()
 
     const emitted = wrapper.emitted('update:filters')!
-    const last = emitted[emitted.length - 1][0] as { dimension?: string | null }
+    const last = emitted[emitted.length - 1][0]
     expect(last.dimension).toBeNull()
   })
 })

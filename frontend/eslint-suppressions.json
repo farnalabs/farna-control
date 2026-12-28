@@ -39,11 +39,6 @@
       "count": 4
     }
   },
-  "src/__tests__/AnalyticsFilterBar.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 2
-    }
-  },
   "src/__tests__/AssistantChat.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
