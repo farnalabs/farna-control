@@ -4855,7 +4855,7 @@ class TelemetryStatusResponse(BaseModel):
 @router.get("/telemetry")
 @handle_db_errors("admin.get_telemetry_status")
 async def get_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
-    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission("system.config.manage")],
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> TelemetryStatusResponse:
     """Return the current telemetry opt-in status."""
     from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
@@ -4870,7 +4870,7 @@ async def get_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
 @handle_db_errors("admin.set_telemetry_status")
 async def set_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
     req: TelemetryToggleRequest,
-    current_user: Annotated[AuthenticatedPrincipal, require_system_permission("system.config.manage")],
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> TelemetryStatusResponse:
     """Enable or disable OTel telemetry (opt-in only, no dark patterns).
 
@@ -4948,7 +4948,7 @@ class SnapshotLockReleaseResponse(BaseModel):
 async def get_pipeline_snapshot_lock(
     pipeline_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission("system.config.manage")],
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> SnapshotLockStatusResponse:
     """Report whether this pipeline's snapshot advisory lock is held, and by whom.
 
@@ -4966,7 +4966,7 @@ async def get_pipeline_snapshot_lock(
 async def release_pipeline_snapshot_lock(
     pipeline_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    current_user: Annotated[AuthenticatedPrincipal, require_system_permission("system.config.manage")],
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> SnapshotLockReleaseResponse:
     """Terminate the backend(s) holding this pipeline's snapshot advisory lock.
 

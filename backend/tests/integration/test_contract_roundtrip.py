@@ -597,6 +597,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
     },
     {
+        # FAR-3671 changed ``accept_invite``. A live call needs a freshly seeded
+        # invitation and consumes it, so the wire shape is pinned
+        # deterministically against ``AcceptInviteResponse``.
+        "path": "/api/v1/auth/accept-invite",
+        "method": "post",
+        "operation_id": "accept_invite_api_v1_auth_accept_invite_post",
+    },
+    {
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
@@ -2148,6 +2156,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/auth/refresh": {
         "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
         "token_type": "bearer",
+    },
+    "/api/v1/auth/accept-invite": {
+        "detail": "Invitation accepted",
+        "existing_account": False,
     },
     # FAR-3325: the invite-token probe's VALID verdict is the only state that
     # carries identity, so it is the representative payload the deterministic
