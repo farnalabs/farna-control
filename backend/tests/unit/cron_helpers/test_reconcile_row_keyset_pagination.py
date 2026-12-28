@@ -58,6 +58,15 @@ class TestReconcileRowCursorStorage:
         assert await ch._read_reconcile_row_cursor(redis, ORG) == cursor
         assert ch._reconcile_row_cursor_key(ORG) in redis.store
 
+    async def test_write_normalizes_naive_timestamp_to_utc(self) -> None:
+        redis = _FakeRedis()
+        naive = datetime(2026, 1, 1, 0, 0, 0)
+        await ch._write_reconcile_row_cursor(redis, ORG, _ReconcileRowCursor(created_at=naive, run_id=uuid.uuid4()))
+        loaded = await ch._read_reconcile_row_cursor(redis, ORG)
+        assert loaded is not None
+        assert loaded.created_at.tzinfo is not None
+        assert loaded.created_at == naive.replace(tzinfo=UTC)
+
     async def test_writing_none_deletes_the_cursor(self) -> None:
         redis = _FakeRedis()
         cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
@@ -90,8 +99,19 @@ class TestReconcileRowCursorStorage:
             json.dumps({"created_at": "nope", "id": "x"}),
             json.dumps({"created_at": "2026-01-01T00:00:00", "id": "not-a-uuid"}),
             json.dumps({"created_at": "2026-01-01T00:00:00", "id": 5}),
+            json.dumps({"created_at": "2026-01-01T00:00:00", "id": "00000000-0000-0000-0000-000000000001"}),
             json.dumps({"id": "00000000-0000-0000-0000-000000000001"}),
             json.dumps(["a"]),
+        ],
+        ids=[
+            "none",
+            "not-json",
+            "bad-timestamp",
+            "bad-uuid",
+            "non-string-id",
+            "naive-timestamp",
+            "missing-created-at",
+            "list",
         ],
     )
     async def test_read_rejects_malformed_payloads(self, raw: Any) -> None:
@@ -407,8 +427,24 @@ class TestReconcileRowKeysetPagination:
             await db.engine.dispose()
 
 
-class _OrgSessionDouble:
-    def __init__(self) -> None:
+class _CommitRecorder:
+    def __init__(self, session: _RecordingSession) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type: object, _exc: object, _tb: object) -> bool:
+        if exc_type is None and not self.session.rolled_back:
+            self.session.events.append("commit")
+        else:
+            self.session.events.append("rollback")
+        return False
+
+
+class _RecordingSession:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
         self.rolled_back = False
 
     async def __aenter__(self) -> Self:
@@ -417,72 +453,187 @@ class _OrgSessionDouble:
     async def __aexit__(self, *_exc: object) -> bool:
         return False
 
-    def begin(self) -> Self:
-        return self
+    def begin(self) -> _CommitRecorder:
+        return _CommitRecorder(self)
 
     async def rollback(self) -> None:
         self.rolled_back = True
+        self.events.append("rollback")
 
 
-async def _run_org_with_fetch(
+class _RecordingRedis(_FakeRedis):
+    def __init__(self, events: list[str], *, write_delay_seconds: float = 0.0) -> None:
+        super().__init__()
+        self.events = events
+        self.write_delay_seconds = write_delay_seconds
+
+    async def get(self, key: str) -> str | None:
+        self.events.append("cursor_read")
+        return await super().get(key)
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        if self.write_delay_seconds:
+            await asyncio.sleep(self.write_delay_seconds)
+        self.events.append("cursor_write")
+        await super().set(key, value, ex=ex)
+
+    async def delete(self, key: str) -> None:
+        self.events.append("cursor_write")
+        await super().delete(key)
+
+
+def _row_for_loop(index: int = 0) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        created_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
+        reconcile_admitted=True,
+        status="pending",
+        dispatched_at=None,
+        admission_deferred_at=None,
+        pipeline_id=uuid.uuid4(),
+    )
+
+
+def _reconcile_context(redis: Any, session: _RecordingSession) -> ch._ReconcileContext:
+    return ch._ReconcileContext(
+        factory=MagicMock(return_value=session),
+        q=MagicMock(),
+        redis_client=redis,
+        re_dispatch_predicate=ch.text("1 = 1"),
+        tuning=_tuning(),
+        terminalize_max=ch._TERMINALIZE_UNLIMITED_ROWS,
+        early_detect_minutes=None,
+        max_rows=10,
+        summary=ch._dispatcher_summary(),
+        terminalized_run_ids=[],
+        age_gate_run_ids=[],
+        outer_budget_seconds=30,
+        org_budget_seconds=30,
+    )
+
+
+async def _attempt_org(
     redis: Any,
-    page: _ReconcileRowPage,
+    ctx: ch._ReconcileContext,
     *,
-    row_budget: int | None,
-) -> tuple[AsyncMock, dict[str, Any]]:
-    summary = ch._dispatcher_summary()
+    page: _ReconcileRowPage,
+    row_budget: int = 5,
+    org_slice_seconds: float = 5.0,
+    fetch_side_effect: Exception | None = None,
+    row_side_effect: Exception | None = None,
+) -> tuple[AsyncMock, int | None]:
+    fetch_kwargs: dict[str, Any] = {"new_callable": AsyncMock}
+    if fetch_side_effect is not None:
+        fetch_kwargs["side_effect"] = fetch_side_effect
+    else:
+        fetch_kwargs["return_value"] = page
     with (
         patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
         patch.object(ch, "_set_org_statement_timeout", new_callable=AsyncMock),
         patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new_callable=AsyncMock),
         patch.object(ch, "_BATCH_TERMINALIZER_SPECS", ()),
-        patch.object(ch, "_fetch_reconcile_org_rows", new_callable=AsyncMock, return_value=page) as fetch,
+        patch.object(ch, "_fetch_reconcile_org_rows", **fetch_kwargs) as fetch,
+        patch.object(ch, "_reconcile_one_row", new_callable=AsyncMock, side_effect=row_side_effect),
     ):
-        await ch._reconcile_org(
-            factory=MagicMock(return_value=_OrgSessionDouble()),
-            q=MagicMock(),
-            redis_client=redis,
+        outcome = await ch._attempt_reconcile_org(
+            ctx=ctx,
             org_id=ORG,
-            re_dispatch_predicate=ch.text("1 = 1"),
-            tuning=_tuning(),
             enqueue_failed_redispatched=0,
-            summary=summary,
-            terminalized_run_ids=[],
-            limits=ch._ReconcileOrgLimits(row_budget=row_budget),
+            row_budget=row_budget,
+            stage=None,
+            org_slice_seconds=org_slice_seconds,
         )
-    return fetch, summary
+    return fetch, outcome
 
 
 class TestReconcileOrgCursorWiring:
-    async def test_org_pass_reads_persisted_cursor_and_writes_next_after_commit(self) -> None:
-        redis = _FakeRedis()
+    async def test_persisted_cursor_loaded_and_next_written_after_commit(self) -> None:
+        events: list[str] = []
+        redis = _RecordingRedis(events)
+        ctx = _reconcile_context(redis, _RecordingSession(events))
         persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         next_cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 2, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, persisted)
+        events.clear()
         page = _ReconcileRowPage(rows=[], next_cursor=next_cursor, capped=True)
-        fetch, summary = await _run_org_with_fetch(redis, page, row_budget=5)
+        fetch, outcome = await _attempt_org(redis, ctx, page=page)
+        assert outcome == 0
         assert fetch.await_args.args[6] == persisted
         assert await ch._read_reconcile_row_cursor(redis, ORG) == next_cursor
-        assert summary.get("rows_deferred", 0) == 1
+        assert ctx.summary.get("rows_deferred", 0) == 1
+        assert events.index("cursor_read") < events.index("commit")
+        assert events.index("commit") < events.index("cursor_write")
 
     async def test_reached_end_clears_the_persisted_cursor(self) -> None:
-        redis = _FakeRedis()
+        events: list[str] = []
+        redis = _RecordingRedis(events)
+        ctx = _reconcile_context(redis, _RecordingSession(events))
         persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, persisted)
         page = _ReconcileRowPage(rows=[], next_cursor=None, capped=False)
-        await _run_org_with_fetch(redis, page, row_budget=5)
+        await _attempt_org(redis, ctx, page=page)
         assert await ch._read_reconcile_row_cursor(redis, ORG) is None
 
     async def test_cursor_read_failure_starts_from_the_beginning(self) -> None:
-        class _FailGetRedis(_FakeRedis):
+        events: list[str] = []
+
+        class _FailGetRedis(_RecordingRedis):
             async def get(self, key: str) -> str:
                 raise RuntimeError("redis down")
 
+        redis = _FailGetRedis(events)
+        ctx = _reconcile_context(redis, _RecordingSession(events))
         page = _ReconcileRowPage(rows=[], next_cursor=None, capped=False)
-        fetch, _summary = await _run_org_with_fetch(_FailGetRedis(), page, row_budget=5)
+        fetch, outcome = await _attempt_org(redis, ctx, page=page)
+        assert outcome == 0
         assert fetch.await_args.args[6] is None
 
+    async def test_cursor_unchanged_when_fetch_read_fails(self) -> None:
+        events: list[str] = []
+        redis = _RecordingRedis(events)
+        session = _RecordingSession(events)
+        ctx = _reconcile_context(redis, session)
+        persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        await ch._write_reconcile_row_cursor(redis, ORG, persisted)
+        events.clear()
+        page = _ReconcileRowPage(rows=[], next_cursor=None, capped=False)
+        fetch, outcome = await _attempt_org(redis, ctx, page=page, fetch_side_effect=RuntimeError("db read failed"))
+        assert outcome == 0
+        assert fetch.await_args.args[6] == persisted
+        assert session.rolled_back is True
+        assert await ch._read_reconcile_row_cursor(redis, ORG) == persisted
+        assert "cursor_write" not in events
+
+    async def test_cursor_unchanged_when_row_loop_raises(self) -> None:
+        events: list[str] = []
+        redis = _RecordingRedis(events)
+        session = _RecordingSession(events)
+        ctx = _reconcile_context(redis, session)
+        persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        await ch._write_reconcile_row_cursor(redis, ORG, persisted)
+        events.clear()
+        page = _ReconcileRowPage(rows=[_row_for_loop()], next_cursor=None, capped=False)
+        with pytest.raises(RuntimeError, match="row boom"):
+            await _attempt_org(redis, ctx, page=page, row_side_effect=RuntimeError("row boom"))
+        assert "commit" not in events
+        assert await ch._read_reconcile_row_cursor(redis, ORG) == persisted
+        assert "cursor_write" not in events
+
+    async def test_slow_cursor_write_runs_outside_the_org_slice(self) -> None:
+        events: list[str] = []
+        redis = _RecordingRedis(events, write_delay_seconds=0.6)
+        ctx = _reconcile_context(redis, _RecordingSession(events))
+        next_cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 2, tzinfo=UTC), run_id=uuid.uuid4())
+        page = _ReconcileRowPage(rows=[], next_cursor=next_cursor, capped=True)
+        _fetch, outcome = await _attempt_org(redis, ctx, page=page, org_slice_seconds=0.25)
+        assert outcome == 0
+        assert ctx.summary.get("org_timeouts", 0) == 0
+        assert await ch._read_reconcile_row_cursor(redis, ORG) == next_cursor
+        assert events.index("commit") < events.index("cursor_write")
+
     async def test_unbudgeted_org_pass_never_touches_cursor_storage(self) -> None:
+        events: list[str] = []
+
         class _NoCursorRedis(_FakeRedis):
             async def get(self, key: str) -> str | None:
                 raise AssertionError("unbudgeted pass must not read a cursor")
@@ -493,6 +644,24 @@ class TestReconcileOrgCursorWiring:
             async def delete(self, key: str) -> None:
                 raise AssertionError("unbudgeted pass must not delete a cursor")
 
-        page = _ReconcileRowPage(rows=[], next_cursor=None, capped=False)
-        fetch, _summary = await _run_org_with_fetch(_NoCursorRedis(), page, row_budget=None)
-        assert fetch.await_args.args[6] is None
+        fetch_mock = AsyncMock(return_value=_ReconcileRowPage(rows=[], next_cursor=None, capped=False))
+        with (
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_set_org_statement_timeout", new_callable=AsyncMock),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new_callable=AsyncMock),
+            patch.object(ch, "_BATCH_TERMINALIZER_SPECS", ()),
+            patch.object(ch, "_fetch_reconcile_org_rows", fetch_mock),
+        ):
+            await ch._reconcile_org(
+                factory=MagicMock(return_value=_RecordingSession(events)),
+                q=MagicMock(),
+                redis_client=_NoCursorRedis(),
+                org_id=ORG,
+                re_dispatch_predicate=ch.text("1 = 1"),
+                tuning=_tuning(),
+                enqueue_failed_redispatched=0,
+                summary=ch._dispatcher_summary(),
+                terminalized_run_ids=[],
+                limits=ch._ReconcileOrgLimits(row_budget=None),
+            )
+        assert fetch_mock.await_args.args[6] is None

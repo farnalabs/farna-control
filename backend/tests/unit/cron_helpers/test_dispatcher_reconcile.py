@@ -1643,7 +1643,7 @@ class TestReconcileRedisFailSafe:
         assert summary["redis_errors"] == 1
         reenqueue.assert_not_awaited()
         ingest.assert_awaited_once()
-        # Fail-safe: NEVER act on an unreadable Redis — no DEL/ZREM/LREM issued.
+        # Fail-safe: NEVER act on an unreadable Redis — no non-cursor DEL, ZREM or LREM issued.
         non_cursor_deletes = [call.args[0] for call in redis_client.delete.await_args_list if not str(call.args[0]).startswith(ch.RECONCILE_ROW_CURSOR_KEY_PREFIX)]
         assert not non_cursor_deletes
         redis_client.zrem.assert_not_called()
@@ -1654,7 +1654,7 @@ class TestNoSaqEvictionRedispatch:
     @pytest.mark.asyncio
     async def test_evicted_job_redispatched_without_saq_eviction(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Worker stopped, job hash deleted -> reconcile re-dispatches WITHOUT
-        touching SAQ internals (B2): no DEL/ZREM/LREM, no SAQ list reads. The
+        touching SAQ internals (B2): no non-cursor DEL, ZREM or LREM, no SAQ list reads. The
         re-dispatch uses a FRESH key_suffix so SAQ key dedupe never suppresses
         the recovery enqueue; the atomic claim UPDATE is the real dedupe."""
         _patch_env(monkeypatch)
