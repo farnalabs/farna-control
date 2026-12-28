@@ -57,6 +57,37 @@
       "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
     }
   ],
+  "failed_at": "2026-12-28T05:52:38Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161530688820,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161530845894,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 3,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161530688820,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161530845894,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52231010677
+  },
   "included": [
     {
       "head_ref": "deliver/far-59-observability-alert-trigger",
@@ -92,7 +123,7 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52221480678,
     52225661085
@@ -165,7 +196,8 @@
   ],
   "repair_commit": "8ce6e95fc6ed5d47f5377d095439388d80a285a3",
   "run_id": 52231010677,
-  "updated_at": "2026-12-28T05:22:54Z",
+  "updated_at": "2026-12-28T05:52:38Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4852,
   "version": 1
 }
