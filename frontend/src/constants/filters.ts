@@ -33,6 +33,7 @@ export const TRIGGER_TYPE = {
   ONGOING: 'ongoing',
   CORRECTION: 'correction',
   RERUN: 'rerun',
+  OBSERVABILITY_ALERT: 'observability_alert',
 } as const;
 
 export type TriggerType = typeof TRIGGER_TYPE[keyof typeof TRIGGER_TYPE];

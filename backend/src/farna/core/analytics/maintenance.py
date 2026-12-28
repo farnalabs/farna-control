@@ -341,7 +341,7 @@ async def backfill_facts(session: Any, day: date) -> int:
             Run.pipeline_id,
             Pipeline.name.label("pipeline_name"),
             Pipeline.folder_id.label("folder_id"),
-            Run.trigger_type,
+            Run.stored_trigger_type.label("trigger_type"),
             Run.status,
             Run.total_cost_usd,
             Run.total_tokens,
@@ -385,6 +385,7 @@ async def backfill_facts(session: Any, day: date) -> int:
             # FAR-1141: execution provenance — straight from the run, mirroring
             # the live writer (backfilled rows must not lose dispatch origin).
             Run.execution_origin.label("execution_origin"),
+            Run.alert_provider.label("alert_provider"),
         )
         .select_from(Run)
         # FAR-1653: this INSERT...FROM SELECT is NOT scoped by the global
@@ -448,6 +449,7 @@ async def backfill_facts(session: Any, day: date) -> int:
                 RunDailyFact.dispatch_phase_entered_at,
                 RunDailyFact.node_deadline_watchdog_fired_count,
                 RunDailyFact.execution_origin,
+                RunDailyFact.alert_provider,
             ],
             select_stmt,
         )
