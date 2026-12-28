@@ -169,6 +169,10 @@ _CODE_EGRESS_PROVIDER_CREDENTIAL = "egress.provider_credential_in_container"
 _CODE_EGRESS_BROKER_UNAVAILABLE = "egress.broker_unavailable"
 _CODE_EGRESS_TOKEN_DENIED = "egress.broker_token_denied"
 _CODE_EGRESS_BINDING_UNSUPPORTED = "egress.broker_binding_unsupported"
+_CODE_EGRESS_MEDIATION_MISCONFIGURED = "egress.mediation_misconfigured"
+_CODE_EGRESS_MEDIATOR_UNAVAILABLE = "egress.mediator_unavailable"
+_CODE_EGRESS_NETWORK_UNMEDIATED = "egress.workspace_network_unmediated"
+_CODE_EGRESS_UNMEDIATED_PATH = "egress.unmediated_path"
 _CODE_CAPACITY_ORG = "capacity.org"
 # FAR-410: a connector write was cancelled mid-send (per-attempt timeout), so
 # the upstream side-effect state is unknowable. This is a DISTINCT terminal
@@ -812,6 +816,32 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance=("A runner binding cannot be mediated through the egress broker (script mode or an unsupported provider endpoint). Bind a supported provider credential or remove the binding."),
     ),
+    # Egress mediation refusals are deterministic: the job never started, and a
+    # retry meets the same deployment state, so none of them is retried.
+    _CODE_EGRESS_MEDIATION_MISCONFIGURED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The egress mediation settings are not valid, so correct them and re-run.",
+    ),
+    _CODE_EGRESS_MEDIATOR_UNAVAILABLE: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The egress mediator is missing or unhealthy, so start it and re-run.",
+    ),
+    _CODE_EGRESS_NETWORK_UNMEDIATED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The environment profile names a custom workspace network that would bypass the egress mediator, so remove it from the profile and re-run.",
+    ),
+    _CODE_EGRESS_UNMEDIATED_PATH: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance="The job would have had a network path around the egress mediator, so make the job network internal and re-run.",
+    ),
     # --- node guard codes ------------------------------------------------
     _CODE_NODE_TIMEOUT: ErrorCodeSpec(
         error_class="node",
@@ -1395,6 +1425,10 @@ LEGACY_ALIASES: dict[str, str] = {
     # other broker-token denials rather than as harness.unknown.
     "EgressTokenMintDeniedError": _CODE_EGRESS_TOKEN_DENIED,
     "EgressBrokerBindingUnsupportedError": _CODE_EGRESS_BINDING_UNSUPPORTED,
+    "EgressMediationMisconfiguredError": _CODE_EGRESS_MEDIATION_MISCONFIGURED,
+    "EgressMediatorUnavailableError": _CODE_EGRESS_MEDIATOR_UNAVAILABLE,
+    "EgressWorkspaceNetworkRefusedError": _CODE_EGRESS_NETWORK_UNMEDIATED,
+    "EgressUnmediatedPathError": _CODE_EGRESS_UNMEDIATED_PATH,
     # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
     # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound
     # profile's substrate is not permitted in air-gap mode. The executor's

@@ -1500,3 +1500,33 @@ def test_egress_token_mint_denied_exception_class_name_maps_to_broker_token_deni
     assert raw_name not in ERROR_CODE_REGISTRY
     assert not error_code_map_conflicts()
     assert is_retryable("egress.broker_token_denied") is False
+
+
+def test_egress_mediation_exception_names_map_to_registered_codes() -> None:
+    from farna.core.egress_mediation import (
+        EgressMediationMisconfiguredError,
+        EgressMediatorUnavailableError,
+        EgressUnmediatedPathError,
+        EgressWorkspaceNetworkRefusedError,
+    )
+
+    expected = {
+        EgressMediationMisconfiguredError: "egress.mediation_misconfigured",
+        EgressMediatorUnavailableError: "egress.mediator_unavailable",
+        EgressWorkspaceNetworkRefusedError: "egress.workspace_network_unmediated",
+        EgressUnmediatedPathError: "egress.unmediated_path",
+    }
+    for cls, code in expected.items():
+        raw_name = cls.__name__
+        assert cls.error_code == code
+        assert map_legacy_code(raw_name) == code
+        assert map_legacy_code(raw_name) != "harness.unknown"
+        assert LEGACY_ALIASES[raw_name] == code
+        assert raw_name not in ERROR_CODE_REGISTRY
+        assert code in ERROR_CODE_REGISTRY
+        assert is_retryable(code) is False
+    assert ERROR_CODE_REGISTRY["egress.mediation_misconfigured"].error_class == "config"
+    assert ERROR_CODE_REGISTRY["egress.mediator_unavailable"].error_class == "config"
+    assert ERROR_CODE_REGISTRY["egress.workspace_network_unmediated"].error_class == "config"
+    assert ERROR_CODE_REGISTRY["egress.unmediated_path"].alert_severity == "critical"
+    assert not error_code_map_conflicts()

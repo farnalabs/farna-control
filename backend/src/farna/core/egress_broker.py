@@ -44,6 +44,14 @@ __all__ = [
 ]
 
 EGRESS_AUDIENCE_MODEL = "model-egress"
+#: Audience of the token a job container presents to the general egress
+#: mediator. It is separate from the model audience, so neither token can be
+#: redeemed at the other endpoint.
+EGRESS_AUDIENCE_GENERAL = "general-egress"
+#: Sealed destination policies. ``selected`` permits only the listed
+#: ``host:port`` pairs; ``outbound`` permits any public destination.
+SEALED_EGRESS_SELECTED = "selected"
+SEALED_EGRESS_OUTBOUND = "outbound"
 EGRESS_BROKER_TOKEN_ENV = "FARNA_CONTROL_EGRESS_BROKER_TOKEN"
 EGRESS_BROKER_AUDIENCE_ENV = "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE"
 EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
@@ -233,6 +241,27 @@ def _valid_host_credentials(host_credentials_expected: Any, raw_host_credentials
     return raw_host_credentials in (None, {})
 
 
+def _sealed_policy_from_payload(raw: Any) -> SealedEgressPolicy | None:
+    """Rebuild the sealed destination policy, or ``None`` when it is malformed."""
+    if not isinstance(raw, Mapping):
+        return None
+    mode = raw.get("m")
+    allowlist = raw.get("a")
+    if not isinstance(allowlist, list) or any(not isinstance(entry, str) for entry in allowlist):
+        return None
+    try:
+        return SealedEgressPolicy(mode=str(mode), allowlist=tuple(allowlist))
+    except ValueError:
+        return None
+
+
+def _valid_optional_claims(payload: Mapping[str, Any]) -> bool:
+    """Whether the optional node and destination-policy claims are well formed."""
+    if not isinstance(payload.get("nid"), (str, type(None))):
+        return False
+    return "egr" not in payload or _sealed_policy_from_payload(payload["egr"]) is not None
+
+
 def _valid_token_claims(payload: Mapping[str, Any], *, token_id: Any, presented_run: str | None, presented_audience: str | None, issued_raw: Any, expires_raw: Any) -> bool:
     host_credentials_expected = payload.get("hcr", False)
     return (
@@ -242,6 +271,7 @@ def _valid_token_claims(payload: Mapping[str, Any], *, token_id: Any, presented_
         and presented_audience is not None
         and isinstance(host_credentials_expected, bool)
         and _valid_host_credentials(host_credentials_expected, payload.get("hcred"))
+        and _valid_optional_claims(payload)
         and not isinstance(issued_raw, bool)
         and isinstance(issued_raw, (int, float))
         and not isinstance(expires_raw, bool)
@@ -360,6 +390,27 @@ class IssuedEgressToken:
 
 
 @dataclass(frozen=True)
+class SealedEgressPolicy:
+    """The approved destinations sealed inside a general egress token.
+
+    The policy travels in the encrypted token, so the job container carries it
+    but can neither read nor widen it. ``allowlist`` holds exact ``host:port``
+    entries and is only meaningful for ``selected``.
+    """
+
+    mode: str
+    allowlist: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.mode not in {SEALED_EGRESS_SELECTED, SEALED_EGRESS_OUTBOUND}:
+            raise ValueError(f"unrecognised sealed egress mode {self.mode!r}")
+        if self.mode == SEALED_EGRESS_SELECTED and not self.allowlist:
+            raise ValueError("a selected egress policy needs at least one approved destination")
+        if self.mode == SEALED_EGRESS_OUTBOUND and self.allowlist:
+            raise ValueError("an outbound egress policy cannot carry an allowlist")
+
+
+@dataclass(frozen=True)
 class EgressTokenClaims:
     """Verified claims carried inside an encrypted broker token.
 
@@ -376,6 +427,8 @@ class EgressTokenClaims:
     expires_at: datetime
     host_credentials_expected: bool = False
     host_credentials: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+    node_id: str | None = None
+    egress_policy: SealedEgressPolicy | None = None
 
 
 class EgressTokenBroker:
@@ -440,6 +493,10 @@ class EgressTokenBroker:
             candidates.append(self._fernet_old_cache)
         return tuple(candidates)
 
+    def assert_signing_key_available(self) -> None:
+        """Raise :class:`EgressBrokerUnavailableError` when tokens cannot be verified."""
+        self._fernet()
+
     def mint_token(
         self,
         *,
@@ -449,6 +506,8 @@ class EgressTokenBroker:
         ttl_seconds: int = DEFAULT_EGRESS_TOKEN_TTL_SECONDS,
         now: datetime | None = None,
         host_credentials: Mapping[str, str] | None = None,
+        node_id: str | None = None,
+        egress_policy: SealedEgressPolicy | None = None,
     ) -> IssuedEgressToken:
         run_value = _required_text(run_id, "run_id")
         audience_value = _required_text(audience, "audience")
@@ -470,6 +529,10 @@ class EgressTokenBroker:
         }
         if host_credentials:
             payload["hcred"] = {str(key): str(value) for key, value in host_credentials.items()}
+        if node_id:
+            payload["nid"] = node_id
+        if egress_policy is not None:
+            payload["egr"] = {"m": egress_policy.mode, "a": list(egress_policy.allowlist)}
         encrypted = self._fernet().encrypt(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
         token = _TOKEN_PREFIX + encrypted.decode("ascii")
         return IssuedEgressToken(
@@ -578,6 +641,8 @@ class EgressTokenBroker:
             expires_at=expires_at,
             host_credentials_expected=host_credentials_expected,
             host_credentials=sealed_credentials,
+            node_id=payload.get("nid"),
+            egress_policy=_sealed_policy_from_payload(payload.get("egr")),
         )
 
     def _deny(
@@ -726,6 +791,7 @@ def build_container_egress_env(
     provider_credentials: Mapping[str, str] | None = None,
     broker: EgressTokenBroker | None = None,
     now: datetime | None = None,
+    node_id: str | None = None,
 ) -> dict[str, str]:
     """Mint a per-run broker token and return the env vars the container receives."""
     resolved_broker = broker if broker is not None else default_egress_broker()
@@ -737,6 +803,7 @@ def build_container_egress_env(
         ttl_seconds=ttl_seconds,
         now=now,
         host_credentials=provider_credentials,
+        node_id=node_id,
     )
     if provider_credentials:
         expected = {str(key): str(value) for key, value in provider_credentials.items()}

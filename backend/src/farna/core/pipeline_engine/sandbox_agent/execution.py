@@ -1892,6 +1892,7 @@ async def _sandbox_prepare_exec_environment(
             runner_bindings=_runner_bindings,
             sandbox_timeout=_exec_ctx.sandbox_timeout,
             provider_type=_exec_ctx.provider,
+            node_id=node_id,
         )
         sandbox_envs = {**_schema_dir_for_sandbox, **sandbox_envs}
         # FAR-296 Phase 4a: wall-clock spend budget — non-tick path. A very

@@ -15,6 +15,13 @@ from typing import Any
 import aiodocker
 
 from farna.core.egress_broker import assert_no_provider_credentials_in_container
+from farna.core.egress_mediation import (
+    EgressUnmediatedPathError,
+    MediatedEgress,
+    assert_container_only_on_mediated_network,
+    assert_mediator_available,
+    mediated_egress_for_workspace,
+)
 from farna.core.runtime_provider import (
     WORKSPACE_DIR_PREFIX,
     ExecProcess,
@@ -108,6 +115,10 @@ _SECURITY_OPT = [
 _RUNNER_USER = "1001:1001"
 # Dedicated workspace bridge network default (compose overlay-declared).
 _DEFAULT_WORKSPACE_NETWORK = "modulo-runner-workspace"
+# Workspace-metadata key of the selected-mode allowlist. Mirrors
+# ``pipeline_engine.egress.WORKSPACE_METADATA_EGRESS_ALLOWLIST_KEY``: importing
+# that package here would pull in the whole engine. A test keeps the two equal.
+_EGRESS_ALLOWLIST_KEY = "egress_allowlist"
 # Deployment-identity label (reconciler machine scoping, ADR 029): sourced
 # from this env var with a hostname fallback — two Farna Control deployments
 # sharing one engine must not destroy each other's workspaces.
@@ -360,6 +371,28 @@ class DockerRuntimeProvider(RuntimeProvider):
         validate_workspace_network(resolved)
         return resolved
 
+    def _mediated_egress(self, spec: WorkspaceSpec) -> MediatedEgress | None:
+        """Decide whether this workspace is mediated, refusing any silent bypass."""
+        return mediated_egress_for_workspace(
+            broker_enabled=spec.egress_broker_enabled,
+            egress_policy=spec.egress_policy,
+            allowlist_json=(spec.workspace_metadata or {}).get(_EGRESS_ALLOWLIST_KEY),
+            workspace_network=spec.workspace_network or self._workspace_network,
+            default_workspace_network=_DEFAULT_WORKSPACE_NETWORK,
+        )
+
+    async def _verify_mediated_attachment(self, ref: str, container: Any, mediated: MediatedEgress) -> None:
+        """Destroy the workspace unless the engine shows no path around the mediator."""
+        try:
+            inspected = await asyncio.wait_for(container.show(), timeout=self._start_timeout)
+            assert_container_only_on_mediated_network(inspected, mediated)
+        except (EgressUnmediatedPathError, asyncio.CancelledError):
+            await self.destroy_workspace(ref)
+            raise
+        except Exception as exc:
+            await self.destroy_workspace(ref)
+            raise EgressUnmediatedPathError("the job container's network could not be verified") from exc
+
     @staticmethod
     def _docker_bind_source(path: str) -> str:
         """Normalise a host path for a Docker ``HostConfig.Binds`` spec.
@@ -408,7 +441,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             "NetworkMode": network_mode,
         }
         if egress_broker_enabled:
-            # Broker-enabled dispatches may route model calls to the
+            # Unmediated broker-enabled dispatches may route model calls to the
             # control-plane egress broker on the host, so map its gateway name.
             # Requires Docker 20.10+ (host-gateway ExtraHosts support).
             host_config["ExtraHosts"] = ["host.docker.internal:host-gateway"]
@@ -513,6 +546,11 @@ class DockerRuntimeProvider(RuntimeProvider):
         structured labels from ``spec.workspace_metadata`` + the machine
         deployment-identity label.
         """
+        # Fail closed before anything exists: no container is created unless the
+        # mediator that carries its traffic is healthy.
+        mediated = self._mediated_egress(spec)
+        if mediated is not None:
+            await assert_mediator_available(mediated)
         client = await self._get_client()
         image = spec.image_ref.strip() if spec.image_ref else self._default_image
         ref = uuid.uuid4().hex[:_UUID_TRUNC_LEN]
@@ -521,7 +559,7 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         env = self._build_container_env(spec.labels)
         workspace_labels = self._build_workspace_labels(spec)
-        network_mode = self._resolve_network_mode(spec)
+        network_mode = self._resolve_network_mode(spec) if mediated is None else mediated.network
         assert_no_provider_credentials_in_container(
             environment=spec.labels,
             configuration={"labels": workspace_labels, "image": image, "network_mode": network_mode},
@@ -542,7 +580,9 @@ class DockerRuntimeProvider(RuntimeProvider):
             network_mode,
             workspace_labels,
             allow_root_user=spec.allow_root_user,
-            egress_broker_enabled=spec.egress_broker_enabled,
+            # A mediated job reaches the broker through the mediator; mapping the
+            # host gateway would open a second path.
+            egress_broker_enabled=spec.egress_broker_enabled and mediated is None,
             host_workspace_path=spec.host_workspace_path,
             host_workspace_read_only=spec.host_workspace_read_only,
             host_workspace_daemon_mapped=spec.host_workspace_daemon_mapped,
@@ -563,6 +603,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         self._workspaces[ref] = container.id
         if spec.host_workspace_path:
             self._host_workspaces.add(ref)
+        if mediated is not None:
+            await self._verify_mediated_attachment(ref, container, mediated)
         return ref
 
     @staticmethod

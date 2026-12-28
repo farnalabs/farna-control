@@ -180,6 +180,9 @@ def workspace_network_policy_deployed() -> bool:
 # and will return a ``refusal`` instead.
 _TIER_ENFORCEMENT: dict[str, dict[str, bool]] = {
     "e2b": {"default": True, "deny_all": True, "selected": True},
+    # Docker alone cannot express a host:port allowlist. A mediated dispatch can
+    # (see ``mediated`` on ``resolve_egress``), because the job network is
+    # internal and the mediator applies the allowlist.
     "docker": {"default": True, "deny_all": True, "selected": False},
     "t3": {"default": True, "deny_all": True, "selected": True},
     # The OS-sandboxed local tier runs in a Microsoft Execution Container. It
@@ -201,11 +204,16 @@ _TIER_ENFORCEMENT: dict[str, dict[str, bool]] = {
     "kubernetes": {"default": True, "deny_all": True, "selected": False},
 }
 
+# The one tier whose dispatches can be mediated, and what mediation enforces.
+_MEDIATED_TIER = "docker"
+_MEDIATED_POLICIES: frozenset[str] = frozenset({"default", "deny_all", "selected"})
+
 # Per-tier remediation appended to a capability refusal, where the fix is not
 # "pick another tier" (FAR-1051). A refusal without this reads as a bare
 # capability gap; with it the operator is told where the control actually
 # lives. Tiers not listed here keep the historical message unchanged.
 _TIER_REFUSAL_NOTES: dict[str, str] = {
+    "docker": "selected-mode egress on Docker needs egress mediation (FARNA_CONTROL_EGRESS_MEDIATION=required with the egress mediator running)",
     "kubernetes": ("on Kubernetes, selected-mode egress is the customer's NetworkPolicy on the workspace namespace (opt-in, requires an enforcing CNI) — the provider authors deny_all as a declared NetworkPolicy; selected cannot be expressed"),
 }
 
@@ -344,7 +352,7 @@ def _selected_allowlist(
     )
 
 
-def _tier_refusal(tier: str, effective: str | None) -> str | None:
+def _tier_refusal(tier: str, effective: str | None, *, mediated: bool = False) -> str | None:
     """Return a refusal reason when the tier cannot enforce the resolved policy.
 
     Kubernetes ``deny_all`` is additionally gated on the chart's workspace
@@ -356,6 +364,8 @@ def _tier_refusal(tier: str, effective: str | None) -> str | None:
     if tier_caps is None:
         return f"unknown tier {tier!r}; cannot determine enforcement capability"
     key = effective if effective is not None else "default"
+    if mediated and tier == _MEDIATED_TIER and key in _MEDIATED_POLICIES:
+        return None
     if not tier_caps.get(key, False):
         note = _TIER_REFUSAL_NOTES.get(tier)
         return f"tier {tier!r} cannot enforce egress policy {effective!r}; available enforcement on this tier: {[k for k, v in tier_caps.items() if v]}" + (f"; {note}" if note else "")
@@ -377,8 +387,16 @@ def resolve_egress(
     node_egress_allowlist: Sequence[dict[str, str | int]] | None,
     profile_network_policy: str | None,
     tier: str,
+    mediated: bool = False,
 ) -> EgressResolution:
     """Resolve the egress policy for a single dispatch.
+
+    ``mediated`` says that this dispatch attaches to the internal job network
+    whose only way out is the egress mediator. It applies to the Docker tier
+    only: Docker can then enforce ``selected``, and every permitted policy
+    carries an enforced posture because the network leaves no other route. It
+    defaults to ``False`` so a caller that does not know is never credited with
+    an enforcement.
 
     **Precedence (one rule):**
 
@@ -421,7 +439,8 @@ def resolve_egress(
                 posture=EgressPosture.NONE,
             )
 
-    refusal = _tier_refusal(tier, effective)
+    mediated_here = mediated and tier == _MEDIATED_TIER
+    refusal = _tier_refusal(tier, effective, mediated=mediated_here)
     if refusal is not None:
         return EgressResolution(
             policy=effective,
@@ -435,6 +454,7 @@ def resolve_egress(
         allowlist=effective_allowlist,
         refusal=None,
         # A restrictive resolved policy carries the tier's establishment
-        # posture; the unrestricted provider default asserts no posture.
-        posture=(EgressPosture.NONE if effective is None else _restrictive_posture_for_tier(tier)),
+        # posture; the unrestricted provider default asserts no posture unless
+        # the substrate forces its traffic through the mediator.
+        posture=(EgressPosture.NONE if effective is None and not mediated_here else _restrictive_posture_for_tier(tier)),
     )

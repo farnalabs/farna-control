@@ -1,6 +1,6 @@
 # Network Egress Audit
 
-> Last updated: 2026-12-20
+> Last updated: 2026-12-28
 >
 > This document enumerates all outbound network connections made by Farna Control
 > components. It is the single source of truth for data residency compliance
@@ -31,6 +31,29 @@ This satisfies the "no external DNS calls in default config" requirement.
 | Vue frontend (dev) | 5173 | Dev server, no egress |
 | Postgres | 5434 (local Docker) | Local container, no egress |
 | Redis | 6380 (local Docker) | Local container, no egress |
+
+### Sandbox job egress (mediated)
+
+Broker-enabled Docker jobs do not get a direct internet route. With the default
+`FARNA_CONTROL_EGRESS_MEDIATION=required`, a job joins only the internal
+`farna-runner-mediated` network and its outbound traffic goes through the
+deployment-run egress mediator (`python -m farna.core.egress_mediator`, port
+`3128`; configured at the control plane with `FARNA_CONTROL_EGRESS_MEDIATOR_URL`
+and optionally `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`). The mediator
+authenticates the job's per-run general-egress token, enforces the sealed
+destination policy, resolves and pins public addresses, and refuses private,
+loopback, link-local and metadata addresses (except the configured model-broker
+origin). The control plane probes `/health` before container create and before
+minting an egress token, and fails closed with `egress.mediator_unavailable`
+when the mediator is missing or unhealthy. Setting
+`FARNA_CONTROL_EGRESS_MEDIATION=unmediated` is the explicit opt-out that restores
+the previous unrestricted Docker network route.
+
+Model calls made through the control-plane broker proxy
+(`POST /api/v1/egress/broker/{run_id}/proxy/{credential_env}/{upstream_path:path}`)
+add one `model_call_metadata` observation capture per call (served model
+identity, token counts, status and observed provenance, never prompt or response
+content).
 
 ---
 
@@ -183,6 +206,7 @@ No third-party CDNs, analytics scripts, or tracking pixels are loaded.
 | Telemetry (OTel) | None | Yes - when `FARNA_CONTROL_TELEMETRY_ENABLED=true` AND an OTLP/HTTP endpoint is set (`FARNA_CONTROL_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP[_METRICS]_ENDPOINT`) |
 | Product analytics | None | Yes - only when endpoint URL + instance secret + effective instance switch (stored admin config / env when set / partner-licence claim) + org `all` consent are all on |
 | Version update check | None | Yes - only when `FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED=true` AND a feed URL is configured (stored admin config `PUT /api/v1/admin/update-check/config`, else `FARNA_CONTROL_UPDATE_CHECK_FEED_URL`) AND a manual check is run (`POST /api/v1/admin/update-check/run`) |
+| Sandbox job egress | None outside the mediated job | Yes – broker-enabled Docker jobs use the deployment's egress mediator by default (`FARNA_CONTROL_EGRESS_MEDIATION=required`); the mediator enforces each job's sealed policy |
 | Connectors | None | Yes – per-connector API config |
 | Webhooks | None | Yes – per-webhook URL config |
 | SSO/OIDC | None | Yes – IdP discovery URL |

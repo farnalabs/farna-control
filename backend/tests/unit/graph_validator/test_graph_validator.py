@@ -1382,8 +1382,8 @@ async def test_sandbox_egress_invalid_value_is_error():
 
 async def test_sandbox_egress_selected_with_allowlist_passes():
     """egress_policy='selected' WITH a valid host:port allowlist passes graph
-    validation (FAR-296 Phase 3b-3) — but warns that the allowlist is
-    metadata-only and 'selected' currently denies ALL egress."""
+    validation (FAR-296 Phase 3b-3) — but warns that the allowlist is only
+    applied by the mediated Docker runner."""
     graph = {
         "nodes": [
             _sandbox_node(
@@ -1396,6 +1396,9 @@ async def test_sandbox_egress_selected_with_allowlist_passes():
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert result.is_valid
     assert any(i.code == "SANDBOX_EGRESS_SELECTED_METADATA_ONLY" for i in result.issues)
+    warning = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_SELECTED_METADATA_ONLY")
+    assert "only on the Docker runner with the egress mediator" in warning.message
+    assert "E2B" in warning.message
     assert not any(i.code.startswith("SANDBOX_EGRESS_") and i.severity == "error" for i in result.issues)
 
 

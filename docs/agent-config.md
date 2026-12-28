@@ -177,7 +177,7 @@ Runs on-save (via the REST API's `PUT /{pipeline_id}/graph` endpoint) and pre-ru
 | `SANDBOX_SCHEMA_INCOMPLETE` | Warning | `output_schema_json` lacks `type` or `$ref` |
 | `SANDBOX_EGRESS_POLICY_INVALID` | Error | `egress_policy` is not one of `None` / `default` / `deny_all` / `selected` (FAR-296) |
 | `SANDBOX_EGRESS_ALLOWLIST_INVALID` | Error | `egress_allowlist` is malformed; `selected` requires a non-empty allowlist |
-| `SANDBOX_EGRESS_SELECTED_METADATA_ONLY` | Warning | `egress_policy='selected'` currently denies all egress; the allowlist is metadata-only until a template-side enforcement point exists |
+| `SANDBOX_EGRESS_SELECTED_METADATA_ONLY` | Warning | `egress_policy='selected'` applies the allowlist only on the Docker runner with the egress mediator; on E2B it currently denies all egress, and the Kubernetes and local runners refuse it |
 | `SANDBOX_RESOURCE_LIMITS_INVALID` | Error | `resource_limits` is not an object |
 | `SANDBOX_RESOURCE_LIMITS_UNKNOWN_KEY` | Error | `resource_limits` contains unknown keys (fail-closed, never silently dropped) |
 | `SANDBOX_READ_ONLY_INVALID` | Error | `read_only` is not a genuine boolean (FAR-212) |
