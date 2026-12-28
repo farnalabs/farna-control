@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -617,6 +617,44 @@ def test_a_new_failure_reopens_an_acknowledged_warning(database: _Database) -> N
     assert reopened is True
     (row,) = database.rows()
     assert (row.acknowledged_at, row.failure_count, row.revision) == (None, 1, 3)
+
+
+@pytest.mark.parametrize(
+    ("key", "kind"),
+    [("id:abc", "resource"), ("overflow", "overflow"), ("throttled", "throttled"), ("refused", "refused"), ("unidentified:ab", "unidentified")],
+)
+def test_each_row_key_says_what_the_row_stands_for(key: str, kind: str) -> None:
+    assert crud.kind_of(key) == kind
+
+
+def test_a_json_body_that_is_not_an_object_names_nothing() -> None:
+    write = build_rejected_write("POST", "/scim/v2/Users", b'["not", "an", "object"]', 400, b"{}")
+
+    assert write is not None
+    assert crud.kind_of(write.resource_key) == "unidentified"
+
+
+def test_a_request_that_is_not_a_resource_write_is_never_persisted() -> None:
+    with patch.object(rejected_writes, "_persist", new=AsyncMock()) as persist:
+        asyncio.run(rejected_writes._record({"method": "POST", "path": "/scim/v2/Bulk"}, ORG_ID, b"{}", 400, b"{}"))
+
+    assert persist.await_count == 0
+
+
+def test_writers_are_serialised_per_organisation_on_postgres() -> None:
+    class _StopError(Exception):
+        """Raised by the first statement, which is the only one of interest."""
+
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "postgresql"
+    session.execute = AsyncMock(side_effect=_StopError)
+
+    with pytest.raises(_StopError):
+        asyncio.run(crud.record_rejected_write(session, ORG_ID, _write("a")))
+
+    statement, parameters = session.execute.await_args.args
+    assert "pg_advisory_xact_lock" in str(statement)
+    assert parameters == {"key": f"scim_rejected_writes:{ORG_ID}"}
 
 
 # ── Admin API ────────────────────────────────────────────────────────
