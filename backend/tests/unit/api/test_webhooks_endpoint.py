@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,10 +20,12 @@ from fastapi.testclient import TestClient
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_system_db_session
 from farna.api.main import app
+from farna.api.routes import webhooks
 from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal, create_access_token
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal, create_access_token
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import TriggerNotFoundError, verify_github_signature
+from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE
 from farna.db.models.trigger_event import TriggerEvent
 from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
@@ -2145,3 +2148,88 @@ async def test_refuse_snapshot_mismatch_without_org_records_nothing() -> None:
 
     assert excinfo.value.status_code == 409
     record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_receive_webhook_intake_binds_principal_context_for_authenticated_delivery() -> None:
+    principal = TenantPrincipal(
+        username="webhook-user",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="runner",
+    )
+    trigger = SimpleNamespace(
+        trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
+        pipeline_id=uuid.uuid4(),
+        config_json={},
+    )
+    session = AsyncMock()
+    with (
+        patch("farna.api.routes.webhooks.load_trigger_and_org_global", AsyncMock(return_value=(trigger, _ORG_ID))),
+        patch("farna.api.routes.webhooks._receive_observability_alert_intake", AsyncMock()),
+        patch("farna.api.routes.webhooks.set_rls_org", AsyncMock()) as set_org,
+        patch("farna.api.routes.webhooks.set_rls_user_context", AsyncMock()) as set_user,
+        patch("farna.api.routes.webhooks.apply_principal_credential_scope", AsyncMock()) as apply_scope,
+        patch("farna.api.routes.webhooks.set_rls_execution_context", AsyncMock()) as set_exec,
+    ):
+        await webhooks._receive_webhook_intake(
+            session=session,
+            system_session=AsyncMock(),
+            principal=principal,
+            trigger_id=_TRIGGER_ID,
+            request=MagicMock(),
+            raw_body=b"{}",
+            raw_payload={},
+            hmac_signature=None,
+            modulo_timestamp="",
+            state=webhooks._WebhookState(),
+        )
+
+    set_org.assert_awaited_once_with(session, _ORG_ID)
+    set_user.assert_awaited_once_with(session, _USER_ID, "runner")
+    apply_scope.assert_awaited_once_with(session, principal)
+    set_exec.assert_awaited_once_with(session)
+
+
+@pytest.mark.asyncio
+async def test_receive_tracker_intake_binds_principal_context_for_authenticated_delivery() -> None:
+    principal = TenantPrincipal(
+        username="tracker-user",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="runner",
+    )
+    trigger = SimpleNamespace(
+        trigger_type="tracker",
+        pipeline_id=uuid.uuid4(),
+        active=True,
+        config_json={},
+    )
+    session = AsyncMock()
+    with (
+        patch("farna.api.routes.webhooks.load_trigger_and_org_global", AsyncMock(return_value=(trigger, _ORG_ID))),
+        patch("farna.api.routes.webhooks.set_rls_org", AsyncMock()),
+        patch("farna.api.routes.webhooks.set_rls_user_context", AsyncMock()) as set_user,
+        patch("farna.api.routes.webhooks.apply_principal_credential_scope", AsyncMock()) as apply_scope,
+        patch("farna.api.routes.webhooks.enforce_run_start_team_gate", AsyncMock()),
+        patch("farna.api.routes.webhooks.set_rls_execution_context", AsyncMock()),
+        patch(
+            "farna.api.routes.webhooks._trigger_engine.authenticate_tracker_event",
+            AsyncMock(side_effect=RuntimeError("stop after context binding")),
+        ),
+        pytest.raises(RuntimeError, match="stop after context binding"),
+    ):
+        await webhooks._receive_tracker_intake(
+            session=session,
+            system_session=AsyncMock(),
+            principal=principal,
+            trigger_id=_TRIGGER_ID,
+            provider="linear",
+            request=MagicMock(),
+            raw_body=b"{}",
+            headers={},
+            state=webhooks._TrackerState(),
+        )
+
+    set_user.assert_awaited_once_with(session, _USER_ID, "runner")
+    apply_scope.assert_awaited_once_with(session, principal)
