@@ -22,9 +22,10 @@ from an OAuth 2.0 client credentials client
 (`docs/scim/oauth-client-credentials.md`; not yet verified against Okta or
 Entra). Client secrets are shown once and stored hashed, and rotating or
 revoking a client invalidates its tokens on their next request. Only an active
-system administrator can create or rotate a client, and it stops working if the
-person who minted its secret is deactivated or stops being a system
-administrator. Whoever can set the server's environment controls the static
+system administrator who is an admin of the SCIM organisation can create or
+rotate a client, and it stops working if the person who minted its secret is
+deactivated, removed from the organisation or loses either role, until another
+such administrator rotates it. Whoever can set the server's environment controls the static
 token. There is no
 user JWT and no per-tenant identity. The static token is boot-only: it is read from the process environment at
 start, an admin runtime-config override is rejected, and rotation is an

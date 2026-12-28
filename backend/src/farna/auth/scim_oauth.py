@@ -40,6 +40,9 @@ ACCESS_TOKEN_SCOPE: Final = "scim"
 #: The request.state attribute naming the OAuth client behind a request, so the
 #: rate limiter and the audit trail can attribute it.
 CLIENT_STATE_ATTRIBUTE: Final = "scim_client_id"
+#: The request.state attribute carrying the rate limiter's per-client budget to
+#: the token route: ``(client_id) -> retry-after seconds, or None``.
+CLIENT_BUDGET_ATTRIBUTE: Final = "scim_client_budget"
 TOKEN_PATH: Final = "/scim/oauth/token"
 #: Audit ``resource_type`` of a client.
 RESOURCE_TYPE: Final = "scim_oauth_client"

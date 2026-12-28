@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,12 +25,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_plan_context_any_credential
 from farna.api.main import app
+from farna.api.middleware.rate_limiter import ScimRateLimitMiddleware
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import TenantPrincipal, create_access_token
 from farna.auth.scim_auth import get_scim_plan_context
 from farna.auth.scim_oauth import mint_access_token, refusal_audit_throttle
 from farna.core.audit_coverage import append_machine_audit_event, audit_session
 from farna.db.models.account import Account
+from farna.db.models.api_key import OrgApiKey
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
 from farna.db.models.org_membership import OrgMembership
@@ -38,11 +40,13 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.scim_oauth_client import ScimOAuthClient
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
+from farna.db.models.token_family import TokenFamily
 from farna.settings import get_settings
 from tests.unit.scim.helpers import AUTH_HEADERS, ORG_ID, VALID_32, make_settings
 
 _OTHER_ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000ff")
 _ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
+_SECOND_ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
 _CLIENTS = "/api/v1/admin/scim/clients"
 _TOKEN = "/scim/oauth/token"
 _USERS = "/scim/v2/Users"
@@ -55,6 +59,8 @@ _TABLES = [
     TeamMembership.__table__,
     AuditEvent.__table__,
     AuditChainHead.__table__,
+    TokenFamily.__table__,
+    OrgApiKey.__table__,
     ScimOAuthClient.__table__,
 ]
 
@@ -109,6 +115,9 @@ async def _prepare(engine: AsyncEngine, factory: async_sessionmaker[AsyncSession
         session.add(Organisation(id=ORG_ID, name="Org", slug="org", settings_json={}))
         session.add(Organisation(id=_OTHER_ORG_ID, name="Other", slug="other", settings_json={}))
         session.add(Account(id=_ADMIN_ID, email="admin@example.com", display_name="Admin", kind="human", auth_provider="local", preferences={}, active=True, is_break_glass=False, is_system_admin=True))
+        session.add(Account(id=_SECOND_ADMIN_ID, email="second@example.com", display_name="Second", kind="human", auth_provider="local", preferences={}, active=True, is_break_glass=False, is_system_admin=True))
+        for account_id in (_ADMIN_ID, _SECOND_ADMIN_ID):
+            session.add(OrgMembership(account_id=account_id, organisation_id=ORG_ID, role="admin"))
 
 
 @pytest.fixture
@@ -119,7 +128,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Env, None
     plan = _Plan()
     holder = _Env(client=TestClient(app), factory=factory, plan=plan)
     holder.settings.update({"scim_enabled": True, "scim_default_org_id": str(ORG_ID), "public_url": "https://farna.example.com"})
-    holder.admin.update({"organisation_id": ORG_ID, "org_role": "admin", "is_system_admin": True})
+    holder.admin.update({"organisation_id": ORG_ID, "org_role": "admin", "is_system_admin": True, "account_id": _ADMIN_ID})
     refusal_audit_throttle.reset()
 
     async def _session() -> AsyncGenerator[AsyncSession, None]:
@@ -127,7 +136,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Env, None
             yield session
 
     def _principal() -> TenantPrincipal:
-        return TenantPrincipal(username="admin", account_id=_ADMIN_ID, **holder.admin)
+        return TenantPrincipal(username="admin", **holder.admin)
 
     async def _scim_plan(*_args: object) -> _Plan:
         return plan
@@ -214,9 +223,20 @@ def test_create_is_refused_unless_scim_serves_this_organisation(env: _Env, setti
     assert env.events()[0].payload_json["outcome"] == "error"
 
 
+def _join(env: _Env, org_id: uuid.UUID) -> None:
+    """Make the acting system administrator an admin of *org_id* too."""
+
+    async def _write() -> None:
+        async with env.factory() as session, session.begin():
+            session.add(OrgMembership(account_id=_ADMIN_ID, organisation_id=org_id, role="admin"))
+
+    asyncio.run(_write())
+
+
 def test_another_organisation_cannot_see_or_touch_a_client(env: _Env) -> None:
     created = env.create()
     row_id = created["client"]["id"]
+    _join(env, _OTHER_ORG_ID)
     env.admin["organisation_id"] = _OTHER_ORG_ID
 
     listing = env.client.get(_CLIENTS).json()
@@ -600,3 +620,87 @@ def test_scim_writes_and_token_issuance_name_the_client(env: _Env) -> None:
     assert issued.payload_json["client_id"] == client_id
     writers = [event.payload_json.get("scim_client_id") for event in events if "scim_client_id" in event.payload_json or event.payload_json.get("path") == _USERS]
     assert sorted(writers, key=str) == sorted([client_id, None], key=str)
+
+
+# ── the minter must still be an admin of the client's organisation ────
+
+
+def _set_membership(env: _Env, **values: object) -> None:
+    async def _write() -> None:
+        async with env.factory() as session, session.begin():
+            membership = (await session.execute(select(OrgMembership).where(OrgMembership.account_id == _ADMIN_ID))).scalar_one()
+            for key, value in values.items():
+                setattr(membership, key, value)
+
+    asyncio.run(_write())
+
+
+@pytest.mark.parametrize("withdrawn", [{"deactivated_at": datetime(2026, 1, 1, tzinfo=UTC)}, {"role": "operator"}, {"organisation_id": _OTHER_ORG_ID}], ids=["offboarded", "org-role-demoted", "not-a-member"])
+def test_a_client_stops_when_its_creator_leaves_the_organisation_admins(env: _Env, withdrawn: dict[str, Any]) -> None:
+    created = env.create()
+    client_id, secret = created["client"]["client_id"], created["client_secret"]
+    token = env.token(client_id, secret)
+
+    _set_membership(env, **withdrawn)
+
+    assert env.users(token) == 401
+    assert _grant(env, client_id, secret) == 401
+    listing = env.client.get(_CLIENTS).json()
+    assert listing["clients"][0]["minted_by_authorised"] is False
+    assert listing["can_mint"] is False
+    assert env.client.post(_CLIENTS, json={"name": "x"}).status_code == 403
+
+
+def test_deactivating_the_creator_stops_the_client_until_another_admin_rotates_it(env: _Env) -> None:
+    created = env.create()
+    client_id, secret = created["client"]["client_id"], created["client_secret"]
+    token = env.token(client_id, secret)
+    env.admin["account_id"] = _SECOND_ADMIN_ID
+
+    deactivated = env.client.put(f"/api/v1/admin/users/{_ADMIN_ID}", json={"is_active": False})
+    assert deactivated.status_code == 200, deactivated.text
+
+    assert env.users(token) == 401
+    assert _grant(env, client_id, secret) == 401
+    assert env.client.get(_CLIENTS).json()["clients"][0]["minted_by_authorised"] is False
+    rotated = env.client.post(f"{_CLIENTS}/{created['client']['id']}/rotate")
+    assert rotated.status_code == 200, rotated.text
+    assert rotated.json()["client"]["minted_by_email"] == "second@example.com"
+    assert env.users(env.token(client_id, rotated.json()["client_secret"])) == 200
+
+
+# ── budgets and concurrency on the token route ────────────────────────
+
+
+def test_a_client_over_its_budget_gets_no_token_and_no_record(env: _Env) -> None:
+    created = env.create()
+    client_id, secret = created["client"]["client_id"], created["client_secret"]
+    with patch.object(ScimRateLimitMiddleware, "_consume_client_budget", new=AsyncMock(return_value=7)):
+        response = env.client.post(_TOKEN, data={"grant_type": "client_credentials", "client_id": client_id, "client_secret": secret})
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "7"
+    assert "access_token" not in response.json()
+    assert "scim_oauth_token_issued" not in env.event_types()
+    assert env.client.get(_CLIENTS).json()["clients"][0]["last_token_issued_at"] is None
+
+
+def test_authentication_concurrency_is_capped(env: _Env) -> None:
+    with (
+        patch("farna.api.routes.scim_oauth._authentication_slots", new=asyncio.Semaphore(0)),
+        patch("farna.api.routes.scim_oauth._SLOT_WAIT_SECONDS", new=0.01),
+        patch("farna.api.routes.scim_oauth.get_scim_client_by_client_id", side_effect=AssertionError("queried")),
+    ):
+        assert _grant(env, "scim_" + "0" * 24, "guess") == 503
+
+
+def test_a_failed_scim_write_names_the_client(env: _Env) -> None:
+    created = env.create()
+    client_id = created["client"]["client_id"]
+    headers = {"Authorization": f"Bearer {env.token(client_id, created['client_secret'])}"}
+    body = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "twice@example.com"}
+    assert env.client.post(_USERS, json=body, headers=headers).status_code == 201
+    assert env.client.post(_USERS, json=body, headers=headers).status_code == 409
+
+    [failed] = [event for event in env.events() if event.payload_json.get("path") == _USERS and event.payload_json["outcome"] != "success"]
+    assert failed.payload_json["scim_client_id"] == client_id

@@ -37,11 +37,11 @@ from farna.core.audit_coverage import audited, bind_audit_resource
 from farna.core.audit_logger import append_audit_event
 from farna.core.runtime_config.key_bridge import get_public_url, override_or
 from farna.db.crud.scim_oauth import (
-    account_may_mint,
     create_scim_client,
     get_accounts,
     has_minting_authority,
     list_scim_clients,
+    minting_authorised,
     revoke_scim_client,
     rotate_scim_client,
 )
@@ -60,7 +60,7 @@ _EVENT_ROTATED = "scim_oauth_client_secret_rotated"
 _EVENT_REVOKED = "scim_oauth_client_revoked"
 _MSG_NOT_FOUND = "SCIM client not found"
 _MSG_SCIM_DISABLED = "SCIM is not enabled on this install — set FARNA_CONTROL_SCIM_ENABLED"
-_MSG_NOT_SYSTEM_ADMIN = "Only a system administrator can create or rotate SCIM clients"
+_MSG_NOT_SYSTEM_ADMIN = "Only a system administrator who is an admin of this organisation can create or rotate SCIM clients"
 _MSG_NOT_TARGET_ORG = "SCIM does not provision this organisation — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to it"
 
 
@@ -103,7 +103,7 @@ class ScimClientsResponse(BaseModel):
     clients: list[ScimClientItem]
 
 
-def _item(client: ScimOAuthClient, minter: Account | None) -> ScimClientItem:
+def _item(client: ScimOAuthClient, minter: Account | None, authorised: set[uuid.UUID]) -> ScimClientItem:
     return ScimClientItem(
         id=client.id,
         client_id=client.client_id,
@@ -113,18 +113,20 @@ def _item(client: ScimOAuthClient, minter: Account | None) -> ScimClientItem:
         last_token_issued_at=client.last_token_issued_at,
         revoked_at=client.revoked_at,
         minted_by_email=None if minter is None else minter.email,
-        minted_by_authorised=account_may_mint(minter),
+        minted_by_authorised=client.account_id in authorised,
     )
 
 
-async def _items(session: AsyncSession, clients: list[ScimOAuthClient]) -> list[ScimClientItem]:
-    minters = await get_accounts(session, {client.account_id for client in clients if client.account_id is not None})
-    return [_item(client, None if client.account_id is None else minters.get(client.account_id)) for client in clients]
+async def _items(session: AsyncSession, org_id: uuid.UUID, clients: list[ScimOAuthClient]) -> list[ScimClientItem]:
+    ids = {client.account_id for client in clients if client.account_id is not None}
+    minters = await get_accounts(session, ids)
+    authorised = await minting_authorised(session, org_id, ids)
+    return [_item(client, None if client.account_id is None else minters.get(client.account_id), authorised) for client in clients]
 
 
 async def _require_live_authority(session: AsyncSession, principal: TenantPrincipal) -> None:
     # The dependency trusts the token's claim; the account row is the truth.
-    if not await has_minting_authority(session, principal.account_id):
+    if not await has_minting_authority(session, principal.organisation_id, principal.account_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_MSG_NOT_SYSTEM_ADMIN)
 
 
@@ -165,12 +167,13 @@ async def list_clients(
 ) -> ScimClientsResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
-        clients = await _items(session, await list_scim_clients(session, principal.organisation_id))
+        clients = await _items(session, principal.organisation_id, await list_scim_clients(session, principal.organisation_id))
+        can_mint = principal.is_system_admin and await has_minting_authority(session, principal.organisation_id, principal.account_id)
     base = get_public_url(settings).rstrip("/")
     return ScimClientsResponse(
         scim_enabled=settings.scim_enabled,
         is_target_organisation=_is_target_org(settings, principal.organisation_id),
-        can_mint=principal.is_system_admin,
+        can_mint=can_mint,
         token_endpoint=f"{base}/scim/oauth/token",
         scim_base_url=f"{base}/scim/v2",
         clients=clients,
@@ -197,7 +200,7 @@ async def create_client(
         client, secret = await create_scim_client(session, org_id=principal.organisation_id, name=req.name, created_by=principal.account_id)
         bind_audit_resource(request, client.id)
         await _record_success(session, request, principal, _EVENT_CREATED, client)
-        [item] = await _items(session, [client])
+        [item] = await _items(session, principal.organisation_id, [client])
     return ScimClientSecretResponse(client=item, client_secret=secret)
 
 
@@ -223,7 +226,7 @@ async def rotate_client(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
         client, secret = rotated
         await _record_success(session, request, principal, _EVENT_ROTATED, client)
-        [item] = await _items(session, [client])
+        [item] = await _items(session, principal.organisation_id, [client])
     return ScimClientSecretResponse(client=item, client_secret=secret)
 
 
@@ -247,5 +250,5 @@ async def revoke_client(
         if client is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
         await _record_success(session, request, principal, _EVENT_REVOKED, client)
-        [item] = await _items(session, [client])
+        [item] = await _items(session, principal.organisation_id, [client])
         return item

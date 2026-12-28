@@ -501,6 +501,13 @@ def _resolve_principal_kind(request: Request, principal: TenantPrincipal) -> str
     return _derive_principal_kind(principal)
 
 
+def _stamp_scim_client(request: Request, payload: dict[str, Any]) -> None:
+    """Name the OAuth client behind a SCIM request, when the bearer was its token."""
+    scim_client_id = getattr(request.state, "scim_client_id", None)
+    if isinstance(scim_client_id, str):
+        payload["scim_client_id"] = scim_client_id
+
+
 def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPrincipal) -> dict[str, Any]:
     """Default payload: enough to tell what was called and how it finished.
 
@@ -529,6 +536,7 @@ def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPr
     details = getattr(request.state, "audit_details", None)
     if isinstance(details, dict):
         payload = {**details, **payload}
+    _stamp_scim_client(request, payload)
     return payload
 
 
@@ -565,10 +573,7 @@ async def append_machine_audit_event(
         "principal_kind": KIND_MACHINE,
         "channel": channel,
     }
-    # Which OAuth client wrote, when the SCIM bearer was an access token.
-    scim_client_id = getattr(request.state, "scim_client_id", None)
-    if isinstance(scim_client_id, str):
-        payload["scim_client_id"] = scim_client_id
+    _stamp_scim_client(request, payload)
     try:
         await append_audit_event(
             session,

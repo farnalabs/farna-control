@@ -22,7 +22,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.auth.scim_oauth import (
-    CLIENT_STATE_ATTRIBUTE,
+    CLIENT_BUDGET_ATTRIBUTE,
     TOKEN_PATH,
     InvalidScimTokenError,
     ScimTokenClaims,
@@ -958,15 +958,10 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         can consume. Refusals share the source-IP budget and lockout. Guessing a
         256-bit secret is not made feasible by checking it before the lockout.
         """
+        setattr(request.state, CLIENT_BUDGET_ATTRIBUTE, self._consume_client_budget)
         response = await call_next(request)
-        if response.status_code < 400:
-            client_id = getattr(request.state, CLIENT_STATE_ATTRIBUTE, None)
-            retry_after = None
-            if client_id is not None:
-                allowed, wait = await self._consume_request_key(f"scim:issue:{client_id}")
-                retry_after = None if allowed else wait
-            if retry_after is not None:
-                return self._too_many(retry_after, "SCIM rate limit exceeded. Try again later.")
+        # A 429 from the route is a proven client over its own budget.
+        if response.status_code < 400 or response.status_code == 429:
             return response
 
         ip_key = f"ip:{_request_client_ip(request)}"
@@ -980,6 +975,11 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             await self._failures.record_failure(ip_key)
             await self._failures.record_global_failure()
         return response
+
+    async def _consume_client_budget(self, client_id: str) -> int | None:
+        """Spend one token request of a proven client; retry-after when exhausted."""
+        allowed, retry_after = await self._consume_request_key(f"scim:issue:{client_id}")
+        return None if allowed else retry_after
 
     async def _lockout_response(self, failure_keys: list[str]) -> Response | None:
         """Return a 429 when a failed-auth lockout is active, else ``None``.

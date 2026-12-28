@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.auth.scim_oauth import generate_client_id, generate_client_secret, hash_client_secret
 from farna.db.models.account import Account
+from farna.db.models.org_membership import OrgMembership
 from farna.db.models.scim_oauth_client import ScimOAuthClient
 
 
@@ -47,25 +48,41 @@ async def _get_for_update(session: AsyncSession, org_id: uuid.UUID, row_id: uuid
     return result.scalar_one_or_none()
 
 
-def account_may_mint(account: Account | None) -> bool:
-    """Whether *account* may hold SCIM client credentials right now.
-
-    SCIM writes accounts across the whole install, so only an active system
-    administrator may, and a break-glass account never may.
-    """
-    return account is not None and account.active and account.is_system_admin and not account.is_break_glass
-
-
 async def get_accounts(session: AsyncSession, account_ids: set[uuid.UUID]) -> dict[uuid.UUID, Account]:
     result = await session.execute(select(Account).where(Account.id.in_(account_ids)))
     return {account.id: account for account in result.scalars()}
 
 
-async def has_minting_authority(session: AsyncSession, account_id: uuid.UUID | None) -> bool:
-    """Re-read the live account row: authority can be withdrawn at any moment."""
+async def minting_authorised(session: AsyncSession, org_id: uuid.UUID, account_ids: set[uuid.UUID]) -> set[uuid.UUID]:
+    """Which of *account_ids* may hold SCIM client credentials of *org_id* right now.
+
+    SCIM writes accounts across the whole install, so only an active system
+    administrator may, never a break-glass account, and only while they hold a
+    live admin membership of the client's organisation: ordinary offboarding
+    tombstones that membership and leaves the account itself untouched. Read
+    live every time, because authority can be withdrawn at any moment. The
+    caller sets the organisation RLS context.
+    """
+    result = await session.execute(
+        select(Account.id)
+        .join(OrgMembership, OrgMembership.account_id == Account.id)
+        .where(
+            Account.id.in_(account_ids),
+            Account.active.is_(True),
+            Account.is_system_admin.is_(True),
+            Account.is_break_glass.is_(False),
+            OrgMembership.organisation_id == org_id,
+            OrgMembership.role == "admin",
+            OrgMembership.deactivated_at.is_(None),
+        )
+    )
+    return set(result.scalars())
+
+
+async def has_minting_authority(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID | None) -> bool:
     if account_id is None:
         return False
-    return account_may_mint((await get_accounts(session, {account_id})).get(account_id))
+    return account_id in await minting_authorised(session, org_id, {account_id})
 
 
 async def rotate_scim_client(session: AsyncSession, *, org_id: uuid.UUID, row_id: uuid.UUID, rotated_by: uuid.UUID) -> tuple[ScimOAuthClient, str] | None:

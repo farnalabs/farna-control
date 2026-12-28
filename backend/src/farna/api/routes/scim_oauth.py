@@ -9,6 +9,7 @@ Pre-auth by design: the client credential IS the authentication. It is exempt
 from CSRF because it never reads a cookie.
 """
 
+import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -27,7 +28,7 @@ from farna.auth.scim_auth import ScimPrincipal, configured_scim_org_id, get_scim
 from farna.auth.scim_oauth import (
     ACCESS_TOKEN_SCOPE,
     ACCESS_TOKEN_TTL_SECONDS,
-    CLIENT_STATE_ATTRIBUTE,
+    CLIENT_BUDGET_ATTRIBUTE,
     RESOURCE_TYPE,
     TokenRequestError,
     client_secret_matches,
@@ -48,6 +49,9 @@ _log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/scim/oauth", tags=["scim"])
 
+_MAX_CONCURRENT_AUTHENTICATIONS: Final = 4
+_SLOT_WAIT_SECONDS: Final = 10.0
+_authentication_slots = asyncio.Semaphore(_MAX_CONCURRENT_AUTHENTICATIONS)
 _FORM_MEDIA_TYPE: Final = "application/x-www-form-urlencoded"
 _MAX_BODY_BYTES: Final = 8192
 _MAX_FORM_FIELDS: Final = 20
@@ -123,7 +127,7 @@ async def _refusal_reason(session: AsyncSession, client: ScimOAuthClient | None,
         return "wrong_secret"
     if client.revoked_at is not None:
         return "client_revoked"
-    if not await has_minting_authority(session, client.account_id):
+    if not await has_minting_authority(session, client.organisation_id, client.account_id):
         return "creator_not_authorised"
     return None
 
@@ -167,14 +171,37 @@ async def _record_issuance(session: AsyncSession, org_id: uuid.UUID, client: Sci
         )
 
 
+async def _authenticate_within_cap(session: AsyncSession, org_id: uuid.UUID, client_id: str, client_secret: str) -> ScimOAuthClient | None:
+    """Bound how much database work anonymous callers can have in flight.
+
+    Callers queue rather than being turned away, so the identity provider is
+    served as soon as a slot frees. Taken after the body is read, so a slow
+    upload never holds a slot.
+    """
+    try:
+        await asyncio.wait_for(_authentication_slots.acquire(), _SLOT_WAIT_SECONDS)
+    except TimeoutError:
+        raise TokenRequestError("temporarily_unavailable", "Too many token requests in progress. Try again.", 503) from None
+    try:
+        return await _authenticate(session, org_id, client_id, client_secret)
+    finally:
+        _authentication_slots.release()
+
+
 async def _issue_token(request: Request, session: AsyncSession, settings: Settings) -> JSONResponse:
     client_id, client_secret = await _parse_request(request)
     org_id = configured_scim_org_id(settings)
-    client = await _authenticate(session, org_id, client_id, client_secret)
+    client = await _authenticate_within_cap(session, org_id, client_id, client_secret)
     if client is None:
         raise TokenRequestError("invalid_client", "Client authentication failed", 401)
-    # Only now is the caller proven, so only now does it get its own budget.
-    setattr(request.state, CLIENT_STATE_ATTRIBUTE, client.client_id)
+    # Only now is the caller proven, so only now is its own budget spent, and
+    # before anything is minted or recorded.
+    budget = getattr(request.state, CLIENT_BUDGET_ATTRIBUTE, None)
+    retry_after = None if budget is None else await budget(client.client_id)
+    if retry_after is not None:
+        response = _error_response(TokenRequestError("temporarily_unavailable", "SCIM rate limit exceeded. Try again later.", 429))
+        response.headers["Retry-After"] = str(retry_after)
+        return response
     # The entitlement is checked only after the client proved itself, so an
     # anonymous caller learns nothing about the organisation's plan.
     plan = await get_scim_plan_context(ScimPrincipal(organisation_id=org_id), settings, session)

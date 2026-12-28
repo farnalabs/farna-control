@@ -672,8 +672,8 @@ def _make_token_app(registry: _FakeRegistry, tracker: _FakeFailureTracker) -> Fa
 
     @app.post("/scim/oauth/token")
     async def token(request: Request, outcome: int = 200, proven: bool = False) -> dict[str, bool]:
-        if proven:
-            request.state.scim_client_id = "scim_abc"
+        if proven and await request.state.scim_client_budget("scim_abc") is not None:
+            raise HTTPException(status_code=429)
         if outcome >= 400:
             raise HTTPException(status_code=outcome)
         return {"ok": True}

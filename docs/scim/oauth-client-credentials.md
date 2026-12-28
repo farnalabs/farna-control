@@ -24,15 +24,20 @@ do not need to set `FARNA_CONTROL_SCIM_TOKEN` at all.
 ## Who can mint credentials
 
 SCIM writes user accounts, which are shared across the whole install, so only an
-active **system administrator** who is an admin of the SCIM organisation can
+active **system administrator** who is also an admin of the SCIM organisation can
 create or rotate a client. Break-glass accounts cannot. Organisation admins can
 list and revoke clients.
 
-A client keeps working only while the person who minted its current secret is
-still an active system administrator. This is checked when a token is issued and
-on every `/scim/v2` request. If they are deactivated, demoted or deleted,
-provisioning stops with `401` until a system administrator rotates the secret,
-which makes the client theirs. The client list shows who minted each secret.
+A client keeps working only while the person who minted its current secret still
+meets that bar. This is checked when a token is issued and on every `/scim/v2`
+request. **Deprovisioning the minter stops the client**: removing or
+deactivating them in the organisation (including through SCIM itself),
+demoting them from organisation admin or from system administrator, or
+deactivating or deleting their account. Provisioning then fails with `401` until
+another system administrator who is an admin of the organisation rotates the
+secret, which makes the client theirs; update the identity provider with the new
+secret. Rotate before you offboard the minter to avoid an outage. The client list
+shows who minted each secret and whether they still qualify.
 The static `FARNA_CONTROL_SCIM_TOKEN` is controlled by whoever can set the
 server's environment and is not affected.
 
@@ -117,7 +122,9 @@ Revocation cannot be undone.
 
 ## Limits and audit
 
-The token endpoint checks the client secret before applying any limit, so bad
+The token endpoint checks at most four client secrets at a time per process;
+further requests wait up to ten seconds and then get `503`. It checks the client
+secret before applying any rate limit, so bad
 requests from elsewhere behind a shared proxy address cannot stop the identity
 provider getting tokens. Refused requests share a per-source-address limit and
 lockout; successful ones are counted per client, as are requests with an access

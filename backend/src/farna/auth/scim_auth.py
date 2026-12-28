@@ -121,7 +121,7 @@ async def _client_refusal_reason(session: AsyncSession, claims: ScimTokenClaims,
         reason = "client_revoked"
     elif client.generation != claims.generation:
         reason = "secret_rotated"
-    elif not await has_minting_authority(session, client.account_id):
+    elif not await has_minting_authority(session, org_id, client.account_id):
         reason = "creator_not_authorised"
     else:
         return None

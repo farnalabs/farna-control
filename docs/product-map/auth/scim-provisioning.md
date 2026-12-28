@@ -73,7 +73,8 @@ machine-to-machine protocol driven by the IdP (`scim`, `tier: team`); its only
 UI manages OAuth 2.0 client credentials clients, which are an alternative to the
 static token (see `docs/scim/oauth-client-credentials.md`; not yet verified
 against Okta or Entra). Only a system administrator can create or rotate a
-client, and it stops working when that person loses the role. The static credential is a
+client, and it stops working when that person is removed from the organisation or
+loses either admin role. The static credential is a
 shared-secret bearer token (`FARNA_CONTROL_SCIM_TOKEN`) configured at boot rather
 than a user JWT, checked against a minimum strength at boot; rotation is the
 environment plus a restart (there is no runtime-config override). The target org
