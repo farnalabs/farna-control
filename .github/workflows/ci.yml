@@ -35,6 +35,14 @@ on:
   # of the last 14 validation runs failed, and the architecture gate (e.g.
   # retired-brand drift in a new file) was one of the two dominant classes. The
   # composed-tree validation still runs the suite as the final proof.
+  # The ADR 070 tenancy gates also run per PR as `backend-rls-policy-gate`
+  # (FAR-3670, backend changes only): tests/integration/test_rls_policy_gate.py
+  # and tests/integration/test_tenant_scope_registry.py are integration-tier
+  # (real Postgres via Testcontainers), which the PR-tier affected-tests
+  # selector defers, so without that job a policy regression was first seen in
+  # the composed-tree validation's integration shards at merge time. The
+  # composed-tree validation still runs both files in its integration shards
+  # as the final proof.
   # The PR tier ALSO runs its own SonarCloud PR analysis + new-issues COUNT gate
   # (the `sonarcloud` job, FAR-2949). A composed validation validates a BRANCH
   # and passes no PR number, so a validation-only count gate could neither
@@ -144,7 +152,7 @@ jobs:
   changes:
     # One cheap, checkout-free path detector feeding the step-level path gates
     # on the jobs below. It reads the PR file list from the GitHub API (no
-    # checkout, no toolchain: a few seconds) and publishes four outputs:
+    # checkout, no toolchain: a few seconds) and publishes eight outputs:
     #
     #   frontend           - the Frontend lint and type-check job has something
     #                        to validate: anything under frontend/, or this
@@ -163,6 +171,12 @@ jobs:
     #   renovate           - renovate.json itself changed, so the Renovate
     #                        config validator has a config to check. Matched on
     #                        the exact repo-root filename.
+    #   contract_roundtrip - an API route/schema file, the live round-trip
+    #                        test or its baseline changed, so the
+    #                        contract-roundtrip job has something to prove.
+    #                        Gating its setup steps on this avoids a full-history
+    #                        checkout and venv sync on every PR unrelated to the
+    #                        API contract (FAR-3672).
     #   workflow_contract  - a workflow file, the pipeline-heartbeat manifest,
     #                        or its checker changed, so the scheduled-workflow
     #                        manifest test has something to validate.
@@ -192,6 +206,7 @@ jobs:
       backend: ${{ steps.detect.outputs.backend }}
       e2e_route_methods: ${{ steps.detect.outputs.e2e_route_methods }}
       renovate: ${{ steps.detect.outputs.renovate }}
+      contract_roundtrip: ${{ steps.detect.outputs.contract_roundtrip }}
       workflow_contract: ${{ steps.detect.outputs.workflow_contract }}
       scim_frontdoor_e2e: ${{ steps.detect.outputs.scim_frontdoor_e2e }}
       scim_conformance_gate: ${{ steps.detect.outputs.scim_conformance_gate }}
@@ -211,6 +226,7 @@ jobs:
               echo "backend=true"
               echo "e2e_route_methods=true"
               echo "renovate=true"
+              echo "contract_roundtrip=true"
               echo "workflow_contract=true"
               echo "scim_frontdoor_e2e=true"
               echo "scim_conformance_gate=true"
@@ -237,6 +253,7 @@ jobs:
           echo "Changed files (${COUNT}):"
           printf '%s\n' "$FILES" | sort -u | sed 's/^/  /'
           FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false; RENOVATE=false
+          CONTRACT_ROUNDTRIP=false
           WORKFLOW_CONTRACT=false; SCIM_FRONTDOOR_E2E=false; SCIM_CONFORMANCE_GATE=false
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
             FRONTEND=true
@@ -253,6 +270,9 @@ jobs:
           if printf '%s\n' "$FILES" | grep -qxE 'renovate\.json'; then
             RENOVATE=true
           fi
+          if printf '%s\n' "$FILES" | grep -qE '^(backend/src/farna/api/|frontend/src/lib/api/schema\.ts$|backend/tests/integration/test_contract_roundtrip\.py$|backend/tests/architecture/contract_roundtrip_baseline\.json$)'; then
+            CONTRACT_ROUNDTRIP=true
+          fi
           if printf '%s\n' "$FILES" | grep -qE '^(\.github/workflows/|\.github/pipeline-heartbeat\.json$|\.github/scripts/check_pipeline_heartbeat\.py$)'; then
             WORKFLOW_CONTRACT=true
           fi
@@ -266,15 +286,17 @@ jobs:
             echo "backend=${BACKEND}"
             echo "e2e_route_methods=${E2E_ROUTE_METHODS}"
             echo "renovate=${RENOVATE}"
+            echo "contract_roundtrip=${CONTRACT_ROUNDTRIP}"
             echo "workflow_contract=${WORKFLOW_CONTRACT}"
             echo "scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E}"
             echo "scim_conformance_gate=${SCIM_CONFORMANCE_GATE}"
           } >> "$GITHUB_OUTPUT"
-          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT} scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E} scim_conformance_gate=${SCIM_CONFORMANCE_GATE}"
+          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} contract_roundtrip=${CONTRACT_ROUNDTRIP} workflow_contract=${WORKFLOW_CONTRACT} scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E} scim_conformance_gate=${SCIM_CONFORMANCE_GATE}"
 
   renovate-config:
     name: Validate Renovate configuration
-    needs: changes
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
     # Installing the pinned validator on a cold runner with no cache was measured
     # at 325 s against a fresh npm cache, so 10 minutes left too little headroom:
@@ -668,6 +690,8 @@ jobs:
     # propagates. `uv lock --check` never writes the lockfile, and the gate
     # fails closed if it cannot run.
     name: UV lockfile freshness
+    needs: current-head-gate
+    if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     defaults:
@@ -712,6 +736,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # FAR-3672: a frontend/docs-only PR has no backend tests to select, so
+        # skip the full-history checkout (the sync and test steps below already
+        # carry the same path gate). The job still reports success.
+        if: needs.changes.outputs.backend != 'false'
         with:
           # Full history so the merge base with the PR's base branch resolves:
           # the selector diffs <merge-base>...HEAD.
@@ -809,6 +837,59 @@ jobs:
         working-directory: backend
         shell: bash
         run: uv run --no-build --no-sync pytest tests/architecture/ -q --tb=short --timeout=300 -n auto -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+
+  backend-rls-policy-gate:
+    # FAR-3670 (ADR 070 Phase 1B PR4): the ADR 070 tenancy gate
+    # (tests/integration/test_rls_policy_gate.py) and the tenant-scope registry
+    # agreement gate (tests/integration/test_tenant_scope_registry.py) are
+    # integration-tier because a mock cannot prove a Postgres RLS policy. The
+    # PR-tier affected-tests selector (scripts/run_affected_tests.py --prepush)
+    # deliberately defers the integration suite, so those two files ran only in
+    # merge-validate.yml's integration shards (the merge train) and a policy
+    # regression surfaced after merge rather than on the PR that caused it.
+    #
+    # A dedicated job, NOT a path filter on the files it guards: a migration, a
+    # model change or an RLS helper edit can break the boundary without
+    # touching either gate file. It runs on EVERY backend-touching PR via the
+    # broad `backend` change output (`!= 'false'` is the fail-open form; the
+    # output is false only when every changed file is under frontend/ or is
+    # docs). Testcontainers starts its own postgres:16-alpine through the
+    # shared integration fixtures (the same way contract-roundtrip and the
+    # train's integration shards do), so no services: Postgres container is
+    # needed. The train's integration shards keep running both files as the
+    # final proof. With `-m integration`, removing both markers would select
+    # zero tests and pytest would exit 5, so the gate cannot go quietly green.
+    # Cost: one extra ubicloud-standard-2 job per backend-touching PR; the two
+    # files run 116 tests in ~30s measured locally (about 80s of recorded
+    # per-test time on the CI runner), plus checkout, uv sync and testcontainer
+    # boot, bounded by timeout-minutes: 30.
+    name: Test (Backend) RLS policy gate
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.backend != 'false'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        if: needs.changes.outputs.backend != 'false'
+        working-directory: backend
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Run the ADR 070 RLS policy and tenant-scope registry gates
+        if: needs.changes.outputs.backend != 'false'
+        working-directory: backend
+        shell: bash
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+        run: uv run --no-build --no-sync pytest tests/integration/test_rls_policy_gate.py tests/integration/test_tenant_scope_registry.py -m integration -q --tb=short --timeout=300 --timeout-method=thread -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
   frontend-lint:
     # The PR-tier frontend gate: ESLint, vue-tsc, the cheap ratchet guards
@@ -1014,6 +1095,8 @@ jobs:
 
   gitleaks:
     name: Secret scan
+    needs: current-head-gate
+    if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
     permissions:
       contents: read
@@ -1036,6 +1119,8 @@ jobs:
 
   copy-consistency:
     name: Copy consistency
+    needs: current-head-gate
+    if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1057,6 +1142,8 @@ jobs:
     # a new front door under a path nobody gated is exactly the drift it must
     # catch, and an always-on job has no fail-open detector to get wrong.
     name: SCIM front door parity
+    needs: current-head-gate
+    if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     steps:
@@ -1157,6 +1244,8 @@ jobs:
 
   migration-heads-check:
     name: Check migration heads
+    needs: current-head-gate
+    if: needs.current-head-gate.outputs.current == 'true'
     runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1514,7 +1603,7 @@ jobs:
     # Neither mechanism detects provider drift (see
     # docs/testing/transport-policy.md).
     if: needs.current-head-gate.outputs.current == 'true'
-    needs: [current-head-gate]
+    needs: [current-head-gate, changes]
     name: Contract round-trip ratchet (sampled live routes)
     runs-on: ubicloud-standard-2
     defaults:
@@ -1522,16 +1611,20 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.contract_roundtrip == 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.contract_roundtrip == 'true'
         with:
           python-version: "3.12"
           enable-cache: true
       - run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: --frozen pins the source-archive deps (pytest-bdd) to exact revisions.
+        if: needs.changes.outputs.contract_roundtrip == 'true'
       - name: Detect changed API route / schema files
         id: changed
+        if: needs.changes.outputs.contract_roundtrip == 'true'
         shell: bash
         # Repo root: the pathspecs below are repo-relative (see integration-changed).
         working-directory: .
@@ -1829,12 +1922,16 @@ jobs:
     # evaluates it from this job's own status alone, so with no failing step in
     # this job it is always false. A job that is merely SKIPPED is neither
     # failure() nor cancelled(); every job here either always runs (path gates
-    # are step-level) or is only skipped because an ancestor already failed,
-    # which is itself a failure. `copy-consistency` (FAR-2778) is a product job
-    # with no `if:`, so it runs - and can fail - on every pull_request and must
-    # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
-    # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
+    # are step-level), is skipped on a superseded PR run by the current-head
+    # gate (the superseded-check step below suppresses its dispatch), or is only
+    # skipped because an ancestor already failed, which is itself a failure.
+    # `copy-consistency` (FAR-2778) is a product job that can fail on every
+    # current-head pull_request and must stay listed here; it is skipped only on
+    # superseded runs, which the superseded-check suppresses. `sonarcloud`
+    # (FAR-2949) is PR-only and CAN fail on a pull_request, so its failure must
+    # reach the Branch Fixer and it is listed. `backend-rls-policy-gate` is a
+    # per-PR tenancy gate that can fail, so it is listed.
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, backend-rls-policy-gate, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -2374,7 +2471,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, backend-rls-policy-gate, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write

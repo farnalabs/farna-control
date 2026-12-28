@@ -5,8 +5,8 @@ org-isolation RLS. Application roles get SELECT and INSERT only (plus DELETE so
 an organisation's cascade erasure works); no UPDATE, so a recorded refusal or a
 stored pack cannot be rewritten by the application.
 
-Revision ID: 0407_release_evidence_records
-Revises: 0406_break_glass_function_ownership
+Revision ID: 0408_release_evidence_records
+Revises: 0407_runs_family_child_owner_unresolved
 Create Date: 2026-12-28
 """
 
@@ -16,8 +16,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0407_release_evidence_records"
-down_revision: str | None = "0406_break_glass_function_ownership"
+revision: str = "0408_release_evidence_records"
+down_revision: str | None = "0407_runs_family_child_owner_unresolved"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

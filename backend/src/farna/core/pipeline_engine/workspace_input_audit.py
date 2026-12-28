@@ -43,14 +43,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.run_node_outputs import (
-    _row_changed_predicate,
+    _row_changed_or_marker_promoted,
     _sanitise_jsonb_for_store,
     dialect_insert,
     resolve_dialect,
 )
 from farna.db.models.run import Run
 from farna.db.models.run_node_outputs import RunNodeOutput
-from farna.db.run_ownership import resolve_run_owner_team_id
+from farna.db.run_ownership import resolve_run_ownership
 
 _log = logging.getLogger(__name__)
 
@@ -184,13 +184,15 @@ async def record_resolved_inputs(
     }
     try:
         insert_factory = dialect_insert(resolve_dialect(session))
+        owner_team_id, owner_unresolved = await resolve_run_ownership(session, run_id)
         values: dict[str, Any] = {
             "run_id": run_id,
             "organisation_id": organisation_id,
             # ADR 070 Phase 1A: this writer bypasses ``upsert_rows`` and binds
             # ``values`` as the row param, so the run's owner is resolved to a
             # plain value (db/run_ownership.py explains why it comes from the run).
-            "owner_team_id": await resolve_run_owner_team_id(session, run_id),
+            "owner_team_id": owner_team_id,
+            "owner_unresolved": owner_unresolved,
             "node_id": AUDIT_NODE_ID,
             "attempt_key": attempt_key,
             # FAR-1654: this writer bypasses ``upsert_rows``' shared sanitiser,
@@ -204,6 +206,7 @@ async def record_resolved_inputs(
         set_: dict[str, Any] = {
             "updated_at": func.current_timestamp(),
             "outputs_json": stmt.excluded.outputs_json,
+            "owner_unresolved": func.coalesce(stmt.excluded.owner_unresolved, RunNodeOutput.owner_unresolved),
         }
         stmt = stmt.on_conflict_do_update(
             index_elements=["run_id", "node_id", "attempt_key"],
@@ -213,7 +216,7 @@ async def record_resolved_inputs(
             # never moves ``updated_at``. Shared with the crud writers (it is the
             # same predicate, not a re-implementation) so every writer of this
             # table obeys one rule.
-            where=_row_changed_predicate(stmt, ("outputs_json",)),
+            where=_row_changed_or_marker_promoted(stmt, ("outputs_json",)),
         )
         await session.execute(stmt, [values])
     except Exception:
@@ -291,11 +294,13 @@ async def record_drift(
 
         existing_payload[_PAYLOAD_KEY] = updated_list
         insert_factory = dialect_insert(resolve_dialect(session))
+        owner_team_id, owner_unresolved = await resolve_run_ownership(session, run_id)
         values = {
             "run_id": run_id,
             "organisation_id": organisation_id,
             # ADR 070 Phase 1A: same rule as record_resolved_inputs above.
-            "owner_team_id": await resolve_run_owner_team_id(session, run_id),
+            "owner_team_id": owner_team_id,
+            "owner_unresolved": owner_unresolved,
             "node_id": AUDIT_NODE_ID,
             "attempt_key": attempt_key,
             # FAR-1654: this writer bypasses ``upsert_rows``' shared sanitiser,
@@ -309,6 +314,7 @@ async def record_drift(
         set_: dict[str, Any] = {
             "updated_at": func.current_timestamp(),
             "outputs_json": stmt.excluded.outputs_json,
+            "owner_unresolved": func.coalesce(stmt.excluded.owner_unresolved, RunNodeOutput.owner_unresolved),
         }
         stmt = stmt.on_conflict_do_update(
             index_elements=["run_id", "node_id", "attempt_key"],
@@ -316,7 +322,7 @@ async def record_drift(
             # FAR-2083: same per-row rule as record_resolved_inputs above. A
             # drift pass that changes nothing (every final_sha already recorded)
             # leaves the audit row's stamp alone.
-            where=_row_changed_predicate(stmt, ("outputs_json",)),
+            where=_row_changed_or_marker_promoted(stmt, ("outputs_json",)),
         )
         await session.execute(stmt, [values])
 

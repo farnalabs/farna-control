@@ -22,6 +22,7 @@ const completedRun = {
   child_runs_count: 0,
   token_consumption: { total_tokens: 150 },
   gate_fired: true,
+  execution_attempt_count: 0,
   guardrail_summary: { pii_guard: 2 },
   run_classification: { delivered_pr_urls: ['https://github.com/acme/repo/pull/7'] },
 }

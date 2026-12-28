@@ -370,8 +370,8 @@ async def _load_handback_row(
     return row, values["graph_json"]
 
 
-def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
-    """Does the pipeline ``retry_policy`` permit a worker-loss re-run (M1)?
+def _node_started_budget_allows(row: Any) -> tuple[bool, str]:
+    """Does the pipeline ``retry_policy`` budget permit a worker-loss re-run?
 
     Never-retry veto, matching the sibling legs' vocabulary (FAR-733/1088):
     an absent/malformed policy, or the empty ``{}`` column default (no
@@ -402,6 +402,9 @@ def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
     policy = getattr(row, "retry_policy", None)
     if not isinstance(policy, dict) or not policy:
         return True, ""
+    consumed = retry_executions_consumed(
+        execution_attempt_count=getattr(row, "execution_attempt_count", 0),
+    )
     on = policy.get("on")
     if not (isinstance(on, list) and on):
         # No event COVERAGE declared, so the coverage veto does not apply —
@@ -419,25 +422,49 @@ def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
         # the sibling zero-node gate refuses
         # (``cron_helpers._policy_allows_nodeless_redispatch``: "ANY non-empty
         # policy is a budget").
-        if retry_budget_exhausted(
-            policy,
-            execution_attempt_count=getattr(row, "execution_attempt_count", 0),
-        ):
-            attempt = retry_executions_consumed(
-                execution_attempt_count=getattr(row, "execution_attempt_count", 0),
-            )
-            return False, f"retry budget exhausted (attempt {attempt} >= max executions {retry_max_executions(policy)})"
+        if retry_budget_exhausted(policy, execution_attempt_count=consumed):
+            return False, f"retry budget exhausted (attempt {consumed} >= max executions {retry_max_executions(policy)})"
         return True, ""
     budget = _retry_after_policy(policy, "failed", WORKER_LOST_ERROR_CODE)
     if budget is None:
         budget = _retry_after_policy(policy, "stalled", "executor_stalled")
     if budget is None:
         return False, "the pipeline retry policy covers neither the failure nor the stall class"
-    attempt = retry_executions_consumed(
+    if consumed > budget:
+        return False, f"retry budget exhausted (attempt {consumed} > max_retries {budget})"
+    return True, ""
+
+
+def _worker_lost_attempt_cap_reached(row: Any) -> tuple[bool, str]:
+    """Whether the worker-loss class's registry execution cap refuses a re-run."""
+    from farna.core.cron_helpers import _spent_class_attempt_cap
+    from farna.core.retry_budget import retry_executions_consumed
+
+    consumed = retry_executions_consumed(
         execution_attempt_count=getattr(row, "execution_attempt_count", 0),
     )
-    if attempt > budget:
-        return False, f"retry budget exhausted (attempt {attempt} > max_retries {budget})"
+    cap = _spent_class_attempt_cap(WORKER_LOST_ERROR_CODE, consumed)
+    if cap is None:
+        return False, ""
+    return True, f"error class attempt cap reached (attempt {consumed} >= cap {cap} for {WORKER_LOST_ERROR_CODE})"
+
+
+def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
+    """Does the retry policy and the worker-loss class cap allow a re-run (M1)?
+
+    The pipeline ``retry_policy`` budget gates the re-run
+    (:func:`_node_started_budget_allows`), and the ``harness.worker_lost``
+    registry execution cap bounds it independently: the cap counts executions
+    STARTED, so once ``execution_attempt_count`` has reached the class
+    ``max_attempts`` no further re-execution is granted, whatever policy budget
+    remains.
+    """
+    budget_ok, budget_reason = _node_started_budget_allows(row)
+    if not budget_ok:
+        return False, budget_reason
+    cap_reached, cap_reason = _worker_lost_attempt_cap_reached(row)
+    if cap_reached:
+        return False, cap_reason
     return True, ""
 
 
@@ -456,6 +483,9 @@ def _handback_decision(row: Any, graph_json: Any) -> _HandbackDecision:
     2. NODE-STARTED (or premise unprovable — fail toward the stricter gate):
        re-queue only when the graph is idempotent (FAR-295) AND the retry
        policy allows the re-run; otherwise terminal-fail in place.
+
+    The ``harness.worker_lost`` registry execution cap refuses the re-run on
+    both arms once the execution attempt count has reached the cap.
     """
     from farna.core.cron_helpers import _is_nodeless_zombie_row, _should_redispatch_nodeless
     from farna.core.pipeline_engine.executor import _graph_is_idempotent
@@ -474,6 +504,10 @@ def _handback_decision(row: Any, graph_json: Any) -> _HandbackDecision:
             node_start_safe=False,
             reason="durable sandbox activity was observed; terminalisation is safer than re-execution",
         )
+
+    cap_reached, cap_reason = _worker_lost_attempt_cap_reached(row)
+    if cap_reached:
+        return _HandbackDecision(may_requeue=False, node_start_safe=False, reason=cap_reason)
 
     # age_minutes=0 disables ONLY the age leg (a shutdown hands back runs of
     # ANY age); the in-flight shield leg inside _is_nodeless_zombie_row stays

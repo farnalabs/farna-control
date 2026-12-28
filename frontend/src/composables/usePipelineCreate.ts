@@ -44,6 +44,14 @@ interface CreateAttemptOutcome {
   conflicted: boolean
 }
 
+function isConflict(err: unknown): boolean {
+  // FAR-3290: only the named name-collision 409 retries with a numbered name.
+  // Any other 409 (a generic integrity conflict) is surfaced on the first
+  // attempt instead of burning the retry budget.
+  const problem = err as { status?: number; code?: string } | undefined
+  return problem?.status === 409 && problem.code === 'pipeline_name_conflict'
+}
+
 export function usePipelineCreate(sources: PipelineCreateSources) {
   const {
     selectedFolderId,
@@ -89,14 +97,6 @@ export function usePipelineCreate(sources: PipelineCreateSources) {
       allPipelines.value.length === 0 &&
       !search.value,
   )
-
-  function isConflict(err: unknown): boolean {
-    // FAR-3290: only the named name-collision 409 retries with a numbered name.
-    // Any other 409 (a generic integrity conflict) is surfaced on the first
-    // attempt instead of burning the retry budget.
-    const problem = err as { status?: number; code?: string } | undefined
-    return problem?.status === 409 && problem.code === 'pipeline_name_conflict'
-  }
 
   function acquireCreateKey(): string {
     if (pendingCreateKey.value === null) pendingCreateKey.value = randomUuid()

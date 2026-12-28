@@ -43,8 +43,11 @@ def _expected_status(transaction: dict[str, Any]) -> int:
 
 
 def _not_break_glass(_mapper: object, _connection: object, account: Account) -> None:
+    """Set the privilege flags explicitly: SQLite reads the string server default as True."""
     if account.is_break_glass is None:
         account.is_break_glass = False
+    if account.is_system_admin is None:
+        account.is_system_admin = False
 
 
 @pytest.fixture

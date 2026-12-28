@@ -437,6 +437,13 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
+        "path": "/api/v1/variant-groups/{group_id}/restore",
+        "method": "post",
+        "operation_id": "restore_group_api_v1_variant_groups__group_id__restore_post",
+        "seed": "deleted_variant_group",
+        "no_request_body": True,
+    },
+    {
         # FAR-2934 changed ``receive_webhook`` (push_mode validation + audit).
         # The route declares no requestBody (it parses ``Request`` manually) and
         # an inline 202 response, so this live case seeds a real webhook trigger
@@ -573,6 +580,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "delete",
         "operation_id": "remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete",
     },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/polling",
+        "method": "patch",
+        "operation_id": "update_polling_config_api_v1_triggers__trigger_id__polling_patch",
+        "seed": "polling_trigger",
+        "request_json": {"poll_interval_seconds": 120},
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/ongoing",
+        "method": "patch",
+        "operation_id": "update_ongoing_config_api_v1_triggers__trigger_id__ongoing_patch",
+        "seed": "ongoing_trigger",
+        "request_json": {"scan_interval_seconds": 120},
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -595,6 +616,36 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/agents/{agent_id}",
         "method": "get",
         "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
+    },
+    {
+        # FAR-3671 changed ``accept_invite``. A live call needs a freshly seeded
+        # invitation and consumes it, so the wire shape is pinned
+        # deterministically against ``AcceptInviteResponse``.
+        "path": "/api/v1/auth/accept-invite",
+        "method": "post",
+        "operation_id": "accept_invite_api_v1_auth_accept_invite_post",
+    },
+    {
+        # FAR-3671 swapped a permission literal for its constant in this
+        # handler signature; system-admin only, pinned deterministically.
+        "path": "/api/v1/admin/telemetry",
+        "method": "get",
+        "operation_id": "get_telemetry_status_api_v1_admin_telemetry_get",
+    },
+    {
+        "path": "/api/v1/admin/telemetry",
+        "method": "put",
+        "operation_id": "set_telemetry_status_api_v1_admin_telemetry_put",
+    },
+    {
+        "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock",
+        "method": "get",
+        "operation_id": "get_pipeline_snapshot_lock_api_v1_admin_pipelines__pipeline_id__snapshot_lock_get",
+    },
+    {
+        "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock/release",
+        "method": "post",
+        "operation_id": "release_pipeline_snapshot_lock_api_v1_admin_pipelines__pipeline_id__snapshot_lock_release_post",
     },
     {
         "path": "/api/v1/onboarding/starter-pipeline",
@@ -743,19 +794,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}",
         "method": "post",
         "operation_id": "replay_webhook_api_v1_triggers__trigger_id__webhook_replay__event_id__post",
-    },
-    {
-        # FAR-3624 added snapshot-pin validation to the polling/ongoing update
-        # handlers. A live call needs a seeded polling/ongoing trigger, so pin
-        # their wire shapes deterministically here instead.
-        "path": "/api/v1/triggers/{trigger_id}/polling",
-        "method": "patch",
-        "operation_id": "update_polling_config_api_v1_triggers__trigger_id__polling_patch",
-    },
-    {
-        "path": "/api/v1/triggers/{trigger_id}/ongoing",
-        "method": "patch",
-        "operation_id": "update_ongoing_config_api_v1_triggers__trigger_id__ongoing_patch",
     },
     {
         # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
@@ -2149,6 +2187,16 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
         "token_type": "bearer",
     },
+    "/api/v1/auth/accept-invite": {
+        "detail": "Invitation accepted",
+        "existing_account": False,
+    },
+    "/api/v1/admin/telemetry": {"enabled": False},
+    "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock": {
+        "held": True,
+        "holders": [{"pid": 4242, "application_name": "farna", "state": "idle", "granted": True}],
+    },
+    "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock/release": {"released": 1, "pids": [4242]},
     # FAR-3325: the invite-token probe's VALID verdict is the only state that
     # carries identity, so it is the representative payload the deterministic
     # checks pin against ``AcceptInviteValidateResponse`` and the generated
@@ -2329,6 +2377,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+        "execution_attempt_count": 0,
     },
     "/api/v1/pipelines/{pipeline_id}/triggers": {
         "id": "00000000-0000-0000-0000-000000000010",
@@ -2354,6 +2403,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "input_template": None,
     },
+    "/api/v1/triggers/{trigger_id}/polling": {"id": "00000000-0000-0000-0000-000000000010", "active": True},
+    "/api/v1/triggers/{trigger_id}/ongoing": {"id": "00000000-0000-0000-0000-000000000010", "active": True},
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
@@ -2364,30 +2415,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/triggers/{trigger_id}/webhook": {
         "run_id": "00000000-0000-0000-0000-000000000010",
         "status": "accepted",
-    },
-    "/api/v1/triggers/{trigger_id}/polling": {
-        "id": "00000000-0000-0000-0000-000000000010",
-        "active": True,
-        "daily_spend_limit": None,
-        "config_json": {},
-        "next_fire_at": None,
-    },
-    "/api/v1/triggers/{trigger_id}/ongoing": {
-        "id": "00000000-0000-0000-0000-000000000010",
-        "active": True,
-        "max_concurrent_runs": 1,
-        "daily_spend_limit": None,
-        "config_json": {},
-        "next_fire_at": None,
-        "in_flight": 0,
-        "streak_status": {
-            "enabled": False,
-            "streak": 0,
-            "threshold": 0,
-            "state": "unconfigured",
-            "deactivated_reason": None,
-            "last_outcomes": [],
-        },
     },
     "/api/v1/libraries/{primitive_id}/create-pipeline": {
         "id": "00000000-0000-0000-0000-000000000010",
@@ -2425,6 +2452,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+        "execution_attempt_count": 0,
         "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report": {
@@ -2615,6 +2643,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "feedback_handler_type": "human",
         "check_gap": None,
         "correction_run_id": None,
+    },
+    "/api/v1/variant-groups/{group_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000034",
+        "pipeline_id": "00000000-0000-0000-0000-000000000033",
+        "name": "baseline comparison",
+        "description": None,
+        "variants": [{"snapshot_id": "00000000-0000-0000-0000-000000000022", "name": "baseline"}],
+        "selection_strategy": "weighted",
+        "run_count": 0,
+        "max_concurrent_runs": 5,
+        "degraded_checks": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/variant-groups/{group_id}/run": {
         "run_id": "00000000-0000-0000-0000-000000000030",
@@ -2866,6 +2907,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dispatch_phase": None,
         "claim_count": None,
         "enqueue_failed_at": None,
+        "execution_attempt_count": 1,
         "work_item_refs": [],
         "child_runs": [],
         "capacity": None,
@@ -6074,6 +6116,9 @@ async def _seed_tier_backend_mapping_install(
     return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
 
 
+_TRIGGER_CONFIG_SEEDS = {"polling_trigger": "polling", "ongoing_trigger": "ongoing"}
+
+
 async def _seed_minimal_pipeline(
     db_engine: Any,
     org_id: uuid.UUID,
@@ -6112,6 +6157,7 @@ async def _seed_webhook_trigger(
     db_engine: Any,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
+    trigger_type: str = "webhook",
 ) -> str:
     """Seed a runnable pipeline + an HMAC-protected webhook trigger.
 
@@ -6124,18 +6170,20 @@ async def _seed_webhook_trigger(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind) VALUES (:id, :oid, :pid, :name, 'webhook', true, 1, (:config)::jsonb, :uid, 'run')",
+                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind, daily_spend_limit) VALUES (:id, :oid, :pid, :name, :trigger_type, true, 1, (:config)::jsonb, :uid, 'run', :spend_limit)",
             ),
             {
                 "id": str(trigger_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "name": f"contract-webhook-{trigger_id.hex[:8]}",
+                "trigger_type": trigger_type,
+                "spend_limit": 5 if trigger_type == "ongoing" else None,
                 "config": json.dumps({"hmac_secret": _WEBHOOK_HMAC_SECRET}),
                 "uid": str(account_id),
             },
         )
-    return url.replace("{trigger_id}", str(trigger_id))
+    return url.replace("{trigger_id}", str(trigger_id)).replace("{pipeline_id}", str(pipeline_id))
 
 
 async def _seed_observability_alert_create(
@@ -6296,7 +6344,10 @@ async def _seed_run_start(
     )
     assert group.status_code == 201, f"seed POST /api/v1/variant-groups -> {group.status_code}: {group.text}"
     group_id = group.json()["id"]
-    if seed == "variant_group":
+    if seed == "deleted_variant_group":
+        deleted = await client.delete(f"/api/v1/variant-groups/{group_id}", headers=headers)
+        assert deleted.status_code == 204, f"seed DELETE variant group -> {deleted.status_code}: {deleted.text}"
+    if seed in {"variant_group", "deleted_variant_group"}:
         return url.replace("{group_id}", group_id)
 
     assert seed == "variant_batch", f"unknown seed {seed!r}"
@@ -6409,6 +6460,8 @@ async def test_live_response_matches_openapi_and_generated_type(
             **(request_json or {}),
             "config_json": {"connector_instance_id": connector_instance_id},
         }
+    elif sample.get("seed") in _TRIGGER_CONFIG_SEEDS:
+        url = await _seed_webhook_trigger(url, db_engine, org_id, account_id, _TRIGGER_CONFIG_SEEDS[sample["seed"]])
     elif sample.get("seed") == "refresh_session":
         # The refresh credential is the httpOnly cookie a real password login
         # mints; log in through the same API so the client carries that cookie.

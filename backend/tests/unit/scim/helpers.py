@@ -106,6 +106,8 @@ def make_user(**overrides: object) -> MagicMock:
     user.id = overrides.get("id", USER_ID)
     user.kind = overrides.get("kind", "human")
     user.is_break_glass = overrides.get("is_break_glass", False)
+    user.is_system_admin = overrides.get("is_system_admin", False)
+    user.password_hash = overrides.get("password_hash")
     user.organisation_id = overrides.get("organisation_id", ORG_ID)
     user.email = overrides.get("email", "jane@example.com")
     user.display_name = overrides.get("display_name", "Jane Doe")

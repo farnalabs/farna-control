@@ -143,6 +143,7 @@ async def update_variant_group(
     if degraded_checks is not None:
         group.degraded_checks = degraded_checks
     await session.flush()
+    await session.refresh(group)
     return group
 
 
@@ -161,6 +162,7 @@ async def restore_variant_group(session: AsyncSession, group_id: uuid.UUID) -> V
         return None
     group.deleted_at = None
     await session.flush()
+    await session.refresh(group)
     return group
 
 

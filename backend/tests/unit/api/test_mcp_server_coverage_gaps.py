@@ -2500,6 +2500,14 @@ class TestTriggerPipelinePaths(_AuthContext):
         assert result["error"] == "pipeline_not_runnable"
         assert result["state"] == "deleted"
 
+    async def test_snapshot_pipeline_mismatch_mapping(self) -> None:
+        from farna.core.exceptions import SnapshotPipelineMismatchError
+
+        refusal = SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=refusal):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result == {"error": "snapshot_pipeline_mismatch", "detail": str(refusal)}
+
     async def test_snapshot_lock_busy_mapping(self) -> None:
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=SnapshotLockNotAvailableError("busy")):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
