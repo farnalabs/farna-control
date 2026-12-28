@@ -5972,7 +5972,7 @@ async def clone_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineCloneRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: TenantPrincipal = require_permission(_PERM_PIPELINE_CREATE),
+    principal: TenantPrincipal = require_permission("pipeline.create"),
     # FAR-1276: parity + defence-in-depth with the sibling mutations (update /
     # replace-graph / convert-to-agent / revert-to-manual) - the request-time
     # membership-or-admin gate, then the in-txn re-check inside

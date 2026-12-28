@@ -39,8 +39,8 @@ from farna.detection_only import (
 )
 from farna.provenance_classes import ProvenanceClass
 
-_DETECTION_ONLY_LABEL = "detection-only"
 DetectionOnlyLabel = Literal["detection-only"]
+_DETECTION_ONLY_LABEL: DetectionOnlyLabel = "detection-only"
 
 router = APIRouter(prefix="/api/v1", tags=[_DETECTION_ONLY_LABEL])
 

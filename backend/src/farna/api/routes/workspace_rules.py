@@ -38,8 +38,8 @@ router = APIRouter(prefix="/api/v1", tags=["workspace-rules"])
 
 WORKSPACE_RULES_READ_PERMISSION = "workspace_rules.read"
 _MSG_DETECTION_ONLY_CONTRACT = "Detection-only output contract violated"
-_DETECTION_ONLY_LABEL = "detection-only"
 DetectionOnlyLabel = Literal["detection-only"]
+_DETECTION_ONLY_LABEL: DetectionOnlyLabel = "detection-only"
 
 
 class WorkspaceRuleSourceFile(BaseModel):
