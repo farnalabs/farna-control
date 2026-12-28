@@ -295,6 +295,12 @@ def set_first_boot_guard(guard: Callable[[], None] | None) -> None:
 #: the fire-time window and the claim's ``expires_at`` can never diverge.
 HITL_CLAIM_TTL_SECONDS: Final[int] = 900  # 15 minutes — see Settings.hitl_review_cancel_grace_seconds
 
+#: The self-reported model-cost floor: any report below this is not a report,
+#: closing the spend-evasion hole where a 1e-9 report suppressed the estimate.
+#: Used as the default/ge-bound of the three cost-tracking knobs so a sub-floor
+#: knob cannot silently disable the floor.
+_SELF_REPORTED_COST_FLOOR: Final[Decimal] = Decimal("0.000001")
+
 
 def _canonicalise_init_field_names(settings_cls: type[BaseSettings], values: dict[str, Any]) -> dict[str, Any]:
     """Rename bare field-name constructor kwargs onto their declared alias.
@@ -1130,9 +1136,9 @@ class Settings(BaseSettings):
     # estimate). ge-bounded so a sub-floor knob cannot silently disable the
     # floor.
     max_reportable_usd_min: Decimal = Field(
-        default=Decimal("0.000001"),
+        default=_SELF_REPORTED_COST_FLOOR,
         alias="FARNA_CONTROL_MAX_REPORTABLE_USD_MIN",
-        ge=Decimal("0.000001"),
+        ge=_SELF_REPORTED_COST_FLOOR,
     )
     # The per-node clamp: an absurd single-node report is clamped here. The
     # WRITE-PATH effective value is min(knob, Decimal("99999999.999999")) —
@@ -1142,7 +1148,7 @@ class Settings(BaseSettings):
     max_self_reported_usd: Decimal = Field(
         default=Decimal("10000.0"),
         alias="FARNA_CONTROL_MAX_SELF_REPORTED_USD",
-        ge=Decimal("0.000001"),
+        ge=_SELF_REPORTED_COST_FLOOR,
     )
     # The band ceiling — the TOP OF THE SANITY BAND, the trust boundary for
     # self-reported model cost at the backend extraction boundary. Any
@@ -1151,7 +1157,7 @@ class Settings(BaseSettings):
     max_reportable_band_usd: Decimal = Field(
         default=Decimal("50.0"),
         alias="FARNA_CONTROL_MAX_REPORTABLE_BAND_USD",
-        ge=Decimal("0.000001"),
+        ge=_SELF_REPORTED_COST_FLOOR,
     )
     # Dynamic rate_usd bound for cost_components writes: a rate above this is
     # rejected 422. The WRITE-PATH effective value is
