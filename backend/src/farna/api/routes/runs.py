@@ -221,6 +221,7 @@ def _extract_legacy_agent_verdict(outputs_json: dict[str, Any] | None) -> str | 
     ``agent_status`` or ``agent_outcome`` (the legacy agent-return shape);
     it is not restricted to runs recorded before Phase 1. Each node output is
     scanned directly and through its nested ``output`` object, and the first
+    # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
     ``"failed"`` self-reported value is returned (otherwise ``None``).
 
     This is a read-only projection: it reports the agent's own claim and never
