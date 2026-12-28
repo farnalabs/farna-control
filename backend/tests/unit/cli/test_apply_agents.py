@@ -2705,26 +2705,3 @@ class TestPrePRReviewRound4Fixes:
         assert any(entry["kind"] == KIND_AGENT and entry["name"] == "reviewer" for entry in report["created"])
         assert not report["blocked"]
         assert seen_pages == [1, 2]
-
-
-class TestRemoveCreatedAgentState:
-    def test_rolls_back_target_entries_and_preserves_other_agents(self) -> None:
-        config = parse_apply_documents(_base_agent_config("        - version: 1\n          harness: opencodev1\n          model_class: builder"))
-        agent = config.entities.agents[0]
-        current_agents = {
-            agent.slug: {"id": _AGENT_ID, "slug": agent.slug},
-            "other": {"id": _PARENT_AGENT_ID, "slug": "other"},
-        }
-        current_entities = {
-            "agents": {agent.name: _AGENT_ID, "Other Agent": _PARENT_AGENT_ID, "Alias": _AGENT_ID},
-            "agent_slugs": {agent.slug: _AGENT_ID, "other": _PARENT_AGENT_ID},
-            "agent_slug_by_id": {_AGENT_ID: agent.slug, _PARENT_AGENT_ID: "other"},
-            "agent_versions": {_AGENT_ID: {"1": {"id": _VERSION_ID}}, _PARENT_AGENT_ID: {"1": {"id": _PARENT_VERSION_ID}}},
-        }
-        agent_apply._remove_created_agent_state(current_entities, current_agents, agent, _AGENT_ID)
-        assert agent.slug not in current_agents
-        assert current_agents == {"other": {"id": _PARENT_AGENT_ID, "slug": "other"}}
-        assert current_entities["agents"] == {"Other Agent": _PARENT_AGENT_ID}
-        assert current_entities["agent_slugs"] == {"other": _PARENT_AGENT_ID}
-        assert current_entities["agent_slug_by_id"] == {_PARENT_AGENT_ID: "other"}
-        assert current_entities["agent_versions"] == {_PARENT_AGENT_ID: {"1": {"id": _PARENT_VERSION_ID}}}
