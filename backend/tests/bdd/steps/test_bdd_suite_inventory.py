@@ -55,29 +55,30 @@ def _scenarios_targets(module: Path) -> tuple[set[Path], set[str], set[str]]:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if not isinstance(func, ast.Name) or func.id != "scenarios":
+        is_scenarios_call = (isinstance(func, ast.Name) and func.id == "scenarios") or (isinstance(func, ast.Attribute) and func.attr == "scenarios")
+        if not is_scenarios_call:
             continue
         if not node.args:
             unresolvable.add(f"{relative_module}: {ast.unparse(node)}")
             continue
-        argument = node.args[0]
-        expression: ast.expr | None = argument
-        if isinstance(argument, ast.Name):
-            expression = _resolve_module_assignment(tree, argument.id)
-        target = _evaluate_path(expression, module) if expression is not None else None
-        if target is None:
-            unresolvable.add(f"{relative_module}: {ast.unparse(argument)}")
-            continue
-        if not target.is_absolute():
-            target = module.parent / target
-        target = target.resolve()
-        if target.is_dir():
-            registered.update(feature.resolve() for feature in target.rglob("*.feature"))
-        elif target.is_file():
-            registered.add(target)
-        else:
-            label = argument.value if isinstance(argument, ast.Constant) and isinstance(argument.value, str) else ast.unparse(argument)
-            missing.add(f"{relative_module}: {label}")
+        for argument in node.args:
+            expression: ast.expr | None = argument
+            if isinstance(argument, ast.Name):
+                expression = _resolve_module_assignment(tree, argument.id)
+            target = _evaluate_path(expression, module) if expression is not None else None
+            if target is None:
+                unresolvable.add(f"{relative_module}: {ast.unparse(argument)}")
+                continue
+            if not target.is_absolute():
+                target = module.parent / target
+            target = target.resolve()
+            if target.is_dir():
+                registered.update(feature.resolve() for feature in target.rglob("*.feature"))
+            elif target.is_file():
+                registered.add(target)
+            else:
+                label = argument.value if isinstance(argument, ast.Constant) and isinstance(argument.value, str) else ast.unparse(argument)
+                missing.add(f"{relative_module}: {label}")
     return registered, missing, unresolvable
 
 
