@@ -104,6 +104,24 @@ def test_upgrade_adds_nullable_boolean_columns_and_downgrade_drops_them(monkeypa
     assert set(dropped) == {(table, "owner_unresolved") for table in module.CHILD_TABLES}
 
 
+def test_upgrade_runs_backfill_on_postgresql_and_reports_counts(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    module = _load_migration()
+    added: list[str] = []
+    monkeypatch.setattr(op, "add_column", lambda table, column: added.append(table))
+    run_id = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+    bind = _FakeBind([[(run_id,)], []], dialect_name="postgresql", rowcount=1)
+    monkeypatch.setattr(op, "get_bind", lambda: bind)
+
+    module.upgrade()
+
+    assert set(added) == set(module.CHILD_TABLES)
+    assert any("FROM public.runs" in text for text, _params in bind.calls)
+    assert any("UPDATE public.run_attempts" in text for text, _params in bind.calls)
+    out = capsys.readouterr().out
+    assert "0406_runs_family_child_owner_unresolved" in out
+    assert "3 child row(s)" in out
+
+
 def test_backfill_sql_selects_legacy_parents_and_updates_by_run_id() -> None:
     module = _load_migration()
     assert module.CHILD_TABLES == ("run_attempts", "run_evidence", "run_node_outputs")
