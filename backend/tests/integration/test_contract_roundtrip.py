@@ -1588,6 +1588,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {"path": "/api/v1/checks/{check_id}/policy-gate", "method": "post", "operation_id": "create_policy_gate_api_v1_checks__check_id__policy_gate_post"},
     {"path": "/api/v1/feedback/proposals/{record_id}/publish", "method": "post", "operation_id": "publish_check_proposal_api_v1_feedback_proposals__record_id__publish_post"},
     {"path": "/api/v1/feedback/{record_id}/detect-gap", "method": "post", "operation_id": "detect_check_gap_api_v1_feedback__record_id__detect_gap_post"},
+    {
+        "path": "/api/v1/feedback/inbox/{record_id}/review",
+        "method": "post",
+        "operation_id": "review_feedback_api_v1_feedback_inbox__record_id__review_post",
+    },
     {"path": "/api/v1/guardrails/config/apply", "method": "post", "operation_id": "apply_guardrail_config_api_v1_guardrails_config_apply_post"},
     {"path": "/api/v1/guardrails/config/drift/check", "method": "post", "operation_id": "post_guardrail_drift_check_api_v1_guardrails_config_drift_check_post"},
     {"path": "/api/v1/guardrails/config/import", "method": "post", "operation_id": "import_guardrail_config_api_v1_guardrails_config_import_post"},
@@ -2633,6 +2638,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "feedback_status": "pending",
         "feedback_handler_type": "human",
         "check_gap": None,
+        "correction_run_id": None,
+    },
+    "/api/v1/feedback/inbox/{record_id}/review": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "feedback_status": "resolved",
         "correction_run_id": None,
     },
     "/api/v1/variant-groups/{group_id}/run": {
