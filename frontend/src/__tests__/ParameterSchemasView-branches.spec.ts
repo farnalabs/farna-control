@@ -26,6 +26,7 @@ vi.mock('../lib/api/client', () => ({
 
 import AppSelect from '../components/shared/AppSelect.vue'
 import { api } from '../lib/api/client'
+import type { ParameterDef } from '../views/parameterValues'
 import {
   flush,
   listPayload,
@@ -38,6 +39,121 @@ import {
   setItem,
   switchTab,
 } from './helpers/parameterSchemasViewHarness'
+
+interface SchemaItemFixture {
+  id: string
+  organisation_id: string
+  name: string
+  description: string | null
+  version: number
+  parameters: ParameterDef[]
+  created_at: string
+  updated_at: string
+}
+
+interface SchemaFormState {
+  name: string
+  description?: string
+  parameters: ParameterDef[]
+}
+
+interface ReferenceEntry {
+  id: string
+  name?: string
+}
+
+interface ReferencesFixture {
+  agents: ReferenceEntry[]
+  sets: ReferenceEntry[]
+}
+
+interface ParameterSchemaVm {
+  schemaForm: SchemaFormState
+  editingSchema: SchemaItemFixture | null
+  creatingSchema: boolean
+  onParamTypeChange: (param: ParameterDef) => void
+  addParameter: () => void
+  removeParameter: (idx: number) => void
+  saveSchema: () => Promise<void>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isParameterDefaultValue(value: unknown): value is ParameterDef['default_value'] {
+  return (
+    value === undefined ||
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  )
+}
+
+function isParameterDef(value: unknown): value is ParameterDef {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.name === 'string' &&
+    typeof value.type === 'string' &&
+    typeof value.required === 'boolean' &&
+    typeof value.multiline === 'boolean' &&
+    isParameterDefaultValue(value.default_value) &&
+    (value.label === undefined || typeof value.label === 'string') &&
+    (value.description === undefined || typeof value.description === 'string') &&
+    (value.placeholder === undefined || typeof value.placeholder === 'string') &&
+    (value.options === undefined ||
+      (Array.isArray(value.options) && value.options.every((option) => typeof option === 'string'))) &&
+    (value.minimum === undefined || typeof value.minimum === 'number') &&
+    (value.maximum === undefined || typeof value.maximum === 'number')
+  )
+}
+
+function isSchemaItemFixture(value: unknown): value is SchemaItemFixture {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.id === 'string' &&
+    typeof value.organisation_id === 'string' &&
+    typeof value.name === 'string' &&
+    (value.description === null || typeof value.description === 'string') &&
+    typeof value.version === 'number' &&
+    Array.isArray(value.parameters) &&
+    value.parameters.every(isParameterDef) &&
+    typeof value.created_at === 'string' &&
+    typeof value.updated_at === 'string'
+  )
+}
+
+function isSchemaFormState(value: unknown): value is SchemaFormState {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.name === 'string' &&
+    (value.description === undefined || typeof value.description === 'string') &&
+    Array.isArray(value.parameters) &&
+    value.parameters.every(isParameterDef)
+  )
+}
+
+function isParameterSchemaVm(value: unknown): value is ParameterSchemaVm {
+  if (!isRecord(value)) return false
+  return (
+    isSchemaFormState(value.schemaForm) &&
+    (value.editingSchema === null || isSchemaItemFixture(value.editingSchema)) &&
+    typeof value.creatingSchema === 'boolean' &&
+    typeof value.onParamTypeChange === 'function' &&
+    typeof value.addParameter === 'function' &&
+    typeof value.removeParameter === 'function' &&
+    typeof value.saveSchema === 'function'
+  )
+}
+
+function parameterSchemaVm(wrapper: { vm: unknown }): ParameterSchemaVm {
+  const vm = wrapper.vm
+  if (!isParameterSchemaVm(vm)) {
+    throw new Error('ParameterSchemasView did not expose the setup bindings this spec exercises')
+  }
+  return vm
+}
 
 // PrimeVue's TabList schedules a bare `setTimeout(updateInkBar, 150)` in
 // mounted() and never cancels it in beforeUnmount (primevue/tablist). Under the
@@ -106,9 +222,7 @@ describe('ParameterSchemasView branches — default value types', () => {
 
   it('shows number input for number type default', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-    }
+    const vm = parameterSchemaVm(wrapper)
     vm.schemaForm.parameters[0].type = 'number'
     vm.schemaForm.parameters[0].default_value = 42
     await flush()
@@ -121,9 +235,7 @@ describe('ParameterSchemasView branches — default value types', () => {
 
   it('shows select for boolean type default', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-    }
+    const vm = parameterSchemaVm(wrapper)
     vm.schemaForm.parameters[0].type = 'boolean'
     vm.schemaForm.parameters[0].default_value = true
     await flush()
@@ -140,9 +252,7 @@ describe('ParameterSchemasView branches — default value types', () => {
 
   it('shows select for select type with options', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-    }
+    const vm = parameterSchemaVm(wrapper)
     vm.schemaForm.parameters[0].type = 'select'
     vm.schemaForm.parameters[0].options = ['a', 'b', 'c']
     vm.schemaForm.parameters[0].default_value = 'a'
@@ -161,9 +271,7 @@ describe('ParameterSchemasView branches — default value types', () => {
 
   it('shows dash for unsupported type default', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-    }
+    const vm = parameterSchemaVm(wrapper)
     vm.schemaForm.parameters[0].type = 'model_backend_ref'
     vm.schemaForm.parameters[0].options = undefined
     await flush()
@@ -184,10 +292,7 @@ describe('ParameterSchemasView branches — default value types', () => {
 describe('ParameterSchemasView branches — onParamTypeChange', () => {
   it('clears options when not select type', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-      onParamTypeChange: (param: Record<string, unknown>) => void
-    }
+    const vm = parameterSchemaVm(wrapper)
     // Set to select with options
     vm.schemaForm.parameters[0].type = 'select'
     vm.schemaForm.parameters[0].options = ['a', 'b']
@@ -203,10 +308,7 @@ describe('ParameterSchemasView branches — onParamTypeChange', () => {
 
   it('clears min/max when not number type', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-      onParamTypeChange: (param: Record<string, unknown>) => void
-    }
+    const vm = parameterSchemaVm(wrapper)
     // Set to number with min/max
     vm.schemaForm.parameters[0].type = 'number'
     vm.schemaForm.parameters[0].minimum = 0
@@ -224,10 +326,7 @@ describe('ParameterSchemasView branches — onParamTypeChange', () => {
 
   it('clears multiline when not string type', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-      onParamTypeChange: (param: Record<string, unknown>) => void
-    }
+    const vm = parameterSchemaVm(wrapper)
     vm.schemaForm.parameters[0].type = 'string'
     vm.schemaForm.parameters[0].multiline = true
     await flush()
@@ -244,12 +343,10 @@ describe('ParameterSchemasView branches — onParamTypeChange', () => {
 describe('ParameterSchemasView branches — add/remove parameter', () => {
   it('addParameter appends a new parameter', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-    }
+    const vm = parameterSchemaVm(wrapper)
     const initialLength = vm.schemaForm.parameters.length
     // Call addParameter via the exposed method
-    await (wrapper.vm as any).addParameter()
+    vm.addParameter()
     await flush()
     expect(vm.schemaForm.parameters.length).toBe(initialLength + 1)
     wrapper.unmount()
@@ -257,13 +354,11 @@ describe('ParameterSchemasView branches — add/remove parameter', () => {
 
   it('removeParameter removes the parameter at index', async () => {
     const wrapper = await openEditor()
-    const vm = wrapper.vm as unknown as {
-      schemaForm: { parameters: Array<Record<string, unknown>> }
-    }
-    await (wrapper.vm as any).addParameter()
+    const vm = parameterSchemaVm(wrapper)
+    vm.addParameter()
     await flush()
     expect(vm.schemaForm.parameters.length).toBe(2)
-    await (wrapper.vm as any).removeParameter(0)
+    vm.removeParameter(0)
     await flush()
     expect(vm.schemaForm.parameters.length).toBe(1)
     wrapper.unmount()
@@ -375,7 +470,7 @@ describe('ParameterSchemasView branches — validate', () => {
 
 // ── references: agents/sets with data vs empty ──────────────────────────
 describe('ParameterSchemasView branches — references', () => {
-  async function openEditorAtRefsTab(references: unknown) {
+  async function openEditorAtRefsTab(references: ReferencesFixture) {
     mockGet((url) => {
       if (url === '/api/v1/parameter-schemas/{schema_id}/references') return { data: references, error: undefined }
       if (url === '/api/v1/parameter-schemas') return listPayload()
@@ -540,12 +635,7 @@ describe('ParameterSchemasView branches — save schema catch', () => {
     const wrapper = await openEditor()
     ;(api.POST as Mock).mockRejectedValue(new Error('save failed'))
 
-    const vm = wrapper.vm as unknown as {
-      editingSchema: unknown
-      creatingSchema: boolean
-      schemaForm: { name: string; description: string; parameters: unknown[] }
-      saveSchema: () => Promise<void>
-    }
+    const vm = parameterSchemaVm(wrapper)
     // Switch to new-schema mode — creatingSchema is a ref but exposed as boolean on vm
     vm.creatingSchema = true
     vm.editingSchema = null
