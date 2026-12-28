@@ -120,6 +120,7 @@ def _run(snapshot: PipelineSnapshot | None = None, **overrides: Any) -> Run:
 async def test_do_get_run_telemetry_returns_telemetry() -> None:
     with (
         patch.object(runs_module, "set_rls_org", new=AsyncMock()),
+        patch.object(runs_module, "set_rls_user_context", new=AsyncMock()),
         patch.object(runs_module, "read_run_telemetry", new=AsyncMock(return_value={_NODE: {"exit_code": 0}})),
     ):
         telemetry = await runs_module._do_get_run_telemetry(_factory(), _principal(), uuid.uuid4())
@@ -137,6 +138,7 @@ async def test_do_get_run_telemetry_returns_telemetry() -> None:
 async def test_do_get_run_telemetry_degrades_on_transient_db_error(error: Exception) -> None:
     with (
         patch.object(runs_module, "set_rls_org", new=AsyncMock()),
+        patch.object(runs_module, "set_rls_user_context", new=AsyncMock()),
         patch.object(runs_module, "read_run_telemetry", new=AsyncMock(side_effect=error)),
     ):
         telemetry = await runs_module._do_get_run_telemetry(_factory(), _principal(), uuid.uuid4())
@@ -155,6 +157,7 @@ async def test_do_get_run_telemetry_degrades_on_transient_db_error(error: Except
 async def test_do_get_run_telemetry_propagates_non_transient_faults(error: BaseException) -> None:
     with (
         patch.object(runs_module, "set_rls_org", new=AsyncMock()),
+        patch.object(runs_module, "set_rls_user_context", new=AsyncMock()),
         patch.object(runs_module, "read_run_telemetry", new=AsyncMock(side_effect=error)),
         pytest.raises(type(error)),
     ):

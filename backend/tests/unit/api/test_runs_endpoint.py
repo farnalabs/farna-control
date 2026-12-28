@@ -837,6 +837,7 @@ async def test_get_binding_snapshot_masks_credential_binding_config_and_leaves_r
     )
     with (
         patch("farna.api.routes.runs.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.runs.set_rls_user_context", new=AsyncMock()),
         patch("farna.api.routes.runs.load_run_binding_snapshot_in_session", new=AsyncMock(return_value=snapshots)),
     ):
         payload = await runs_module._do_get_binding_snapshot(_FakeFactory(), principal, _RUN_ID)
