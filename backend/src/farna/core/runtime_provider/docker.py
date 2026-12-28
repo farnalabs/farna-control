@@ -580,6 +580,14 @@ class DockerRuntimeProvider(RuntimeProvider):
                     memory_mb=memory_mb,
                     container_name=container_name,
                 )
+            except asyncio.CancelledError:
+                try:
+                    await self._remove_container(client, container, container.id)
+                except Exception:
+                    _log.warning("Failed to remove job container %s after sidecar cancellation", container.id, exc_info=True)
+                self._workspaces.pop(ref, None)
+                self._sidecars.pop(ref, None)
+                raise
             except EnforcementSidecarError:
                 await self._remove_container(client, container, container.id)
                 self._workspaces.pop(ref, None)
@@ -966,56 +974,35 @@ class DockerRuntimeProvider(RuntimeProvider):
         sidecar_id = self.enforcement_sidecar_id(provider_ref)
         if sidecar_id is not None:
             self._sidecars.pop(provider_ref, None)
-            await self._destroy_sidecar_container(sidecar_id)
+            await self._destroy_tracked_container(sidecar_id, label="enforcement sidecar")
         container_id = self._workspaces.pop(provider_ref, None)
         if container_id is None:
             return
+        await self._destroy_tracked_container(container_id, label="container")
+
+    async def _destroy_tracked_container(self, container_id: str, *, label: str) -> None:
         try:
             client = await self._get_client()
             container = await client.containers.get(container_id)
+        except asyncio.CancelledError:
+            raise
         except aiodocker.exceptions.DockerError as exc:
             status = getattr(exc, "status", None)
             if status == 404:
-                _log.warning("Container %s already removed", container_id)
+                _log.warning("%s %s already removed", label.capitalize(), container_id)
             else:
-                _log.warning("Failed to resolve container %s (status %s)", container_id, status)
+                _log.warning("Failed to resolve %s %s (status %s)", label, container_id, status)
             return
-        except asyncio.CancelledError:
-            raise
         except Exception:
-            _log.exception("Failed to destroy container %s", container_id)
+            _log.exception("Failed to destroy %s %s", label, container_id)
             return
-
         try:
             await container.stop()
         except asyncio.CancelledError:
             raise
         except Exception:
-            # Stopping is best-effort (already stopped, or gone between get()
-            # and stop()); the forced delete below is what removes it.
-            _log.warning("Failed to stop container %s; deleting it anyway", container_id, exc_info=True)
-
+            _log.warning("Failed to stop %s %s; deleting it anyway", label, container_id, exc_info=True)
         await self._remove_container(client, container, container_id)
-
-    async def _destroy_sidecar_container(self, sidecar_id: str) -> None:
-        try:
-            client = await self._get_client()
-            sidecar = await client.containers.get(sidecar_id)
-        except aiodocker.exceptions.DockerError as exc:
-            status = getattr(exc, "status", None)
-            if status == 404:
-                _log.warning("Enforcement sidecar %s already removed", sidecar_id)
-            else:
-                _log.warning("Failed to resolve enforcement sidecar %s (status %s)", sidecar_id, status)
-            return
-        except Exception:
-            _log.exception("Failed to destroy enforcement sidecar %s", sidecar_id)
-            return
-        try:
-            await sidecar.stop()
-        except Exception:
-            _log.warning("Failed to stop enforcement sidecar %s; deleting it anyway", sidecar_id, exc_info=True)
-        await self._remove_container(client, sidecar, sidecar_id)
 
     async def _remove_container(self, client: aiodocker.Docker, container: Any, container_id: str) -> None:
         """Force-delete *container* and confirm the daemon finished removing it.

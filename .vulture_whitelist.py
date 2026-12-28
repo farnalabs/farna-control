@@ -499,5 +499,8 @@ __all__ = [
     "_rename_object_name",
     "_trigger_type_setter",
     "_trigger_type_expression",
+    # --- EXEC-04 base-cell enforcement-floor assertion
+    #     (EnforcementFloorReport.assert_floor), called from the unit and
+    #     integration tests (vulture scans src/ only). ---
     "assert_floor",
 ]

@@ -11,7 +11,9 @@ from farna.core.egress_broker import (
     inspect_container_snapshot_for_provider_credentials,
 )
 from farna.core.runtime_provider import RuntimeProviderError
+from farna.core.runtime_provider.workspace_layout import WORKSPACE_MOUNT
 from farna.policy_bundle_pin import control_plane_policy_bundle_pin
+from farna.util import WorkspaceNetworkValidationError, validate_workspace_network
 
 ENFORCEMENT_FLOOR_PROPERTIES: tuple[str, ...] = (
     "immutable_image",
@@ -32,9 +34,7 @@ POLICY_BUNDLE_DIGEST_ENV = "FARNA_POLICY_BUNDLE_DIGEST"
 
 DIGEST_PINNED_IMAGE_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 
-_ALLOWED_HOST_WORKSPACE_DESTINATION = "/workspace"
 _HOST_ROOT_RE = re.compile(r"^(?:/|[A-Za-z]:[\\/]?)$")
-_DISALLOWED_JOB_NETWORK_MODES = frozenset({"", "host", "default", "bridge"})
 
 
 class EnforcementSidecarError(RuntimeProviderError):
@@ -186,7 +186,7 @@ def _mount_violates_floor(mount: Any, *, allow_host_workspace: bool) -> bool:
         return True
     if not allow_host_workspace:
         return True
-    return destination != _ALLOWED_HOST_WORKSPACE_DESTINATION
+    return destination != WORKSPACE_MOUNT
 
 
 def _container_uid(raw_user: Any) -> int | None:
@@ -208,6 +208,15 @@ def _probe_environment(probe: ContainerProbe) -> dict[str, str]:
     return environment
 
 
+def _job_network_mode_valid(job_mode: str) -> bool:
+    if job_mode == "none":
+        return True
+    try:
+        return validate_workspace_network(job_mode) == job_mode
+    except WorkspaceNetworkValidationError:
+        return False
+
+
 def _mediated_egress(
     job_snapshot: Mapping[str, Any] | None,
     sidecar_snapshot: Mapping[str, Any] | None,
@@ -217,7 +226,7 @@ def _mediated_egress(
     sidecar_mode = _text(_get(_section(sidecar_snapshot, "HostConfig"), "NetworkMode"))
     job_networks = _network_names(job_snapshot)
     sidecar_networks = _network_names(sidecar_snapshot)
-    job_network_ok = job_networks is not None and job_mode not in _DISALLOWED_JOB_NETWORK_MODES and job_networks <= frozenset({job_mode})
+    job_network_ok = job_networks is not None and bool(job_networks) and job_networks <= frozenset({job_mode}) and _job_network_mode_valid(job_mode)
     return all(
         (
             bool(job_id),

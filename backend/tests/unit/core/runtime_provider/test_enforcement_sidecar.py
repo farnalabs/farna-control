@@ -423,6 +423,27 @@ def test_job_host_network_mode_flips_only_mediated_egress() -> None:
     _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
 
 
+def test_job_container_network_mode_flips_only_mediated_egress() -> None:
+    job = _job_snapshot()
+    job["HostConfig"]["NetworkMode"] = "container:other"
+    job["NetworkSettings"]["Networks"] = {}
+    _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
+
+
+def test_job_named_bridge_network_is_mediated_egress() -> None:
+    job = _job_snapshot()
+    job["HostConfig"]["NetworkMode"] = "modulo-runner-workspace"
+    job["NetworkSettings"]["Networks"] = {"modulo-runner-workspace": {}}
+    report = _inspect(job_snapshot=job)
+    assert not report.missing()
+
+
+def test_job_empty_attached_networks_flips_only_mediated_egress() -> None:
+    job = _job_snapshot()
+    job["NetworkSettings"]["Networks"] = {}
+    _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
+
+
 def test_job_attached_to_extra_network_flips_only_mediated_egress() -> None:
     job = _job_snapshot()
     job["NetworkSettings"]["Networks"] = {"none": {}, "bridge": {}}
@@ -712,7 +733,24 @@ async def test_create_workspace_sidecar_cancellation_cleans_partial_sidecar() ->
         await provider.create_workspace(_sidecar_spec())
 
     sidecar.delete.assert_awaited_once_with(force=True)
-    job.delete.assert_not_awaited()
+    job.delete.assert_awaited_once_with(force=True)
+    assert not provider._workspaces
+    assert not provider._sidecars
+
+
+async def test_create_workspace_sidecar_cancellation_swallows_job_removal_failure(caplog: pytest.LogCaptureFixture) -> None:
+    provider, _client, _job, sidecar = _provider_fixture()
+    sidecar.start = AsyncMock(side_effect=asyncio.CancelledError())
+    remove = AsyncMock(side_effect=RuntimeError("remove failed"))
+    provider._remove_container = remove
+
+    with pytest.raises(asyncio.CancelledError):
+        await provider.create_workspace(_sidecar_spec())
+
+    remove.assert_awaited_once()
+    assert "Failed to remove job container" in caplog.text
+    assert not provider._workspaces
+    assert not provider._sidecars
 
 
 async def test_destroy_workspace_removes_enforcement_sidecar_and_job() -> None:
