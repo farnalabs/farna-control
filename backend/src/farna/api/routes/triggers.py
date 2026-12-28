@@ -30,7 +30,7 @@ from farna.api.constants import (
     MSG_PIPELINE_NOT_FOUND,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     deny_break_glass_mint,
@@ -49,7 +49,7 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import (
     _org_deleted_http,
-    deployment_drain_http,
+    drain_or_mismatch_http,
     pipeline_not_runnable_http,
     triggers_paused_http,
 )
@@ -1993,13 +1993,11 @@ async def test_trigger(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except SnapshotPipelineMismatchError as exc:
-        raise snapshot_mismatch_http(exc) from None
-    except DeploymentDrainError as exc:
+    except (SnapshotPipelineMismatchError, DeploymentDrainError) as exc:
         # The deployment drain (a TriggersPausedError subclass) refuses at the
         # create_run choke point. This route's in-body generic arm must not
         # convert that typed refusal to a 500 before @handle_db_errors sees it.
-        raise deployment_drain_http(exc) from None
+        raise drain_or_mismatch_http(exc) from None
     except TriggersPausedError as exc:
         # The org-wide pause kill-switch reaches the same choke point; map it
         # here for the same reason.
