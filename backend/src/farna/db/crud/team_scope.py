@@ -240,7 +240,7 @@ async def team_blind_org_scope(session: AsyncSession, org_id: uuid.UUID) -> Asyn
         except Exception:
             if not raised:
                 raise
-            _log.debug("team_scope.team_blind_restore_failed_after_error", exc_info=True)
+            _log.warning("team_scope.team_blind_restore_failed_after_error", exc_info=True)
 
 
 async def pipelines_binding_connector(

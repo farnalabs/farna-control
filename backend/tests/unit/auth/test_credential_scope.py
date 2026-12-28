@@ -1,10 +1,10 @@
 """ADR 070 §5 credential-scope derivation: the server-side principal ONLY.
 
-``app.credential_scope`` is the org-scoped-credential arm the team predicate
-reads as ``current_setting('app.credential_scope', true) = 'org'``. Its value is
-derived ONLY from the resolved principal binding — never from request input.
-The API-key management request bodies carry a client ``team_id`` field; it
-persists a key row and never reaches this derivation.
+``app.credential_scope`` is the org-scoped-credential arm the ADR 070 §5 team
+predicate will read as ``current_setting('app.credential_scope', true) = 'org'``.
+Its value is derived ONLY from the resolved principal binding — never from
+request input. The API-key management request bodies carry a client ``team_id``
+field; it persists a key row and never reaches this derivation.
 """
 
 from __future__ import annotations
@@ -56,9 +56,12 @@ def _pg_session() -> AsyncMock:
 
 
 def test_org_scoped_api_key_with_no_team_gets_org_scope() -> None:
+    from farna.auth.api_key import KEY_SCOPE_ORG
+
     principal = _principal(via_api_key=True, key_scope="org")
 
     assert credential_scope_for_principal(principal) == CREDENTIAL_SCOPE_ORG
+    assert CREDENTIAL_SCOPE_ORG == KEY_SCOPE_ORG
 
 
 def test_browser_jwt_gets_no_credential_scope() -> None:

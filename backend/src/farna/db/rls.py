@@ -55,8 +55,8 @@ _RLS_CONFIG_NAMES: tuple[str, ...] = (
 #: or empty-string (post-checkout reset) value fails closed.
 BOOTSTRAP_CONTEXT_GUC = "app.bootstrap_context"
 
-#: The GUC reserved for the ADR 070 §5 org-scoped-credential arm. No policy
-#: reads it yet; the team predicate that adds the arm lands in a later migration.
+#: The GUC reserved for the ADR 070 §5 org-scoped-credential arm. No policy in
+#: the current schema reads it.
 CREDENTIAL_SCOPE_GUC = "app.credential_scope"
 
 #: The only value ``set_rls_credential_scope`` accepts — an org-scoped API key

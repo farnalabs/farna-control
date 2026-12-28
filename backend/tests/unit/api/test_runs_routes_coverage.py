@@ -879,6 +879,26 @@ async def test_do_get_otel_endpoint_degrades_to_empty_on_failure() -> None:
     assert endpoint == ""
 
 
+async def test_do_get_otel_endpoint_sets_credential_scope_from_the_principal() -> None:
+    session = _make_session()
+    principal = TenantPrincipal(
+        username="org-key",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+        via_api_key=True,
+        key_scope="org",
+    )
+    with (
+        patch.object(runs_module, "set_rls_credential_scope_for_principal", new=AsyncMock()) as set_scope,
+        patch.object(runs_module, "get_otel_config", new=AsyncMock(return_value={})),
+    ):
+        endpoint = await runs_module._do_get_otel_endpoint(_factory_for(session), principal)
+
+    assert endpoint == ""
+    set_scope.assert_awaited_once_with(session, principal)
+
+
 def test_select_trigger_actor_paths() -> None:
     run = _make_run()
     run.trigger_type = "manual"

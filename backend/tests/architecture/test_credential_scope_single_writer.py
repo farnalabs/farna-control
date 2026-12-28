@@ -22,7 +22,10 @@ from __future__ import annotations
 
 import ast
 import os
+from functools import lru_cache
 from pathlib import Path
+
+from tests.unit._source_scan import iter_source_text
 
 # The app import builds the database engine at import time; keep this file
 # runnable standalone like the other app-importing architecture tests.
@@ -48,13 +51,13 @@ _ALLOWED_PRINCIPAL_NAMES = frozenset({"principal", "current_user", "user"})
 _CLIENT_INPUT_NAMES = frozenset({"request", "req", "body", "payload"})
 
 
-def _python_files() -> list[tuple[str, str, ast.Module]]:
+@lru_cache(maxsize=1)
+def _python_files() -> tuple[tuple[str, str, ast.Module], ...]:
     out: list[tuple[str, str, ast.Module]] = []
-    for path in sorted(SRC_ROOT.rglob("*.py")):
+    for path, source in iter_source_text(SRC_ROOT):
         rel = path.relative_to(SRC_ROOT).as_posix()
-        source = path.read_text(encoding="utf-8")
         out.append((rel, source, ast.parse(source, filename=rel)))
-    return out
+    return tuple(out)
 
 
 def _docstring_constant_ids(tree: ast.Module) -> set[int]:
@@ -133,21 +136,55 @@ def test_no_module_inlines_set_config_for_the_credential_scope() -> None:
 def test_the_single_setter_is_transaction_local() -> None:
     """``rls.set_rls_credential_scope`` is the ONE writer and it is is_local=true."""
     files = {rel: (source, tree) for rel, source, tree in _python_files()}
-    source, tree = files["db/rls.py"]
+    _source, tree = files["db/rls.py"]
     fn = _function_def(tree, "set_rls_credential_scope")
     assert fn is not None, "rls.set_rls_credential_scope is missing"
-    segment = ast.get_source_segment(source, fn)
-    assert segment is not None
 
     set_config_sql: list[str] = []
+    binds_guc_name = False
     for node in ast.walk(fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "text":
-            first = node.args[0] if node.args else None
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        callee = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else None)
+        if callee == "text" and node.args:
+            first = node.args[0]
             if isinstance(first, ast.Constant) and isinstance(first.value, str):
                 set_config_sql.append(first.value)
+        if callee == "execute" and len(node.args) >= 2 and isinstance(node.args[1], ast.Dict):
+            for key, value in zip(node.args[1].keys, node.args[1].values, strict=True):
+                if isinstance(key, ast.Constant) and key.value == "name" and isinstance(value, ast.Name) and value.id == "CREDENTIAL_SCOPE_GUC":
+                    binds_guc_name = True
 
     assert "SELECT set_config(:name, :scope, true)" in set_config_sql, "the credential-scope write must be set_config(..., true)"
-    assert "CREDENTIAL_SCOPE_GUC" in segment, "the setter must bind the credential-scope GUC constant"
+    assert binds_guc_name, "the setter must bind the credential-scope GUC constant"
+
+
+def test_the_api_key_binding_takes_team_id_from_the_key_row() -> None:
+    """``_bind_api_key_principal`` sources ``team_id`` from the validated key row only."""
+    files = {rel: (source, tree) for rel, source, tree in _python_files()}
+    _source, tree = files["auth/dependencies.py"]
+    fn = _function_def(tree, "_bind_api_key_principal")
+    assert fn is not None, "_bind_api_key_principal is missing"
+
+    team_id_sources: list[ast.expr] = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "TenantPrincipal":
+            for kw in node.keywords:
+                if kw.arg == "team_id":
+                    team_id_sources.append(kw.value)
+
+    assert len(team_id_sources) == 1, "expected exactly one team_id= binding on the API-key principal"
+    source_expr = team_id_sources[0]
+    assert isinstance(source_expr, ast.Call)
+    assert isinstance(source_expr.func, ast.Name)
+    assert source_expr.func.id == "getattr"
+    assert isinstance(source_expr.args[0], ast.Name)
+    assert source_expr.args[0].id == "key"
+    assert isinstance(source_expr.args[1], ast.Constant)
+    assert source_expr.args[1].value == "team_id"
+    names = {node.id for node in ast.walk(source_expr) if isinstance(node, ast.Name)}
+    assert not (names & _CLIENT_INPUT_NAMES), "team_id is sourced from client input"
 
 
 def test_the_low_level_setter_is_called_only_from_auth_dependencies() -> None:
@@ -259,6 +296,9 @@ def test_any_credential_org_only_transactions_set_the_credential_scope() -> None
     set ``app.credential_scope`` from the resolved principal. This pins the
     sweep against future regressions: a new org-only transaction on an
     any-credential route without the call fails here.
+
+    Reachability follows same-module calls from the route endpoint, mirroring
+    the other architecture censuses; a cross-module helper is outside this scan.
     """
     from farna.api.main import app
     from tests.unit.api.route_introspection import CREDENTIAL_ANY, get_all_apiroutes, get_credential_kind

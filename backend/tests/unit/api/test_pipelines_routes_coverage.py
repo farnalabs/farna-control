@@ -336,10 +336,20 @@ def _edge_dict() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _operator_principal() -> AuthenticatedPrincipal:
+    return AuthenticatedPrincipal(
+        username="operator@test",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+    )
+
+
 async def test_deny_hitl_review_audits_and_raises_403() -> None:
     from farna.api.routes.pipelines import _deny_hitl_review
 
     session = _make_session()
+    principal = _operator_principal()
     exc = HitlReviewWeakeningDenied(
         reason_code="gate-removal",
         correlation_keys=[("a", "b", "default")],
@@ -348,6 +358,7 @@ async def test_deny_hitl_review_audits_and_raises_403() -> None:
     )
     with (
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
+        patch(f"{_PREFIX}set_rls_credential_scope_for_principal", new_callable=AsyncMock) as set_scope,
         patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock) as audit,
         pytest.raises(HTTPException) as excinfo,
     ):
@@ -357,17 +368,13 @@ async def test_deny_hitl_review_audits_and_raises_403() -> None:
             account_id=_USER_ID,
             pipeline_id=_PIPELINE_ID,
             exc=exc,
-            principal=AuthenticatedPrincipal(
-                username="operator@test",
-                organisation_id=_ORG_ID,
-                account_id=_USER_ID,
-                org_role="operator",
-            ),
+            principal=principal,
         )
 
     assert excinfo.value.status_code == denial_http_status("gate-removal")
     assert "Gate weakening denied (gate-removal)" in str(excinfo.value.detail)
     audit.assert_awaited_once()
+    set_scope.assert_awaited_once_with(session, principal)
 
 
 async def test_deny_hitl_review_audit_failure_still_raises() -> None:
@@ -386,12 +393,7 @@ async def test_deny_hitl_review_audit_failure_still_raises() -> None:
             account_id=_USER_ID,
             pipeline_id=_PIPELINE_ID,
             exc=exc,
-            principal=AuthenticatedPrincipal(
-                username="operator@test",
-                organisation_id=_ORG_ID,
-                account_id=_USER_ID,
-                org_role="operator",
-            ),
+            principal=_operator_principal(),
         )
 
     assert excinfo.value.status_code == 403

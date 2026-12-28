@@ -766,10 +766,8 @@ async def list_audit_events(
     should reset cursor to None to go back to the first page.
 
     The read runs inside :func:`team_blind_org_scope`, which sets the team-blind
-    execution-context GUC for the query and restores the caller's GUCs after it.
-    Today ``audit_events`` carries only the org-isolation policy, so the wrap is
-    defensive; it keeps the org-wide listing correct once a team predicate
-    applies to the table.
+    execution-context GUC for the query and restores the caller's GUCs after it,
+    so a caller's team context does not narrow the org-wide listing.
     """
     resolved_limit = max(LIST_MIN_LIMIT, min(limit, LIST_MAX_LIMIT))
 
