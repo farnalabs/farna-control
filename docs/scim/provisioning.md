@@ -68,7 +68,8 @@ member as `viewer`. A `PUT` or `PATCH` on a system admin returns `403` even when
 it would change nothing, so an identity provider may report a sync error for
 that user. To deprovision a system admin, remove the system admin grant first.
 
-An invitation cannot reactivate a system admin's deactivated membership.
+Accepting an invite link cannot reactivate a system admin's deactivated
+membership.
 
 Accounts created by SCIM or SSO without a local password, existing members, and
 re-creating a user after `DELETE` work as before.
