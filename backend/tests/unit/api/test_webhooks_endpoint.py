@@ -2196,3 +2196,79 @@ def test_receive_webhook_budget_reservation_refusal_records_event_after_unwind(c
     assert kwargs["validation_result"] == "spend_limit_reached"
     assert "scope=organisation" in kwargs["error_detail"]
     assert kwargs["raw_payload"] == {"event": "test"}
+
+
+def test_receive_webhook_budget_reservation_authenticated_caller_keeps_amounts(client: TestClient) -> None:
+    from farna.api.dependencies import get_current_tenant_user_optional
+    from farna.auth.jwt import TenantPrincipal
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+
+    session = _make_mock_session()
+    begin_cm = session.begin.return_value
+    detail = {
+        "error": "budget.reservation_exceeded",
+        "scope": "team",
+        "limit_usd": "2.000000",
+        "detail": "budget reservation exceeded: scope=team limit=2.000000 spent=1.000000 reserved=1.000000",
+    }
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_current_tenant_user_optional] = lambda: TenantPrincipal(username="tester", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
+    try:
+        with (
+            patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock) as m,
+            patch("farna.api.routes.webhooks._record_refused_delivery", new_callable=AsyncMock) as record,
+            patch("farna.api.routes.webhooks.set_rls_org"),
+        ):
+            m.side_effect = BudgetReservationHTTPError(detail)
+            resp = client.post(
+                f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+                json={"event": "test"},
+                headers={"X-Farna-Control-Timestamp": "1700000000"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
+        app.dependency_overrides.pop(get_current_tenant_user_optional, None)
+
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert "limit=2.000000" in body["detail"]
+    assert "reserved=1.000000" in body["detail"]
+    assert begin_cm.__aexit__.await_args.args[0] is BudgetReservationHTTPError
+    record.assert_awaited_once()
+
+
+def test_receive_webhook_budget_refusal_without_scope_returns_minimal_detail(client: TestClient) -> None:
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+
+    session = _make_mock_session()
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_db_session] = override_session
+    try:
+        with (
+            patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock) as m,
+            patch("farna.api.routes.webhooks._record_refused_delivery", new_callable=AsyncMock) as record,
+            patch("farna.api.routes.webhooks.set_rls_org"),
+        ):
+            m.side_effect = BudgetReservationHTTPError({"detail": "budget reservation exceeded: limit=2.000000"})
+            resp = client.post(
+                f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+                json={"event": "test"},
+                headers={"X-Farna-Control-Timestamp": "1700000000"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
+
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert body["detail"] == "budget reservation exceeded"
+    assert "scope" not in body
+    assert record.await_args.kwargs["error_detail"] == "budget reservation exceeded: limit=2.000000"
