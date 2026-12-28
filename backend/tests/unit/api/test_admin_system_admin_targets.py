@@ -98,6 +98,28 @@ def test_org_admin_cannot_modify_system_admin(client: TestClient, method: str, p
     assert account.password_hash is None
 
 
+def test_system_admin_route_call_may_modify_system_admin(client: TestClient) -> None:
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="admin",
+        organisation_id=_ORG_ID,
+        account_id=_ACTOR_ID,
+        org_role="admin",
+        is_system_admin=True,
+    )
+    account = _system_admin()
+    with (
+        patch(f"{_MODULE}.set_rls_org"),
+        patch(f"{_MODULE}.get_account_by_id", new=AsyncMock(return_value=account)),
+        patch(f"{_MODULE}.get_membership_by_account_and_org", new=AsyncMock(return_value=MagicMock())),
+        patch(f"{_MODULE}.list_families_for_account", new=AsyncMock(return_value=[])),
+        patch(f"{_MODULE}.append_audit_event", new=AsyncMock()),
+    ):
+        response = client.post(f"{_URL}/reset-password")
+
+    assert response.status_code == 200
+    assert account.password_hash is not None
+
+
 def _principal(*, is_system_admin: bool) -> TenantPrincipal:
     return TenantPrincipal(
         username="admin",
@@ -153,3 +175,19 @@ async def test_invite_never_sets_a_system_admin_password() -> None:
 
     assert exc_info.value.status_code == 400
     assert account.password_hash is None
+
+
+@pytest.mark.parametrize("password_hash", [None, "existing-hash"], ids=["passwordless", "with-password"])
+async def test_invite_never_reactivates_a_system_admin_membership(password_hash: str | None) -> None:
+    account = _system_admin()
+    account.password_hash = password_hash
+    membership = MagicMock()
+    with (
+        patch.object(auth_routes, "get_membership_by_account_and_org", new=AsyncMock(return_value=membership)),
+        patch.object(auth_routes, "reactivate_membership", new=AsyncMock()) as reactivate,
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await auth_routes._ensure_invite_membership(AsyncMock(), account, MagicMock(), None, "127.0.0.1")
+
+    assert exc_info.value.status_code == 400
+    reactivate.assert_not_awaited()
