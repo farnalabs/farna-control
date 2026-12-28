@@ -1,4 +1,7 @@
 <template>
+  <div>
+  <!-- Outside the gate: a rejected provisioning change must stay actionable. -->
+  <ScimRejectedWritesPanel />
   <FeatureGate feature-name="user_management" show-disabled>
   <div class="page-wide">
     <PageHeader :title="$t('views.AdminUsersView.users_title')" :subtitle="$t('views.AdminUsersView.manage_user_accounts_and_permissions')">
@@ -409,6 +412,7 @@
     />
   </div>
   </FeatureGate>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -433,6 +437,7 @@ import FormDialog from '../components/shared/FormDialog.vue'
 import Dialog from 'primevue/dialog'
 import TableActions from '../components/shared/TableActions.vue'
 import FeatureGate from '../components/FeatureGate.vue'
+import ScimRejectedWritesPanel from '../components/ScimRejectedWritesPanel.vue'
 import { formatDateShort, formatDateShortWithTime, formatRelativeTime } from '../lib/formatDate'
 import type { components } from '../lib/api/client'
 import { generateStrongPassword } from '../utils/password'

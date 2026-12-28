@@ -436,6 +436,26 @@ In plain terms:
   - it can never serve more than the one configured organisation, and per-tenant
     tokens are not built.
 
+## Rejected changes and possibly wrong memberships
+
+SCIM is push only. If a create, update or delete fails, your identity provider
+may never send that change again, and a later successful sync does not prove it
+did. A person can then keep access that was removed in the directory.
+
+Farna Control records every `POST`, `PUT`, `PATCH` or `DELETE` on a User or
+Group that carried the valid SCIM token and was answered with an error. Org
+admins get an in-app notification and see the warning at the top of the Users
+page (`/admin/users`), or through
+`GET /api/v1/admin/scim/rejected-writes`. To check a warning:
+
+1. Open the named user or group in your identity provider.
+2. Compare its members (or the user's status and groups) with Farna Control.
+3. Fix any difference, then mark the warning as checked. Only an admin clears it.
+
+Warnings cannot cover changes that never reach Farna Control, such as a push the
+provider did not attempt, or one stopped by a proxy or an outage. No automatic
+resync method has been verified against a live identity provider.
+
 ## Non-goals
 
 The following RFC 7644 capabilities are deliberately not implemented and are

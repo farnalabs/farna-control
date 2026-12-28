@@ -127,6 +127,9 @@ function baseMocks() {
         page_size: 100,
       })
     }
+    if (path === '/api/v1/admin/scim/rejected-writes') {
+      return Promise.resolve({ items: [], total: 0, open_count: 0 })
+    }
     throw new Error(`unexpected GET ${path}`)
   })
 }

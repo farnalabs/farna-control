@@ -5934,6 +5934,14 @@ export default {
     }
   },
   "components": {
+    "ScimRejectedWritesPanel": {
+      "title": "Rejected changes from your identity provider ({count})",
+      "advice": "Farna Control rejected these changes and your identity provider may not send them again, so access could be wrong. Compare the user or group membership with your identity provider and fix any difference before marking a warning as checked. A later successful sync does not clear it.",
+      "resource": { "User": "User", "Group": "Group" },
+      "failure": "{method} failed with status {status}, {count} time(s), last on {when}",
+      "acknowledge": "Mark membership checked",
+      "more": "{count} more not shown. They appear as you clear these."
+    },
     "agents": {
       "AgentInheritanceSummary": {
         "title": "Inheritance",

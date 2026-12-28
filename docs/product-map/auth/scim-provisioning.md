@@ -4,6 +4,8 @@ prd: 9.4
 adr: [ADR 047 (live-role re-read)]
 code:
   - backend/src/farna/api/routes/scim.py
+  - backend/src/farna/api/routes/admin_scim_sync.py
+  - backend/src/farna/db/migrations/versions/0406_scim_rejected_writes.py
   - backend/src/farna/api/scim/
   - backend/src/farna/auth/scim_auth.py
   - backend/src/farna/db/crud/scim.py
@@ -13,6 +15,7 @@ code:
   - backend/src/farna/core/feature_flags.py
 unit-tests:
   - backend/tests/unit/scim/test_scim_provisioning.py
+  - backend/tests/unit/scim/test_scim_rejected_writes.py
   - backend/tests/unit/scim/test_scim_provisioning_programming_error.py
   - backend/tests/unit/scim/test_scim_discovery.py
   - backend/tests/unit/scim/test_scim_filter.py
@@ -343,6 +346,11 @@ resolution strictly org-scoped and truthful.
       enabled or disabled, while `/` and ordinary SPA deep links still serve
       the shell.
       <!-- behaviour: scim-provisioning-23 | tests: backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_is_a_json_404_not_the_spa_shell, backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_when_scim_disabled_is_the_problem_404, backend/tests/unit/api/test_spa_static_files_405.py::test_scim_paths_are_not_served_the_spa_shell, backend/tests/unit/api/test_spa_static_files_405.py::test_root_deep_links_and_scim_lookalikes_still_serve_index, backend/tests/unit/api/test_spa_static_files_405.py::test_spa_deep_link_still_serves_index_html_for_get -->
+
+### Rejected-write visibility (FAR-3656)
+
+- [x] A rejected authenticated User or Group write is recorded after the request rolls back, coalesced per target and method, notified once to admins, and cleared only by an admin acknowledging the revision they saw
+      <!-- behaviour: scim-provisioning-24 | tests: backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_rejected_group_patch_is_recorded_after_its_transaction_rolls_back, backend/tests/unit/scim/test_scim_rejected_writes.py::test_retries_coalesce_and_notify_once, backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_later_successful_request_does_not_clear_the_warning, backend/tests/unit/scim/test_scim_rejected_writes.py::test_admin_acknowledgement_clears_only_what_was_seen, backend/tests/unit/scim/test_scim_rejected_writes.py::test_non_admins_can_neither_list_nor_acknowledge -->
 
 ## Known Gaps
 
