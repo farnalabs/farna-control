@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "63c2317e1b9b263870e61d29b9b1a784cb805ceb",
-  "batch_head_sha": "e18d953e0e55393ec820045b5bd8882c3e3ac755",
+  "batch_head_sha": "65b7ab1991a3cacfad87026459b9df0458679c9e",
   "batch_id": "1798484431-07f15e16",
   "branch": "batch/1798484431-07f15e16",
-  "checkpointed_at": "2026-12-28T19:00:52Z",
+  "checkpointed_at": "2026-12-28T19:00:57Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 2,
       "pr_number": 4907
+    },
+    {
+      "checkpointed_at": "2026-12-28T19:00:57Z",
+      "head_sha": "65b7ab1991a3cacfad87026459b9df0458679c9e",
+      "included_count": 3,
+      "pending_count": 1,
+      "pr_number": 4911
     }
   ],
   "created_at": "2026-12-28T19:00:31Z",
@@ -128,13 +135,7 @@
       ],
       "number": 4907,
       "title": "feat(FAR-3667): add owner_unresolved to the three runs child tables"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3688-invite-account-takeover",
       "head_sha": "2a59a550560dbda4ce6e994e2697a906384008e1",
@@ -148,7 +149,13 @@
       ],
       "number": 4911,
       "title": "fix(FAR-3688): require proof of account ownership before joining, linking or resetting an existing account"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3699-windows-path",
       "head_sha": "522b993637395dc7ace8a330b6b745a45d73d2dc",
@@ -164,6 +171,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T19:00:52Z",
+  "updated_at": "2026-12-28T19:00:57Z",
   "version": 1
 }
