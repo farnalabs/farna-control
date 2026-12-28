@@ -58,6 +58,7 @@ from datetime import datetime
 from typing import Final
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -141,6 +142,15 @@ class RunAttempt(OrgScoped):
     # (whose parent carries ``runs.owner_unresolved = TRUE``). ON DELETE RESTRICT
     # mirrors ``runs.owner_team_id``: a team with attempts cannot be hard-deleted.
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
+    # ADR 070 Phase 1B: the parent run's LEGACY-UNOWNED marker, stamped by
+    # ``start_attempt`` in the same transaction that resolves the child's
+    # ``owner_team_id`` (from the parent run, never the live pipeline - see
+    # ``db/run_ownership.py``). TRUE marks a child of a legacy-unowned run
+    # (``runs.owner_unresolved = TRUE``); NULL is every other child, including a
+    # child of a proven org-level run. Nullable with no default: additive column,
+    # no table rewrite, and FALSE is deliberately not written (same vocabulary as
+    # ``runs.owner_unresolved``).
+    owner_unresolved: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # 0-based, per run, contiguous. See the module docstring for the contract.
     attempt_index: Mapped[int] = mapped_column(Integer(), nullable=False)
     # When the attempt began. The allocator defaults this to server time; the

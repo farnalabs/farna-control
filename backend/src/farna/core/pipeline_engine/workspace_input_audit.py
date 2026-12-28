@@ -50,7 +50,7 @@ from farna.db.crud.run_node_outputs import (
 )
 from farna.db.models.run import Run
 from farna.db.models.run_node_outputs import RunNodeOutput
-from farna.db.run_ownership import resolve_run_owner_team_id
+from farna.db.run_ownership import resolve_run_ownership
 
 _log = logging.getLogger(__name__)
 
@@ -184,13 +184,16 @@ async def record_resolved_inputs(
     }
     try:
         insert_factory = dialect_insert(resolve_dialect(session))
+        owner_team_id, owner_unresolved = await resolve_run_ownership(session, run_id)
         values: dict[str, Any] = {
             "run_id": run_id,
             "organisation_id": organisation_id,
-            # ADR 070 Phase 1A: this writer bypasses ``upsert_rows`` and binds
-            # ``values`` as the row param, so the run's owner is resolved to a
-            # plain value (db/run_ownership.py explains why it comes from the run).
-            "owner_team_id": await resolve_run_owner_team_id(session, run_id),
+            # ADR 070 Phase 1A/1B: this writer bypasses ``upsert_rows`` and binds
+            # ``values`` as the row param, so the run's ownership facts are
+            # resolved to plain values (db/run_ownership.py explains why they come
+            # from the run) and stamped together.
+            "owner_team_id": owner_team_id,
+            "owner_unresolved": owner_unresolved,
             "node_id": AUDIT_NODE_ID,
             "attempt_key": attempt_key,
             # FAR-1654: this writer bypasses ``upsert_rows``' shared sanitiser,
@@ -291,11 +294,14 @@ async def record_drift(
 
         existing_payload[_PAYLOAD_KEY] = updated_list
         insert_factory = dialect_insert(resolve_dialect(session))
+        owner_team_id, owner_unresolved = await resolve_run_ownership(session, run_id)
         values = {
             "run_id": run_id,
             "organisation_id": organisation_id,
-            # ADR 070 Phase 1A: same rule as record_resolved_inputs above.
-            "owner_team_id": await resolve_run_owner_team_id(session, run_id),
+            # ADR 070 Phase 1A/1B: same rule as record_resolved_inputs above -
+            # ownership facts resolved together from the parent run.
+            "owner_team_id": owner_team_id,
+            "owner_unresolved": owner_unresolved,
             "node_id": AUDIT_NODE_ID,
             "attempt_key": attempt_key,
             # FAR-1654: this writer bypasses ``upsert_rows``' shared sanitiser,

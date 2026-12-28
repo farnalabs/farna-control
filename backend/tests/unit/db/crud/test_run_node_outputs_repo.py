@@ -119,6 +119,8 @@ async def _seed_run(
     outputs: dict[str, Any] | None = None,
     telemetry: dict[str, Any] | None = None,
     markers: dict[str, Any] | None = None,
+    owner_team_id: uuid.UUID | None = None,
+    owner_unresolved: bool | None = None,
 ) -> Run:
     run = Run(
         organisation_id=organisation_id,
@@ -131,6 +133,8 @@ async def _seed_run(
         status=status,
         completed_at=completed_at,
         claim_token=claim_token,
+        owner_team_id=owner_team_id,
+        owner_unresolved=owner_unresolved,
     )
     async with session.begin():
         session.add(run)
@@ -1373,6 +1377,67 @@ class TestBytesAccounting:
     async def test_empty_ids_request_is_cheap(self, session: AsyncSession) -> None:
         totals = await read_node_output_blob_bytes(session, [])
         assert not totals
+
+
+async def test_owner_unresolved_is_stamped_from_the_parent_run(session: AsyncSession) -> None:
+    """ADR 070 Phase 1B: every run_node_outputs row copies the parent marker.
+
+    A team-owned parent's ``owner_unresolved`` is NULL, so the child stays NULL;
+    a legacy-unowned parent (``owner_unresolved = TRUE``) produces a marked
+    child. Both the primary ``replace_run_node_outputs`` path and the targeted
+    writers stamp the paired ownership facts together.
+    """
+    team_run = await _seed_run(session, owner_team_id=uuid.uuid4())
+    legacy_run = await _seed_run(session, owner_unresolved=True)
+
+    await _replace(session, team_run, outputs={"n1": {"v": 1}}, telemetry=None)
+    await _replace(session, legacy_run, outputs={"n1": {"v": 1}}, telemetry=None)
+
+    async with session.begin():
+        await set_rls_org(session, team_run.organisation_id)
+        await persist_artifact_pointers(
+            session,
+            run_id=team_run.id,
+            organisation_id=team_run.organisation_id,
+            node_id="n2",
+            attempt_key="attempt-0",
+            pointers=[],
+        )
+        await persist_schema_enforcement_record(
+            session,
+            run_id=team_run.id,
+            organisation_id=team_run.organisation_id,
+            node_id="n3",
+            attempt_key="attempt-0",
+            enforcement_record={"outcome": "verbatim_passed"},
+        )
+        await persist_artifact_pointers(
+            session,
+            run_id=legacy_run.id,
+            organisation_id=legacy_run.organisation_id,
+            node_id="n2",
+            attempt_key="attempt-0",
+            pointers=[],
+        )
+        await persist_schema_enforcement_record(
+            session,
+            run_id=legacy_run.id,
+            organisation_id=legacy_run.organisation_id,
+            node_id="n3",
+            attempt_key="attempt-0",
+            enforcement_record={"outcome": "verbatim_passed"},
+        )
+
+    team_rows = await _read_rows(session, team_run)
+    legacy_rows = await _read_rows(session, legacy_run)
+    assert {row.owner_unresolved for row in team_rows} == {None}
+    assert {row.owner_unresolved for row in legacy_rows} == {True}
+
+
+async def _read_rows(session: AsyncSession, run: Run) -> list[RunNodeOutput]:
+    async with session.begin():
+        result = await session.execute(select(RunNodeOutput).where(RunNodeOutput.run_id == run.id))
+        return list(result.scalars().all())
 
 
 def test_assemble_skips_non_final_rows_with_absent_markers() -> None:

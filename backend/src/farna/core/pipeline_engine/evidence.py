@@ -398,12 +398,15 @@ async def write_evidence_row(
     from farna.db.models.run import Run
     from farna.db.models.run_evidence import RunEvidence
 
-    # ADR 070 Phase 1A: resolve the tenant anchor AND the owner team from the
-    # parent run in one read. The owner is the RUN's (never the live pipeline's:
-    # a reassigned pipeline must not move this run's evidence to the new team),
-    # so a run of an org-level pipeline - or a legacy-unowned run - yields NULL.
-    run_row = (await session.execute(select(Run.organisation_id, Run.owner_team_id).where(Run.id == run_id))).first()
+    # ADR 070 Phase 1A/1B: resolve the tenant anchor, the owner team AND the
+    # legacy-unowned marker from the parent run in one read. The ownership facts
+    # are the RUN's (never the live pipeline's: a reassigned pipeline must not
+    # move this run's evidence to the new team), so a run of an org-level
+    # pipeline - or a legacy-unowned run - yields NULL owner, and only a
+    # legacy-unowned run sets the marker.
+    run_row = (await session.execute(select(Run.organisation_id, Run.owner_team_id, Run.owner_unresolved).where(Run.id == run_id))).first()
     owner_team_id: UUID | None = run_row.owner_team_id if run_row is not None else None
+    owner_unresolved: bool | None = run_row.owner_unresolved if run_row is not None else None
     if organisation_id is None:
         if run_row is None:
             _log.warning(
@@ -433,6 +436,7 @@ async def write_evidence_row(
                     organisation_id=organisation_id,
                     run_id=run_id,
                     owner_team_id=owner_team_id,
+                    owner_unresolved=owner_unresolved,
                     node_id=node_uuid,
                     evidence_state=evidence_state,
                     evidence_detail=evidence_detail,

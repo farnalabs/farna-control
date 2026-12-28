@@ -102,20 +102,22 @@ async def _acquire_attempt_lock(session: AsyncSession, run_id: uuid.UUID) -> Non
         await session.execute(text(_ATTEMPT_LOCK_SQL), {"key": attempt_lock_key(run_id)})
 
 
-async def _run_tenant_and_owner(session: AsyncSession, run_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID | None]:
-    """Read the parent run's ``organisation_id`` AND ``owner_team_id`` in one query.
+async def _run_tenant_and_owner(session: AsyncSession, run_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID | None, bool | None]:
+    """Read the parent run's ``organisation_id``, ``owner_team_id`` AND ``owner_unresolved``.
 
     ADR 070 Phase 1A: the attempt's ``owner_team_id`` is the RUN's owner, resolved
     from the run row itself in the same SELECT that supplies the tenant anchor -
     never the live pipeline, which may have been reassigned since the run was
-    created. ``None`` (no owner) is a legitimate value: an org-level pipeline's
-    run, or a legacy-unowned run. Raises
+    created. ADR 070 Phase 1B: the run's ``owner_unresolved`` LEGACY-UNOWNED
+    marker is read and copied in the same read, so the attempt can never disagree
+    with its parent. ``None`` (no owner) is a legitimate value: an org-level
+    pipeline's run, or a legacy-unowned run. Raises
     :class:`RunAttemptRunNotFoundError` when the run does not exist.
     """
-    row = (await session.execute(select(Run.organisation_id, Run.owner_team_id).where(Run.id == run_id))).first()
+    row = (await session.execute(select(Run.organisation_id, Run.owner_team_id, Run.owner_unresolved).where(Run.id == run_id))).first()
     if row is None:
         raise RunAttemptRunNotFoundError(f"run {run_id} not found; cannot start an attempt")
-    return row.organisation_id, row.owner_team_id
+    return row.organisation_id, row.owner_team_id, row.owner_unresolved
 
 
 async def start_attempt(
@@ -128,16 +130,16 @@ async def start_attempt(
     """Insert the OPEN attempt row for *run_id* and return its ``attempt_index``.
 
     The index is 0-based, per run, contiguous and monotonic (the model's module
-    docstring is the contract). ``organisation_id`` and ``owner_team_id`` are both
-    derived from the run in one read (ADR 070 Phase 1A - the owner is the RUN's,
-    never the live pipeline's). ``started_at`` defaults to the current UTC
-    instant; the executor may pass the dispatch instant it actually observed
-    instead.
+    docstring is the contract). ``organisation_id``, ``owner_team_id`` and
+    ``owner_unresolved`` are all derived from the run in one read (ADR 070
+    Phase 1A/1B - the ownership facts are the RUN's, never the live pipeline's).
+    ``started_at`` defaults to the current UTC instant; the executor may pass the
+    dispatch instant it actually observed instead.
 
     Does not commit - the caller owns the transaction (and therefore the
     advisory lock's lifetime).
     """
-    organisation_id, owner_team_id = await _run_tenant_and_owner(session, run_id)
+    organisation_id, owner_team_id, owner_unresolved = await _run_tenant_and_owner(session, run_id)
     await _acquire_attempt_lock(session, run_id)
 
     next_index = (await session.execute(select(func.coalesce(func.max(RunAttempt.attempt_index), -1) + 1).where(RunAttempt.run_id == run_id))).scalar_one()
@@ -146,6 +148,7 @@ async def start_attempt(
         RunAttempt(
             organisation_id=organisation_id,
             owner_team_id=owner_team_id,
+            owner_unresolved=owner_unresolved,
             run_id=run_id,
             attempt_index=int(next_index),
             started_at=started_at if started_at is not None else datetime.now(UTC),
