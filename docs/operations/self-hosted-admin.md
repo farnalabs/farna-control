@@ -153,6 +153,11 @@ service, break-glass and demo accounts. When an install has no system admin, the
 command remains the recovery path. `farna-control users list` shows a
 `system_admin` column so you can confirm the state.
 
+An organisation admin who is not a system admin cannot reset the password of,
+change the role of, deactivate or reactivate a system admin account (`403`), and
+SCIM cannot modify one (see the
+[SCIM provisioning guide](../scim/provisioning.md#protected-accounts)).
+
 The flag is read from the JWT at login, so the operator's **current** access
 token still carries the previous value until the next sign-in or token refresh:
 login mints the token from the account row, and the refresh endpoint re-reads

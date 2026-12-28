@@ -320,6 +320,24 @@ def _require_org_operator(current_user: TenantPrincipal) -> None:
         ) from None
 
 
+def _is_protected_from(account: Any, current_user: TenantPrincipal) -> bool:
+    """True when ``account`` is a system admin and the caller is not one."""
+    return getattr(account, "is_system_admin", False) is True and not current_user.is_system_admin
+
+
+def _reject_system_admin_target(account: Any, current_user: TenantPrincipal) -> None:
+    """Raise 403 when a non-system-admin targets a system admin account."""
+    if _is_protected_from(account, current_user):
+        logger.warning(
+            "admin.system_admin_target_refused",
+            extra={"actor_id": str(current_user.account_id), "target_id": str(account.id)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a system admin can modify a system admin account",
+        )
+
+
 def _reject_active_org_deletion(
     _current_user: TenantPrincipal = require_system_or_org_admin(_CODE_ORG_DELETE),
 ) -> NoReturn:
@@ -927,7 +945,9 @@ async def _create_or_adopt_account(
             account = existing
             # SECURITY (#1185): only allow password hash overwrite for
             # accounts that have NO existing password (SSO/SCIM JIT).
-            if account.password_hash is not None:
+            # A system admin account likewise never takes a password from a
+            # caller who is not a system admin.
+            if account.password_hash is not None or _is_protected_from(account, current_user):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=("EMAIL_ACCOUNT_EXISTS: An account with this email exists in another organisation. Password-based adoption is not allowed."),
@@ -1539,6 +1559,7 @@ async def admin_update_user(
                     detail=_MSG_BREAK_GLASS_ACCOUNTS_CANNOT,
                 )
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             # FAR-533 (gh-1794): is_active is PER-ORG. Each branch below is a
             # no-op when its flag is not requested.
@@ -1822,6 +1843,7 @@ async def admin_deactivate_user(
             # account in ANOTHER org must surface as 404, not as a 422 that
             # discloses its existence and kind.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             await assert_not_last_admin(
                 session,
@@ -1925,6 +1947,7 @@ async def admin_reactivate_user(
             # (matching admin_update_user): a service account in ANOTHER org
             # surfaces as 404, never a kind-disclosing 422.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             # FAR-533 (gh-1794): reactivation is PER-ORG — clear the
             # deactivated_at tombstone on the CALLER'S-ORG membership only and
@@ -2037,6 +2060,7 @@ async def admin_reset_password(
             # (matching admin_update_user): a service account in ANOTHER org
             # surfaces as 404, never a kind-disclosing 422.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             temporary_password = secrets.token_urlsafe(18)[:24]
             account.password_hash = hash_password(temporary_password)
