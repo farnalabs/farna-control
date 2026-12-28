@@ -1,0 +1,29 @@
+# PATCH conformance checklist (AC4)
+
+Source: `patch-conformance.json` (observed). `Before` is the previous GET of the same resource (or its create response), `After` is the GET that follows. Ids are shortened to 8 characters.
+
+| Transaction | Request `Operations` | Status / scimType | Before | After |
+|---|---|---|---|---|
+| `user.okta.patch` | `[{"op": "replace", "path": "active", "value": false}]` | 200  | active=True; displayName=Scim P1 e7b1ab23 | active=False; displayName=Scim P1 e7b1ab23 |
+| `user.okta-undo.patch` | `[{"op": "replace", "path": "active", "value": true}]` | 200  | active=False; displayName=Scim P1 e7b1ab23 | active=True; displayName=Scim P1 e7b1ab23 |
+| `user.entra.patch` | `[{"op": "Replace", "path": "active", "value": false}]` | 200  | active=True; displayName=Scim P1 e7b1ab23 | active=False; displayName=Scim P1 e7b1ab23 |
+| `user.entra-undo.patch` | `[{"op": "Replace", "path": "active", "value": true}]` | 200  | active=False; displayName=Scim P1 e7b1ab23 | active=True; displayName=Scim P1 e7b1ab23 |
+| `user.entra-string.patch` | `[{"op": "Replace", "path": "active", "value": "False"}]` | 200  | active=True; displayName=Scim P1 e7b1ab23 | active=False; displayName=Scim P1 e7b1ab23 |
+| `user.entra-string-undo.patch` | `[{"op": "REPLACE", "path": "active", "value": "True"}]` | 200  | active=False; displayName=Scim P1 e7b1ab23 | active=True; displayName=Scim P1 e7b1ab23 |
+| `user.unknown-path.nickName` | `[{"op": "replace", "path": "nickName", "value": "x"}]` | 400 invalidPath | active=True; displayName=Scim P1 e7b1ab23 | active=True; displayName=Scim P1 e7b1ab23 |
+| `user.unknown-path.name.nickName` | `[{"op": "replace", "path": "name.nickName", "value": "x"}]` | 400 invalidPath | active=True; displayName=Scim P1 e7b1ab23 | active=True; displayName=Scim P1 e7b1ab23 |
+| `group.verb.add` | `[{"op": "add", "path": "members", "value": [{"value": "19500f21-0194-45a4-bfb6-76c242deb1aa"}]}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=[] | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] |
+| `group.verb.remove` | `[{"op": "remove", "path": "members[value eq \"19500f21-0194-45a4-bfb6-76c242deb1aa\"]"}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] | displayName=scim-ac-e7b1ab23-group-pg; members=[] |
+| `group.verb.Add` | `[{"op": "Add", "path": "members", "value": [{"value": "19500f21-0194-45a4-bfb6-76c242deb1aa"}]}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=[] | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] |
+| `group.verb.Remove` | `[{"op": "Remove", "path": "members[value eq \"19500f21-0194-45a4-bfb6-76c242deb1aa\"]"}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] | displayName=scim-ac-e7b1ab23-group-pg; members=[] |
+| `group.verb.ADD` | `[{"op": "ADD", "path": "members", "value": [{"value": "19500f21-0194-45a4-bfb6-76c242deb1aa"}]}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=[] | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] |
+| `group.verb.REMOVE` | `[{"op": "REMOVE", "path": "members[value eq \"19500f21-0194-45a4-bfb6-76c242deb1aa\"]"}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] | displayName=scim-ac-e7b1ab23-group-pg; members=[] |
+| `group.verb.merge` | `[{"op": "merge", "path": "members", "value": [{"value": "19500f21-0194-45a4-bfb6-76c242deb1aa"}]}]` | 400 invalidSyntax | displayName=scim-ac-e7b1ab23-group-pg; members=[] | displayName=scim-ac-e7b1ab23-group-pg; members=[] |
+| `group.member-add` | `[{"op": "add", "path": "members", "value": [{"value": "19500f21-0194-45a4-bfb6-76c242deb1aa"}]}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=[] | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] |
+| `group.member-remove-selector` | `[{"op": "remove", "path": "members[value eq \"19500f21-0194-45a4-bfb6-76c242deb1aa\"]"}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] | displayName=scim-ac-e7b1ab23-group-pg; members=[] |
+| `group.setup-before-replace` | `[{"op": "add", "path": "members", "value": [{"value": "19500f21-0194-45a4-bfb6-76c242deb1aa"}]}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=[] | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] |
+| `group.member-replace` | `[{"op": "replace", "path": "members", "value": [{"value": "d4f06528-049c-4aac-9744-7596c1c4a243"}, {"value": "367f9f08-05d7-41e9-abec-49aa8e1fbff0"}]}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] | displayName=scim-ac-e7b1ab23-group-pg; members=['d4f06528', '367f9f08'] |
+| `group.member-add-with-display` | `[{"op": "add", "path": "members", "value": [{"value": "19500f21-0194-45a4-bfb6-76c242deb1aa", "display": "ignored display text"}]}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=['d4f06528', '367f9f08'] | displayName=scim-ac-e7b1ab23-group-pg; members=['d4f06528', '367f9f08', '19500f21'] |
+| `group.member-replace-with-display` | `[{"op": "replace", "path": "members", "value": [{"value": "19500f21-0194-45a4-bfb6-76c242deb1aa", "display": "ignored display text"}]}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=['d4f06528', '367f9f08', '19500f21'] | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] |
+| `group.pathless-rename-own-id` | `[{"op": "replace", "value": {"id": "2c016b6a-3023-467e-8b6e-5946a825a76a", "displayName": "scim-ac-e7b1ab23-group-pg-renamed"}}]` | 200  | displayName=scim-ac-e7b1ab23-group-pg; members=['19500f21'] | displayName=scim-ac-e7b1ab23-group-pg-renamed; members=['19500f21'] |
+| `group.pathless-rename-other-id` | `[{"op": "replace", "value": {"id": "00000000-0000-4000-8000-00000000dead", "displayName": "scim-ac-e7b1ab23-group-pg-must-not-apply"}}]` | 400 mutability | displayName=scim-ac-e7b1ab23-group-pg-renamed; members=['19500f21'] | displayName=scim-ac-e7b1ab23-group-pg-renamed; members=['19500f21'] |

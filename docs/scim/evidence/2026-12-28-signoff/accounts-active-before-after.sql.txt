@@ -1,0 +1,34 @@
+-- Provenance: observed. Run on the install's app machine (flyctl ssh console), asyncpg, READ ONLY transaction,
+-- with app.organisation_id set to the test organisation. Real account and organisation ids are fixed placeholders.
+
+-- Target: the throwaway user created by lifecycle.json. Reads bracket the SCIM transactions named below.
+
+-- 1-before-deactivate (after users.create.l1, before users.patch.deactivate)
+SELECT now() AS read_at, a.id, a.active AS accounts_active, m.deactivated_at, m.scim_deleted_at, m.scim_external_id FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.id=$2::uuid;
+-- parameters: 00000000-0000-4000-8000-000000000001, 2c0c0e5d-33ca-42ec-9931-ea343128afb2
+{"read_at": "2026-12-28 07:42:12.112502+00:00", "id": "2c0c0e5d-33ca-42ec-9931-ea343128afb2", "accounts_active": true, "deactivated_at": null, "scim_deleted_at": null, "scim_external_id": "scim-ac-e7b1ab23-ext-l1"}
+
+-- 2-after-deactivate (after users.patch.deactivate)
+SELECT now() AS read_at, a.id, a.active AS accounts_active, m.deactivated_at, m.scim_deleted_at, m.scim_external_id FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.id=$2::uuid;
+-- parameters: 00000000-0000-4000-8000-000000000001, 2c0c0e5d-33ca-42ec-9931-ea343128afb2
+{"read_at": "2026-12-28 07:42:21.442029+00:00", "id": "2c0c0e5d-33ca-42ec-9931-ea343128afb2", "accounts_active": true, "deactivated_at": "2026-12-28 07:42:14.386861+00:00", "scim_deleted_at": null, "scim_external_id": "scim-ac-e7b1ab23-ext-l1"}
+
+-- 3-after-reactivate (after users.patch.reactivate)
+SELECT now() AS read_at, a.id, a.active AS accounts_active, m.deactivated_at, m.scim_deleted_at, m.scim_external_id FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.id=$2::uuid;
+-- parameters: 00000000-0000-4000-8000-000000000001, 2c0c0e5d-33ca-42ec-9931-ea343128afb2
+{"read_at": "2026-12-28 07:42:35.472055+00:00", "id": "2c0c0e5d-33ca-42ec-9931-ea343128afb2", "accounts_active": true, "deactivated_at": null, "scim_deleted_at": null, "scim_external_id": "scim-ac-e7b1ab23-ext-l1"}
+
+-- 4-after-delete (after users.delete)
+SELECT now() AS read_at, a.id, a.active AS accounts_active, m.deactivated_at, m.scim_deleted_at, m.scim_external_id FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.id=$2::uuid;
+-- parameters: 00000000-0000-4000-8000-000000000001, 2c0c0e5d-33ca-42ec-9931-ea343128afb2
+{"read_at": "2026-12-28 07:42:42.381757+00:00", "id": "2c0c0e5d-33ca-42ec-9931-ea343128afb2", "accounts_active": true, "deactivated_at": "2026-12-28 07:42:39.958861+00:00", "scim_deleted_at": "2026-12-28 07:42:39.958861+00:00", "scim_external_id": "scim-ac-e7b1ab23-ext-l1"}
+
+-- 5-after-recreate (after users.recreate-same-external-id-and-username)
+SELECT now() AS read_at, a.id, a.active AS accounts_active, m.deactivated_at, m.scim_deleted_at, m.scim_external_id FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.id=$2::uuid;
+-- parameters: 00000000-0000-4000-8000-000000000001, 2c0c0e5d-33ca-42ec-9931-ea343128afb2
+{"read_at": "2026-12-28 07:42:55.721732+00:00", "id": "2c0c0e5d-33ca-42ec-9931-ea343128afb2", "accounts_active": true, "deactivated_at": null, "scim_deleted_at": null, "scim_external_id": "scim-ac-e7b1ab23-ext-l1"}
+
+-- 6-after-cleanup-delete (after cleanup.delete.recreated)
+SELECT now() AS read_at, a.id, a.active AS accounts_active, m.deactivated_at, m.scim_deleted_at, m.scim_external_id FROM accounts a JOIN org_memberships m ON m.account_id=a.id WHERE m.organisation_id=$1::uuid AND a.id=$2::uuid;
+-- parameters: 00000000-0000-4000-8000-000000000001, 2c0c0e5d-33ca-42ec-9931-ea343128afb2
+{"read_at": "2026-12-28 07:43:02.238641+00:00", "id": "2c0c0e5d-33ca-42ec-9931-ea343128afb2", "accounts_active": true, "deactivated_at": "2026-12-28 07:42:57.916379+00:00", "scim_deleted_at": "2026-12-28 07:42:57.916379+00:00", "scim_external_id": "scim-ac-e7b1ab23-ext-l1"}
