@@ -1889,6 +1889,18 @@ def drain_or_mismatch_http(exc: SnapshotPipelineMismatchError | DeploymentDrainE
     return snapshot_mismatch_http(exc)
 
 
+def _run_admission_refusal_http(
+    exc: SnapshotPipelineMismatchError | DeploymentDrainError | BudgetReservationExceededError,
+    *,
+    log_label: str,
+    delegate: Callable[[Any], HTTPException],
+) -> HTTPException:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.warning("%s budget_reservation_exceeded scope=%s", log_label, exc.scope)
+        return budget_reservation_http(exc)
+    return delegate(exc)
+
+
 def triggers_paused_http(exc: TriggersPausedError) -> HTTPException:
     """Map the org-wide pause refusal to its 409 response (FAR-1589).
 
@@ -2037,15 +2049,15 @@ async def trigger_run(
         )
         raise pipeline_not_runnable_http(exc) from None
 
-    except (SnapshotPipelineMismatchError, DeploymentDrainError) as exc:
-        raise drain_or_mismatch_http(exc) from None
+    except (SnapshotPipelineMismatchError, DeploymentDrainError, BudgetReservationExceededError) as exc:
+        raise _run_admission_refusal_http(
+            exc,
+            log_label="runs.trigger_run",
+            delegate=drain_or_mismatch_http,
+        ) from None
 
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None
-
-    except BudgetReservationExceededError as exc:
-        _log.warning("runs.trigger_run budget_reservation_exceeded scope=%s", exc.scope)
-        raise budget_reservation_http(exc) from None
 
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: snapshot mint refuses an unresolvable / deleted / team-mismatched
@@ -2163,8 +2175,12 @@ async def trigger_rerun(
         _log.exception(_CODE_RUNS_TRIGGER_RERUN)
         raise _org_deleted_http(exc) from None
 
-    except SnapshotPipelineMismatchError as exc:
-        raise snapshot_mismatch_http(exc) from None
+    except (SnapshotPipelineMismatchError, BudgetReservationExceededError) as exc:
+        raise _run_admission_refusal_http(
+            exc,
+            log_label="runs.trigger_rerun",
+            delegate=snapshot_mismatch_http,
+        ) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: a rerun of a run whose pipeline has since been archived or
         # soft-deleted is refused at the create_run choke point — 409
@@ -2181,10 +2197,6 @@ async def trigger_rerun(
 
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None
-
-    except BudgetReservationExceededError as exc:
-        _log.warning("runs.trigger_rerun budget_reservation_exceeded scope=%s", exc.scope)
-        raise budget_reservation_http(exc) from None
 
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the rerun copied the source payload server-side and

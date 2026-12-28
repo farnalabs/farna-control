@@ -1700,6 +1700,41 @@ async def _raise_unexpected_delivery_error(
     ) from None
 
 
+async def _raise_webhook_delivery_refusal(
+    exc: UnboundSlotError | BindingRefusedError | BudgetReservationHTTPError,
+    *,
+    trigger_id: uuid.UUID,
+    state: _WebhookState,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+    principal: TenantPrincipal | None,
+) -> NoReturn:
+    if not isinstance(exc, BudgetReservationHTTPError):
+        raise mint_refusal_http(exc) from None
+    await _record_rejected_delivery(
+        kind="budget_reservation",
+        trigger_id=trigger_id,
+        org_id=state.org_id,
+        raw_body=raw_body,
+        raw_payload=raw_payload,
+        reason=_budget_refusal_error_detail(exc),
+        alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
+    )
+    if principal is None:
+        payload = exc.detail_payload
+        scope = payload.get("scope")
+        error = payload.get("error")
+        safe_detail = f"budget reservation exceeded: scope={scope}" if isinstance(scope, str) else "budget reservation exceeded"
+        safe_payload: dict[str, Any] = {
+            "error": error if isinstance(error, str) else BUDGET_RESERVATION_REFUSAL_CODE,
+            "detail": safe_detail,
+        }
+        if isinstance(scope, str):
+            safe_payload["scope"] = scope
+        raise BudgetReservationHTTPError(safe_payload) from None
+    raise exc
+
+
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): the principal here
 # is OPTIONAL - HMAC-less triggers accept unauthenticated calls by design, and
 # an HMAC-verified caller carries no user credential. audited() takes a
@@ -1834,31 +1869,15 @@ async def receive_webhook(
             raw_body=raw_body,
             raw_payload=raw_payload,
         )
-    except (UnboundSlotError, BindingRefusedError) as exc:
-        raise mint_refusal_http(exc) from None
-    except BudgetReservationHTTPError as exc:
-        await _record_rejected_delivery(
-            kind="budget_reservation",
+    except (UnboundSlotError, BindingRefusedError, BudgetReservationHTTPError) as exc:
+        await _raise_webhook_delivery_refusal(
+            exc,
             trigger_id=trigger_id,
-            org_id=state.org_id,
+            state=state,
             raw_body=raw_body,
             raw_payload=raw_payload,
-            reason=_budget_refusal_error_detail(exc),
-            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
+            principal=principal,
         )
-        if principal is None:
-            payload = exc.detail_payload
-            scope = payload.get("scope")
-            error = payload.get("error")
-            safe_detail = f"budget reservation exceeded: scope={scope}" if isinstance(scope, str) else "budget reservation exceeded"
-            safe_payload: dict[str, Any] = {
-                "error": error if isinstance(error, str) else BUDGET_RESERVATION_REFUSAL_CODE,
-                "detail": safe_detail,
-            }
-            if isinstance(scope, str):
-                safe_payload["scope"] = scope
-            raise BudgetReservationHTTPError(safe_payload) from None
-        raise
     except Exception as exc:
         await _raise_unexpected_delivery_error(
             exc,

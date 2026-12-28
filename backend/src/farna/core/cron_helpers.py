@@ -2041,6 +2041,27 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
     return trigger, None
 
 
+async def _cron_environment_or_budget_refusal(
+    session: AsyncSession,
+    *,
+    trigger: Any,
+    org_id: uuid.UUID,
+    trigger_id: uuid.UUID,
+    cron_expression: str,
+    advance_next_fire_at: bool,
+    exc: EnvironmentProfileBindingError | BudgetReservationExceededError,
+) -> dict[str, Any]:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.info("cron trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
+        await _log_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
+    _log.warning("cron trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+    await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+    await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+    return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
+
+
 async def _fire_cron_trigger_in_session(
     session: AsyncSession,
     *,
@@ -2122,19 +2143,19 @@ async def _fire_cron_trigger_in_session(
         await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
         await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
         return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
-    except EnvironmentProfileBindingError as exc:
+    except (EnvironmentProfileBindingError, BudgetReservationExceededError) as exc:
         # FAR-3512: a mint-time node environment-profile refusal is a typed,
         # audited skip (never a raw job failure); the nested savepoint rolled back
         # the snapshot so no snapshot/run row persists.
-        _log.warning("cron trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
-        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
-        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
-        return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
-    except BudgetReservationExceededError as exc:
-        _log.info("cron trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
-        await _log_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
-        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
-        return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
+        return await _cron_environment_or_budget_refusal(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            trigger_id=trigger_id,
+            cron_expression=cron_expression,
+            advance_next_fire_at=advance_next_fire_at,
+            exc=exc,
+        )
 
     event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=run.id)
     values: dict[str, Any] = {"last_fired_at": datetime.now(UTC)}

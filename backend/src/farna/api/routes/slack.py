@@ -21,7 +21,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
@@ -543,6 +543,32 @@ async def _record_slack_snapshot_mismatch(
     )
 
 
+async def _raise_slack_delivery_refusal(
+    exc: SnapshotPipelineMismatchError | BudgetReservationHTTPError,
+    *,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID | None,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+) -> NoReturn:
+    if isinstance(exc, BudgetReservationHTTPError):
+        assert org_id is not None
+        detail = exc.detail_payload.get("detail")
+        await _record_refused_delivery(
+            trigger_id=trigger_id,
+            org_id=org_id,
+            trigger_type="slack_app_mention",
+            validation_result=BUDGET_RESERVATION_EVENT_RESULT,
+            error_detail=detail if isinstance(detail, str) else BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+            payload_hash=sha256_hex(raw_body),
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
+        raise exc
+    await _record_slack_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
+    raise snapshot_mismatch_http(exc) from None
+
+
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): the principal here
 # is OPTIONAL - the event authenticates with Slack's X-Slack-Signature, not a
 # Modulo credential, so there is no guaranteed actor for
@@ -714,23 +740,14 @@ async def receive_slack_event(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(exc),
         ) from exc
-    except SnapshotPipelineMismatchError as exc:
-        await _record_slack_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
-        raise snapshot_mismatch_http(exc) from None
-    except BudgetReservationHTTPError as exc:
-        assert org_id is not None
-        detail = exc.detail_payload.get("detail")
-        await _record_refused_delivery(
+    except (SnapshotPipelineMismatchError, BudgetReservationHTTPError) as exc:
+        await _raise_slack_delivery_refusal(
+            exc,
             trigger_id=trigger_id,
             org_id=org_id,
-            trigger_type="slack_app_mention",
-            validation_result=BUDGET_RESERVATION_EVENT_RESULT,
-            error_detail=detail if isinstance(detail, str) else BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
-            payload_hash=sha256_hex(raw_body),
             raw_body=raw_body,
             raw_payload=raw_payload,
         )
-        raise
     except ProgrammingError:
         _log.exception(_CODE_SLACK_RECEIVE_EVENT)
         raise HTTPException(

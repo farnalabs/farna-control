@@ -1917,6 +1917,15 @@ async def _record_manual_test_run(
     return str(run.id)
 
 
+def _drain_mismatch_or_budget_http(
+    exc: SnapshotPipelineMismatchError | DeploymentDrainError | BudgetReservationExceededError,
+) -> HTTPException:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.warning("triggers.test_trigger budget_reservation_exceeded scope=%s", exc.scope)
+        return budget_reservation_http(exc)
+    return drain_or_mismatch_http(exc)
+
+
 @router.post(
     "/triggers/{trigger_id}/test",
     status_code=status.HTTP_200_OK,
@@ -2001,14 +2010,11 @@ async def test_trigger(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (SnapshotPipelineMismatchError, DeploymentDrainError) as exc:
+    except (SnapshotPipelineMismatchError, DeploymentDrainError, BudgetReservationExceededError) as exc:
         # The deployment drain (a TriggersPausedError subclass) refuses at the
         # create_run choke point. This route's in-body generic arm must not
         # convert that typed refusal to a 500 before @handle_db_errors sees it.
-        raise drain_or_mismatch_http(exc) from None
-    except BudgetReservationExceededError as exc:
-        _log.warning("triggers.test_trigger budget_reservation_exceeded scope=%s", exc.scope)
-        raise budget_reservation_http(exc) from None
+        raise _drain_mismatch_or_budget_http(exc) from None
     except TriggersPausedError as exc:
         # The org-wide pause kill-switch reaches the same choke point; map it
         # here for the same reason.

@@ -703,6 +703,14 @@ async def run_variant(
     }
 
 
+def _snapshot_mismatch_or_budget_http(
+    exc: SnapshotPipelineMismatchError | BudgetReservationExceededError,
+) -> HTTPException:
+    if isinstance(exc, BudgetReservationExceededError):
+        return budget_reservation_http(exc)
+    return snapshot_mismatch_http(exc)
+
+
 @router.post(
     "/{group_id}/batch-run",
     response_model=RunVariantBatchResponse,
@@ -772,8 +780,8 @@ async def run_batch(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DB_OPERATION_FAILED,
         ) from None
-    except SnapshotPipelineMismatchError as exc:
-        raise snapshot_mismatch_http(exc) from None
+    except (SnapshotPipelineMismatchError, BudgetReservationExceededError) as exc:
+        raise _snapshot_mismatch_or_budget_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: a batch is all-or-nothing through the create_run choke
         # point — an archived/soft-deleted pipeline refuses the whole batch
@@ -784,8 +792,6 @@ async def run_batch(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except BudgetReservationExceededError as exc:
-        raise budget_reservation_http(exc) from None
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:

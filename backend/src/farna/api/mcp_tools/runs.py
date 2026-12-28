@@ -331,6 +331,13 @@ def _org_deleted_error_response(exc: OrgDeletedError) -> dict[str, Any]:
     return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
 
 
+def _org_deleted_or_budget_error_response(exc: OrgDeletedError | BudgetReservationExceededError) -> dict[str, Any]:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.warning("trigger_pipeline refused — budget reservation exceeded scope=%s", exc.scope)
+        return dict(exc.detail)
+    return _org_deleted_error_response(exc)
+
+
 @mcp.tool(
     description=(
         "Fire a pipeline run and return immediately with run_id. Poll get_run_status to track progress. "
@@ -377,11 +384,8 @@ async def trigger_pipeline(
         # TriggersPausedError, so it must be caught before the generic arm).
         _log.warning("trigger_pipeline refused — deployment drain active for pipeline=%s", pipeline_id)
         return {"error": "deployment_drain", "detail": str(exc)}
-    except OrgDeletedError as exc:
-        return _org_deleted_error_response(exc)
-    except BudgetReservationExceededError as exc:
-        _log.warning("trigger_pipeline refused — budget reservation exceeded scope=%s", exc.scope)
-        return dict(exc.detail)
+    except (OrgDeletedError, BudgetReservationExceededError) as exc:
+        return _org_deleted_or_budget_error_response(exc)
     except PipelineNotRunnableError as exc:
         # FAR-1528: a disabled pipeline must never return the generic tool
         # error — surface the refusing lifecycle state as a structured,
