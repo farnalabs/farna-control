@@ -172,7 +172,7 @@ _CREDENTIAL_ASSIGNMENT = re.compile(
     (?P<key>["']?[A-Z0-9_.-]{1,128})
     (?P<quote>["']?)
     (?P<sep>\s*[:=]\s*)
-    (?P<value>"[^"\n]*"|'[^'\n]*'|[^\s,;&]+)
+    (?P<value>(?P<vq>["']).*?(?P=vq)|[^\s,;&]+)
     """
 )
 
