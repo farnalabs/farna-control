@@ -21,7 +21,11 @@ shared static token, `FARNA_CONTROL_SCIM_TOKEN`, or a one-hour access token
 from an OAuth 2.0 client credentials client
 (`docs/scim/oauth-client-credentials.md`; not yet verified against Okta or
 Entra). Client secrets are shown once and stored hashed, and rotating or
-revoking a client invalidates its tokens on their next request. There is no
+revoking a client invalidates its tokens on their next request. Only an active
+system administrator can create or rotate a client, and it stops working if the
+person who minted its secret is deactivated or stops being a system
+administrator. Whoever can set the server's environment controls the static
+token. There is no
 user JWT and no per-tenant identity. The static token is boot-only: it is read from the process environment at
 start, an admin runtime-config override is rejected, and rotation is an
 environment change plus a restart. A configured token must be at least 32

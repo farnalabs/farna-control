@@ -15,7 +15,7 @@
           {{ $t('views.SettingsSsoView.scim_unverified') }}
         </Notice>
         <p v-if="!canCreate" class="text-sm text-muted-foreground" data-testid="scim-unavailable">
-          {{ details.scim_enabled ? $t('views.SettingsSsoView.scim_other_organisation') : $t('views.SettingsSsoView.scim_disabled') }}
+          {{ $t(unavailableReason) }}
         </p>
 
         <dl class="space-y-2 text-sm">
@@ -48,6 +48,14 @@
                   : client.last_token_issued_at
                     ? $t('views.SettingsSsoView.scim_last_used', { date: formatDateShort(client.last_token_issued_at) })
                     : $t('views.SettingsSsoView.scim_never_used') }}
+              </p>
+              <p class="break-all text-xs text-muted-foreground" data-testid="scim-minted-by">
+                {{ client.minted_by_email
+                  ? $t('views.SettingsSsoView.scim_minted_by', { email: client.minted_by_email })
+                  : $t('views.SettingsSsoView.scim_minted_by_unknown') }}
+              </p>
+              <p v-if="!client.revoked_at && !client.minted_by_authorised" class="text-xs text-destructive" data-testid="scim-creator-unauthorised">
+                {{ $t('views.SettingsSsoView.scim_creator_unauthorised') }}
               </p>
             </div>
             <div v-if="!client.revoked_at" class="flex shrink-0 gap-2">
@@ -153,7 +161,14 @@ const { value: secret, masked, reveal, onClose } = useSecretReveal()
 const visible = computed(
   () => loadError.value !== null || (details.value !== null && (details.value.scim_enabled || details.value.clients.length > 0)),
 )
-const canCreate = computed(() => details.value !== null && details.value.scim_enabled && details.value.is_target_organisation)
+const canCreate = computed(
+  () => details.value !== null && details.value.scim_enabled && details.value.is_target_organisation && details.value.can_mint,
+)
+const unavailableReason = computed(() => {
+  if (!details.value?.scim_enabled) return 'views.SettingsSsoView.scim_disabled'
+  if (!details.value.is_target_organisation) return 'views.SettingsSsoView.scim_other_organisation'
+  return 'views.SettingsSsoView.scim_system_admin_only'
+})
 
 async function load(): Promise<void> {
   loadError.value = null

@@ -16,12 +16,15 @@ const client = (over: Record<string, unknown> = {}) => ({
   secret_rotated_at: null,
   last_token_issued_at: null,
   revoked_at: null,
+  minted_by_email: 'admin@example.com',
+  minted_by_authorised: true,
   ...over,
 })
 
 const details = (over: Record<string, unknown> = {}) => ({
   scim_enabled: true,
   is_target_organisation: true,
+  can_mint: true,
   token_endpoint: 'https://farna.example.com/scim/oauth/token',
   scim_base_url: 'https://farna.example.com/scim/v2',
   clients: [client()],
@@ -54,6 +57,22 @@ beforeEach(() => {
 })
 
 describe('ScimClientsCard', () => {
+  it('shows who minted the secret', async () => {
+    const wrapper = await mountCard()
+    expect(wrapper.find(byId('scim-minted-by')).text()).toContain('admin@example.com')
+    expect(wrapper.find(byId('scim-creator-unauthorised')).exists()).toBe(false)
+  })
+
+  it('warns when the minter has lost authority or no longer exists', async () => {
+    ;(api.GET as Mock).mockResolvedValue({
+      data: details({ clients: [client({ minted_by_email: null, minted_by_authorised: false })] }),
+      error: undefined,
+    })
+    const wrapper = await mountCard()
+    expect(wrapper.find(byId('scim-minted-by')).text()).toContain('no longer exists')
+    expect(wrapper.find(byId('scim-creator-unauthorised')).text()).toContain('rotate')
+  })
+
   it('shows the connection URLs and clients and says it is unverified', async () => {
     const wrapper = await mountCard()
     expect(wrapper.find(byId('scim-token-endpoint')).text()).toBe('https://farna.example.com/scim/oauth/token')
@@ -77,6 +96,7 @@ describe('ScimClientsCard', () => {
   it.each([
     [{ scim_enabled: false }, 'not enabled'],
     [{ is_target_organisation: false }, 'different organisation'],
+    [{ can_mint: false }, 'Only a system administrator'],
   ])('offers only revoke when a client cannot be minted (%o)', async (over, message) => {
     ;(api.GET as Mock).mockResolvedValue({ data: details(over), error: undefined })
     const wrapper = await mountCard()

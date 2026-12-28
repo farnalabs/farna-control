@@ -19,10 +19,11 @@ import base64
 import binascii
 import hashlib
 import hmac
+import re
 import secrets
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import unquote_plus
@@ -36,6 +37,16 @@ ACCESS_TOKEN_TTL_SECONDS: Final = 3600
 #: The single scope this grant confers, reported in every token response.
 ACCESS_TOKEN_SCOPE: Final = "scim"
 
+#: The request.state attribute naming the OAuth client behind a request, so the
+#: rate limiter and the audit trail can attribute it.
+CLIENT_STATE_ATTRIBUTE: Final = "scim_client_id"
+TOKEN_PATH: Final = "/scim/oauth/token"
+#: Audit ``resource_type`` of a client.
+RESOURCE_TYPE: Final = "scim_oauth_client"
+
+_CLIENT_ID_SHAPE: Final = re.compile(rf"{CLIENT_ID_PREFIX}[0-9a-f]{{24}}")
+_AUDIT_WINDOW_SECONDS: Final = 300
+_AUDIT_MAX_KEYS: Final = 1000
 _SCIM_JWT_ALGORITHM: Final = "HS256"
 _ISSUER: Final = "farna:scim"
 _AUDIENCE: Final = "farna:scim:v2"
@@ -61,6 +72,46 @@ class ScimTokenClaims:
     client_id: str
     organisation_id: uuid.UUID
     generation: int
+
+
+def is_well_formed_client_id(client_id: str) -> bool:
+    """Whether *client_id* has the shape this application issues.
+
+    Anything else is never looked up and never recorded: it may be a secret
+    typed into the wrong field, or bytes the database cannot store.
+    """
+    return _CLIENT_ID_SHAPE.fullmatch(client_id) is not None
+
+
+class RefusalAuditThrottle:
+    """Let one audit event through per key per window.
+
+    Refusals are reachable without a valid credential, so an unthrottled append
+    would let anyone grow the audit chain without limit. Per process; every
+    refusal is still logged.
+    """
+
+    def __init__(self, window_seconds: int = _AUDIT_WINDOW_SECONDS, clock: Callable[[], float] = time.monotonic) -> None:
+        self._window = window_seconds
+        self._clock = clock
+        self._last: dict[tuple[str, str], float] = {}
+
+    def allow(self, reason: str, subject: str = "") -> bool:
+        key = (reason, subject)
+        now = self._clock()
+        last = self._last.get(key)
+        if last is not None and now - last < self._window:
+            return False
+        if last is None and len(self._last) >= _AUDIT_MAX_KEYS:
+            del self._last[next(iter(self._last))]
+        self._last[key] = now
+        return True
+
+    def reset(self) -> None:
+        self._last.clear()
+
+
+refusal_audit_throttle = RefusalAuditThrottle()
 
 
 def hash_client_secret(secret: str) -> str:

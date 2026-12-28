@@ -50,7 +50,7 @@ a multi-tenant or shared-deployment feature.
   Group membership is org-scoped; there is no per-IdP-group fan-out to multiple
   teams.
 - Provisioning is driven entirely by the identity provider. The admin UI only
-  manages OAuth clients.
+  manages OAuth clients (created and rotated by system administrators only).
 
 ## Protected accounts
 

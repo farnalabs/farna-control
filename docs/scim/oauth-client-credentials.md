@@ -15,14 +15,30 @@ do not need to set `FARNA_CONTROL_SCIM_TOKEN` at all.
 
 - `FARNA_CONTROL_SCIM_ENABLED=true`.
 - `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` set to your organisation. SCIM stays
-  single-organisation: only that organisation's admins can create or rotate a
-  client, and only its clients are issued tokens.
+  single-organisation: clients are managed in that organisation, and only its
+  clients are issued tokens.
+- A system administrator to create and rotate clients (see below).
 - `FARNA_CONTROL_PUBLIC_URL` set, so the URLs shown in the app are correct.
 - A plan that grants the `scim` feature.
 
+## Who can mint credentials
+
+SCIM writes user accounts, which are shared across the whole install, so only an
+active **system administrator** who is an admin of the SCIM organisation can
+create or rotate a client. Break-glass accounts cannot. Organisation admins can
+list and revoke clients.
+
+A client keeps working only while the person who minted its current secret is
+still an active system administrator. This is checked when a token is issued and
+on every `/scim/v2` request. If they are deactivated, demoted or deleted,
+provisioning stops with `401` until a system administrator rotates the secret,
+which makes the client theirs. The client list shows who minted each secret.
+The static `FARNA_CONTROL_SCIM_TOKEN` is controlled by whoever can set the
+server's environment and is not affected.
+
 ## Create a client
 
-As an organisation admin, open the SSO settings page and use **SCIM provisioning
+As a system administrator, open the SSO settings page and use **SCIM provisioning
 clients**. Name the client, create it and copy the client secret: it is shown
 once and only a hash is stored. The card also shows the two URLs you need:
 
@@ -33,8 +49,9 @@ once and only a hash is stored. The card also shows the two URLs you need:
 
 The same actions are available at `/api/v1/admin/scim/clients`
 (`GET` to list, `POST` with `{"name": "..."}` to create,
-`POST .../{id}/rotate`, `DELETE .../{id}`). Create, rotate and revoke require a
-signed-in admin. The list also accepts an admin `mk_` API key.
+`POST .../{id}/rotate`, `DELETE .../{id}`). Create and rotate require a
+signed-in system administrator and revoke a signed-in organisation admin. The
+list also accepts an admin `mk_` API key.
 
 ## Microsoft Entra ID
 
@@ -100,8 +117,15 @@ Revocation cannot be undone.
 
 ## Limits and audit
 
-The SCIM rate limit and failed-auth lockout cover the token endpoint. Requests
-with an access token are counted per client. Create, rotate, revoke, refused
-token requests and requests using a revoked or rotated token are written to the
-audit log. Secrets and tokens are never logged. Rotating `SECRET_KEY`
+The token endpoint checks the client secret before applying any limit, so bad
+requests from elsewhere behind a shared proxy address cannot stop the identity
+provider getting tokens. Refused requests share a per-source-address limit and
+lockout; successful ones are counted per client, as are requests with an access
+token.
+
+Create, rotate, revoke, token issuance, refused token requests and requests
+using a revoked, rotated or no longer authorised client are written to the
+audit log. SCIM writes made with an access token record `scim_client_id`.
+Refusals are recorded at most once per reason and client every five minutes per
+process (all are logged). Secrets and tokens are never logged. Rotating `SECRET_KEY`
 invalidates outstanding access tokens; client secrets keep working.

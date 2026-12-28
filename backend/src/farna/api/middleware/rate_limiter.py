@@ -21,7 +21,13 @@ from fastapi import FastAPI, Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from farna.api.models.problem import ProblemDetail, ProblemType
-from farna.auth.scim_oauth import InvalidScimTokenError, ScimTokenClaims, decode_access_token
+from farna.auth.scim_oauth import (
+    CLIENT_STATE_ATTRIBUTE,
+    TOKEN_PATH,
+    InvalidScimTokenError,
+    ScimTokenClaims,
+    decode_access_token,
+)
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
 from farna.core.rate_limiter import RateLimiterRegistry, RateLimitRule, TokenBucket
 from farna.core.runtime_config.key_bridge import override_or
@@ -860,8 +866,12 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
 
     A signature-valid, unexpired OAuth access token counts as a
     valid credential too, and is bucketed by its client id rather than by the
-    token, so minting a fresh token never buys a fresh request budget. The
-    token endpoint itself presents no bearer and is bucketed by source IP.
+    token, so minting a fresh token never buys a fresh request budget.
+
+    The token endpoint is throttled on its refusals only (see
+    :meth:`_dispatch_token_request`): behind a shared proxy IP, anything that
+    refused a request before its client secret was checked would let an
+    anonymous caller stop the real identity provider from getting tokens.
 
     A request presenting the configured SCIM token bypasses the failed-auth
     lockout (including the global one) so another token's guesses cannot lock
@@ -903,6 +913,8 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         if not self._is_limited_request(request):
             return await call_next(request)
+        if request.url.path == TOKEN_PATH:
+            return await self._dispatch_token_request(request, call_next)
 
         token_key = _scim_token_key(request)
         presented_token = _bearer_token(request)
@@ -937,6 +949,36 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         elif response.status_code < 300:
             for key in failure_keys:
                 await self._failures.record_success(key)
+        return response
+
+    async def _dispatch_token_request(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Let the route check the secret first, then throttle what it refused.
+
+        A proven client spends its own budget, which only holders of its secret
+        can consume. Refusals share the source-IP budget and lockout. Guessing a
+        256-bit secret is not made feasible by checking it before the lockout.
+        """
+        response = await call_next(request)
+        if response.status_code < 400:
+            client_id = getattr(request.state, CLIENT_STATE_ATTRIBUTE, None)
+            retry_after = None
+            if client_id is not None:
+                allowed, wait = await self._consume_request_key(f"scim:issue:{client_id}")
+                retry_after = None if allowed else wait
+            if retry_after is not None:
+                return self._too_many(retry_after, "SCIM rate limit exceeded. Try again later.")
+            return response
+
+        ip_key = f"ip:{_request_client_ip(request)}"
+        blocked = await self._lockout_response([ip_key])
+        if blocked is not None:
+            return blocked
+        retry_after = await self._consume_requests(ip_key, None)
+        if retry_after is not None:
+            return self._too_many(retry_after, "SCIM rate limit exceeded. Try again later.")
+        if response.status_code == 401:
+            await self._failures.record_failure(ip_key)
+            await self._failures.record_global_failure()
         return response
 
     async def _lockout_response(self, failure_keys: list[str]) -> Response | None:

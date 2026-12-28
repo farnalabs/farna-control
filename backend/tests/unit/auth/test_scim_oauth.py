@@ -153,3 +153,24 @@ def test_repeated_form_parameter_is_refused() -> None:
     assert unique_form_fields([("a", "1"), ("b", "2")]) == {"a": "1", "b": "2"}
     with pytest.raises(TokenRequestError, match="repeated"):
         unique_form_fields([("client_secret", "1"), ("client_secret", "2")])
+
+
+def test_client_id_shape() -> None:
+    assert scim_oauth.is_well_formed_client_id(scim_oauth.generate_client_id())
+    for bad in ("", "scim_x", "scim_" + "g" * 24, "scim_" + "0" * 24 + "\n", "scims_" + "0" * 24):
+        assert not scim_oauth.is_well_formed_client_id(bad)
+
+
+def test_refusal_throttle_allows_one_per_key_per_window_and_stays_bounded() -> None:
+    now = [0.0]
+    throttle = scim_oauth.RefusalAuditThrottle(window_seconds=10, clock=lambda: now[0])
+    assert throttle.allow("a")
+    assert not throttle.allow("a")
+    assert throttle.allow("a", "other")
+    now[0] = 10.0
+    assert throttle.allow("a")
+    for index in range(1100):
+        assert throttle.allow("b", str(index))
+    assert len(throttle._last) == 1000
+    throttle.reset()
+    assert throttle.allow("a")

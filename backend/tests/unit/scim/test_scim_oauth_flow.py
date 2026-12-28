@@ -12,6 +12,7 @@ import base64
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -27,8 +28,8 @@ from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import TenantPrincipal, create_access_token
 from farna.auth.scim_auth import get_scim_plan_context
-from farna.auth.scim_oauth import mint_access_token
-from farna.core.audit_coverage import audit_session
+from farna.auth.scim_oauth import mint_access_token, refusal_audit_throttle
+from farna.core.audit_coverage import append_machine_audit_event, audit_session
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
@@ -107,7 +108,7 @@ async def _prepare(engine: AsyncEngine, factory: async_sessionmaker[AsyncSession
     async with factory() as session, session.begin():
         session.add(Organisation(id=ORG_ID, name="Org", slug="org", settings_json={}))
         session.add(Organisation(id=_OTHER_ORG_ID, name="Other", slug="other", settings_json={}))
-        session.add(Account(id=_ADMIN_ID, email="admin@example.com", display_name="Admin", kind="human", auth_provider="local", preferences={}, active=True, is_break_glass=False))
+        session.add(Account(id=_ADMIN_ID, email="admin@example.com", display_name="Admin", kind="human", auth_provider="local", preferences={}, active=True, is_break_glass=False, is_system_admin=True))
 
 
 @pytest.fixture
@@ -118,7 +119,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Env, None
     plan = _Plan()
     holder = _Env(client=TestClient(app), factory=factory, plan=plan)
     holder.settings.update({"scim_enabled": True, "scim_default_org_id": str(ORG_ID), "public_url": "https://farna.example.com"})
-    holder.admin.update({"organisation_id": ORG_ID, "org_role": "admin"})
+    holder.admin.update({"organisation_id": ORG_ID, "org_role": "admin", "is_system_admin": True})
+    refusal_audit_throttle.reset()
 
     async def _session() -> AsyncGenerator[AsyncSession, None]:
         async with factory() as session:
@@ -146,7 +148,11 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Env, None
     app.dependency_overrides.update(overrides)
     # A fresh middleware stack gives this test its own failed-auth lockout state.
     monkeypatch.setattr(app, "middleware_stack", None)
-    with patch("farna.api.routes.scim_oauth.get_scim_plan_context", new=_scim_plan):
+    # The package conftest stubs the SCIM success audit; these tests read it.
+    with (
+        patch("farna.api.routes.scim_oauth.get_scim_plan_context", new=_scim_plan),
+        patch("farna.api.routes.scim.append_machine_audit_event", new=append_machine_audit_event),
+    ):
         yield holder
     app.dependency_overrides.clear()
     app.dependency_overrides.update(previous)
@@ -204,7 +210,7 @@ def test_management_needs_the_entitlement(env: _Env) -> None:
 def test_create_is_refused_unless_scim_serves_this_organisation(env: _Env, settings: dict[str, Any]) -> None:
     env.settings.update(settings)
     assert env.client.post(_CLIENTS, json={"name": "x"}).status_code == 409
-    assert env.event_types() == ["scim_oauth_client_created"]
+    assert env.event_types() == ["api_access_post"]
     assert env.events()[0].payload_json["outcome"] == "error"
 
 
@@ -265,7 +271,7 @@ def test_failed_client_authentication_is_audited_without_the_secret(env: _Env, w
     created = env.create()
     client_id, secret = created["client"]["client_id"], created["client_secret"]
     if which == "unknown_client":
-        client_id = "scim_nope"
+        client_id = "scim_" + "0" * 24
     elif which == "wrong_secret":
         secret = "scims_wrong"
     else:
@@ -337,7 +343,7 @@ def test_client_of_another_organisation_gets_no_token(env: _Env) -> None:
 )
 def test_token_endpoint_database_failures(env: _Env, failure: Exception, status: int) -> None:
     with patch("farna.api.routes.scim_oauth.get_scim_client_by_client_id", side_effect=failure):
-        response = env.client.post(_TOKEN, data={"grant_type": "client_credentials", "client_id": "a", "client_secret": "b"})
+        response = env.client.post(_TOKEN, data={"grant_type": "client_credentials", "client_id": "scim_" + "0" * 24, "client_secret": "b"})
     assert response.status_code == status
     assert "access_token" not in response.json()
 
@@ -450,3 +456,147 @@ def test_access_token_check_fails_closed_on_database_errors(env: _Env, failure: 
     token = env.token(created["client"]["client_id"], created["client_secret"])
     with patch("farna.auth.scim_auth.get_scim_client_by_client_id", side_effect=failure):
         assert env.users(token) == status
+
+
+# ── who may mint ──────────────────────────────────────────────────────
+
+
+def _set_creator(env: _Env, **values: object) -> None:
+    async def _write() -> None:
+        async with env.factory() as session, session.begin():
+            account = await session.get(Account, _ADMIN_ID)
+            for key, value in values.items():
+                setattr(account, key, value)
+
+    asyncio.run(_write())
+
+
+def _grant(env: _Env, client_id: str, secret: str) -> int:
+    return env.client.post(_TOKEN, data={"grant_type": "client_credentials", "client_id": client_id, "client_secret": secret}).status_code
+
+
+def test_an_org_admin_who_is_not_a_system_admin_cannot_mint_or_rotate(env: _Env) -> None:
+    created = env.create()
+    env.admin["is_system_admin"] = False
+
+    assert env.client.post(_CLIENTS, json={"name": "x"}).status_code == 403
+    assert env.client.post(f"{_CLIENTS}/{created['client']['id']}/rotate").status_code == 403
+    listing = env.client.get(_CLIENTS).json()
+    assert listing["can_mint"] is False
+    assert len(listing["clients"]) == 1
+    assert env.client.delete(f"{_CLIENTS}/{created['client']['id']}").status_code == 200
+
+
+@pytest.mark.parametrize("withdrawn", [{"is_system_admin": False}, {"active": False}], ids=["demoted", "deactivated"])
+def test_a_stale_system_admin_claim_cannot_mint_or_rotate(env: _Env, withdrawn: dict[str, Any]) -> None:
+    created = env.create()
+    _set_creator(env, **withdrawn)
+
+    assert env.client.post(_CLIENTS, json={"name": "x"}).status_code == 403
+    assert env.client.post(f"{_CLIENTS}/{created['client']['id']}/rotate").status_code == 403
+
+
+@pytest.mark.parametrize("withdrawn", [{"is_system_admin": False}, {"active": False}, {"is_break_glass": True, "break_glass_expires_at": datetime(2099, 1, 1, tzinfo=UTC)}], ids=["demoted", "deactivated", "break-glass"])
+def test_a_client_stops_working_when_its_creator_loses_authority(env: _Env, withdrawn: dict[str, Any]) -> None:
+    created = env.create()
+    client_id, secret = created["client"]["client_id"], created["client_secret"]
+    token = env.token(client_id, secret)
+    assert created["client"]["minted_by_email"] == "admin@example.com"
+    assert created["client"]["minted_by_authorised"] is True
+
+    _set_creator(env, **withdrawn)
+
+    assert env.users(token) == 401
+    assert _grant(env, client_id, secret) == 401
+    [item] = env.client.get(_CLIENTS).json()["clients"]
+    assert item["minted_by_authorised"] is False
+    reasons = {event.payload_json["reason"] for event in env.events() if "reason" in event.payload_json}
+    assert reasons == {"creator_not_authorised"}
+
+
+def test_a_client_with_no_recorded_creator_is_refused(env: _Env) -> None:
+    created = env.create()
+
+    async def _forget() -> None:
+        async with env.factory() as session, session.begin():
+            await session.execute(text("UPDATE scim_oauth_clients SET account_id = NULL"))
+
+    asyncio.run(_forget())
+
+    assert _grant(env, created["client"]["client_id"], created["client_secret"]) == 401
+    [item] = env.client.get(_CLIENTS).json()["clients"]
+    assert item["minted_by_email"] is None
+    assert item["minted_by_authorised"] is False
+
+
+# ── anonymous callers ─────────────────────────────────────────────────
+
+
+def test_anonymous_bad_requests_cannot_stop_the_right_secret(env: _Env) -> None:
+    created = env.create()
+    client_id, secret = created["client"]["client_id"], created["client_secret"]
+
+    statuses = [_grant(env, client_id, "guess") for _ in range(150)]
+
+    assert statuses[0] == 401
+    assert statuses[-1] == 429
+    assert env.users(env.token(client_id, secret)) == 200
+
+
+@pytest.mark.parametrize("client_id", ["scim_\x00", "scims_typed-into-the-wrong-box", "scim_x"], ids=["nul", "secret", "short"])
+def test_a_badly_shaped_client_id_is_never_queried_or_recorded(env: _Env, client_id: str) -> None:
+    with patch("farna.api.routes.scim_oauth.get_scim_client_by_client_id", side_effect=AssertionError("queried")):
+        assert _grant(env, client_id, "guess") == 401
+
+    [event] = env.events()
+    assert "client_id" not in event.payload_json
+    assert client_id not in str(event.payload_json)
+
+
+def test_repeated_refusals_do_not_grow_the_audit_chain(env: _Env) -> None:
+    created = env.create()
+    token = env.token(created["client"]["client_id"], created["client_secret"])
+
+    for index in range(5):
+        _grant(env, "scim_" + f"{index:024x}", "guess")
+        _grant(env, created["client"]["client_id"], "guess")
+    env.client.delete(f"{_CLIENTS}/{created['client']['id']}")
+    assert [env.users(token) for _ in range(3)] == [401, 401, 401]
+
+    types = env.event_types()
+    assert types.count("scim_oauth_token_refused") == 2
+    assert types.count("scim_oauth_access_refused") == 1
+
+
+def test_anonymous_callers_learn_no_setting_names(env: _Env) -> None:
+    env.settings.update({"scim_default_org_id": "", "scim_token": ""})
+    responses = [
+        env.client.post(_TOKEN, data={"grant_type": "client_credentials", "client_id": "a", "client_secret": "b"}),
+        env.client.get(_USERS, headers={"Authorization": "Bearer nonsense"}),
+    ]
+
+    for response in responses:
+        assert response.status_code >= 400
+        assert "FARNA_CONTROL" not in response.text
+
+
+# ── attribution ───────────────────────────────────────────────────────
+
+
+def test_scim_writes_and_token_issuance_name_the_client(env: _Env) -> None:
+    created = env.create()
+    client_id = created["client"]["client_id"]
+    token = env.token(client_id, created["client_secret"])
+    for bearer, user in ((token, "by-oauth@example.com"), (str(AUTH_HEADERS["Authorization"]).split()[1], "by-token@example.com")):
+        response = env.client.post(
+            _USERS,
+            json={"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": user},
+            headers={"Authorization": f"Bearer {bearer}"},
+        )
+        assert response.status_code == 201, response.text
+
+    events = env.events()
+    [issued] = [event for event in events if event.event_type == "scim_oauth_token_issued"]
+    assert issued.payload_json["client_id"] == client_id
+    writers = [event.payload_json.get("scim_client_id") for event in events if "scim_client_id" in event.payload_json or event.payload_json.get("path") == _USERS]
+    assert sorted(writers, key=str) == sorted([client_id, None], key=str)

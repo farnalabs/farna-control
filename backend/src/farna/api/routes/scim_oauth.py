@@ -10,12 +10,14 @@ from CSRF because it never reads a cookie.
 """
 
 import logging
+import uuid
 from datetime import UTC, datetime
 from typing import Final
 from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import update
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,15 +27,20 @@ from farna.auth.scim_auth import ScimPrincipal, configured_scim_org_id, get_scim
 from farna.auth.scim_oauth import (
     ACCESS_TOKEN_SCOPE,
     ACCESS_TOKEN_TTL_SECONDS,
+    CLIENT_STATE_ATTRIBUTE,
+    RESOURCE_TYPE,
     TokenRequestError,
     client_secret_matches,
     hash_client_secret,
+    is_well_formed_client_id,
     mint_access_token,
+    refusal_audit_throttle,
     resolve_client_credentials,
     unique_form_fields,
 )
 from farna.core.audit_logger import append_audit_event
-from farna.db.crud.scim_oauth import get_scim_client_by_client_id
+from farna.db.crud.scim_oauth import get_scim_client_by_client_id, has_minting_authority
+from farna.db.models.scim_oauth_client import ScimOAuthClient
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
@@ -108,45 +115,73 @@ async def _parse_request(request: Request) -> tuple[str, str]:
     return client_id, client_secret
 
 
-async def _authenticate_and_mint(session: AsyncSession, settings: Settings, client_id: str, client_secret: str) -> str | None:
-    """Verify the credential and mint a token, or audit the refusal and return ``None``."""
-    org_id = configured_scim_org_id(settings)
+async def _refusal_reason(session: AsyncSession, client: ScimOAuthClient | None, client_secret: str) -> str | None:
+    secret_ok = client_secret_matches(client_secret, _ABSENT_CLIENT_HASH if client is None else client.client_secret_hash)
+    if client is None:
+        return "unknown_client"
+    if not secret_ok:
+        return "wrong_secret"
+    if client.revoked_at is not None:
+        return "client_revoked"
+    if not await has_minting_authority(session, client.account_id):
+        return "creator_not_authorised"
+    return None
+
+
+async def _authenticate(session: AsyncSession, org_id: uuid.UUID, client_id: str, client_secret: str) -> ScimOAuthClient | None:
+    """Verify the credential; audit a refusal (throttled) and return ``None``."""
+    well_formed = is_well_formed_client_id(client_id)
     async with session.begin():
         await set_rls_org(session, org_id)
-        client = await get_scim_client_by_client_id(session, org_id, client_id)
-        secret_ok = client_secret_matches(client_secret, _ABSENT_CLIENT_HASH if client is None else client.client_secret_hash)
-        if client is None:
-            reason = "unknown_client"
-        elif not secret_ok:
-            reason = "wrong_secret"
-        elif client.revoked_at is not None:
-            reason = "client_revoked"
-        else:
-            client.last_token_issued_at = datetime.now(UTC)
-            return mint_access_token(secret_key=settings.secret_key, client_id=client.client_id, organisation_id=org_id, generation=client.generation)
-        await append_audit_event(
-            session,
-            org_id=org_id,
-            event_type="scim_oauth_token_refused",
-            resource_type="scim_oauth_client",
-            resource_id=None if client is None else client.id,
-            payload_json={"outcome": "error", "reason": reason, "client_id": client_id[:64], "channel": "scim"},
-        )
+        client = await get_scim_client_by_client_id(session, org_id, client_id) if well_formed else None
+        reason = await _refusal_reason(session, client, client_secret)
+        if reason is None:
+            return client
+        if refusal_audit_throttle.allow(f"token:{reason}", "" if client is None else client.client_id):
+            payload = {"outcome": "error", "reason": reason, "channel": "scim"}
+            if well_formed:
+                payload["client_id"] = client_id
+            await append_audit_event(
+                session,
+                org_id=org_id,
+                event_type="scim_oauth_token_refused",
+                resource_type=RESOURCE_TYPE,
+                resource_id=None if client is None else client.id,
+                payload_json=payload,
+            )
     _log.warning("scim_oauth.token_refused", extra={"reason": reason})
     return None
 
 
+async def _record_issuance(session: AsyncSession, org_id: uuid.UUID, client: ScimOAuthClient) -> None:
+    async with session.begin():
+        await set_rls_org(session, org_id)
+        await session.execute(update(ScimOAuthClient).where(ScimOAuthClient.organisation_id == org_id, ScimOAuthClient.id == client.id).values(last_token_issued_at=datetime.now(UTC)))
+        await append_audit_event(
+            session,
+            org_id=org_id,
+            event_type="scim_oauth_token_issued",
+            resource_type=RESOURCE_TYPE,
+            resource_id=client.id,
+            payload_json={"outcome": "success", "client_id": client.client_id, "channel": "scim"},
+        )
+
+
 async def _issue_token(request: Request, session: AsyncSession, settings: Settings) -> JSONResponse:
     client_id, client_secret = await _parse_request(request)
-    token = await _authenticate_and_mint(session, settings, client_id, client_secret)
-    if token is None:
+    org_id = configured_scim_org_id(settings)
+    client = await _authenticate(session, org_id, client_id, client_secret)
+    if client is None:
         raise TokenRequestError("invalid_client", "Client authentication failed", 401)
+    # Only now is the caller proven, so only now does it get its own budget.
+    setattr(request.state, CLIENT_STATE_ATTRIBUTE, client.client_id)
     # The entitlement is checked only after the client proved itself, so an
     # anonymous caller learns nothing about the organisation's plan.
-    principal = ScimPrincipal(organisation_id=configured_scim_org_id(settings))
-    plan = await get_scim_plan_context(principal, settings, session)
+    plan = await get_scim_plan_context(ScimPrincipal(organisation_id=org_id), settings, session)
     if not plan.feature_enabled("scim"):
         raise TokenRequestError("unauthorized_client", "scim is not available on your plan")
+    token = mint_access_token(secret_key=settings.secret_key, client_id=client.client_id, organisation_id=org_id, generation=client.generation)
+    await _record_issuance(session, org_id, client)
     return JSONResponse(
         content={"access_token": token, "token_type": "Bearer", "expires_in": ACCESS_TOKEN_TTL_SECONDS, "scope": ACCESS_TOKEN_SCOPE},
         headers=dict(_NO_STORE),
@@ -165,7 +200,10 @@ async def issue_scim_access_token(
     except TokenRequestError as exc:
         return _error_response(exc)
     except HTTPException as exc:
-        return _error_response(TokenRequestError("server_error", str(exc.detail), exc.status_code))
+        # The detail names settings; an unauthenticated caller only learns that
+        # the server is not ready.
+        _log.error("scim_oauth.token_not_configured", extra={"detail": str(exc.detail)})
+        return _error_response(TokenRequestError("server_error", "SCIM is not configured", exc.status_code))
     except ProgrammingError:
         _log.warning("scim_oauth.token_failed_missing_table", exc_info=True)
         return _error_response(TokenRequestError("server_error", "Run database migrations to enable SCIM OAuth", 501))

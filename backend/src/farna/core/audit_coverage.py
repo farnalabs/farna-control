@@ -565,6 +565,10 @@ async def append_machine_audit_event(
         "principal_kind": KIND_MACHINE,
         "channel": channel,
     }
+    # Which OAuth client wrote, when the SCIM bearer was an access token.
+    scim_client_id = getattr(request.state, "scim_client_id", None)
+    if isinstance(scim_client_id, str):
+        payload["scim_client_id"] = scim_client_id
     try:
         await append_audit_event(
             session,

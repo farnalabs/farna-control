@@ -23,7 +23,7 @@ import hmac
 import logging
 import uuid
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,12 +31,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.models.problem import ProblemException, ProblemType
-from farna.auth.scim_oauth import InvalidScimTokenError, ScimTokenClaims, decode_access_token, is_scim_access_token
+from farna.auth.scim_oauth import (
+    CLIENT_STATE_ATTRIBUTE,
+    InvalidScimTokenError,
+    ScimTokenClaims,
+    decode_access_token,
+    is_scim_access_token,
+    refusal_audit_throttle,
+)
 from farna.core.audit_logger import append_audit_event
 from farna.core.feature_flags import CommunityTier, PlanContext, resolve_plan_context
 from farna.core.runtime_config.key_bridge import override_or
 from farna.db.crud.organisation import get_organisation
-from farna.db.crud.scim_oauth import get_scim_client_by_client_id
+from farna.db.crud.scim_oauth import get_scim_client_by_client_id, has_minting_authority
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
@@ -114,8 +121,12 @@ async def _client_refusal_reason(session: AsyncSession, claims: ScimTokenClaims,
         reason = "client_revoked"
     elif client.generation != claims.generation:
         reason = "secret_rotated"
+    elif not await has_minting_authority(session, client.account_id):
+        reason = "creator_not_authorised"
     else:
         return None
+    if not refusal_audit_throttle.allow(f"access:{reason}", claims.client_id):
+        return reason
     await append_audit_event(
         session,
         org_id=org_id,
@@ -128,6 +139,7 @@ async def _client_refusal_reason(session: AsyncSession, claims: ScimTokenClaims,
 
 
 async def get_scim_oauth_principal(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_scim_bearer),
     settings: Settings = Depends(get_settings),
     session: AsyncSession = Depends(get_db_session),
@@ -165,6 +177,7 @@ async def get_scim_oauth_principal(
     if reason is not None:
         _log.warning("scim_oauth.access_token_rejected", extra={"reason": reason})
         raise _refused_access_token()
+    setattr(request.state, CLIENT_STATE_ATTRIBUTE, claims.client_id)
     return ScimPrincipal(organisation_id=org_id)
 
 
@@ -196,7 +209,8 @@ def get_scim_principal(
     if not scim_token:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="SCIM is not configured — set FARNA_CONTROL_SCIM_TOKEN",
+            # No setting name: this is reachable without any credential.
+            detail="SCIM is not configured",
         )
 
     if not matches_static_token(credentials.credentials, scim_token):
