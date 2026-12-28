@@ -2313,3 +2313,58 @@ async def test_variant_run_with_foreign_snapshot_returns_409(handler: Any, runne
         await handler(uuid.uuid4(), body, make_session_mock(), make_mock_principal())
 
     assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+class TestGroupSnapshotPipelineRejection:
+    def _request(self, pipeline_id: uuid.UUID) -> CreateVariantGroupRequest:
+        return CreateVariantGroupRequest(
+            pipeline_id=pipeline_id,
+            name="test",
+            variants=[VariantDef(snapshot_id=uuid.uuid4(), name="control")],
+        )
+
+    def _session_without_matching_snapshot(self) -> AsyncMock:
+        session = make_session_mock()
+        session.execute.return_value.scalar_one_or_none.return_value = None
+        return session
+
+    async def test_create_rejects_snapshot_of_another_pipeline(self) -> None:
+        with (
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.create_variant_group", new_callable=AsyncMock) as mock_create,
+            pytest.raises(HTTPException) as exc,
+        ):
+            await create_group(self._request(uuid.uuid4()), self._session_without_matching_snapshot(), make_mock_principal())
+
+        assert exc.value.status_code == 409
+        assert exc.value.detail == "cannot create run: the requested snapshot does not belong to this pipeline"
+        mock_create.assert_not_called()
+
+    async def test_update_rejects_snapshot_outside_the_stored_group_pipeline(self) -> None:
+        mock_session = self._session_without_matching_snapshot()
+        stored_pipeline_id = uuid.uuid4()
+
+        with (
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
+            patch("farna.api.routes.variants.update_variant_group", new_callable=AsyncMock) as mock_update,
+        ):
+            mock_get.return_value.pipeline_id = stored_pipeline_id
+            with pytest.raises(HTTPException) as exc:
+                await update_group(uuid.uuid4(), self._request(uuid.uuid4()), mock_session, make_mock_principal())
+
+        assert exc.value.status_code == 409
+        assert stored_pipeline_id in mock_session.execute.await_args.args[0].compile().params.values()
+        mock_update.assert_not_called()
+
+    async def test_update_of_missing_group_returns_404(self) -> None:
+        with (
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=None),
+            patch("farna.api.routes.variants.update_variant_group", new_callable=AsyncMock, return_value=None),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await update_group(uuid.uuid4(), self._request(uuid.uuid4()), self._session_without_matching_snapshot(), make_mock_principal())
+
+        assert exc.value.status_code == 404

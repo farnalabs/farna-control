@@ -24,6 +24,7 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
+from farna.core.trigger_validation import is_valid_snapshot_pin
 from farna.db.crud.run import get_run
 from farna.db.crud.variant_group import (
     check_pipeline_run_quota,
@@ -221,6 +222,18 @@ async def _assert_variant_ownership(
         ) from None
 
 
+async def _assert_variant_snapshots_match_pipeline(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    snapshot_ids: list[uuid.UUID],
+) -> None:
+    for snapshot_id in snapshot_ids:
+        if not await is_valid_snapshot_pin(session, snapshot_id, pipeline_id=pipeline_id, org_id=org_id):
+            raise snapshot_mismatch_http(SnapshotPipelineMismatchError(pipeline_id=pipeline_id))
+
+
 def _variant_to_response(group: Any) -> dict[str, Any]:
     return {
         "id": group.id,
@@ -254,6 +267,12 @@ async def create_group(
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             await _assert_variant_ownership(
+                session,
+                org_id=principal.organisation_id,
+                pipeline_id=req.pipeline_id,
+                snapshot_ids=_collect_snapshot_ids([v.model_dump() for v in req.variants]),
+            )
+            await _assert_variant_snapshots_match_pipeline(
                 session,
                 org_id=principal.organisation_id,
                 pipeline_id=req.pipeline_id,
@@ -411,6 +430,14 @@ async def update_group(
                 pipeline_id=req.pipeline_id,
                 snapshot_ids=_collect_snapshot_ids([v.model_dump() for v in req.variants]),
             )
+            existing = await get_variant_group(session, group_id)
+            if existing is not None:
+                await _assert_variant_snapshots_match_pipeline(
+                    session,
+                    org_id=principal.organisation_id,
+                    pipeline_id=existing.pipeline_id,
+                    snapshot_ids=_collect_snapshot_ids([v.model_dump() for v in req.variants]),
+                )
             group = await update_variant_group(
                 session,
                 group_id,
