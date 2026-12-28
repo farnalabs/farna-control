@@ -627,9 +627,24 @@ class _BeginCM:
         return False
 
 
+class _StatusDialect:
+    name = "sqlite"
+
+
+class _StatusBind:
+    dialect = _StatusDialect()
+
+
 class _StatusSession:
     def __init__(self, status: str | None) -> None:
         self.status = status
+        self.info: dict[str, object] = {}
+
+    def in_transaction(self) -> bool:
+        return True
+
+    def get_bind(self) -> object:
+        return _StatusBind()
 
     async def __aenter__(self) -> Self:
         return self
@@ -671,7 +686,11 @@ async def test_load_run_with_rls_scopes_the_session_and_returns_the_run(monkeypa
     factory = _StatusFactory(session)
     scope = AsyncMock(return_value=run)
     rls = AsyncMock()
+    user_rls = AsyncMock()
+    apply_scope = AsyncMock()
     monkeypatch.setattr("farna.api.routes.run_ws.set_rls_org", rls)
+    monkeypatch.setattr("farna.api.routes.run_ws.set_rls_user_context", user_rls)
+    monkeypatch.setattr("farna.api.routes.run_ws.apply_principal_credential_scope", apply_scope)
     monkeypatch.setattr("farna.api.routes.run_ws.load_run_in_scope", scope)
 
     result = await _load_run_with_rls(factory, principal, uuid.uuid4())  # type: ignore[arg-type]
@@ -679,6 +698,8 @@ async def test_load_run_with_rls_scopes_the_session_and_returns_the_run(monkeypa
     assert result is run
     assert factory.calls == 1
     assert rls.await_args.args == (session, principal.organisation_id)
+    assert user_rls.await_args.args == (session, principal.account_id, "admin")
+    assert apply_scope.await_args.args == (session, principal)
     assert scope.await_args.args[0] is session
     assert scope.await_args.args[1] is principal
 
@@ -688,7 +709,15 @@ async def test_read_run_status_without_an_org_returns_none_without_a_session() -
     session = _StatusSession("complete")
     factory = _StatusFactory(session)
 
-    result = await _read_run_status(factory, None, uuid.uuid4())  # type: ignore[arg-type]
+    principal = _principal()
+    principal = AuthenticatedPrincipal(
+        username=principal.username,
+        organisation_id=None,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+    )
+
+    result = await _read_run_status(factory, principal, uuid.uuid4())  # type: ignore[arg-type]
 
     assert result is None
     assert factory.calls == 0
@@ -699,14 +728,20 @@ async def test_read_run_status_scopes_the_session_and_returns_the_status(monkeyp
     session = _StatusSession("complete")
     factory = _StatusFactory(session)
     rls = AsyncMock()
+    user_rls = AsyncMock()
+    apply_scope = AsyncMock()
     monkeypatch.setattr("farna.api.routes.run_ws.set_rls_org", rls)
+    monkeypatch.setattr("farna.api.routes.run_ws.set_rls_user_context", user_rls)
+    monkeypatch.setattr("farna.api.routes.run_ws.apply_principal_credential_scope", apply_scope)
     run_id = uuid.uuid4()
-    organisation_id = uuid.uuid4()
+    principal = _principal()
 
-    result = await _read_run_status(factory, organisation_id, run_id)  # type: ignore[arg-type]
+    result = await _read_run_status(factory, principal, run_id)  # type: ignore[arg-type]
 
     assert result == "complete"
-    assert rls.await_args.args == (session, organisation_id)
+    assert rls.await_args.args == (session, principal.organisation_id)
+    assert user_rls.await_args.args == (session, principal.account_id, "admin")
+    assert apply_scope.await_args.args == (session, principal)
 
 
 # ---------------------------------------------------------------------------
@@ -766,7 +801,7 @@ async def test_route_status_poll_ends_the_stream(monkeypatch: pytest.MonkeyPatch
         mock_get_reg.return_value = mock_reg
         await run_websocket(ws, run_id, token="tok")
 
-    assert read_status.await_args.args[1] == uuid.UUID(payload["org_id"])
+    assert read_status.await_args.args[1].organisation_id == uuid.UUID(payload["org_id"])
     assert read_status.await_args.args[2] == run_id
     assert ws.sent[-1] == {"status": "terminal", "run_status": "complete", "run_id": str(run_id)}
     assert ws.close_code == 1000

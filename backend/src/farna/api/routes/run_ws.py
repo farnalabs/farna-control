@@ -35,6 +35,7 @@ from farna.api.constants import MSG_UNEXPECTED_ERROR
 from farna.api.db_error_handling import handle_db_errors, session_contract_error_payload
 from farna.api.dependencies import _get_engine
 from farna.api.run_scope import load_run_in_scope
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.auth.ws_token import WsTokenExpiredError, consume_ws_token
 from farna.core.logging_config import org_id_var
@@ -42,7 +43,7 @@ from farna.core.pipeline_engine.error_codes import sanitize_error_text
 from farna.core.pipeline_engine.event_broker import get_registry
 from farna.core.pipeline_engine.event_store import RunEvent, RunEventStore
 from farna.db.models.run import TERMINAL_STATUSES, Run
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import get_settings
 
 _CODE_RUN_WS_RUN_WEBSOCKET = "run_ws.run_websocket"
@@ -115,12 +116,14 @@ async def _load_run_with_rls(
     """
     async with session_factory() as session, session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+        await apply_principal_credential_scope(session, principal)
         return await load_run_in_scope(session, principal, run_id)
 
 
 async def _read_run_status(
     session_factory: async_sessionmaker[AsyncSession],
-    organisation_id: uuid.UUID | None,
+    principal: AuthenticatedPrincipal,
     run_id: uuid.UUID,
 ) -> str | None:
     """Read only the run's status under the caller's org context.
@@ -130,10 +133,12 @@ async def _read_run_status(
     principal with no organisation (should not happen on this route) is treated
     the same way rather than reading unscoped.
     """
-    if organisation_id is None:
+    if principal.organisation_id is None:
         return None
     async with session_factory() as session, session.begin():
-        await set_rls_org(session, organisation_id)
+        await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+        await apply_principal_credential_scope(session, principal)
         return await session.scalar(select(Run.status).where(Run.id == run_id))
 
 
@@ -431,7 +436,7 @@ async def run_websocket(
     store = RunEventStore(session_factory)
 
     async def _read_status() -> str | None:
-        return await _read_run_status(session_factory, principal.organisation_id, run_id)
+        return await _read_run_status(session_factory, principal, run_id)
 
     queue: asyncio.Queue[RunEvent | None] | None = None
     broker: Any | None = None

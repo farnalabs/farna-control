@@ -57,7 +57,7 @@ from farna.api.trigger_busy import (
     record_backpressure_delivery,
     record_busy_delivery,
 )
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.auth.secret_storage import SecretStorageError
@@ -961,6 +961,9 @@ async def _receive_webhook_intake(
     # attributed instead of dropped.
     _bind_webhook_org_context(request, org_id)
     await set_rls_org(session, org_id)
+    if principal is not None:
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
     await set_rls_execution_context(session)
 
     if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
@@ -1195,6 +1198,7 @@ async def _replay_webhook_intake(
         # new-run team check. Applied before the execution context below, so
         # the pipeline read is the caller's own.
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         await enforce_run_start_team_gate(session, principal, trigger.pipeline_id)
     await set_rls_execution_context(session)
 
@@ -1994,6 +1998,7 @@ async def _receive_tracker_intake(
     await set_rls_org(session, org_id)
     if principal is not None:
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         await enforce_run_start_team_gate(session, principal, trigger.pipeline_id)
     await set_rls_execution_context(session)
 

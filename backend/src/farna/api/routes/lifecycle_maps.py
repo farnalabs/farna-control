@@ -34,7 +34,7 @@ from farna.api.team_scope import (
     validate_owner_team_for_create,
     validate_team_transition_for_update,
 )
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
@@ -1555,6 +1555,7 @@ async def list_journeys_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             lifecycle_map = await get_lifecycle_map(session, lifecycle_map_id)
             if lifecycle_map is None:
@@ -1623,6 +1624,7 @@ async def get_journey_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             lifecycle_map = await get_lifecycle_map(session, lifecycle_map_id)
             if lifecycle_map is None:

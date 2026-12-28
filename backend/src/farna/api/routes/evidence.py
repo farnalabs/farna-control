@@ -43,7 +43,7 @@ from farna.api.dependencies import (
     require_system_or_org_admin,
 )
 from farna.api.run_scope import load_run_in_scope
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.evidence_redaction import (
@@ -437,6 +437,7 @@ async def risk_assessment_endpoint(
 
     async with session.begin():
         await set_rls_org(session, org_id)
+        await apply_principal_credential_scope(session, principal)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
 
         # Load rows with redaction
@@ -507,6 +508,7 @@ async def get_evidence_endpoint(
 
     async with session.begin():
         await set_rls_org(session, org_id)
+        await apply_principal_credential_scope(session, principal)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         row = await _load_evidence_row(session, org_id, evidence_id)
         if row is None:
@@ -552,6 +554,7 @@ async def list_evidence_endpoint(
 
     async with session.begin():
         await set_rls_org(session, org_id)
+        await apply_principal_credential_scope(session, principal)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         # The parent run is loaded BEFORE any child row is read, so a foreign
         # run never even reaches the evidence table.

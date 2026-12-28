@@ -32,7 +32,7 @@ from farna.api.routes.checks import _PERMISSION_GATE_CREATE, _require_gate_actio
 from farna.api.routes.runs import pipeline_not_runnable_http
 from farna.api.run_scope import load_run_in_scope
 from farna.api.team_scope import enforce_run_start_team_gate
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
@@ -181,6 +181,7 @@ async def create_feedback(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             # ADR 070 §4: the run is loaded through the shared per-run clamp, so
             # a team-scoped credential outside the run's team boundary is served
             # NOT FOUND and no feedback record (nor correction run) is created
@@ -289,6 +290,8 @@ async def list_feedback(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             mgr = FeedbackManager(session, principal.organisation_id)
             result = await mgr.get_feedback_records(
                 status=status_filter,
@@ -353,6 +356,7 @@ async def list_feedback_inbox(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             mgr = FeedbackManager(session, principal.organisation_id)
             result = await mgr.get_feedback_records_inbox(
@@ -458,6 +462,8 @@ async def list_check_proposals(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             mgr = FeedbackManager(session, principal.organisation_id)
             result = await mgr.get_check_proposals(page=page, page_size=page_size)
             items = result["items"]
@@ -614,6 +620,7 @@ async def publish_check_proposal(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             mgr = FeedbackManager(session, principal.organisation_id)
             run, node_id = await _resolve_publish_context(mgr, session, record_id, req.node_id, principal.organisation_id)
@@ -905,6 +912,8 @@ async def detect_check_gap(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             mgr = FeedbackManager(session, principal.organisation_id)
             record = await mgr.get_feedback_record(record_id)
 
@@ -978,6 +987,7 @@ async def get_inbox_item(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             mgr = FeedbackManager(session, principal.organisation_id)
             record = await mgr.get_feedback_record(record_id)
@@ -1141,6 +1151,8 @@ async def review_feedback(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             mgr = FeedbackManager(session, principal.organisation_id)
             record, old_status, transitioned_to, correction_run_id = await _apply_review_action(mgr, session, principal, record_id, req)
 

@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.auth.dependencies import apply_principal_credential_scope
@@ -282,6 +283,30 @@ async def test_team_blind_helper_widens_and_restores_execution_context(
             assert await _current_setting(session, "app.execution_context") == "true"
             assert await _current_setting(session, "app.organisation_id") == str(org_id)
         assert await _current_setting(session, "app.execution_context") in (None, "")
+
+
+async def _abort_inside_team_blind_scope(session: AsyncSession, org_id: uuid.UUID) -> None:
+    async with session.begin():
+        await set_rls_org(session, org_id)
+        async with team_blind_org_scope(session, org_id):
+            await session.execute(text("SET LOCAL statement_timeout = '50ms'"))
+            await session.execute(text("SELECT pg_sleep(0.5)"))
+
+
+async def test_team_blind_scope_preserves_original_error_when_restore_fails_after_abort(
+    db_engine: AsyncEngine,
+    seeded_org: dict[str, uuid.UUID],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An aborted wrapped transaction keeps the original query-cancel error."""
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    org_id = seeded_org["org"]
+    async with factory() as session:
+        with pytest.raises(DBAPIError) as exc_info:
+            await _abort_inside_team_blind_scope(session, org_id)
+
+    assert "statement timeout" in str(exc_info.value).lower()
+    assert any("team_blind_org_scope.restore_failed_after_error" in record.getMessage() for record in caplog.records)
 
 
 async def test_list_audit_events_runs_team_blind_and_restores_the_caller_context(

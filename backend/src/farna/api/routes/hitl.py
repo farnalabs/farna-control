@@ -75,7 +75,7 @@ from farna.api.hitl_answer_validation import (
 )
 from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.pagination_params import validate_page
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import CLIENT_KIND_BROWSER, TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
@@ -863,6 +863,8 @@ async def claim_review(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             try:
                 # FAR-609: non-browser principals are denied human_only gates
                 # on claim exactly like on the decision routes. The check
@@ -1116,6 +1118,8 @@ async def _run_hitl_manager(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             answer = await _prepare_hitl_decision(
                 session,
                 principal,
@@ -1747,6 +1751,7 @@ async def list_run_pending_reviews(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             data = await _load_pending_run_data(session, principal, run_id)
     except ProgrammingError as exc:
@@ -1807,6 +1812,7 @@ async def list_org_pending_reviews(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             # include_claimed (FAR-686): claimed-but-undecided gates stay on
             # the review page so the reviewer can still act on them. The
@@ -1940,6 +1946,7 @@ async def list_org_reviews(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
 
             total, gates = await _fetch_review_page(

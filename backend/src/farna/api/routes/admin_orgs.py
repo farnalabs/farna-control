@@ -31,6 +31,7 @@ from farna.api.pagination_params import validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.admin_license import invalidate_license_status_cache
 from farna.auth.api_key import REVOCATION_REASON_OPERATOR
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.core.audit_coverage import audited
@@ -66,7 +67,7 @@ from farna.db.crud.organisation import (
 )
 from farna.db.crud.team_membership import list_team_memberships_for_account, remove_team_member
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
 
 _CODE_SYSTEM_ORG_MANAGE = "system.org.manage"
@@ -186,13 +187,19 @@ def _member_item(membership: Any, account: Any) -> "OrgMemberItem":
 # --- Org-scoped org fetch (set RLS, then load, 404 if absent) ---
 
 
-async def _load_org_in_org_scope(session: AsyncSession, org_id: uuid.UUID) -> Organisation:
+async def _load_org_in_org_scope(
+    session: AsyncSession,
+    principal: AuthenticatedPrincipal,
+    org_id: uuid.UUID,
+) -> Organisation:
     """Set RLS to the target org, then load the org or 404.
 
     ``set_rls_org`` must run in the OUTER transaction BEFORE any read -- SET
     LOCAL is reverted by a savepoint rollback.
     """
     await set_rls_org(session, org_id)
+    await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+    await apply_principal_credential_scope(session, principal)
     org = await get_organisation(session, org_id)
     if org is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
@@ -401,12 +408,13 @@ async def _rename_org_updates(
 
 async def _rename_org_in_session(
     session: AsyncSession,
+    principal: AuthenticatedPrincipal,
     org_id: uuid.UUID,
     req: RenameOrgRequest,
     request: Request,
 ) -> ListOrgItem:
     async with session.begin():
-        org = await _load_org_in_org_scope(session, org_id)
+        org = await _load_org_in_org_scope(session, principal, org_id)
 
         updates = await _rename_org_updates(session, req, org)
         if updates:
@@ -437,7 +445,7 @@ async def admin_rename_org(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
 
     try:
-        return await _rename_org_in_session(session, org_id, req, request)
+        return await _rename_org_in_session(session, _current_user, org_id, req, request)
     except IntegrityError:
         detail = f"An organisation with slug '{req.slug}' already exists" if req.slug is not None else "Organisation update conflicted with a concurrent change"
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from None
@@ -748,7 +756,7 @@ async def admin_list_org_members(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
     try:
         async with session.begin():
-            await _load_org_in_org_scope(session, org_id)
+            await _load_org_in_org_scope(session, _principal, org_id)
             rows, total = await list_members_for_org_page(
                 session,
                 org_id,
@@ -785,7 +793,7 @@ async def admin_update_org_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
     try:
         async with session.begin():
-            await _load_org_in_org_scope(session, org_id)
+            await _load_org_in_org_scope(session, _current_user, org_id)
             member = await get_org_member(session, account_id=account_id, org_id=org_id)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
@@ -837,7 +845,7 @@ async def admin_delete_org_member(
         )
     try:
         async with session.begin():
-            await _load_org_in_org_scope(session, org_id)
+            await _load_org_in_org_scope(session, current_user, org_id)
             member = await get_org_member(session, account_id=account_id, org_id=org_id)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
@@ -891,7 +899,7 @@ async def admin_restore_org_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
     try:
         async with session.begin():
-            await _load_org_in_org_scope(session, org_id)
+            await _load_org_in_org_scope(session, _current_user, org_id)
             member = await get_org_member(session, account_id=account_id, org_id=org_id)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
@@ -1261,7 +1269,7 @@ async def admin_set_org_triggers_paused(
 ) -> SetOrgTriggersPausedResponse:
     try:
         async with session.begin():
-            org = await _load_org_in_org_scope(session, org_id)
+            org = await _load_org_in_org_scope(session, current_user, org_id)
 
             # Idempotency: toggling to the current state is a no-op (no audit write).
             if org.triggers_paused == req.paused:
@@ -1338,7 +1346,7 @@ async def admin_get_org_guardrails_kill_switch(
     """Read the org's guardrails kill-switch state (admin only)."""
     try:
         async with session.begin():
-            org = await _load_org_in_org_scope(session, org_id)
+            org = await _load_org_in_org_scope(session, _current_user, org_id)
             return GetOrgGuardrailsKillSwitchResponse(
                 enabled=bool(org.guardrails_kill_switch),
                 enabled_at=_timestamp_response(org.guardrails_kill_switch_at),
@@ -1387,7 +1395,7 @@ async def admin_set_org_guardrails_kill_switch(
     """
     try:
         async with session.begin():
-            org = await _load_org_in_org_scope(session, org_id)
+            org = await _load_org_in_org_scope(session, current_user, org_id)
 
             # Idempotency: toggling to the current state is a no-op (no audit write).
             if bool(org.guardrails_kill_switch) == req.enabled:

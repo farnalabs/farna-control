@@ -41,7 +41,7 @@ from farna.api.dependencies import (
     require_system_or_org_admin,
 )
 from farna.api.pagination_params import MAX_PAGE
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.db.crud.run_retention import (
@@ -51,7 +51,7 @@ from farna.db.crud.run_retention import (
     purge_terminal_runs,
 )
 from farna.db.models.run import Run
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 
 _log = logging.getLogger(__name__)
 
@@ -148,10 +148,13 @@ def _resolve_org_id(principal: TenantPrincipal, organisation_id: uuid.UUID | Non
     return principal.organisation_id
 
 
-async def _run_scoped(session: AsyncSession, org_id: uuid.UUID | None) -> None:
+async def _run_scoped(session: AsyncSession, principal: TenantPrincipal, org_id: uuid.UUID | None) -> None:
     """Establish RLS scope. ``None`` (system admin, all orgs) skips RLS."""
 
     await set_rls_org(session, org_id)
+    if org_id is not None:
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
 
 
 def _delete_run_artifacts(runs: list[Run], org_id: uuid.UUID | None) -> None:
@@ -228,7 +231,7 @@ async def candidates(
     deadline = time.monotonic() + ESTIMATE_DEADLINE_SECONDS
     try:
         async with session.begin():
-            await _run_scoped(session, org_id)
+            await _run_scoped(session, principal, org_id)
             result = await list_retention_candidates(
                 session,
                 org_id=org_id,
@@ -299,7 +302,7 @@ async def export(
 
     async def _stream() -> AsyncIterator[str]:
         async with session.begin():
-            await _run_scoped(session, org_id)
+            await _run_scoped(session, principal, org_id)
             async for line in iter_run_export(
                 session,
                 org_id=org_id,
@@ -372,7 +375,7 @@ async def purge(
 
     try:
         async with session.begin():
-            await _run_scoped(session, org_id)
+            await _run_scoped(session, principal, org_id)
             result = await purge_terminal_runs(
                 session,
                 org_id=org_id,

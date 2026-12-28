@@ -18,7 +18,7 @@ from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _serialize_node_token_usage
 from farna.api.team_scope import enforce_run_start_team_gate
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.node_output_split import node_return
@@ -479,6 +479,7 @@ async def list_batches(
     validate_page(page)
     async with _session.begin():
         await set_rls_org(_session, _principal.organisation_id)
+        await apply_principal_credential_scope(_session, _principal)
         await set_rls_user_context(_session, _principal.account_id, _principal.org_role)
         org_id = _principal.organisation_id
 
@@ -527,6 +528,7 @@ async def get_batch(
     """Fetch a single batch's detail + runs by batch_id."""
     async with _session.begin():
         await set_rls_org(_session, _principal.organisation_id)
+        await apply_principal_credential_scope(_session, _principal)
         await set_rls_user_context(_session, _principal.account_id, _principal.org_role)
         return await _load_batch_detail(
             _session,
@@ -593,6 +595,7 @@ async def re_fire_batch(
     """
     async with _session.begin():
         await set_rls_org(_session, _principal.organisation_id)
+        await apply_principal_credential_scope(_session, _principal)
         await set_rls_user_context(_session, _principal.account_id, _principal.org_role)
         org_id = _principal.organisation_id
 

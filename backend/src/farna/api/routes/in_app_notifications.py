@@ -19,7 +19,7 @@ from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_conflict_if
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.events.event_bus import get_event_bus
@@ -245,6 +245,7 @@ async def get_dashboard(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             min_level = await _load_dashboard_level(session, principal.account_id)
             notifications = await get_dashboard_notifications(
@@ -422,6 +423,7 @@ async def list_notifications(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             offset = (page - 1) * page_size
             notifications = await get_notifications_for_user(
@@ -631,6 +633,7 @@ async def get_notification_detail(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             n = await get_notification(
                 session=session,

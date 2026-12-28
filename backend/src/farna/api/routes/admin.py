@@ -46,7 +46,7 @@ from farna.api.pagination_params import MAX_PAGE, validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.library import _can_access_lifecycle_map_primitives
 from farna.auth.api_key import REVOCATION_REASON_OPERATOR, rotate_api_key
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.auth.permissions import PermissionDenied, assert_org_role
@@ -2819,6 +2819,7 @@ async def admin_billing_overview(
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
+            await apply_principal_credential_scope(session, current_user)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
             org = await get_organisation(session, current_user.organisation_id)
             if org is None:
@@ -3000,6 +3001,7 @@ async def export_org_data(
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
+            await apply_principal_credential_scope(session, current_user)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
 
             try:
@@ -3812,6 +3814,8 @@ async def admin_retention_purge_runs(
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
+            await set_rls_user_context(session, current_user.account_id, current_user.org_role or "")
+            await apply_principal_credential_scope(session, current_user)
             deleted = await batch_delete_old_terminal_runs(session, max_age_days=req.max_age_days)
 
     except asyncio.CancelledError:
@@ -3865,6 +3869,8 @@ async def admin_manual_purge(
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
+            await set_rls_user_context(session, current_user.account_id, current_user.org_role or "")
+            await apply_principal_credential_scope(session, current_user)
             result = await purge_runs(session, older_than=req.older_than)
             # Call-time import: tests patch farna.core.audit_logger.append_audit_event.
             from farna.core.audit_logger import append_audit_event  # nosemgrep: semgrep.inline-import-route-files
@@ -3934,6 +3940,8 @@ async def admin_purge_stale_runs(
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
+            await set_rls_user_context(session, current_user.account_id, current_user.org_role or "")
+            await apply_principal_credential_scope(session, current_user)
             result = await session.execute(
                 delete(Run).where(
                     Run.organisation_id == current_user.organisation_id,
@@ -4745,6 +4753,8 @@ async def admin_get_storage(
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
+            await set_rls_user_context(session, current_user.account_id, current_user.org_role or "")
+            await apply_principal_credential_scope(session, current_user)
             total = (await session.execute(select(func.count()).select_from(Run).where(Run.organisation_id == current_user.organisation_id))).scalar() or 0
 
             status_rows = (await session.execute(select(Run.status, func.count().label("cnt")).where(Run.organisation_id == current_user.organisation_id).group_by(Run.status))).all()

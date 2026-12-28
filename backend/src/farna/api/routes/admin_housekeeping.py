@@ -16,7 +16,7 @@ from farna.api.constants import (
 )
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session, require_permission, require_system_permission
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.housekeeping import (
@@ -28,7 +28,7 @@ from farna.core.housekeeping import (
 from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 from farna.db.crud.policy_gate_decision import is_policy_gate_decision_fk_error
 from farna.db.crud.run_retention import CHECKPOINT_RETENTION_DAYS, purge_terminal_checkpoints
-from farna.db.rls import set_rls_execution_context, set_rls_org
+from farna.db.rls import set_rls_execution_context, set_rls_org, set_rls_user_context
 
 _CODE_ADMIN_HOUSEKEEPING_PERFORM_CLEANUP = "admin_housekeeping.perform_cleanup"
 
@@ -320,6 +320,8 @@ async def purge_checkpoints(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             await set_rls_execution_context(session)
             purge_result = await purge_terminal_checkpoints(
                 session,

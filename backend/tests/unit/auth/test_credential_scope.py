@@ -43,24 +43,48 @@ _RUN_MODEL_MODULES = frozenset(
     }
 )
 _RUN_TABLE_LITERALS = frozenset({"run_evidence", "run_attempts", "run_node_outputs"})
-_API_KEY_AUTH_MARKERS = frozenset(
+_ANY_CREDENTIAL_AUTH_MARKERS = frozenset(
     {
         "require_permission_any_credential",
         "require_system_permission_any_credential",
         "require_feature_any_credential",
+        "require_team_membership_or_admin_any_credential",
+        "require_org_feature_any_credential",
+        "get_plan_context_any_credential",
+        "deny_break_glass_mint_any_credential",
         "get_current_tenant_user_or_api_key",
         "get_current_user_or_api_key",
     }
 )
-_ROUTE_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace", "api_route"})
+_ROUTE_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace", "api_route", "websocket"})
 _REQUIRED_DISCOVERY_MODULES = frozenset(
     {
         "farna.api.routes.activity_reports",
+        "farna.api.routes.admin",
+        "farna.api.routes.admin_housekeeping",
+        "farna.api.routes.admin_run_retention",
         "farna.api.routes.agent_activity",
         "farna.api.routes.analytics",
+        "farna.api.routes.audit",
+        "farna.api.routes.dashboard",
         "farna.api.routes.detection_only",
+        "farna.api.routes.errors",
+        "farna.api.routes.evidence",
+        "farna.api.routes.feedback",
+        "farna.api.routes.hitl",
+        "farna.api.routes.in_app_notifications",
+        "farna.api.routes.library",
+        "farna.api.routes.lifecycle_maps",
+        "farna.api.routes.model_backends",
+        "farna.api.routes.run_ws",
+        "farna.api.routes.runners",
         "farna.api.routes.runs",
+        "farna.api.routes.slack",
         "farna.api.routes.triggers",
+        "farna.api.routes.variant_batches",
+        "farna.api.routes.variants",
+        "farna.api.routes.viewmodel",
+        "farna.api.routes.webhooks",
         "farna.api.routes.workspace_rules",
     }
 )
@@ -315,24 +339,24 @@ def test_no_api_module_imports_the_raw_credential_scope_setter() -> None:
     assert not offenders, f"api module imports the raw credential-scope setter: {offenders}"
 
 
-def test_api_key_reachable_run_readers_bind_user_context_and_credential_scope() -> None:
-    """Sweep every API-key-reachable reader of the four flipping run tables.
+def test_every_request_path_run_reader_binds_user_context_and_credential_scope() -> None:
+    """Sweep every request-path reader of the four flipping run tables.
 
-    Discovery follows the real request surface: route handlers guarded by an
-    any-credential dependency whose call graph reaches a run-family table. Each
-    local transaction in that handler's closure must bind the org, user and
-    credential context, so a newly added API-key reader fails here until it
-    threads its resolved principal.
+    Discovery covers browser-JWT routes, API-key routes and websocket handlers:
+    any route handler whose call graph (including imported functions and class
+    methods) reaches the run-family tables. Every transaction in that handler's
+    closure must bind org, user and credential context, so a newly added reader
+    fails here until it threads the resolved principal.
     """
     modules = _module_sources()
-    defs = _function_defs(modules)
+    defs, class_methods = _function_defs(modules)
     aliases = {mod: _module_import_aliases(tree, mod, is_pkg) for mod, (tree, _path, is_pkg) in modules.items()}
-    run_functions = _run_reading_functions(modules, defs, aliases)
-    readers = _discovered_api_key_run_readers(modules, defs, aliases, run_functions)
+    run_functions = _run_reading_functions(modules, defs, aliases, class_methods)
+    readers = _discovered_run_readers(modules, defs, aliases, run_functions)
 
     discovered_modules = {reader.module for reader in readers}
     missing = sorted(_REQUIRED_DISCOVERY_MODULES - discovered_modules)
-    assert not missing, f"API-key run-reader discovery missed expected modules: {missing}"
+    assert not missing, f"run-reader discovery missed expected modules: {missing}"
 
     offenders: list[str] = []
     for reader in readers:
@@ -344,7 +368,7 @@ def test_api_key_reachable_run_readers_bind_user_context_and_credential_scope() 
             if "apply_principal_credential_scope" not in names:
                 offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing apply_principal_credential_scope")
 
-    assert not offenders, f"API-key run-reader transactions missing principal context: {offenders}"
+    assert not offenders, f"run-reader transactions missing principal context: {offenders}"
 
 
 def test_every_runs_request_path_transaction_binds_both_contexts() -> None:
@@ -372,7 +396,7 @@ def test_credential_scope_calls_pass_the_resolved_principal_not_client_input() -
     parameter in scope) — never a request/body/query expression or a literal,
     so client data cannot become the credential-scope input.
     """
-    allowed_names = {"principal", "current_user", "user"}
+    allowed_names = {"principal", "current_user", "user", "_principal", "_current_user"}
     offenders: list[str] = []
     for path in _python_sources():
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -449,13 +473,25 @@ def _module_import_aliases(tree: ast.Module, module: str, is_package: bool) -> d
     return aliases
 
 
-def _function_defs(modules: dict[str, tuple[ast.Module, Path, bool]]) -> dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef]:
+def _function_defs(
+    modules: dict[str, tuple[ast.Module, Path, bool]],
+) -> tuple[
+    dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+    dict[tuple[str, str], set[str]],
+]:
     defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    class_methods: dict[tuple[str, str], set[str]] = {}
     for module, (tree, _path, _is_package) in modules.items():
         for node in tree.body:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 defs[(module, node.name)] = node
-    return defs
+            elif isinstance(node, ast.ClassDef):
+                methods = {child.name for child in node.body if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef)}
+                class_methods[(module, node.name)] = methods
+                for child in node.body:
+                    if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                        defs[(module, child.name)] = child
+    return defs, class_methods
 
 
 def _direct_run_reference(node: ast.AST, aliases: dict[str, tuple[str, str | None]]) -> bool:
@@ -470,11 +506,49 @@ def _direct_run_reference(node: ast.AST, aliases: dict[str, tuple[str, str | Non
     return False
 
 
+def _resolve_symbol(
+    func: ast.expr,
+    module: str,
+    aliases: dict[str, tuple[str, str | None]],
+) -> tuple[str, str] | None:
+    if isinstance(func, ast.Name):
+        alias = aliases.get(func.id)
+        if alias is not None and alias[1] is not None:
+            return (alias[0], alias[1])
+        return (module, func.id)
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        alias = aliases.get(func.value.id)
+        if alias is not None:
+            return (alias[0], func.attr)
+    return None
+
+
+def _local_instance_types(
+    node: ast.AST,
+    module: str,
+    aliases: dict[str, tuple[str, str | None]],
+    class_methods: dict[tuple[str, str], set[str]],
+) -> dict[str, tuple[str, str]]:
+    instances: dict[str, tuple[str, str]] = {}
+    for child in ast.walk(node):
+        if not isinstance(child, ast.Assign) or not isinstance(child.value, ast.Call):
+            continue
+        symbol = _resolve_symbol(child.value.func, module, aliases)
+        if symbol is None or symbol not in class_methods:
+            continue
+        for target in child.targets:
+            if isinstance(target, ast.Name):
+                instances[target.id] = symbol
+    return instances
+
+
 def _resolve_call_target(
     call: ast.Call,
     module: str,
     aliases: dict[str, tuple[str, str | None]],
     defs: dict[tuple[str, str], ast.AST],
+    class_methods: dict[tuple[str, str], set[str]],
+    instances: dict[str, tuple[str, str]],
 ) -> tuple[str, str] | None:
     func = call.func
     if isinstance(func, ast.Name):
@@ -487,6 +561,20 @@ def _resolve_call_target(
                 return (target_module, target_name)
         return None
     if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        value_name = func.value.id
+        if value_name == "self":
+            module_class = next(
+                (cls for (mod, cls), methods in class_methods.items() if mod == module and func.attr in methods),
+                None,
+            )
+            if module_class is not None and (module, func.attr) in defs:
+                return (module, func.attr)
+        if value_name in instances:
+            cls_module, cls_name = instances[value_name]
+            if func.attr in class_methods.get((cls_module, cls_name), set()) and (cls_module, func.attr) in defs:
+                return (cls_module, func.attr)
+        if (module, func.attr) in defs:
+            return (module, func.attr)
         alias = aliases.get(func.value.id)
         if alias is None:
             return None
@@ -501,11 +589,13 @@ def _function_edge_targets(
     module: str,
     aliases: dict[str, tuple[str, str | None]],
     defs: dict[tuple[str, str], ast.AST],
+    class_methods: dict[tuple[str, str], set[str]],
 ) -> set[tuple[str, str]]:
     targets: set[tuple[str, str]] = set()
+    instances = _local_instance_types(node, module, aliases, class_methods)
     for child in ast.walk(node):
         if isinstance(child, ast.Call):
-            target = _resolve_call_target(child, module, aliases, defs)
+            target = _resolve_call_target(child, module, aliases, defs, class_methods, instances)
             if target is not None:
                 targets.add(target)
         elif isinstance(child, ast.Name):
@@ -523,6 +613,7 @@ def _run_reading_functions(
     modules: dict[str, tuple[ast.Module, Path, bool]],
     defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
     aliases: dict[str, dict[str, tuple[str, str | None]]],
+    class_methods: dict[tuple[str, str], set[str]],
 ) -> set[tuple[str, str]]:
     run_functions = {key for key, node in defs.items() if _direct_run_reference(node, aliases[key[0]])}
     changed = True
@@ -531,7 +622,7 @@ def _run_reading_functions(
         for key, node in defs.items():
             if key in run_functions:
                 continue
-            targets = _function_edge_targets(node, key[0], aliases[key[0]], defs)
+            targets = _function_edge_targets(node, key[0], aliases[key[0]], defs, class_methods)
             if targets & run_functions:
                 run_functions.add(key)
                 changed = True
@@ -542,28 +633,13 @@ def _is_route_handler(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any(isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and decorator.func.attr in _ROUTE_METHODS for decorator in node.decorator_list)
 
 
-def _is_api_key_reachable(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    roots: list[ast.AST | None] = list(node.decorator_list)
-    roots.extend(arg.annotation for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs])
-    roots.extend(node.args.defaults)
-    roots.extend(node.args.kw_defaults)
-    for root in roots:
-        if root is None:
-            continue
-        for child in ast.walk(root):
-            if isinstance(child, ast.Name) and child.id in _API_KEY_AUTH_MARKERS:
-                return True
-            if isinstance(child, ast.Attribute) and child.attr in _API_KEY_AUTH_MARKERS:
-                return True
-    return False
-
-
-def _discovered_api_key_run_readers(
+def _discovered_run_readers(
     modules: dict[str, tuple[ast.Module, Path, bool]],
     defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
     aliases: dict[str, dict[str, tuple[str, str | None]]],
     run_functions: set[tuple[str, str]],
 ) -> list[_DiscoveredReader]:
+    del aliases
     readers: list[_DiscoveredReader] = []
     for module, (tree, _path, _is_package) in modules.items():
         if not module.startswith("farna.api.routes."):
@@ -572,8 +648,6 @@ def _discovered_api_key_run_readers(
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
             if not _is_route_handler(node):
-                continue
-            if not _is_api_key_reachable(node):
                 continue
             if (module, node.name) in run_functions:
                 readers.append(_DiscoveredReader(module=module, handler=node.name, line=node.lineno))

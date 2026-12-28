@@ -1144,6 +1144,8 @@ async def update_ongoing_config(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             trigger = await _load_trigger_for_update(session, principal.organisation_id, trigger_id)
             # FAR-1513: re-verify the team gate atomically with the mutation.
             await _require_team_gate_in_txn(session, principal, trigger.pipeline_id)
@@ -1730,6 +1732,8 @@ async def restore_trigger(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             from farna.db.crud.trigger import restore_trigger as _restore_trigger
             from farna.db.soft_delete import include_soft_deleted
 
@@ -1812,6 +1816,8 @@ async def toggle_trigger(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             result = await session.execute(
                 select(Trigger).where(
                     Trigger.id == trigger_id,
@@ -1940,6 +1946,7 @@ async def test_trigger(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             result = await session.execute(
                 select(Trigger).where(
@@ -2178,6 +2185,8 @@ async def list_pipeline_triggers(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             q = select(Trigger).where(
                 Trigger.pipeline_id == pipeline_id,
                 Trigger.organisation_id == principal.organisation_id,

@@ -39,7 +39,7 @@ from farna.api.models.team_visibility import TeamVisibilityMixin
 from farna.api.pagination_params import validate_page
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create, validate_team_transition_for_update
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import decode_stored_secret_scoped
 from farna.auth.team_rbac import org_role_level
@@ -2088,6 +2088,7 @@ async def delete_model_backend_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             referencing = await list_backends_referencing_fallback(session, org_id=principal.organisation_id, backend_id=backend_id)
             if referencing:

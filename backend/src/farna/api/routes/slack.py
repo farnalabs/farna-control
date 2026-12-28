@@ -41,6 +41,7 @@ from farna.api.dependencies import (
 from farna.api.routes._trigger_events import write_paused_trigger_event
 from farna.api.routes.runs import pipeline_not_runnable_http
 from farna.api.trigger_busy import BUSY_ACK_DETAIL, _record_refused_delivery, record_busy_delivery
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import SecretStorageError
 from farna.core.audit_coverage import audited_system, bind_audit_org
@@ -81,7 +82,7 @@ from farna.db.crud.trigger import load_trigger_and_org_global
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
-from farna.db.rls import set_rls_execution_context, set_rls_org
+from farna.db.rls import set_rls_execution_context, set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import ensure_triggers_resumable
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import get_settings
@@ -218,6 +219,9 @@ async def _verify_slack_delivery(
         # helper 404s a principal referencing another org's trigger.
         trigger, org_id = await load_trigger_and_org_global(system_session, trigger_id, principal.organisation_id if principal else None)
         await set_rls_org(session, org_id)
+        if principal is not None:
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
         await set_rls_execution_context(session)
 
         # config_json shape was validated by the shared bootstrap helper

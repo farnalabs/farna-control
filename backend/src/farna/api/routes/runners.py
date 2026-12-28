@@ -47,7 +47,7 @@ from farna.api.dependencies import (
     require_permission,
     require_permission_any_credential,
 )
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.air_gap import air_gap_provider_type_filter
 from farna.core.audit_coverage import audited
@@ -348,6 +348,7 @@ async def get_runners_status(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             all_rows = await list_runner_probe_cache(session, org_id=principal.organisation_id)
             # qa F8: orphaned machine rows are pruned by the probe tick, but

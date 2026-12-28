@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session
-from farna.auth.dependencies import get_current_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.entitlements import all_entitlements, plan_entitlements
 from farna.core.feature_flags import (
@@ -657,6 +657,7 @@ async def _fetch_viewmodel(
     """
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
+        await apply_principal_credential_scope(session, current_user)
         await set_rls_user_context(session, current_user.account_id, current_user.org_role or "")
 
         await _require_view_as_team_scope(session, current_user, view_as_team)

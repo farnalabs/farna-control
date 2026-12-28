@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import get_db_session, get_plan_context, require_permission
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import TenantPrincipal
 from farna.connectors._safe_int import safe_int as _safe_int
 from farna.core.analytics import compute_delta
@@ -704,6 +705,7 @@ async def build_dashboard_summary(
         period_metrics: dict[str, Any] | None = None
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
 
             org_id = principal.organisation_id
@@ -1004,6 +1006,8 @@ async def daily_run_counts(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
 
             cutoff = datetime.now(UTC) - timedelta(days=days)
 

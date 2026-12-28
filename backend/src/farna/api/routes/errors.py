@@ -36,7 +36,7 @@ from farna.api.models.error import (
     SessionKeyResponse,
 )
 from farna.api.pagination_params import MAX_PAGE
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited, audited_system, bind_audit_org
 from farna.core.error_tracking import ErrorIngestionService, SessionKeyStore
@@ -52,7 +52,7 @@ from farna.db.crud.error_tracking import (
 from farna.db.models.error_event import ErrorEvent
 from farna.db.models.error_group import ErrorGroup
 from farna.db.models.organisation import SYSTEM_ORG_ID
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
 
 _CODE_ERRORS_RESOLVE = "errors.resolve"
@@ -866,6 +866,8 @@ async def get_scheduler_starvation(
     threshold = datetime.now(UTC) - timedelta(minutes=_STARVATION_THRESHOLD_MINUTES)
     async with session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+        await apply_principal_credential_scope(session, principal)
         rows = await get_scheduler_starvation_pipelines(session=session, org_id=org_id, threshold=threshold)
 
     now = datetime.now(UTC)

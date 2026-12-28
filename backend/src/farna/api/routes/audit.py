@@ -32,6 +32,7 @@ from farna.api.dependencies import (
     require_permission,
 )
 from farna.api.pagination_params import validate_page
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.core.audit_logger import (
@@ -66,7 +67,7 @@ from farna.core.run_field_provenance import agent_pins_malformed, serialize_run_
 from farna.db.background import apply_background_grant
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
 
 _CODE_AUDIT_MANAGE = "audit.manage"
@@ -243,6 +244,8 @@ async def verify_chain_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+            await apply_principal_credential_scope(session, principal)
             result = await verify_chain(session, principal.organisation_id)
             continuity = await evaluate_chain_continuity(
                 session,

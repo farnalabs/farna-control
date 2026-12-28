@@ -20,7 +20,7 @@ from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, pipeline_not_runnable_http
 from farna.api.team_scope import enforce_run_start_team_gate
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
@@ -566,6 +566,7 @@ async def run_variant(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             group = await get_variant_group(session, group_id)
             if group is None:
@@ -675,6 +676,7 @@ async def run_batch(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await apply_principal_credential_scope(session, principal)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             group = await get_variant_group(session, group_id)
             if group is None:
@@ -881,6 +883,8 @@ async def _load_batch_compare_tx(
     """
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role or "")
+        await apply_principal_credential_scope(session, principal)
         entries = await get_batch_compare(session, org_id=principal.organisation_id, batch_id=batch_id)
         has_checks = False
         if entries:

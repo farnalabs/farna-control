@@ -30,7 +30,7 @@ from farna.api.routes._connector_team_gate import enforce_connector_team_gate
 from farna.api.routes.lifecycle_maps import LifecycleMapResponse
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import validate_owner_team_for_create
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import (
     SECRET_USE_PERMISSION,
@@ -420,6 +420,7 @@ async def _set_rls_context(session: AsyncSession, principal: TenantPrincipal) ->
     """Establish the org + user RLS context for a library transaction."""
     await set_rls_org(session, principal.organisation_id)
     await set_rls_user_context(session, principal.account_id, principal.org_role)
+    await apply_principal_credential_scope(session, principal)
 
 
 @dataclass(frozen=True)
