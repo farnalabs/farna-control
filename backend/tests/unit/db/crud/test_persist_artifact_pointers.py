@@ -7,6 +7,7 @@ and populated-pointers write paths.
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,9 +15,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud import run_node_outputs as rno
 
 
+class _QueryResult:
+    def __init__(self, owner_team_id: uuid.UUID | None, owner_unresolved: bool | None) -> None:
+        self._row = SimpleNamespace(owner_team_id=owner_team_id, owner_unresolved=owner_unresolved)
+
+    def first(self) -> SimpleNamespace:
+        return self._row
+
+
 async def _call(pointers: list[dict[str, object]]) -> dict[str, object]:
     session = AsyncMock(spec=AsyncSession)
     session.get_bind.return_value.dialect.name = "postgresql"
+    session.execute = AsyncMock(side_effect=[_QueryResult(None, None), AsyncMock()])
     await rno.persist_artifact_pointers(
         session,
         run_id=uuid.uuid4(),
@@ -25,9 +35,9 @@ async def _call(pointers: list[dict[str, object]]) -> dict[str, object]:
         attempt_key="run:x:node:y:0",
         pointers=pointers,
     )
-    assert session.execute.await_count == 1
+    assert session.execute.await_count == 2
     # session.execute(stmt, [values]) — values is the single element of the list arg.
-    return session.execute.call_args.args[1][0]
+    return session.execute.await_args_list[1].args[1][0]
 
 
 async def test_persist_artifact_pointers_stores_null_when_empty() -> None:
@@ -56,6 +66,7 @@ async def test_persist_artifact_pointers_writes_run_and_node_keys() -> None:
     org_id = uuid.uuid4()
     session = AsyncMock(spec=AsyncSession)
     session.get_bind.return_value.dialect.name = "postgresql"
+    session.execute = AsyncMock(side_effect=[_QueryResult(None, None), AsyncMock()])
     await rno.persist_artifact_pointers(
         session,
         run_id=run_id,
@@ -64,7 +75,7 @@ async def test_persist_artifact_pointers_writes_run_and_node_keys() -> None:
         attempt_key="attempt-key",
         pointers=[],
     )
-    values = session.execute.call_args.args[1][0]
+    values = session.execute.await_args_list[1].args[1][0]
     assert values["run_id"] == run_id
     assert values["organisation_id"] == org_id
     assert values["node_id"] == "node-9"
