@@ -278,13 +278,19 @@ async def _process_trigger(
     # that supplied no type) keep the value verbatim. A splittable type that
     # yields no contract output OMITS the key (never embeds None) so the child
     # pipeline's /io never surfaces runtime telemetry.
-    input_payload = _build_signal_payload(
-        source_run_id=source_run_id,
-        str_source_pipeline_id=str_source_pipeline_id,
-        completed_node_id=completed_node_id,
-        node_output=node_output,
-        node_type=node_type,
-    )
+    input_payload: dict[str, Any] = {
+        "source_run_id": str(source_run_id),
+        "source_pipeline_id": str_source_pipeline_id,
+        "source_node_id": completed_node_id,
+    }
+    if node_output is not None:
+        resolved_node_output = _resolve_child_node_output(
+            node_output,
+            node_type,
+            node_id=completed_node_id,
+        )
+        if resolved_node_output is not None:
+            input_payload["node_output"] = resolved_node_output
 
     # Resolve snapshot ID from trigger config (pinned, or latest on pipeline).
     snapshot_id, snapshot_skip = await _resolve_snapshot_id(session, trigger, org_id)
@@ -307,57 +313,8 @@ async def _process_trigger(
             snapshot_id=snapshot_id,
             source_run_id=source_run_id,
         )
-    except TriggersPausedError:
-        # Org-wide pause (kill-switch). Exactly ONE paused event per blocked
-        # signal, written in the outer transaction (the savepoint already
-        # rolled back the failed child-run insert). No _log.exception spam —
-        # a paused org is an expected condition, not an error.
-        await _log_signal_event(
-            session,
-            trigger,
-            org_id,
-            result="paused",
-            error_detail="Org triggers paused",
-        )
-        return [
-            {
-                "trigger_id": str_trigger_id,
-                "status": "skipped",
-                "reason": PAUSE_SKIP_REASON,
-            }
-        ]
-
-    except PipelineNotRunnableError as exc:
-        # FAR-1528: the child run's target pipeline is archived/soft-deleted.
-        # Quiet typed skip — exactly how the SAQ cron/polling/ongoing fire jobs
-        # treat the refusal — with NO TriggerEvent (there is no
-        # validation_result value for a lifecycle refusal and adding one would
-        # widen the vocabulary + migration), so it is neither a
-        # ``validation_failed`` event nor an unhandled job failure.
-        _log.info(
-            "agent_signal.pipeline_not_runnable trigger=%s pipeline=%s state=%s",
-            str_trigger_id,
-            exc.pipeline_id,
-            exc.state,
-        )
-        return [
-            {
-                "trigger_id": str_trigger_id,
-                "status": "skipped",
-                "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON,
-            }
-        ]
-
-    except SnapshotPipelineMismatchError as exc:
-        _log.warning("agent_signal trigger %s refused — %s", str_trigger_id, exc)
-        await _log_signal_event(session, trigger, org_id, result="validation_failed", error_detail=str(exc))
-        return [
-            {
-                "trigger_id": str_trigger_id,
-                "status": "skipped",
-                "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
-            }
-        ]
+    except (TriggersPausedError, PipelineNotRunnableError, SnapshotPipelineMismatchError) as exc:
+        return await _refusal_skip_result(session, trigger, org_id, str_trigger_id, exc)
 
     if create_skip is not None:
         return [create_skip]
@@ -392,28 +349,61 @@ async def _process_trigger(
     ]
 
 
-def _build_signal_payload(
-    *,
-    source_run_id: uuid.UUID,
-    str_source_pipeline_id: str,
-    completed_node_id: str,
-    node_output: dict[str, Any] | None,
-    node_type: str | None,
-) -> dict[str, Any]:
-    input_payload: dict[str, Any] = {
-        "source_run_id": str(source_run_id),
-        "source_pipeline_id": str_source_pipeline_id,
-        "source_node_id": completed_node_id,
-    }
-    if node_output is not None:
-        resolved_node_output = _resolve_child_node_output(
-            node_output,
-            node_type,
-            node_id=completed_node_id,
+async def _refusal_skip_result(
+    session: AsyncSession,
+    trigger: Trigger,
+    org_id: uuid.UUID,
+    str_trigger_id: str,
+    exc: TriggersPausedError | PipelineNotRunnableError | SnapshotPipelineMismatchError,
+) -> list[dict[str, Any]]:
+    if isinstance(exc, TriggersPausedError):
+        # Org-wide pause (kill-switch). Exactly ONE paused event per blocked
+        # signal, written in the outer transaction (the savepoint already
+        # rolled back the failed child-run insert). No _log.exception spam —
+        # a paused org is an expected condition, not an error.
+        await _log_signal_event(
+            session,
+            trigger,
+            org_id,
+            result="paused",
+            error_detail="Org triggers paused",
         )
-        if resolved_node_output is not None:
-            input_payload["node_output"] = resolved_node_output
-    return input_payload
+        return [
+            {
+                "trigger_id": str_trigger_id,
+                "status": "skipped",
+                "reason": PAUSE_SKIP_REASON,
+            }
+        ]
+    if isinstance(exc, PipelineNotRunnableError):
+        # FAR-1528: the child run's target pipeline is archived/soft-deleted.
+        # Quiet typed skip — exactly how the SAQ cron/polling/ongoing fire jobs
+        # treat the refusal — with NO TriggerEvent (there is no
+        # validation_result value for a lifecycle refusal and adding one would
+        # widen the vocabulary + migration), so it is neither a
+        # ``validation_failed`` event nor an unhandled job failure.
+        _log.info(
+            "agent_signal.pipeline_not_runnable trigger=%s pipeline=%s state=%s",
+            str_trigger_id,
+            exc.pipeline_id,
+            exc.state,
+        )
+        return [
+            {
+                "trigger_id": str_trigger_id,
+                "status": "skipped",
+                "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+            }
+        ]
+    _log.warning("agent_signal trigger %s refused — %s", str_trigger_id, exc)
+    await _log_signal_event(session, trigger, org_id, result="validation_failed", error_detail=str(exc))
+    return [
+        {
+            "trigger_id": str_trigger_id,
+            "status": "skipped",
+            "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
+        }
+    ]
 
 
 async def _resolve_snapshot_id(

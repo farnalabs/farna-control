@@ -636,7 +636,7 @@ async def _validate_trigger_declarations_pre_write(
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
         _validate_trigger_config_keys(fields[CONFIG_JSON_KEY], owner=owner, name=fields["name"])
-        if fields["config_json"].get("snapshot_id"):
+        if fields[CONFIG_JSON_KEY].get("snapshot_id"):
             raise CollectionInstallError(f"trigger '{fields['name']}' of '{owner}' cannot pin a snapshot_id: the installed pipeline has no snapshot to pin")
         if fields[TRIGGER_TYPE_KEY] == OBSERVABILITY_ALERT:
             from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config

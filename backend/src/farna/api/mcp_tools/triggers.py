@@ -949,15 +949,15 @@ async def _validate_trigger_update_config(
         _validate_trigger_config_keys(merged_config, context="merged config_json")
     except FastAPIHTTPException as exc:
         return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.detail}, None
-    pin_err = await _validate_snapshot_pin(s, config_json, pipeline_id=trigger.pipeline_id, org_id=org_id)
-    if pin_err is not None:
-        return pin_err, None
     alert_provider: str | None = None
     if trigger.trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE:
         try:
             alert_provider = await resolve_alert_provider_from_config(s, config=merged_config, org_id=org_id)
         except ObservabilityAlertConfigError as exc:
             return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.reason}, None
+    pin_err = await _validate_snapshot_pin(s, config_json, pipeline_id=trigger.pipeline_id, org_id=org_id)
+    if pin_err is not None:
+        return pin_err, None
     # FAR-1595: a NEW connector reference written through the general update
     # path is team-validated too — same shared gate REST's PUT calls, so MCP is
     # not a bypass around it. Judged on the MERGED config and against the

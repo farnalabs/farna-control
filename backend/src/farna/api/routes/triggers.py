@@ -1509,14 +1509,19 @@ async def _apply_trigger_config_update(
     trigger.config_json = _encrypt_trigger_config_secrets(merged, settings.fernet_key, settings.fernet_key_old)
 
 
-async def _require_update_snapshot_pin(session: AsyncSession, trigger: Trigger, req: TriggerUpdate) -> None:
-    if req.config_json is not None:
-        await require_snapshot_pin(
-            session,
-            req.config_json.get("snapshot_id"),
-            pipeline_id=trigger.pipeline_id,
-            org_id=trigger.organisation_id,
-        )
+async def _require_snapshot_pin_for_update(
+    session: AsyncSession,
+    trigger: Trigger,
+    config_json: dict[str, Any] | None,
+) -> None:
+    if config_json is None:
+        return
+    await require_snapshot_pin(
+        session,
+        config_json.get("snapshot_id"),
+        pipeline_id=trigger.pipeline_id,
+        org_id=trigger.organisation_id,
+    )
 
 
 async def _apply_trigger_update(
@@ -1526,7 +1531,7 @@ async def _apply_trigger_update(
     req: TriggerUpdate,
 ) -> tuple[bool, bool]:
     """Mutate a trigger per the update; returns (ongoing_scan_interval_changed, prev_active)."""
-    await _require_update_snapshot_pin(session, trigger, req)
+    await _require_snapshot_pin_for_update(session, trigger, req.config_json)
 
     cron_changed = req.cron_expression is not None or req.cron_timezone is not None
     if cron_changed:
