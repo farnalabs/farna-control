@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "dd34164f518e6e20b7478bf008b4a12152c6b29a",
-  "batch_head_sha": "dd34164f518e6e20b7478bf008b4a12152c6b29a",
+  "batch_head_sha": "1741d42d0345695a1938f9d1842a9a496bd1892e",
   "batch_id": "1798475426-d95b0706",
   "branch": "batch/1798475426-d95b0706",
-  "checkpointed_at": "2026-12-28T16:30:39Z",
+  "checkpointed_at": "2026-12-28T16:30:45Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-28T16:30:45Z",
+      "head_sha": "1741d42d0345695a1938f9d1842a9a496bd1892e",
+      "included_count": 1,
+      "pending_count": 0,
+      "pr_number": 4898
+    }
+  ],
   "created_at": "2026-12-28T16:30:27Z",
   "dispatched_at": null,
   "excluded": [
@@ -65,12 +73,7 @@
       "title": "ci(FAR-3672): cut failed and superseded CI and validation runner waste"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "slop/FAR-3175-settings-license-spec",
       "head_sha": "e4b1a3172e63b142298dd3b9186054ffe42238d8",
@@ -83,8 +86,13 @@
       "title": "test(FAR-3175) [partial]: type SettingsLicenseView.spec.ts"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T16:30:39Z",
+  "updated_at": "2026-12-28T16:30:45Z",
   "version": 1
 }
