@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "7359738fdaa32144614c2434931926e0738a8de2",
-  "batch_head_sha": "7359738fdaa32144614c2434931926e0738a8de2",
+  "batch_head_sha": "68056fe20d63d380e997dc04524e003acecd00d5",
   "batch_id": "1798461025-16e4a46e",
   "branch": "batch/1798461025-16e4a46e",
-  "checkpointed_at": "2026-12-28T12:30:37Z",
+  "checkpointed_at": "2026-12-28T12:30:43Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-28T12:30:43Z",
+      "head_sha": "68056fe20d63d380e997dc04524e003acecd00d5",
+      "included_count": 1,
+      "pending_count": 11,
+      "pr_number": 4823
+    }
+  ],
   "created_at": "2026-12-28T12:30:26Z",
   "dispatched_at": null,
   "excluded": [
@@ -47,12 +55,7 @@
       "title": "feat(FAR-3653) [partial]: cap attempts for transient infrastructure error codes"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3624-trigger-snapshot-ownership",
       "head_sha": "3cfb247a79812cfd4ae7c61345f8994406e3685a",
@@ -64,7 +67,13 @@
       ],
       "number": 4823,
       "title": "fix(FAR-3624): refuse a snapshot that belongs to another pipeline"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3643-breakglass-deactivate",
       "head_sha": "568140e7b18ae27cacf577f8b99bf6de444a4b56",
@@ -201,6 +210,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T12:30:37Z",
+  "updated_at": "2026-12-28T12:30:43Z",
   "version": 1
 }
