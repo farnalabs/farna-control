@@ -209,11 +209,6 @@
       "count": 11
     }
   },
-  "src/__tests__/WebhookRetryUI.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/breadcrumbs.url.coverage.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4

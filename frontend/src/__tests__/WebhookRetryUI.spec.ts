@@ -17,8 +17,11 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import AdminNotificationDeliveryLogView from '../views/AdminNotificationDeliveryLogView.vue'
+import type { components } from '../lib/api/schema'
 
-const failedEntry = {
+type DeliveryLogEntry = components['schemas']['DeliveryLogEntry']
+
+const failedEntry: DeliveryLogEntry = {
   id: 'dlv-fail-1',
   event_type: 'run_failed',
   status: 'failed',
@@ -31,7 +34,7 @@ const failedEntry = {
   created_at: '2025-06-30T12:00:00Z',
 }
 
-const deadLetteredEntry = {
+const deadLetteredEntry: DeliveryLogEntry = {
   id: 'dlv-dl-1',
   event_type: 'hitl_awaiting',
   status: 'dead_lettered',
@@ -44,7 +47,7 @@ const deadLetteredEntry = {
   created_at: '2025-06-30T13:00:00Z',
 }
 
-const deliveredEntry = {
+const deliveredEntry: DeliveryLogEntry = {
   id: 'dlv-ok-1',
   event_type: 'claim_expired',
   status: 'delivered',
@@ -57,7 +60,7 @@ const deliveredEntry = {
   created_at: '2025-06-30T11:00:00Z',
 }
 
-const pendingEntry = {
+const pendingEntry: DeliveryLogEntry = {
   id: 'dlv-pending-1',
   event_type: 'hitl_overdue',
   status: 'pending',
@@ -70,7 +73,7 @@ const pendingEntry = {
   created_at: '2025-06-30T10:00:00Z',
 }
 
-function mountWithItems(items: any[]) {
+function mountWithItems(items: DeliveryLogEntry[]) {
   mockGet.mockResolvedValue({
     data: { items, total: items.length, next_cursor: null },
     error: undefined,
