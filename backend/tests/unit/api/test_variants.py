@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -2287,3 +2288,28 @@ class TestVariantBindingRefusal:
         assert exc_info.value.status_code == 409
         assert error.slot in exc_info.value.detail
         assert error.requirement in exc_info.value.detail
+
+
+@pytest.mark.parametrize(
+    ("handler", "runner"),
+    [(run_variant, "run_variant_weighted"), (run_batch, "run_variant_batch")],
+)
+async def test_variant_run_with_foreign_snapshot_returns_409(handler: Any, runner: str) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    group = MagicMock()
+    group.variants = [{"id": "v1", "snapshot_id": str(uuid.uuid4()), "run_context_overrides": {}}]
+    body = MagicMock()
+    body.input_payload = {}
+
+    with (
+        patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock, return_value=group),
+        patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+        patch("farna.api.routes.variants.check_pipeline_run_quota", new_callable=AsyncMock, return_value=True),
+        patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
+        patch(f"farna.api.routes.variants.{runner}", new_callable=AsyncMock, side_effect=SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())),
+        pytest.raises(HTTPException) as exc,
+    ):
+        await handler(uuid.uuid4(), body, make_session_mock(), make_mock_principal())
+
+    assert exc.value.status_code == 409

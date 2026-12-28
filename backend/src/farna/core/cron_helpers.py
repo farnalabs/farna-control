@@ -60,7 +60,13 @@ from farna.core.agent_event_evidence import heartbeat_liveness_seconds as _share
 from farna.core.dispatch import SAQ_QUEUED_JOB_TTL, SAQ_RUN_TIMEOUT, _apply_queued_ttl
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
-from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+    SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
+    PipelineNotRunnableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 
 # FAR-1854: the gate-level record of an EXPIRED-UNANSWERED HITL review. The
 # module is deliberately import-safe (no cron_helpers import), so this edge
@@ -2105,6 +2111,11 @@ async def _fire_cron_trigger_in_session(
     except PipelineNotRunnableError as exc:
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("cron trigger %s refused — %s", trigger_id, exc)
+        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: a mint-time node environment-profile refusal is a typed,
         # audited skip (never a raw job failure); the nested savepoint rolled back
@@ -2268,6 +2279,11 @@ async def _fire_cron_work_selector(
         except PipelineNotRunnableError as exc:
             _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger.id, org_id, exc.state)
             return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+        except SnapshotPipelineMismatchError as exc:
+            _log.warning("cron work-selector trigger %s refused — %s", trigger.id, exc)
+            await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
         except EnvironmentProfileBindingError as exc:
             _log.warning("cron work-selector trigger %s refused — environment profile binding invalid: %s", trigger.id, exc.error_code)
             await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
@@ -2458,6 +2474,10 @@ async def _run_poll_fire(
         # the refusal never escapes as an SAQ job failure every poll cycle.
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("polling trigger %s refused — %s", trigger_id, exc)
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
 
     event = await _log_poll_event(
         session,
@@ -2985,6 +3005,11 @@ async def _create_ongoing_runs(
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         if outcome is not None:
             outcome.update({"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON})
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("ongoing trigger %s refused — %s", trigger_id, exc)
+        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _bump_ongoing_failure(session, redis_client, trigger_id, org_id=org_id)
+        _ongoing_outcome_update(outcome, {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON})
 
     if created:
         await session.execute(update(Trigger).where(Trigger.id == trigger_id).values(last_fired_at=now))

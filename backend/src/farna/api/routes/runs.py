@@ -34,6 +34,7 @@ from farna.api.db_error_handling import (
     handle_db_errors,
     raise_lock_timeout_conflict_if,
     raise_session_contract_error,
+    snapshot_mismatch_http,
 )
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
@@ -70,6 +71,7 @@ from farna.core.exceptions import (
     PipelineNotRunnableError,
     RateLimitConflictError,
     SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
     TriggersPausedError,
 )
 from farna.core.governance_posture import RunGovernancePosture, build_governance_posture
@@ -2143,6 +2145,8 @@ async def trigger_rerun(
         _log.exception(_CODE_RUNS_TRIGGER_RERUN)
         raise _org_deleted_http(exc) from None
 
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: a rerun of a run whose pipeline has since been archived or
         # soft-deleted is refused at the create_run choke point — 409

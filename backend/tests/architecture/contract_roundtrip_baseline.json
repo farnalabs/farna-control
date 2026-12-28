@@ -264,8 +264,6 @@
     "patch /api/v1/teams/{team_id}",
     "patch /api/v1/teams/{team_id}/members/{membership_id}",
     "patch /api/v1/triggers/{trigger_id}/cron",
-    "patch /api/v1/triggers/{trigger_id}/ongoing",
-    "patch /api/v1/triggers/{trigger_id}/polling",
     "post /api/v1/admin/assistant/skills",
     "post /api/v1/admin/audit/batch-detail",
     "post /api/v1/admin/costs/anomalies/dismiss/{anomaly_id}",

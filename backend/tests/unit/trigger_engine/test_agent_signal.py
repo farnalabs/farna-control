@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
-from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+    PipelineNotRunnableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 from farna.core.trigger_engine.agent_signal import _log_signal_event, fire_agent_signal
 from farna.db.settings_resolver import PAUSE_SKIP_REASON
 from farna.ports import UnboundSlotError
@@ -571,6 +576,33 @@ class TestFireAgentSignal:
         # catch-all's ``validation_failed`` event (there is no
         # validation_result vocabulary value for a lifecycle refusal).
         assert not mock_session.add.call_args_list
+
+    async def test_create_run_foreign_snapshot_is_logged_and_skipped(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        trigger = _make_trigger(
+            org_id=org_id,
+            source_pipeline_id=source_pipeline_id,
+            source_node_id="my-node",
+            snapshot_id=str(uuid.uuid4()),
+        )
+        _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+        mock_create_run.side_effect = SnapshotPipelineMismatchError(pipeline_id=trigger.pipeline_id)
+
+        results = await fire_agent_signal(
+            mock_session,
+            org_id=org_id,
+            source_run_id=uuid.uuid4(),
+            source_pipeline_id=source_pipeline_id,
+            completed_node_id="my-node",
+        )
+
+        assert results == [{"trigger_id": str(trigger.id), "status": "skipped", "reason": "snapshot_pipeline_mismatch"}]
+        assert [c[0][0].validation_result for c in mock_session.add.call_args_list] == ["validation_failed"]
 
 
 # ---------------------------------------------------------------------------
