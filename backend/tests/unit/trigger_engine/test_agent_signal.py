@@ -577,6 +577,33 @@ class TestFireAgentSignal:
         # validation_result vocabulary value for a lifecycle refusal).
         assert not mock_session.add.call_args_list
 
+    async def test_create_run_without_child_or_skip_raises(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        trigger = _make_trigger(org_id=org_id, source_pipeline_id=source_pipeline_id, source_node_id="my-node")
+        _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+
+        with (
+            patch(
+                "farna.core.trigger_engine.agent_signal._create_child_run_in_savepoint",
+                new=AsyncMock(return_value=(None, None)),
+            ),
+            pytest.raises(RuntimeError, match="child run creation failed with no skip result"),
+        ):
+            await fire_agent_signal(
+                mock_session,
+                org_id=org_id,
+                source_run_id=uuid.uuid4(),
+                source_pipeline_id=source_pipeline_id,
+                completed_node_id="my-node",
+            )
+
+        mock_create_run.assert_not_called()
+
     async def test_create_run_foreign_snapshot_is_logged_and_skipped(
         self,
         mock_session: MagicMock,
