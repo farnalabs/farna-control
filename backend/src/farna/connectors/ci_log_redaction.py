@@ -146,7 +146,7 @@ GENERIC_CI_PROFILE = "generic"
 _CREDENTIAL_ASSIGNMENT = re.compile(
     r"""(?ix)
     (?<![A-Za-z0-9_.-])
-    (?P<key>["']?[A-Z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|APIKEY|CREDENTIALS?|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|SIGNING[_-]?KEY|AUTH[_-]?KEY|BEARER|PASSPHRASE))
+    (?P<key>["']?[A-Z0-9_.-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|CREDENTIALS?|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|SIGNING[_-]?KEY|AUTH[_-]?KEY|BEARER|PASSPHRASE))
     (?P<quote>["']?)
     (?P<sep>\s*[:=]\s*)
     (?P<value>"[^"\n]*"|'[^'\n]*'|[^\s,;&]+)
