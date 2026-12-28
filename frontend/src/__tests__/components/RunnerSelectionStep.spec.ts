@@ -402,6 +402,21 @@ describe('RunnerSelectionStep defensive branches', () => {
     expect(postMock.mock.calls[0][1].body.profile_id).toBe('defaults')
   })
 
+  it('shows the empty state when every profile is inactive or team-scoped', async () => {
+    getMock.mockResolvedValue({
+      data: {
+        items: [profile({ id: 'inactive', status: 'inactive' }), profile({ id: 'team', visibility: 'team' })],
+        total: 2,
+      },
+      error: undefined,
+    })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-empty"]').exists()).toBe(true)
+    expect(postMock).not.toHaveBeenCalled()
+  })
+
   it('renders null sections and null error codes without crashing', async () => {
     getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
     postMock.mockResolvedValue({

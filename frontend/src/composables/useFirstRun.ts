@@ -106,6 +106,7 @@ export function useFirstRun(options: FirstRunOptions = {}) {
   // converges to one run and one snapshot. Cleared once a run reaches a
   // terminal state (a deliberate re-run is a new run).
   let runIdempotencyKey: string | null = null
+  let runIdempotencyPayload: string | null = null
 
   function newRunIdempotencyKey(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -250,6 +251,7 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       await loadRunAudit(id)
       await loadRunChecks(id)
       runIdempotencyKey = null
+      runIdempotencyPayload = null
       phase.value = 'done'
       return
     }
@@ -331,7 +333,11 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       }
 
       phase.value = 'running'
-      if (runIdempotencyKey === null) runIdempotencyKey = newRunIdempotencyKey()
+      const payloadFingerprint = `${materialised.pipeline_id}:${specText.trim()}`
+      if (runIdempotencyKey === null || runIdempotencyPayload !== payloadFingerprint) {
+        runIdempotencyKey = newRunIdempotencyKey()
+        runIdempotencyPayload = payloadFingerprint
+      }
       const { data: run, error: runErr } = await api.POST('/api/v1/runs', {
         body: {
           pipeline_id: materialised.pipeline_id,
@@ -370,6 +376,7 @@ export function useFirstRun(options: FirstRunOptions = {}) {
     pipelineId.value = null
     pipelineName.value = null
     runIdempotencyKey = null
+    runIdempotencyPayload = null
   }
 
   function dispose(): void {

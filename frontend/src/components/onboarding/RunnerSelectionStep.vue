@@ -24,7 +24,7 @@
     </p>
 
     <EmptyState
-      v-else-if="profiles.length === 0"
+      v-else-if="activeProfiles.length === 0"
       variant="bare"
       :title="$t('components.onboarding.RunnerSelectionStep.empty_title')"
       :description="$t('components.onboarding.RunnerSelectionStep.empty_description')"
@@ -261,6 +261,7 @@ function chooseProfile(value: unknown): void {
 }
 
 function changeProfile(): void {
+  selectedProfileId.value = ''
   preflight.value = null
   preflightError.value = null
 }

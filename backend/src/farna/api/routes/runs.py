@@ -1979,9 +1979,10 @@ async def trigger_run(
     normalised_key = idempotency_key.strip() if idempotency_key is not None else None
     if normalised_key == "":
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Idempotency-Key must not be blank")
-    manual_payload = dict(req.input_payload)
+    manual_payload = {key: value for key, value in req.input_payload.items() if key != ONBOARDING_SOURCE_KEY}
+    session.info.pop(ONBOARDING_SOURCE_KEY, None)
     if req.source is not None:
-        manual_payload["_onboarding_source"] = req.source.model_dump(exclude_none=True)
+        session.info[ONBOARDING_SOURCE_KEY] = req.source.model_dump(exclude_none=True)
     replayed = False
     run_id: uuid.UUID | None = None
 
@@ -1992,8 +1993,8 @@ async def trigger_run(
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             existing = None
             if normalised_key is not None:
-                await acquire_onboarding_idempotency_lock(session, org_id=org_id, idempotency_key=normalised_key)
-                existing = await find_run_by_onboarding_idempotency_key(session, org_id=org_id, idempotency_key=normalised_key)
+                await acquire_onboarding_idempotency_lock(session, org_id=org_id, account_id=principal.account_id, idempotency_key=normalised_key)
+                existing = await find_run_by_onboarding_idempotency_key(session, org_id=org_id, account_id=principal.account_id, idempotency_key=normalised_key)
             if existing is not None:
                 if existing.pipeline_id != req.pipeline_id:
                     raise _OnboardingIdempotencyConflictError
@@ -2001,15 +2002,18 @@ async def trigger_run(
                 replayed = True
                 run_response = _build_run_response(existing, gate_fired=await _run_gate_fired(session, existing))
             else:
-                run = await create_manual_run(
-                    session,
-                    principal,
-                    ManualRunCommand(
-                        pipeline_id=req.pipeline_id,
-                        input_payload=manual_payload,
-                        work_item_refs=req.work_item_refs,
-                    ),
-                )
+                try:
+                    run = await create_manual_run(
+                        session,
+                        principal,
+                        ManualRunCommand(
+                            pipeline_id=req.pipeline_id,
+                            input_payload=manual_payload,
+                            work_item_refs=req.work_item_refs,
+                        ),
+                    )
+                finally:
+                    session.info.pop(ONBOARDING_SOURCE_KEY, None)
                 if normalised_key is not None:
                     await stamp_onboarding_idempotency_key(session, run, normalised_key)
                 run_id = run.id
@@ -2122,7 +2126,8 @@ async def trigger_run(
             },
             log_key="runs.onboarding_run_dispatched_audit_failed",
         )
-    await dispatch_run(str(run_id), str(org_id))
+    if not replayed:
+        await dispatch_run(str(run_id), str(org_id))
 
     return run_response
 
@@ -5309,3 +5314,6 @@ async def get_schema_enforcement_flip_guard(
         "affected_outcomes": list(verdict.affected_outcomes),
         "advisory": verdict.advisory,
     }
+
+
+ONBOARDING_SOURCE_KEY = "_onboarding_source"

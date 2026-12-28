@@ -151,7 +151,7 @@ def test_retry_with_same_idempotency_key_reuses_one_run_and_never_creates_anothe
     assert create_manual_run.await_count == 1
     assert stamp.await_count == 1
     assert lock.await_count == 2
-    assert dispatch.await_count == 2
+    assert dispatch.await_count == 1
     dispatched_events = [call.kwargs for call in audit.await_args_list if call.kwargs.get("event_type") == "onboarding_run_dispatched"]
     assert [event["payload"]["replayed"] for event in dispatched_events] == [False, True]
 
@@ -192,7 +192,13 @@ def test_blank_idempotency_key_is_rejected(client: TestClient) -> None:
 
 def test_source_contract_is_passed_into_the_run_creation_payload(client: TestClient) -> None:
     run = _make_run()
-    create_manual_run = AsyncMock(return_value=run)
+    captured: dict[str, object] = {}
+
+    async def fake_create(session: object, principal: object, command: object) -> object:
+        captured["source"] = session.info.get("_onboarding_source")  # type: ignore[attr-defined]
+        return run
+
+    create_manual_run = AsyncMock(side_effect=fake_create)
     with (
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.create_manual_run", create_manual_run),
@@ -203,7 +209,7 @@ def test_source_contract_is_passed_into_the_run_creation_payload(client: TestCli
             "/api/v1/runs",
             json={
                 "pipeline_id": str(_PIPELINE_ID),
-                "input_payload": {"spec": "do it"},
+                "input_payload": {"spec": "do it", "_onboarding_source": {"ref": "forged"}},
                 "source": {
                     "provider": "github",
                     "repository": "org/repo",
@@ -215,7 +221,8 @@ def test_source_contract_is_passed_into_the_run_creation_payload(client: TestCli
 
     assert response.status_code == 202
     command = create_manual_run.await_args.args[2]
-    assert command.input_payload["_onboarding_source"] == {
+    assert command.input_payload == {"spec": "do it"}
+    assert captured["source"] == {
         "provider": "github",
         "repository": "org/repo",
         "ref": "main",

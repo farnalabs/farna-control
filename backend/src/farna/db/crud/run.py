@@ -2622,7 +2622,7 @@ async def create_run(
             variant_config_snapshot=opts.variant_config_snapshot,
             snapshot_id=snapshot_id,
             snapshot_version=await _snapshot_version(session, snapshot_id),
-            onboarding_source=_read_onboarding_source(input_payload, trigger_type=trigger_type),
+            onboarding_source=session.info.get("_onboarding_source") if trigger_type == _MANUAL_TRIGGER_TYPE else None,
             connector_binding_resolver=opts.connector_binding_resolver,
         )
     except BindingRefusedError as exc:
@@ -5884,31 +5884,17 @@ ONBOARDING_IDEMPOTENCY_KEY_FIELD = "_onboarding_idempotency_key"
 _MANUAL_TRIGGER_TYPE = "manual"
 
 
-def _read_onboarding_source(payload: Mapping[str, Any], *, trigger_type: str) -> Mapping[str, Any] | None:
-    if trigger_type != _MANUAL_TRIGGER_TYPE:
-        return None
-    raw = payload.get("_onboarding_source")
-    if not isinstance(raw, Mapping):
-        return None
-    allowed = ("provider", "repository", "ref", "commit_sha")
-    cleaned: dict[str, str] = {}
-    for key in allowed:
-        value = raw.get(key)
-        if isinstance(value, str) and value.strip() and len(value) <= 512:
-            cleaned[key] = value.strip()
-    return cleaned or None
-
-
 async def acquire_onboarding_idempotency_lock(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    account_id: uuid.UUID,
     idempotency_key: str,
 ) -> None:
-    """Serialise concurrent manual run creation for one idempotency key."""
+    """Serialise concurrent manual run creation for one caller idempotency key."""
     if await _get_dialect_name(session) != "postgresql":
         return
-    lock_name = f"onboarding_run:{org_id}:{idempotency_key}"
+    lock_name = f"onboarding_run:{org_id}:{account_id}:{idempotency_key}"
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:lock_name))"), {"lock_name": lock_name})
 
 
@@ -5916,27 +5902,45 @@ async def find_run_by_onboarding_idempotency_key(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    account_id: uuid.UUID,
     idempotency_key: str,
 ) -> Run | None:
-    """Return the manual run already stamped with *idempotency_key*, if any."""
+    """Return the manual run already stamped with *idempotency_key* for this caller."""
+    from typing import cast as _typing_cast
+
     if await _get_dialect_name(session) == "postgresql":
         stmt = (
             select(Run)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
             .options(selectinload(Run.pipeline), selectinload(Run.snapshot))
             .where(
                 Run.organisation_id == org_id,
+                Run.account_id == account_id,
                 Run.trigger_type == _MANUAL_TRIGGER_TYPE,
-                func.jsonb_extract_path_text(Run.input_payload, ONBOARDING_IDEMPOTENCY_KEY_FIELD) == idempotency_key,
+                func.jsonb_extract_path_text(PipelineSnapshot.config_json, ONBOARDING_IDEMPOTENCY_KEY_FIELD) == idempotency_key,
             )
             .order_by(Run.created_at.asc())
             .limit(1)
         )
         return (await session.execute(stmt)).scalar_one_or_none()
-    candidates = (await session.execute(select(Run).options(selectinload(Run.pipeline), selectinload(Run.snapshot)).where(Run.organisation_id == org_id, Run.trigger_type == _MANUAL_TRIGGER_TYPE).order_by(Run.created_at.desc()).limit(500))).scalars().all()
-    for candidate in reversed(candidates):
-        payload = candidate.input_payload if isinstance(candidate.input_payload, Mapping) else {}
-        if payload.get(ONBOARDING_IDEMPOTENCY_KEY_FIELD) == idempotency_key:
-            return candidate
+    rows = (
+        await session.execute(
+            select(Run, PipelineSnapshot.config_json)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
+            .options(selectinload(Run.pipeline), selectinload(Run.snapshot))
+            .where(
+                Run.organisation_id == org_id,
+                Run.account_id == account_id,
+                Run.trigger_type == _MANUAL_TRIGGER_TYPE,
+            )
+            .order_by(Run.created_at.desc())
+            .limit(500)
+        )
+    ).all()
+    for candidate, config_json in reversed(rows):
+        config = config_json if isinstance(config_json, Mapping) else {}
+        if config.get(ONBOARDING_IDEMPOTENCY_KEY_FIELD) == idempotency_key:
+            return _typing_cast("Run", candidate)
     return None
 
 
@@ -5945,11 +5949,13 @@ async def stamp_onboarding_idempotency_key(
     run: Run,
     idempotency_key: str,
 ) -> None:
-    """Stamp the engine-managed idempotency key onto a newly created manual run."""
-    payload = dict(run.input_payload) if isinstance(run.input_payload, Mapping) else {}
-    payload[ONBOARDING_IDEMPOTENCY_KEY_FIELD] = idempotency_key
-    run.input_payload = payload
-    run.input_hash = _input_hash(payload)
+    """Stamp the engine-managed idempotency key onto the run's frozen snapshot config."""
+    snapshot = (await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == run.snapshot_id))).scalar_one_or_none()
+    if snapshot is None:
+        raise RuntimeError(f"cannot stamp idempotency key: run snapshot {run.snapshot_id} was not found")
+    config = dict(snapshot.config_json) if isinstance(snapshot.config_json, Mapping) else {}
+    config[ONBOARDING_IDEMPOTENCY_KEY_FIELD] = idempotency_key
+    snapshot.config_json = config
     await session.flush()
 
 

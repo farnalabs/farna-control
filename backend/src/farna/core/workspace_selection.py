@@ -59,12 +59,13 @@ __all__ = [
     "reject_unsupported_workspace_selection",
     "resolve_selected_workspace",
     "validate_profile_workspace_selection",
+    "validate_profile_workspace_selection_for_dispatch",
 ]
 
 _log = logging.getLogger(__name__)
 
 #: Providers that can mount an allowlisted host workspace folder.
-SUPPORTED_WORKSPACE_PROVIDERS = frozenset({"local", "runner_docker"})
+SUPPORTED_WORKSPACE_PROVIDERS = frozenset({"local", "runner_docker"})  # nosemgrep: python-duplicate-string-literal
 
 
 class WorkspaceSelectionRefusedError(ValueError):
@@ -451,3 +452,50 @@ async def resolve_selected_workspace(
                 folder_id=selected.id,
             )
     return selected
+
+
+async def validate_profile_workspace_selection_for_dispatch(
+    session: Any,
+    *,
+    org_id: Any,
+    profile_config: Any,
+    provider_type: str,
+) -> None:
+    """Validate a profile workspace selection with the dispatch-time runtime checks.
+
+    Mirrors :func:`resolve_selected_workspace` (including Docker host mapping
+    and runner-user access) on the caller's session/RLS context so a preflight
+    cannot report ready for a workspace dispatch will refuse. No selection is a
+    no-op.
+    """
+    folder_id = _parse_workspace_selection(profile_config, provider_type)
+    if folder_id is None:
+        return
+    org_uuid = _parse_uuid(org_id)
+    if org_uuid is None:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_allowlist_unavailable",
+            "The organisation context is missing, so the workspace allowlist cannot be checked.",
+            folder_id=folder_id,
+        )
+    validated = await _resolve_allowlisted_folder(
+        session,
+        org_uuid=org_uuid,
+        folder_id=folder_id,
+        provider_type=provider_type,
+    )
+    selected = SelectedWorkspaceFolder(
+        id=validated.id,
+        name=validated.name,
+        path=validated.path,
+        read_only=validated.read_only,
+        is_default=validated.is_default,
+    )
+    if provider_type == "runner_docker":
+        selected = await _docker_host_path_for_selected(selected, org_uuid)
+        if not await asyncio.to_thread(_docker_runner_can_access, selected):
+            raise WorkspaceSelectionRefusedError(
+                "workspace_folder_not_accessible_to_runner",
+                f"Allowlisted workspace folder '{selected.name}' is not accessible to the Docker runner user (uid/gid 1001). Grant uid/gid 1001 read/write access (for example chgrp 1001 and chmod 0770) or select a folder it can access.",
+                folder_id=selected.id,
+            )

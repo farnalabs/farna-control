@@ -6538,7 +6538,7 @@ export default {
         "error_workspace_refused": "The workspace selection was refused. Check the runner's workspace setting on the Runners page.",
         "error_workspace_not_allowlisted": "The selected workspace folder is not in the workspace allowlist.",
         "error_workspace_missing": "The selected workspace folder is no longer available on disk.",
-        "error_read_only_unsupported": "This runner cannot enforce a read-only workspace. Choose a read-only folder or the Docker runner.",
+        "error_read_only_unsupported": "This runner cannot enforce a read-only workspace. Choose a read-write folder or the Docker runner.",
         "error_profile_unavailable": "The selected runner profile is not available to this organisation.",
         "error_model_unavailable": "The selected model backend is not available. Choose another model."
       },

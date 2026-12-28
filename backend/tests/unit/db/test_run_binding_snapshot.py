@@ -341,21 +341,21 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
 
 async def test_run_creation_captures_the_immutable_onboarding_run_snapshot(session: AsyncSession) -> None:
     await _seed(session)
+    session.info["_onboarding_source"] = {
+        "provider": "github",
+        "repository": "org/repo",
+        "ref": "main",
+        "commit_sha": "abc123",
+    }
     run = await create_run(
         session,
         org_id=_ORG,
         pipeline_id=_PIPELINE,
         snapshot_id=_SNAPSHOT,
         trigger_type="manual",
-        input_payload={
-            "_onboarding_source": {
-                "provider": "github",
-                "repository": "org/repo",
-                "ref": "main",
-                "commit_sha": "abc123",
-            }
-        },
+        input_payload={},
     )
+    session.info.pop("_onboarding_source", None)
     await session.flush()
     rows = await _snapshot_rows(session, run.id)
     execution_row = next(row for row in rows if row.slot == "execution_environment")

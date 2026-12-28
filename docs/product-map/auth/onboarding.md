@@ -125,7 +125,8 @@ The preflight is implemented in `backend/src/farna/core/onboarding_jobs/prefligh
 and reuses the existing workspace/runner contracts (`workspace_selection`,
 `workspace_allowlist`, `configured_runner_providers`, `docker_engine_configured`,
 `local_runner_status`, `execution_environment_capabilities`). It never falls back
-to another profile or path and returns typed, path-free refusals:
+to another profile or path and returns typed, path-free refusals (including the
+dispatch-time Docker host-mapping and runner-user access checks):
 `runner_profile_unavailable`, `unsupported_provider`, `runner_unavailable`,
 `capability_not_approved`, `workspace_selection_unsupported`,
 `workspace_path_not_allowed`, `workspace_folder_id_invalid`,
@@ -142,11 +143,16 @@ in-process first run.
 `POST /api/v1/runs` accepts an optional `Idempotency-Key` header and optional
 `source` contract (`provider`, `repository`, `ref`, `commit_sha`). A retry or
 double submit with the same key converges to the same run and the same pipeline
-snapshot: the route takes a transaction-scoped advisory lock, returns the
-existing run when the key already created one for the same pipeline, and refuses
-a different pipeline with 409 `idempotency_key_conflict` (audited as
-`onboarding_run_dispatch_refused`). Creation and replay emit
-`onboarding_run_dispatched` with only run id, pipeline id and the replayed flag.
+snapshot: the route takes a transaction-scoped advisory lock scoped to the
+organisation and calling account, returns the existing run when the key already
+created one for the same caller and pipeline, and refuses a different pipeline
+with 409 `idempotency_key_conflict` (audited as
+`onboarding_run_dispatch_refused`). The key is stored on the run's frozen
+pipeline snapshot `config_json` (never in `input_payload` or the agent input
+context); the source contract travels engine-side on the request session and is
+never read from caller-controlled `input_payload`. Creation and replay emit
+`onboarding_run_dispatched` with only run id, pipeline id and the replayed flag;
+a replay does not dispatch the run again.
 The frontend `useFirstRun` keeps one key per attempt and clears it after a
 terminal run so a deliberate re-run is a new run.
 

@@ -19,7 +19,7 @@ from farna.core.workspace_allowlist import get_runner_workspace_folder
 from farna.core.workspace_selection import (
     SUPPORTED_WORKSPACE_PROVIDERS,
     WorkspaceSelectionRefusedError,
-    validate_profile_workspace_selection,
+    validate_profile_workspace_selection_for_dispatch,
 )
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
@@ -98,7 +98,7 @@ async def _workspace_summary(
     try:
         folder_id = uuid.UUID(raw)
     except ValueError:
-        return {SELECTED_KEY: True, FOLDER_ID_KEY: raw, NAME_KEY: None, READ_ONLY_KEY: None, IS_DEFAULT_KEY: None}
+        return {SELECTED_KEY: True, FOLDER_ID_KEY: None, NAME_KEY: None, READ_ONLY_KEY: None, IS_DEFAULT_KEY: None}
     folder = await get_runner_workspace_folder(session, org_id, folder_id, seed_default=False)
     if folder is None:
         return {SELECTED_KEY: True, FOLDER_ID_KEY: str(folder_id), NAME_KEY: None, READ_ONLY_KEY: None, IS_DEFAULT_KEY: None}
@@ -173,7 +173,7 @@ async def build_runner_preflight(
         )
 
     try:
-        await validate_profile_workspace_selection(
+        await validate_profile_workspace_selection_for_dispatch(
             session,
             org_id=org_id,
             profile_config=profile.config_json,
@@ -188,7 +188,7 @@ async def build_runner_preflight(
                 request,
                 profile,
                 "workspace_read_only_unsupported",
-                "The OS-sandboxed local runner cannot enforce a read-only host workspace; use a read-only folder or the Docker runner.",
+                "The OS-sandboxed local runner cannot enforce a read-only host workspace; use a read-write folder or the Docker runner.",
                 capabilities=available,
             )
 

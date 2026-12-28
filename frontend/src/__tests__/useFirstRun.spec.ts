@@ -448,6 +448,25 @@ describe('useFirstRun - fast path to a real run', () => {
     expect(allRunCalls[2][1]?.headers?.['Idempotency-Key']).not.toBe(firstKey)
   })
 
+  it('uses a new idempotency key when the spec changes after a failed submit', async () => {
+    let failOnce = true
+    const basePost = (api.POST as Mock).getMockImplementation()!
+    ;(api.POST as Mock).mockImplementation(async (url: string, opts: unknown) => {
+      if (url === '/api/v1/runs' && failOnce) {
+        failOnce = false
+        return { data: undefined, error: { detail: 'lost response' } }
+      }
+      return basePost(url, opts)
+    })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('First spec')
+    await firstRun.startFirstRun('Second spec')
+
+    const runCalls = (api.POST as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs')
+    expect(runCalls).toHaveLength(2)
+    expect(runCalls[0][1]?.headers?.['Idempotency-Key']).not.toBe(runCalls[1][1]?.headers?.['Idempotency-Key'])
+  })
+
   it('falls back to a generated key when crypto.randomUUID is unavailable', async () => {
     vi.stubGlobal('crypto', undefined)
     try {

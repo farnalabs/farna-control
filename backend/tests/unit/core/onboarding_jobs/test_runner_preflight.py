@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
@@ -195,6 +196,7 @@ def client() -> Generator[TestClient, None, None]:
 async def test_preflight_ready_for_configured_runner(engine: AsyncEngine, tmp_path: Path) -> None:
     folder = tmp_path / "project"
     folder.mkdir()
+    folder.chmod(0o777)
     response = await _run_preflight(
         engine,
         config_json={"workspace_folder_id": str(_FOLDER)},
@@ -386,7 +388,7 @@ async def test_workspace_summary_handles_invalid_uuid_and_missing_allowlist_fold
         invalid_summary = await _workspace_summary(session, org_id=_ORG, profile=invalid)
         missing_summary = await _workspace_summary(session, org_id=_ORG, profile=missing)
     assert invalid_summary["selected"] is True
-    assert invalid_summary["folder_id"] == "not-a-uuid"
+    assert invalid_summary["folder_id"] is None
     assert missing_summary["selected"] is True
     assert missing_summary["name"] is None
 
@@ -470,3 +472,36 @@ def test_preflight_ready_route_does_not_audit_a_refusal(client: TestClient) -> N
     assert response.status_code == 200
     assert response.json()["state"] == "ready"
     audit.assert_not_awaited()
+
+
+async def test_preflight_refuses_docker_workspace_folder_inaccessible_to_runner(engine: AsyncEngine, tmp_path: Path) -> None:
+    folder = tmp_path / "private"
+    folder.mkdir()
+    folder.chmod(0o700)
+    if os.getuid() == 1001:
+        pytest.skip("uid 1001 owns the fixture; access check cannot be made to fail")
+    response = await _run_preflight(
+        engine,
+        config_json={"workspace_folder_id": str(_FOLDER)},
+        folder_path=str(folder),
+    )
+    assert response.state == "refused"
+    assert response.error_code == "workspace_folder_not_accessible_to_runner"
+
+
+async def test_dispatch_workspace_validation_refuses_missing_org_context(engine: AsyncEngine) -> None:
+    from farna.core.workspace_selection import (
+        WorkspaceSelectionRefusedError,
+        validate_profile_workspace_selection_for_dispatch,
+    )
+
+    maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+    async with maker() as session, session.begin():
+        with pytest.raises(WorkspaceSelectionRefusedError) as excinfo:
+            await validate_profile_workspace_selection_for_dispatch(
+                session,
+                org_id="not-a-uuid",
+                profile_config={"workspace_folder_id": str(_FOLDER)},
+                provider_type="runner_docker",
+            )
+    assert excinfo.value.code == "workspace_allowlist_unavailable"
