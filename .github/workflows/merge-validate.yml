@@ -307,6 +307,14 @@ jobs:
           uv run --no-build --no-sync ruff check .
           uv run --no-build --no-sync mypy src/farna/
           uv run --no-build --no-sync bandit -r src/farna/ -ll
+      - name: Brand consistency preflight (whole-tree scan)
+        # FAR-3672: retired-brand drift in a new file was one of the two
+        # dominant composed-validation failure classes. Running the pure
+        # source scan here (seconds, same synced venv) lets it fail the cheap
+        # backend-lint preflight before the expensive suites are dispatched;
+        # backend-non-unit still runs the whole architecture suite as the
+        # final proof.
+        run: uv run --no-build --no-sync python -m pytest tests/architecture/test_brand_consistency.py -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
   backend-unit:
     # The unit suite, split into six deterministic shards. It used to run
@@ -338,11 +346,11 @@ jobs:
     # --cov-fail-under=0: NO threshold here. The whole-suite + per-module floors
     # fire once, in the `coverage` job, against the report these shards upload.
     name: "Validation: backend unit (shard ${{ matrix.shard }}/6)"
-    needs: train-shard-plan
+    needs: [train-shard-plan, backend-lint]
     runs-on: ubicloud-standard-2
     timeout-minutes: 40
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     permissions:
@@ -505,6 +513,7 @@ jobs:
     # connector contracts, and the two self-contained BDD module sets.
     # fetch-depth: 0 is required by the ratchet guard (it reads a base revision).
     name: "Validation: backend non-unit suites"
+    needs: backend-lint
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
     permissions:
@@ -586,10 +595,10 @@ jobs:
     # pattern with TOTAL_SHARDS lowered from 10 to 4; the real-IdP auth modules
     # keep a shard of their own (their container boots are far slower).
     name: "Validation: integration shard ${{ matrix.shard }}/4"
-    needs: train-shard-plan
+    needs: [train-shard-plan, backend-lint]
     if: ${{ inputs.full }}
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubicloud-standard-4
@@ -777,6 +786,7 @@ jobs:
     # cleanup is not cosmetic - the runner disk is the binding constraint and a
     # full disk kills the shared Postgres container mid-run.
     name: "Validation: tier1b testcontainers (light)"
+    needs: backend-lint
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
     permissions:
@@ -851,10 +861,11 @@ jobs:
     # them. Lint/type-check/build stay unconditional (the fast PR tier is
     # deliberately slimmed; the composed-branch validation owns them).
     name: "Validation: frontend unit (shard ${{ matrix.shard }}/2)"
+    needs: backend-lint
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         shard: [1, 2]
     permissions:
@@ -925,6 +936,7 @@ jobs:
     # FAR-637 E2E route-coverage gate (which a frontend route change can break
     # and nothing else in CI runs).
     name: "Validation: frontend checks and build"
+    needs: backend-lint
     runs-on: ubicloud-standard-2
     timeout-minutes: 15
     permissions:
@@ -1041,6 +1053,7 @@ jobs:
     # job, like `frontend-unit-parity`, keeps the train's cost the slowest job,
     # not the sum.
     name: "Validation: frontend e2e slices"
+    needs: backend-lint
     runs-on: ubicloud-standard-2
     # The slices each boot a fresh Vite dev server and a 2-vCPU runner runs the
     # canvas snapshot comparison slowly; keep headroom above the ~12-15 min they
@@ -1172,6 +1185,7 @@ jobs:
     # Do NOT add flags (--coverage, a worker-count override): that would diverge
     # from what the PR tier runs and defeat the point of this job.
     name: "Validation: frontend unit parity (4 workers)"
+    needs: backend-lint
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
     permissions:
@@ -1225,6 +1239,7 @@ jobs:
     # `base_ref`, so it boots the rig only when the Bundled Runner surface
     # changed (FAR-528: it fails OPEN, loudly, if the filter cannot decide).
     name: "Validation: Bundled Runner harness (compose + socket-proxy + dind)"
+    needs: backend-lint
     uses: ./.github/workflows/runner-ci-harness.yml
     with:
       ref: ${{ inputs.ref }}
@@ -1242,6 +1257,7 @@ jobs:
     # an unrelated train pays nothing. It uses the SAME dry-run `buildx` shape as
     # release-unified.yml's release rehearsal (`--push=false`, gha layer cache).
     name: "Validation: container images build (Node frontend stage)"
+    needs: backend-lint
     if: ${{ inputs.full }}
     runs-on: ubicloud-standard-2
     # Budget mirrors release-unified's dry-run: five frontend builds (pnpm
@@ -1732,6 +1748,7 @@ jobs:
     # changed-path gate is deliberately NOT lifted: this candidate is about to
     # land on main and the full suite is the point.
     name: "Validation: bdd (full suite)"
+    needs: backend-lint
     if: ${{ inputs.full }}
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
