@@ -41,13 +41,13 @@ bounded and resumable:
 
 Downgrade
 ---------
-Drops the three ``owner_unresolved`` columns, restoring the pre-0406 shape.
+Drops the three ``owner_unresolved`` columns, restoring the pre-0407 shape.
 **DATA LOSS** for any ownership marker written by this migration or by a post-
-0406 child writer; the marker is derivable again only by re-running 0406 on a
+0407 child writer; the marker is derivable again only by re-running 0407 on a
 database whose ``runs.owner_unresolved`` state is still intact.
 
-Revision ID: 0406_runs_family_child_owner_unresolved
-Revises: 0405_observability_alert_trigger
+Revision ID: 0407_runs_family_child_owner_unresolved
+Revises: 0406_break_glass_function_ownership
 Create Date: 2026-12-28
 """
 
@@ -56,8 +56,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0406_runs_family_child_owner_unresolved"
-down_revision: str | None = "0405_observability_alert_trigger"
+revision: str = "0407_runs_family_child_owner_unresolved"
+down_revision: str | None = "0406_break_glass_function_ownership"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
@@ -164,7 +164,7 @@ def upgrade() -> None:
         return
     counts = _backfill_legacy_children(bind)
     print(  # noqa: T201 - migrations signal progress via stdout; the structured logger does not render in fly logs
-        f"0406_runs_family_child_owner_unresolved: marked legacy owner_unresolved on {sum(counts.values())} child row(s) {counts}"
+        f"0407_runs_family_child_owner_unresolved: marked legacy owner_unresolved on {sum(counts.values())} child row(s) {counts}"
     )
 
 

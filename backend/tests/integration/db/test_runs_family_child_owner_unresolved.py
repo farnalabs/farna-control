@@ -2,7 +2,7 @@
 
 Proves, against a real database and the REAL Alembic chain:
 
-* 0406 adds a nullable boolean ``owner_unresolved`` to ``run_attempts``,
+* 0407 adds a nullable boolean ``owner_unresolved`` to ``run_attempts``,
   ``run_node_outputs`` and ``run_evidence``;
 * the backfill marks only children of legacy-unowned parent runs
   (``runs.owner_unresolved = TRUE``): children of a run whose parent has a team
@@ -10,10 +10,10 @@ Proves, against a real database and the REAL Alembic chain:
 * a second backfill run changes nothing (idempotent);
 * the downgrade drops the three columns.
 
-The fixture applies the chain to ``0405_observability_alert_trigger`` (the
+The fixture applies the chain to ``0406_break_glass_function_ownership`` (the
 state a real install is in immediately before this change), seeds legacy,
 team-owned and org-level parent runs plus children of each, then upgrades to
-0406.
+0407.
 """
 
 from __future__ import annotations
@@ -34,14 +34,14 @@ from testcontainers.community.postgres import PostgresContainer
 pytestmark = [pytest.mark.integration]
 
 BACKEND_ROOT = Path(__file__).parents[3]
-_PRE_CHANGE = "0405_observability_alert_trigger"
-_HEAD = "0406_runs_family_child_owner_unresolved"
+_PRE_CHANGE = "0406_break_glass_function_ownership"
+_HEAD = "0407_runs_family_child_owner_unresolved"
 _CHILD_TABLES = ("run_attempts", "run_evidence", "run_node_outputs")
-_MIGRATION_PATH = BACKEND_ROOT / "src" / "farna" / "db" / "migrations" / "versions" / "0406_runs_family_child_owner_unresolved.py"
+_MIGRATION_PATH = BACKEND_ROOT / "src" / "farna" / "db" / "migrations" / "versions" / "0407_runs_family_child_owner_unresolved.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0406_runs_family_child_owner_unresolved", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0407_runs_family_child_owner_unresolved", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -198,7 +198,7 @@ def _seed(engine: sa.Engine) -> Seed:
     return seed
 
 
-def test_0406_backfills_legacy_children_and_downgrades_cleanly(pre_change_db) -> None:
+def test_0407_backfills_legacy_children_and_downgrades_cleanly(pre_change_db) -> None:
     sync_url, config = pre_change_db
     engine = sa.create_engine(sync_url)
     try:

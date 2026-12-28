@@ -1,8 +1,8 @@
-"""0406 - owner_unresolved on the three flipping child tables (ADR 070 Phase 1B PR1).
+"""0407 - owner_unresolved on the three flipping child tables (ADR 070 Phase 1B PR1).
 
 DB-free unit tests pin the migration's contract:
 
-* it is a single-head continuation of ``0405_observability_alert_trigger``;
+* it is a single-head continuation of ``0406_break_glass_function_ownership``;
 * it adds one nullable boolean ``owner_unresolved`` column with no server default
   to ``run_attempts``, ``run_evidence`` and ``run_node_outputs`` (the additive,
   no-rewrite shape the expand-only migration gate accepts), and the downgrade
@@ -30,11 +30,11 @@ import pytest
 import sqlalchemy as sa
 from alembic import op
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0406_runs_family_child_owner_unresolved.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0407_runs_family_child_owner_unresolved.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0406_runs_family_child_owner_unresolved", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0407_runs_family_child_owner_unresolved", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -75,8 +75,8 @@ class _FakeBind:
 
 def test_revision_continues_the_current_single_head() -> None:
     module = _load_migration()
-    assert module.revision == "0406_runs_family_child_owner_unresolved"
-    assert module.down_revision == "0405_observability_alert_trigger"
+    assert module.revision == "0407_runs_family_child_owner_unresolved"
+    assert module.down_revision == "0406_break_glass_function_ownership"
 
 
 def test_upgrade_adds_nullable_boolean_columns_and_downgrade_drops_them(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -118,7 +118,7 @@ def test_upgrade_runs_backfill_on_postgresql_and_reports_counts(monkeypatch: pyt
     assert any("FROM public.runs" in text for text, _params in bind.calls)
     assert any("UPDATE public.run_attempts" in text for text, _params in bind.calls)
     out = capsys.readouterr().out
-    assert "0406_runs_family_child_owner_unresolved" in out
+    assert "0407_runs_family_child_owner_unresolved" in out
     assert "3 child row(s)" in out
 
 
