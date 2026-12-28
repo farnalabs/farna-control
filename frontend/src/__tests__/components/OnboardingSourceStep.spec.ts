@@ -5,12 +5,14 @@ import { defineComponent, nextTick, ref } from 'vue'
 const getMock = vi.hoisted(() => vi.fn())
 const postMock = vi.hoisted(() => vi.fn())
 const patchMock = vi.hoisted(() => vi.fn())
+const deleteMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/api/client', () => ({
   api: {
     GET: (...args: unknown[]) => getMock(...args),
     POST: (...args: unknown[]) => postMock(...args),
     PATCH: (...args: unknown[]) => patchMock(...args),
+    DELETE: (...args: unknown[]) => deleteMock(...args),
   },
 }))
 
@@ -199,6 +201,7 @@ beforeEach(() => {
   getMock.mockReset()
   postMock.mockReset()
   patchMock.mockReset()
+  deleteMock.mockReset()
 })
 
 describe('OnboardingSourceStep', () => {
@@ -983,7 +986,7 @@ describe('OnboardingSourceStep', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').text()).toContain('Onboarding GitHub')
   })
 
-  it('rotates the created connector credentials on a corrected retry after a health failure', async () => {
+  it('discards the created connector when its post-create health check fails and retries with the corrected token', async () => {
     let healthCalls = 0
     getMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/connectors') return ok({ items: [], total: 0, page: 1, page_size: 100 })
@@ -998,16 +1001,10 @@ describe('OnboardingSourceStep', () => {
       if (url.endsWith('/code-source/branches')) return codeSourceList('gitlab', [{ name: 'main', commit_sha: 'abc' }])
       return { data: null, error: undefined, response: { status: 200 } }
     })
-    postMock.mockImplementation(async () => created({
-      id: 'conn-new',
-      name: 'Onboarding GitLab',
-      connector_type_id: 'gitlab',
-    }))
-    patchMock.mockImplementation(async () => ok({
-      id: 'conn-new',
-      name: 'Onboarding GitLab',
-      connector_type_id: 'gitlab',
-    }))
+    postMock
+      .mockImplementationOnce(async () => created({ id: 'conn-new', name: 'Onboarding GitLab', connector_type_id: 'gitlab' }))
+      .mockImplementationOnce(async () => created({ id: 'conn-new-2', name: 'Onboarding GitLab', connector_type_id: 'gitlab' }))
+    deleteMock.mockImplementation(async () => ({ data: undefined, error: undefined, response: { status: 204 } }))
     const wrapper = mountStep()
     await settle()
     await wrapper.find('[data-testid="first-run-wizard-source-provider-gitlab"]').setValue(true)
@@ -1015,7 +1012,65 @@ describe('OnboardingSourceStep', () => {
 
     await connectNew(wrapper, 'glpat-wrong')
     expect(postMock).toHaveBeenCalledTimes(1)
+    expect(deleteMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}', {
+      params: { path: { connector_id: 'conn-new' } },
+    })
     expect(patchMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connect-error"]').text()).toContain('rejected these credentials')
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(true)
+
+    await connectNew(wrapper, 'glpat-corrected')
+
+    expect(postMock).toHaveBeenCalledTimes(2)
+    expect(postMock).toHaveBeenLastCalledWith('/api/v1/connectors', {
+      body: {
+        name: 'Onboarding GitLab',
+        connector_type_id: 'gitlab',
+        credentials: 'glpat-corrected',
+        config_json: {},
+        allowed_operations: [],
+        visibility: 'org',
+        tier: 'native',
+      },
+    })
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').text()).toContain('Onboarding GitLab')
+    await pickFirstRepository(wrapper)
+    expect(wrapper.emitted('update:selection')?.at(-1)).toEqual([{
+      kind: 'forge',
+      connectorId: 'conn-new-2',
+      provider: 'gitlab',
+      connectorTypeId: 'gitlab',
+      repository: 'group/project',
+      owner: null,
+      ref: 'main',
+      pullRequestNumber: null,
+    }])
+  })
+
+  it('rotates the created connector credentials when cleanup delete fails and a fresh POST would collide', async () => {
+    let healthCalls = 0
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') return ok({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/runners/workspaces/capability') return workspaceCapability()
+      if (url.endsWith('/health')) {
+        healthCalls += 1
+        if (healthCalls === 1) return ok({ ok: false, detail: 'Invalid or expired GitLab token (HTTP 401)' })
+        return ok({ ok: true, detail: 'octocat' })
+      }
+      if (url.endsWith('/code-source')) return ok(descriptor('gitlab'))
+      return { data: null, error: undefined, response: { status: 200 } }
+    })
+    postMock.mockImplementation(async () => created({ id: 'conn-new', name: 'Onboarding GitLab', connector_type_id: 'gitlab' }))
+    deleteMock.mockImplementation(async () => fail(500, 'delete down'))
+    patchMock.mockImplementation(async () => ok({ id: 'conn-new', name: 'Onboarding GitLab', connector_type_id: 'gitlab' }))
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-source-provider-gitlab"]').setValue(true)
+    await nextTick()
+
+    await connectNew(wrapper, 'glpat-wrong')
+    expect(deleteMock).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="first-run-wizard-source-connection-change"]').trigger('click')
@@ -1032,17 +1087,6 @@ describe('OnboardingSourceStep', () => {
       },
     })
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').text()).toContain('Onboarding GitLab')
-    await pickFirstRepository(wrapper)
-    expect(wrapper.emitted('update:selection')?.at(-1)).toEqual([{
-      kind: 'forge',
-      connectorId: 'conn-new',
-      provider: 'gitlab',
-      connectorTypeId: 'gitlab',
-      repository: 'group/project',
-      owner: null,
-      ref: 'main',
-      pullRequestNumber: null,
-    }])
   })
 
   it('classifies a 409 connector name collision as already_exists', async () => {
@@ -1242,6 +1286,7 @@ describe('OnboardingSourceStep', () => {
     postMock
       .mockImplementationOnce(async () => created({ id: 'conn-new', name: 'Onboarding GitHub', connector_type_id: 'github' }))
       .mockImplementationOnce(async () => created({ id: 'conn-2', name: 'Onboarding GitHub', connector_type_id: 'github' }))
+    deleteMock.mockImplementation(async () => fail(500, 'delete down'))
     patchMock.mockImplementation(async () => fail(404, 'Connector not found'))
     const wrapper = mountStep()
     await settle()

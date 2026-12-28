@@ -287,11 +287,14 @@ credential-free captured source selection for the goal flow (FAR-3588):
   example Azure Repos for Review a PR, which excludes
   `post_pull_request_review`) renders an unsupported-capability notice instead
   of the job scopes/form and never emits a complete selection. A failed
-  post-create health check leaves the created connector selected as the pending
-  rotation target: the corrected retry updates its credentials with
-  `PATCH /api/v1/connectors/{id}` rather than POSTing the fixed
-  `Onboarding <provider>` name again, and a 409 name collision is classified as
-  `already_exists` with its own message. Connection testing, success and error
+  post-create health/descriptor check discards the just-created connector
+  through `DELETE /api/v1/connectors/{id}` (best-effort with a console warning
+  on failure) and returns to the connect form with the failure shown, so the
+  corrected retry POSTs the fixed `Onboarding <provider>` name again without a
+  409 name collision; when that cleanup delete fails, the connector stays the
+  pending rotation target and the corrected retry updates its credentials with
+  `PATCH /api/v1/connectors/{id}` instead. A 409 name collision is classified
+  as `already_exists` with its own message. Connection testing, success and error
   feedback (with Retry and Change) render outside the connector-list loading or
   error gate, so a failed initial list load cannot hide connection feedback. A
   403 role refusal on connect shows a secret-free ask-admin state and clears the
@@ -350,9 +353,10 @@ credential-free captured source selection for the goal flow (FAR-3588):
   contract and `selectedSource` store state, and the live non-gating wiring in
   `FirstRunWizardActionScreen`/`FirstRunWizardModal`. Pre-PR review fixes:
   connection feedback renders outside the connector-list error/loading gate;
-  a failed post-create health check turns the corrected retry into a credential
-  rotation (`PATCH /api/v1/connectors/{id}`) and 409 is classified as
-  `already_exists`; restored selections are captured at setup and never wiped by
+  a failed post-create health/descriptor check discards the unverified connector
+  (falling back to `PATCH /api/v1/connectors/{id}` credential rotation when the
+  cleanup delete fails) and 409 is classified as `already_exists`; restored
+  selections are captured at setup and never wiped by
   the immediate null emit while restore is pending (including remount); the
   FAR-3565 descriptor's declared capabilities and terminology drive the picker,
   scope labels and goal/provider gating (Azure Repos cannot run Review a PR and
