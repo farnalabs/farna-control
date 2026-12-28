@@ -437,6 +437,13 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
+        "path": "/api/v1/variant-groups/{group_id}/restore",
+        "method": "post",
+        "operation_id": "restore_group_api_v1_variant_groups__group_id__restore_post",
+        "seed": "deleted_variant_group",
+        "no_request_body": True,
+    },
+    {
         # FAR-2934 changed ``receive_webhook`` (push_mode validation + audit).
         # The route declares no requestBody (it parses ``Request`` manually) and
         # an inline 202 response, so this live case seeds a real webhook trigger
@@ -2634,6 +2641,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "feedback_handler_type": "human",
         "check_gap": None,
         "correction_run_id": None,
+    },
+    "/api/v1/variant-groups/{group_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000034",
+        "pipeline_id": "00000000-0000-0000-0000-000000000033",
+        "name": "baseline comparison",
+        "description": None,
+        "variants": [{"snapshot_id": "00000000-0000-0000-0000-000000000022", "name": "baseline"}],
+        "selection_strategy": "weighted",
+        "run_count": 0,
+        "max_concurrent_runs": 5,
+        "degraded_checks": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/variant-groups/{group_id}/run": {
         "run_id": "00000000-0000-0000-0000-000000000030",
@@ -6321,7 +6341,10 @@ async def _seed_run_start(
     )
     assert group.status_code == 201, f"seed POST /api/v1/variant-groups -> {group.status_code}: {group.text}"
     group_id = group.json()["id"]
-    if seed == "variant_group":
+    if seed == "deleted_variant_group":
+        deleted = await client.delete(f"/api/v1/variant-groups/{group_id}", headers=headers)
+        assert deleted.status_code == 204, f"seed DELETE variant group -> {deleted.status_code}: {deleted.text}"
+    if seed in {"variant_group", "deleted_variant_group"}:
         return url.replace("{group_id}", group_id)
 
     assert seed == "variant_batch", f"unknown seed {seed!r}"
