@@ -26,6 +26,7 @@ from farna.core.sandbox_floor import (
     DirectEgressProbeOutcome,
     FloorMount,
     FloorNetworkSpec,
+    FloorPropertyResult,
     SandboxFloorProperty,
     SandboxFloorReport,
     SandboxFloorSpec,
@@ -402,6 +403,20 @@ def test_assert_floor_met_refuses_an_empty_report() -> None:
     assert "floor inspection report is empty" in str(exc.value)
 
 
+def test_assert_floor_met_lists_each_missing_property_once() -> None:
+    report = SandboxFloorReport(
+        results=(
+            FloorPropertyResult(container_role=ROLE_JOB, property="immutable_image", met=False, detail="job detail"),
+            FloorPropertyResult(container_role=ROLE_SIDECAR, property="immutable_image", met=False, detail="sidecar detail"),
+        )
+    )
+    with pytest.raises(SandboxFloorViolation) as exc:
+        assert_floor_met(report)
+    message = str(exc.value)
+    assert "(missing: immutable_image)" in message
+    assert "immutable_image, immutable_image" not in message
+
+
 def test_inspect_fails_immutable_image_for_each_mismatch() -> None:
     for config_image, image_id in (
         ("redis:8-alpine", _IMAGE_DIGEST),
@@ -434,6 +449,15 @@ def test_inspect_fails_read_only_policy_for_each_mismatch() -> None:
     _assert_fails_naming(_inspect(job_probes=replace(_probes(), policy_bundle_sha256="0" * 64)), "read_only_policy")
 
 
+def test_inspect_pins_the_baked_bundle_when_a_spec_checksum_is_mutated() -> None:
+    mutated_checksum = "0" * 64
+    spec = _mutated_job_spec(policy_bundle_sha256=mutated_checksum)
+    probes = replace(_probes(), policy_bundle_sha256=mutated_checksum)
+    report = _inspect(spec=spec, job_probes=probes)
+    assert report.met is False
+    _assert_fails_naming(report, "read_only_policy")
+
+
 def test_inspect_fails_non_root_execution_for_config_and_probe_mismatches() -> None:
     snapshot = _snapshot("job-1")
     snapshot["Config"]["User"] = "0:0"
@@ -451,6 +475,14 @@ def test_inspect_fails_no_ambient_credentials_for_env_and_probe_leaks() -> None:
     _assert_fails_naming(_inspect(job_probes=probes), "no_ambient_provider_credentials")
 
     _assert_fails_naming(_inspect(job_probes=replace(_probes(), proc1_environ_lines=())), "no_ambient_provider_credentials")
+
+
+def test_inspect_honours_a_spec_declared_forbidden_secret_without_a_caller_argument() -> None:
+    snapshot = _snapshot("job-1")
+    snapshot["Config"]["Env"] = ["SAFE_VAR=value", f"NEUTRAL_VAR={_SECRET}"]
+    report = _inspect(job_snapshot=snapshot, secret_values=())
+    assert report.met is False
+    _assert_fails_naming(report, "no_ambient_provider_credentials")
 
 
 def test_inspect_tolerates_malformed_config_env_entries_when_process_env_is_clean() -> None:
@@ -490,6 +522,64 @@ def test_inspect_fails_mediated_egress_for_network_and_probe_mismatches() -> Non
     )
     _assert_fails_naming(_inspect(job_probes=replace(_probes(), direct_egress_outcome=DirectEgressProbeOutcome.ALLOWED)), "mediated_egress")
     _assert_fails_naming(_inspect(job_probes=replace(_probes(), direct_egress_outcome=DirectEgressProbeOutcome.PROBE_ERROR)), "mediated_egress")
+
+
+@pytest.mark.parametrize(
+    ("job_id", "sidecar_id", "network_ids"),
+    [
+        ("job-1", "job-1", ("job-1",)),
+        ("", "sidecar-1", ("", "sidecar-1")),
+        ("job-1", "", ("job-1", "")),
+        ("", "", ("",)),
+    ],
+    ids=["duplicated-snapshot", "empty-job-id", "empty-sidecar-id", "both-empty"],
+)
+def test_inspect_fails_mediated_egress_unless_job_and_sidecar_ids_are_distinct_and_present(
+    job_id: str,
+    sidecar_id: str,
+    network_ids: tuple[str, ...],
+) -> None:
+    network_snapshot = {"Name": _NETWORK, "Internal": True, "Containers": {container_id: {} for container_id in network_ids}}
+    report = inspect_sandbox_floor(
+        spec=_build_spec(),
+        job_snapshot=_snapshot(job_id),
+        job_probes=_probes(),
+        sidecar_snapshot=_snapshot(sidecar_id),
+        sidecar_probes=_probes(),
+        network_snapshot=network_snapshot,
+    )
+    assert report.met is False
+    _assert_fails_naming(report, "mediated_egress")
+
+
+def _assert_sidecar_only_violation(report: SandboxFloorReport, prop: str) -> None:
+    assert report.met is False
+    assert {result.container_role for result in report.missing} == {ROLE_SIDECAR}
+    assert {result.property for result in report.missing} == {prop}
+    assert all(result.met for result in report.results if result.container_role == ROLE_JOB)
+    _assert_fails_naming(report, prop)
+
+
+def test_inspect_reports_sidecar_only_violations_for_the_sidecar_role() -> None:
+    immutable = _snapshot("sidecar-1")
+    immutable["Image"] = "sha256:" + "d" * 64
+    _assert_sidecar_only_violation(_inspect(sidecar_snapshot=immutable), "immutable_image")
+
+    _assert_sidecar_only_violation(
+        _inspect(sidecar_probes=replace(_probes(), policy_bundle_sha256="0" * 64)),
+        "read_only_policy",
+    )
+    _assert_sidecar_only_violation(
+        _inspect(sidecar_probes=replace(_probes(), proc1_environ_lines=("SAFE_VAR=value", f"NEUTRAL_VAR={_SECRET}"))),
+        "no_ambient_provider_credentials",
+    )
+    _assert_sidecar_only_violation(
+        _inspect(sidecar_probes=replace(_probes(), direct_egress_outcome=DirectEgressProbeOutcome.ALLOWED)),
+        "mediated_egress",
+    )
+    restricted = _snapshot("sidecar-1")
+    restricted["Mounts"][0]["Source"] = "/other/host/file"
+    _assert_sidecar_only_violation(_inspect(sidecar_snapshot=restricted), "restricted_mounts")
 
 
 def test_inspect_fails_restricted_mounts_for_extra_and_misconfigured_mounts() -> None:

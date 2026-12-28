@@ -55,11 +55,12 @@ from farna.policy_bundle_pin import BAKED_CONTROL_PLANE_POLICY_BUNDLE
 
 pytestmark = pytest.mark.integration
 
-#: ``redis:8-alpine`` is present on the Docker engine and declares no image
-#: VOLUME, so the container's only host-backed mount can be the single read-only
-#: policy bundle file required by ``restricted_mounts``. Images such as
-#: ``postgres:16-alpine`` declare an anonymous volume at container create.
+#: ``redis:8-alpine`` declares no image VOLUME and is pulled when absent, so
+#: the container's only host-backed mount can be the single read-only policy
+#: bundle file required by ``restricted_mounts``. Images such as
+#: ``postgres:16-alpine`` and ``redis:7-alpine`` declare an anonymous VOLUME.
 _IMAGE_TAG = "redis:8-alpine"
+_IMAGE_PULL_TIMEOUT_SECONDS = 300.0
 _PROVIDER_SECRET = "sk-live-base-cell-sandbox-floor-provider-secret"
 _EXEC_TIMEOUT_SECONDS = 15
 _CLEANUP_TIMEOUT_SECONDS = 30
@@ -190,7 +191,13 @@ def _env_map(lines: tuple[str, ...]) -> dict[str, str]:
 
 
 async def _resolve_local_image(docker: aiodocker.Docker) -> tuple[str, str]:
-    info = await docker.images.inspect(_IMAGE_TAG)
+    try:
+        info = await docker.images.inspect(_IMAGE_TAG)
+    except aiodocker.exceptions.DockerError as exc:
+        if exc.status != 404:
+            raise
+        await asyncio.wait_for(docker.images.pull(_IMAGE_TAG), timeout=_IMAGE_PULL_TIMEOUT_SECONDS)
+        info = await docker.images.inspect(_IMAGE_TAG)
     image_digest = str(info["Id"])
     repo_digests = info.get("RepoDigests") or []
     assert repo_digests, f"local image {_IMAGE_TAG} must have a repo digest for digest-pinned floor start"
@@ -345,13 +352,11 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
             assert {result.container_role for result in report.results} == {ROLE_JOB, ROLE_SIDECAR}
             assert [result.property for result in report.results] == list(SANDBOX_FLOOR_PROPERTIES) * 2
 
-            # Live observations behind immutable_image.
             assert job_snapshot["Config"]["Image"] == image_ref
             assert job_snapshot["Image"] == image_digest
             assert sidecar_snapshot["Config"]["Image"] == image_ref
             assert sidecar_snapshot["Image"] == image_digest
 
-            # Live observations behind read_only_policy.
             assert job_snapshot["HostConfig"]["ReadonlyRootfs"] is True
             assert sidecar_snapshot["HostConfig"]["ReadonlyRootfs"] is True
             assert job_probes.root_write_blocked is True
@@ -361,15 +366,14 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
             assert job_probes.policy_bundle_sha256 == SANDBOX_FLOOR_POLICY_BUNDLE_SHA256
             assert sidecar_probes.policy_bundle_sha256 == SANDBOX_FLOOR_POLICY_BUNDLE_SHA256
 
-            # Live observations behind non_root_execution.
             assert job_probes.id_uid == 1001
             assert job_probes.id_gid == 1001
             assert sidecar_probes.id_uid == 1001
             assert sidecar_probes.id_gid == 1001
 
-            # Live observations behind mediated_egress: the same target listener
-            # is reachable from the non-internal control container, and blocked
-            # (not a probe error) from both internal-only floor containers.
+            # The same target listener is reachable from the non-internal
+            # control container and blocked (not a probe error) from both
+            # internal-only floor containers.
             assert network_snapshot["Internal"] is True
             assert control_egress_outcome is DirectEgressProbeOutcome.ALLOWED
             assert job_probes.direct_egress_outcome is DirectEgressProbeOutcome.BLOCKED
@@ -377,7 +381,6 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
             assert list(job_snapshot["NetworkSettings"]["Networks"].keys()) == [network_name]
             assert list(sidecar_snapshot["NetworkSettings"]["Networks"].keys()) == [network_name]
 
-            # Live observations behind restricted_mounts.
             assert len(job_snapshot["Mounts"]) == 1
             assert len(sidecar_snapshot["Mounts"]) == 1
             assert job_snapshot["Mounts"][0]["Destination"] == SANDBOX_FLOOR_POLICY_BUNDLE_PATH
@@ -387,7 +390,6 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
             assert "docker.sock" not in job_probes.mountinfo
             assert "docker.sock" not in sidecar_probes.mountinfo
 
-            # The seeded provider secret appears nowhere and the credential guard agrees.
             for snapshot, probes in ((job_snapshot, job_probes), (sidecar_snapshot, sidecar_probes)):
                 assert _PROVIDER_SECRET not in str(snapshot)
                 assert _PROVIDER_SECRET not in str(probes)

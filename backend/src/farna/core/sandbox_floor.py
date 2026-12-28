@@ -628,7 +628,7 @@ def assert_floor_met(report: SandboxFloorReport) -> None:
     if not missing:
         return
     first = missing[0]
-    missing_names = ", ".join(report.missing_properties)
+    missing_names = ", ".join(dict.fromkeys(report.missing_properties))
     raise SandboxFloorViolation(first.property, f"{first.detail} (missing: {missing_names})", first.container_role)
 
 
@@ -713,7 +713,7 @@ def _inspect_read_only_policy(role: str, spec: ContainerFloorSpec, snapshot: Map
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "a write to the root filesystem succeeded")
     if not probes.policy_write_blocked:
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "a write to the policy bundle succeeded")
-    if probes.policy_bundle_sha256 != spec.policy_bundle_sha256:
+    if probes.policy_bundle_sha256 != SANDBOX_FLOOR_POLICY_BUNDLE_SHA256:
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "policy bundle content does not match the pinned baked digest")
     return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, True, "read-only root filesystem and read-only pinned policy bundle")
 
@@ -770,6 +770,8 @@ def _inspect_mediated_egress(
         return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, False, "network inspect does not match the internal per-run network")
     if network_snapshot.get("Internal") is not True:
         return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, False, "per-run network is not marked internal")
+    if len(expected_peer_ids) != 2 or "" in expected_peer_ids:
+        return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, False, "network peers require distinct non-empty job and sidecar container ids")
     if _network_container_ids(network_snapshot) != expected_peer_ids:
         return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, False, "network peers are not exactly the job container and sidecar")
     if probes.direct_egress_outcome == DirectEgressProbeOutcome.PROBE_ERROR:
@@ -815,11 +817,12 @@ def _inspect_container_floor(
     expected_peer_ids: frozenset[str],
     secret_values: Sequence[str],
 ) -> tuple[FloorPropertyResult, ...]:
+    effective_secret_values = tuple(dict.fromkeys((*spec.forbidden_secret_values, *secret_values)))
     return (
         _inspect_immutable_image(role, spec, snapshot),
         _inspect_read_only_policy(role, spec, snapshot, probes),
         _inspect_non_root_execution(role, snapshot, probes),
-        _inspect_no_ambient_credentials(role, snapshot, probes, secret_values),
+        _inspect_no_ambient_credentials(role, snapshot, probes, effective_secret_values),
         _inspect_mediated_egress(role, spec, snapshot, probes, network_snapshot, expected_peer_ids),
         _inspect_restricted_mounts(role, spec, snapshot, probes),
     )
@@ -835,7 +838,13 @@ def inspect_sandbox_floor(
     network_snapshot: Mapping[str, Any],
     secret_values: Sequence[str] = (),
 ) -> SandboxFloorReport:
-    """Inspect live Docker snapshots and probe outputs for the six floor properties."""
+    """Inspect live Docker snapshots and probe outputs for the six floor properties.
+
+    Each container role is inspected against the union of its spec-declared
+    forbidden secret values and the caller-supplied ``secret_values``.
+    Mediated egress requires the job and sidecar snapshots to carry distinct
+    non-empty container ids.
+    """
     expected_peer_ids = frozenset((_snapshot_id(job_snapshot), _snapshot_id(sidecar_snapshot)))
     results = (
         *_inspect_container_floor(ROLE_JOB, spec.job, job_snapshot, job_probes, network_snapshot, expected_peer_ids, secret_values),
