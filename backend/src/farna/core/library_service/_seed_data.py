@@ -35,6 +35,7 @@ _SEED_COUNCIL_MEDIATOR = "council-mediator"
 _SEED_DECISION_AGENT = "decision-agent"
 _SEED_FIXER_BASE = "fixer-base"
 _SEED_HARNESS_GUIDANCE = "harness-guidance"
+_SEED_HARNESS_LAUNCH_COMMAND = "opencode run --model {{ model }}"
 _SEED_HARNESS_OPENCODEV1 = "harness:opencodev1"
 _SEED_HARNESS_ROLE = "harness-role"
 _SEED_HITL_GATE = "hitl-gate"
@@ -42,28 +43,22 @@ _SEED_IMPLEMENTER_BASE = "implementer-base"
 _SEED_ISSUE_TRIAGE_AGENT = "issue-triage-agent"
 _SEED_LICENSE_CHECKER_AGENT = "license-checker-agent"
 _SEED_MEMBER_1 = "member-1"
-_SEED_PNPM_EXEC_ESLINT = "pnpm exec eslint ."
-_SEED_PNPM_EXEC_VITEST_RUN = "pnpm exec vitest run"
-_SEED_PNPM_EXEC_VUE_TSC_NOEMIT = "pnpm exec vue-tsc --noEmit"
 _SEED_PRD_INPUT = "prd-input"
 _SEED_PROMPT_TO_PR = "prompt-to-pr"
 _SEED_PR_DESCRIPTION = "pr-description"
 _SEED_PR_DESCRIPTION_AGENT = "pr-description-agent"
 _SEED_PR_REVIEW_AGENT = "pr-review-agent"
 _SEED_PR_REVIEW_DECISION = "pr-review-decision"
-_SEED_PYTHON_M_PYTEST = "python -m pytest"
 _SEED_RELEASE_NOTES = "release-notes"
 _SEED_RELEASE_NOTES_AGENT = "release-notes-agent"
 _SEED_RELEASE_NOTES_WRITER = "release-notes-writer"
 _SEED_REMEDIATION_AGENT = "remediation-agent"
 _SEED_REVIEWER_BASE = "reviewer-base"
-_SEED_RUFF_CHECK = "ruff check ."
 _SEED_RUNBOOK_MATCHER = "runbook-matcher"
 _SEED_SEVERITY_CLASSIFIER = "severity-classifier"
 _SEED_SIMPLEST_WORKFLOW = "simplest-workflow"
 _SEED_SPEC_IMPLEMENTER = "spec-implementer"
 _SEED_TRIAGE_APPLY = "triage-apply"
-_SEED_UV_RUN_MYPY = "uv run mypy ."
 
 # Fixed sentinel used as organisation_id for built-in primitives.
 BUILTIN_ORG_ID: uuid.UUID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -371,7 +366,7 @@ _ACCESSIBILITY_REVIEW_LENS_BODY = (
 _PYTHON_IMPLEMENTATION_GUIDANCE_BODY = (
     "Python implementation guidance:\n"
     "- Use pytest as the primary test runner and add or update tests beside the behaviour you change.\n"
-    "- Run ruff check, ruff format --check and mypy on the changed modules before reporting.\n"
+    "- Run python -m pytest, ruff check ., ruff format --check . and uv run mypy . on the changed modules before reporting.\n"
     "- Annotate public functions and use explicit container types so static checking stays clean.\n"
     "- Follow FastAPI dependency injection and Pydantic request and response models, validating input at the boundary.\n"
     "- Use parameterised SQL with the async PostgreSQL driver and keep tenant scoping inside the transaction.\n"
@@ -390,12 +385,12 @@ _PYTHON_FIX_GUIDANCE_BODY = (
     "- Reproduce the failing check first and map the reported failure to the smallest root-cause change.\n"
     "- Keep the fix inside the reported scope and never edit, skip or delete tests to pass.\n"
     "- Re-run the failing test or check and report the exact result.\n"
-    "- Run ruff and mypy on the changed modules and fix the findings rather than suppressing them.\n"
+    "- Run python -m pytest, ruff check ., ruff format --check . and uv run mypy . on the changed modules and fix the findings rather than suppressing them.\n"
 )
 _VUE_TYPESCRIPT_IMPLEMENTATION_GUIDANCE_BODY = (
     "TypeScript and Vue implementation guidance:\n"
     "- Use vitest as the primary test runner and keep tests beside the changed component or module.\n"
-    "- Run eslint and vue-tsc --noEmit on the changed workspace before reporting.\n"
+    "- Run pnpm exec vitest run, pnpm exec eslint . and pnpm exec vue-tsc --noEmit on the changed workspace before reporting.\n"
     "- Prefer Vue 3 script setup with typed props and emits, and keep component state minimal.\n"
     "- Avoid any and type component boundaries and shared helpers explicitly.\n"
     "- Keep user-facing strings in locale files and give every interactive element an accessible name.\n"
@@ -417,7 +412,7 @@ _VUE_TYPESCRIPT_FIX_GUIDANCE_BODY = (
     "- Reproduce the failing test, lint or type check first and map the reported failure to the smallest root-cause change.\n"
     "- Keep the fix inside the reported scope and never edit, skip or delete tests to pass.\n"
     "- Re-run the failing check and report the exact result.\n"
-    "- Run vitest, eslint and vue-tsc on the changed workspace and fix findings rather than suppressing them.\n"
+    "- Run pnpm exec vitest run, pnpm exec eslint . and pnpm exec vue-tsc --noEmit on the changed workspace and fix findings rather than suppressing them.\n"
 )
 
 
@@ -636,7 +631,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             "harness": "opencodev1",
             "model_class": "builder",
             "prompt_template": "Use the role and guidance snippets to review the change, then report findings.",
-            "agent_commands": ["opencode run --model {{ model }}"],
+            "agent_commands": [_SEED_HARNESS_LAUNCH_COMMAND],
             "permissions_json": {"read": "allow", "edit": "ask"},
             "required_environment_capabilities": [_SEED_HARNESS_OPENCODEV1],
             "connector_type_refs": [],
@@ -799,12 +794,12 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="agent",
         name="Python Implementer",
         slug="python-implementer",
-        description=("Executable harness Implementer specialization for Python services. Extends implementer-base v1 and adds pytest, ruff and mypy conventions, FastAPI and PostgreSQL guidance, the SQL and security review lenses, a Python implementation skill and stack check commands."),
+        description=("Executable harness Implementer specialization for Python services. Extends implementer-base v1 and adds pytest, ruff and mypy conventions, FastAPI and PostgreSQL guidance, the SQL and security review lenses, a Python implementation skill and stack check guidance."),
         content_json=_specialization_content(
             slug="python-implementer",
             base_slug=_SEED_IMPLEMENTER_BASE,
             prompt_template=("You are the Python Implementer. Apply the inherited Implementer contract with the Python guidance to implement the requested change, run the Python checks, and report the evidence."),
-            agent_commands=[_SEED_PYTHON_M_PYTEST, _SEED_RUFF_CHECK, "ruff format --check .", _SEED_UV_RUN_MYPY],
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -831,8 +826,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "description: Implement a Python change with pytest, ruff and mypy checks.\n"
                 "---\n"
                 "\n"
-                "Inspect the surrounding Python code and tests, make the smallest complete change, run pytest, ruff and "
-                "mypy on the affected modules, and report the observed results.\n"
+                "Inspect the surrounding Python code and tests, make the smallest complete change, run python -m pytest, "
+                "ruff check ., ruff format --check . and uv run mypy . on the affected modules, and report the observed results.\n"
             ),
         ),
         tags=["agent", "harness", "specialization", "python", "implementer"],
@@ -843,13 +838,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         name="Python Reviewer",
         slug="python-reviewer",
         description=(
-            "Executable harness Reviewer specialization for Python services. Extends reviewer-base v1 and adds Python correctness and typing lenses, the reusable security and SQL migration lenses, a Python review skill and stack check commands while keeping the inherited read-only permissions."
+            "Executable harness Reviewer specialization for Python services. Extends reviewer-base v1 and adds Python correctness and typing lenses, the reusable security and SQL migration lenses, a Python review skill and stack check guidance while keeping the inherited read-only permissions."
         ),
         content_json=_specialization_content(
             slug="python-reviewer",
             base_slug=_SEED_REVIEWER_BASE,
             prompt_template=("You are the Python Reviewer. Apply the inherited Reviewer contract and the Python review lenses to inspect the change without editing it, and return the structured verdict."),
-            agent_commands=[_SEED_PYTHON_M_PYTEST, _SEED_RUFF_CHECK, _SEED_UV_RUN_MYPY],
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
                 "write": "deny",
@@ -881,7 +876,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "description: Review a Python change with correctness, typing, security and SQL lenses.\n"
                 "---\n"
                 "\n"
-                "Read the change and its tests, check behaviour, typing, security and SQL or migration risk, do not edit "
+                "Read the change and its tests, run the stack checks (python -m pytest, ruff check ., uv run mypy .) when "
+                "useful to evidence a finding, check behaviour, typing, security and SQL or migration risk, do not edit "
                 "the code, and return the structured verdict with evidence behind each finding.\n"
             ),
         ),
@@ -892,12 +888,12 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         primitive_type="agent",
         name="Python Fixer",
         slug="python-fixer",
-        description=("Executable harness Fixer specialization for Python services. Extends fixer-base v1 and adds Python fix guidance that maps CI and test failures to minimal safe fixes, the reusable security and SQL migration lenses, a Python fix skill and stack check commands."),
+        description=("Executable harness Fixer specialization for Python services. Extends fixer-base v1 and adds Python fix guidance that maps CI and test failures to minimal safe fixes, the reusable security and SQL migration lenses, a Python fix skill and stack check guidance."),
         content_json=_specialization_content(
             slug="python-fixer",
             base_slug=_SEED_FIXER_BASE,
             prompt_template=("You are the Python Fixer. Apply the inherited Fixer contract and the Python fix guidance to diagnose the reported failure, apply the smallest safe fix, and report the result."),
-            agent_commands=[_SEED_PYTHON_M_PYTEST, _SEED_RUFF_CHECK, _SEED_UV_RUN_MYPY],
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -925,7 +921,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "---\n"
                 "\n"
                 "Reproduce the reported Python failure, diagnose the root cause from the output, change only the code "
-                "the failure requires, keep existing tests intact, and re-run the failing check.\n"
+                "the failure requires, keep existing tests intact, and re-run the failing check with the stack checks "
+                "(python -m pytest, ruff check ., ruff format --check ., uv run mypy .).\n"
             ),
         ),
         tags=["agent", "harness", "specialization", "python", "fixer"],
@@ -938,13 +935,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         description=(
             "Executable harness Implementer specialization for TypeScript and Vue applications. Extends "
             "implementer-base v1 and adds vitest, eslint and vue-tsc conventions, Vue 3 guidance, the accessibility "
-            "and security review lenses, a TypeScript and Vue implementation skill and stack check commands."
+            "and security review lenses, a TypeScript and Vue implementation skill and stack check guidance."
         ),
         content_json=_specialization_content(
             slug="vue-typescript-implementer",
             base_slug=_SEED_IMPLEMENTER_BASE,
             prompt_template=("You are the TypeScript and Vue Implementer. Apply the inherited Implementer contract with the TypeScript and Vue guidance to implement the requested change, run the frontend checks, and report the evidence."),
-            agent_commands=[_SEED_PNPM_EXEC_VITEST_RUN, _SEED_PNPM_EXEC_ESLINT, _SEED_PNPM_EXEC_VUE_TSC_NOEMIT],
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -972,7 +969,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "---\n"
                 "\n"
                 "Inspect the surrounding components, composables and tests, make the smallest complete change, run "
-                "vitest, eslint and vue-tsc on the affected workspace, and report the observed results.\n"
+                "pnpm exec vitest run, pnpm exec eslint . and pnpm exec vue-tsc --noEmit on the affected workspace, and "
+                "report the observed results.\n"
             ),
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "implementer"],
@@ -985,13 +983,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         description=(
             "Executable harness Reviewer specialization for TypeScript and Vue applications. Extends reviewer-base v1 "
             "and adds TypeScript and Vue correctness and frontend performance lenses, the reusable accessibility and "
-            "security lenses, a TypeScript and Vue review skill and stack check commands while keeping read-only permissions."
+            "security lenses, a TypeScript and Vue review skill and stack check guidance while keeping read-only permissions."
         ),
         content_json=_specialization_content(
             slug="vue-typescript-reviewer",
             base_slug=_SEED_REVIEWER_BASE,
             prompt_template=("You are the TypeScript and Vue Reviewer. Apply the inherited Reviewer contract and the frontend review lenses to inspect the change without editing it, and return the structured verdict."),
-            agent_commands=[_SEED_PNPM_EXEC_VITEST_RUN, _SEED_PNPM_EXEC_ESLINT, _SEED_PNPM_EXEC_VUE_TSC_NOEMIT],
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
                 "write": "deny",
@@ -1023,8 +1021,10 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "description: Review a TypeScript or Vue change with accessibility and performance lenses.\n"
                 "---\n"
                 "\n"
-                "Read the change and its tests, check component behaviour, typing, accessibility, performance and "
-                "security, do not edit the code, and return the structured verdict with evidence behind each finding.\n"
+                "Read the change and its tests, run the stack checks (pnpm exec vitest run, pnpm exec eslint ., "
+                "pnpm exec vue-tsc --noEmit) when useful to evidence a finding, check component behaviour, typing, "
+                "accessibility, performance and security, do not edit the code, and return the structured verdict with "
+                "evidence behind each finding.\n"
             ),
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "reviewer"],
@@ -1037,13 +1037,13 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         description=(
             "Executable harness Fixer specialization for TypeScript and Vue applications. Extends fixer-base v1 and "
             "adds frontend fix guidance that maps CI, type and test failures to minimal safe fixes, the reusable "
-            "accessibility and security lenses, a TypeScript and Vue fix skill and stack check commands."
+            "accessibility and security lenses, a TypeScript and Vue fix skill and stack check guidance."
         ),
         content_json=_specialization_content(
             slug="vue-typescript-fixer",
             base_slug=_SEED_FIXER_BASE,
             prompt_template=("You are the TypeScript and Vue Fixer. Apply the inherited Fixer contract and the frontend fix guidance to diagnose the reported failure, apply the smallest safe fix, and report the result."),
-            agent_commands=[_SEED_PNPM_EXEC_VITEST_RUN, _SEED_PNPM_EXEC_ESLINT, _SEED_PNPM_EXEC_VUE_TSC_NOEMIT],
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
             permissions_json={
                 "read": "allow",
                 "write": "allow",
@@ -1071,7 +1071,8 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "---\n"
                 "\n"
                 "Reproduce the reported frontend failure, diagnose the root cause from the output, change only the code "
-                "the failure requires, keep existing tests intact, and re-run the failing check.\n"
+                "the failure requires, keep existing tests intact, and re-run the failing check with the stack checks "
+                "(pnpm exec vitest run, pnpm exec eslint ., pnpm exec vue-tsc --noEmit).\n"
             ),
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "fixer"],

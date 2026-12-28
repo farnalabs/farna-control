@@ -14,16 +14,16 @@ Each base is a `kind: harness` agent version at `agent_version: 1` with `agent_v
 
 ## Built-in stack specializations
 
-Six executable harness specializations ship in the same built-in catalogue. Each extends exactly one published base version (`v1`) through the portable `extends: {agent: <base-slug>, version: 1}` reference in its seed content, and materialisation resolves that reference to `parent_version_id` when the base version already exists in the organisation. The child sets its own stack prompt, snippets, skill file, commands and permission refinements; it does not copy the base role prompt, work contract or role guidance, which are inherited through composition.
+Six executable harness specializations ship in the same built-in catalogue. Each extends exactly one published base version (`v1`) through the portable `extends: {agent: <base-slug>, version: 1}` reference in its seed content, and materialisation resolves that reference to `parent_version_id` when the base version already exists in the organisation. The child sets its own stack prompt, snippets, skill file, the harness launch `agent_commands` (`opencode run --model {{ model }}`) and permission refinements. The stack check commands live in the stack guidance and skill, never in `agent_commands`, because `agent_commands` is the command the sandbox runs to launch the harness. The child does not copy the base role prompt, work contract or role guidance, which are inherited through composition.
 
 | Slug | Name | Extends | Stack additions |
 |---|---|---|---|
-| `python-implementer` | Python Implementer | `implementer-base` v1 | pytest, ruff and mypy guidance, FastAPI and PostgreSQL conventions, SQL and security lenses, Python implementation skill and check commands |
-| `python-reviewer` | Python Reviewer | `reviewer-base` v1 | Python correctness and typing lenses, SQL and security lenses, Python review skill and check commands |
-| `python-fixer` | Python Fixer | `fixer-base` v1 | Python failure-to-fix guidance, SQL and security lenses, Python fix skill and check commands |
-| `vue-typescript-implementer` | TypeScript/Vue Implementer | `implementer-base` v1 | vitest, eslint and vue-tsc guidance, Vue 3 conventions, accessibility and security lenses, TypeScript and Vue implementation skill and check commands |
-| `vue-typescript-reviewer` | TypeScript/Vue Reviewer | `reviewer-base` v1 | TypeScript and Vue correctness lens, frontend performance lens, accessibility and security lenses, TypeScript and Vue review skill and check commands |
-| `vue-typescript-fixer` | TypeScript/Vue Fixer | `fixer-base` v1 | frontend failure-to-fix guidance, accessibility and security lenses, TypeScript and Vue fix skill and check commands |
+| `python-implementer` | Python Implementer | `implementer-base` v1 | pytest, ruff and mypy guidance, FastAPI and PostgreSQL conventions, SQL and security lenses, Python implementation skill and stack check guidance |
+| `python-reviewer` | Python Reviewer | `reviewer-base` v1 | Python correctness and typing lenses, SQL and security lenses, Python review skill and stack check guidance |
+| `python-fixer` | Python Fixer | `fixer-base` v1 | Python failure-to-fix guidance, SQL and security lenses, Python fix skill and stack check guidance |
+| `vue-typescript-implementer` | TypeScript/Vue Implementer | `implementer-base` v1 | vitest, eslint and vue-tsc guidance, Vue 3 conventions, accessibility and security lenses, TypeScript and Vue implementation skill and stack check guidance |
+| `vue-typescript-reviewer` | TypeScript/Vue Reviewer | `reviewer-base` v1 | TypeScript and Vue correctness lens, frontend performance lens, accessibility and security lenses, TypeScript and Vue review skill and stack check guidance |
+| `vue-typescript-fixer` | TypeScript/Vue Fixer | `fixer-base` v1 | frontend failure-to-fix guidance, accessibility and security lenses, TypeScript and Vue fix skill and stack check guidance |
 
 All six specializations are `kind: harness`, `is_executable: true`, `harness: opencodev1`, `model_class: builder`, declare the `harness:opencodev1` capability and follow the base role permission posture. Reviewer specializations keep `edit` and `write` denied and narrow `mcp` to `deny`; implementer and fixer specializations keep the inherited edit and write posture.
 
@@ -40,7 +40,7 @@ The seed snippets for a shared lens carry the same slug, version and body wherev
 To add a further stack, keep the one-parent rule and add only stack-specific material:
 
 1. Add the stack guidance snippets (reuse the shared lens snippets above rather than redefining them) and one skill file per specialization in `backend/src/farna/core/library_service/_seed_data.py`.
-2. Add the three agent seeds (`<stack>-implementer`, `<stack>-reviewer`, `<stack>-fixer`) with new deterministic seed ids, `is_executable: true`, the exact `extends: {agent: <role>-base, version: 1}` reference, stack commands, `harness:opencodev1`, `model_class: builder` and the `harness:opencodev1` capability. Do not include the base role or work-contract snippets, and refine permissions only in the narrowing direction.
+2. Add the three agent seeds (`<stack>-implementer`, `<stack>-reviewer`, `<stack>-fixer`) with new deterministic seed ids, `is_executable: true`, the exact `extends: {agent: <role>-base, version: 1}` reference, the harness launch `agent_commands` (`["opencode run --model {{ model }}"]`), `harness:opencodev1`, `model_class: builder` and the `harness:opencodev1` capability. Put stack check commands in the stack guidance and skill, not in `agent_commands`. Do not include the base role or work-contract snippets, and refine permissions only in the narrowing direction.
 3. Add the seeds to the catalogue counts and id pins, and add seed, composition, permission and round-trip tests in `backend/tests/unit/core/test_agent_role_blueprints.py` and `backend/tests/unit/library_service/test_catalogue_naming.py`.
 4. Materialise the base version before the child version; the child's `extends` resolves through the parent link at publish time. Do not add a second parent for a cross-cutting concern and do not duplicate a base snippet body in the child.
 
@@ -70,9 +70,9 @@ A second parent is not supported. Cross-cutting lenses such as security review, 
 
 A specialization adds only its stack-specific material:
 
-- snippets or guidance for stack conventions and checks, including cross-cutting lenses;
-- skill files for stack-specific review or implementation procedures;
-- stack-specific commands;
+- snippets or guidance for stack conventions and check commands, including cross-cutting lenses;
+- skill files for stack-specific review or implementation procedures, including the stack check commands;
+- the harness launch `agent_commands` (`opencode run --model {{ model }}`), the command the sandbox runs to start the harness — never a test or lint command;
 - the required environment capabilities and model class the specialization needs;
 - permission refinements that tighten the inherited role posture.
 
@@ -100,7 +100,7 @@ POST /api/v1/agents/{specialization_agent_id}/versions
   "prompt_template": "Review the change using the inherited Reviewer contract and the Python guidance.",
   "required_environment_capabilities": ["harness:opencodev1"],
   "permissions_json": {"shell": "deny"},
-  "agent_commands": ["run the stack checks"],
+  "agent_commands": ["opencode run --model {{ model }}"],
   "snippets": [
     {
       "mode": "include",

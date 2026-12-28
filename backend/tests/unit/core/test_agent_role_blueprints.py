@@ -47,6 +47,8 @@ from tests.unit.api.farna_agents_db import (
 _BLUEPRINT_SLUGS = ("implementer-base", "reviewer-base", "fixer-base")
 _BASE_ROLE_POSTURE = {"read": "allow", "write": "allow", "edit": "allow", "shell": "ask", "network": "deny", "mcp": "ask", "task": "deny"}
 _REVIEWER_ROLE_POSTURE = {"read": "allow", "write": "deny", "edit": "deny", "shell": "ask", "network": "deny", "mcp": "deny", "task": "deny"}
+_HARNESS_LAUNCH_COMMAND = ["opencode run --model {{ model }}"]
+_STACK_CHECK_COMMAND_TERMS = ("pytest", "ruff", "mypy", "vitest", "eslint", "vue-tsc")
 _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
     "python-implementer": {
         "id": "00000000-0000-0000-0000-0000000000b5",
@@ -55,7 +57,7 @@ _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
         "role_target": "implementer-role",
         "own_snippets": ("python-implementation-guidance",),
         "shared_lenses": ("sql-migration-safety-lens", "security-review-lens"),
-        "commands": ["python -m pytest", "ruff check .", "ruff format --check .", "uv run mypy ."],
+        "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _BASE_ROLE_POSTURE,
         "skill_path": "skill/python-implementation/SKILL.md",
     },
@@ -66,7 +68,7 @@ _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
         "role_target": "reviewer-role",
         "own_snippets": ("python-review-correctness-lens", "python-review-typing-lens"),
         "shared_lenses": ("security-review-lens", "sql-migration-safety-lens"),
-        "commands": ["python -m pytest", "ruff check .", "uv run mypy ."],
+        "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _REVIEWER_ROLE_POSTURE,
         "skill_path": "skill/python-review/SKILL.md",
     },
@@ -77,7 +79,7 @@ _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
         "role_target": "fixer-role",
         "own_snippets": ("python-fix-guidance",),
         "shared_lenses": ("security-review-lens", "sql-migration-safety-lens"),
-        "commands": ["python -m pytest", "ruff check .", "uv run mypy ."],
+        "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _BASE_ROLE_POSTURE,
         "skill_path": "skill/python-fix/SKILL.md",
     },
@@ -88,7 +90,7 @@ _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
         "role_target": "implementer-role",
         "own_snippets": ("vue-typescript-implementation-guidance",),
         "shared_lenses": ("accessibility-review-lens", "security-review-lens"),
-        "commands": ["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+        "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _BASE_ROLE_POSTURE,
         "skill_path": "skill/vue-typescript-implementation/SKILL.md",
     },
@@ -99,7 +101,7 @@ _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
         "role_target": "reviewer-role",
         "own_snippets": ("vue-typescript-review-correctness-lens", "vue-typescript-review-performance-lens"),
         "shared_lenses": ("accessibility-review-lens", "security-review-lens"),
-        "commands": ["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+        "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _REVIEWER_ROLE_POSTURE,
         "skill_path": "skill/vue-typescript-review/SKILL.md",
     },
@@ -110,7 +112,7 @@ _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
         "role_target": "fixer-role",
         "own_snippets": ("vue-typescript-fix-guidance",),
         "shared_lenses": ("accessibility-review-lens", "security-review-lens"),
-        "commands": ["pnpm exec vitest run", "pnpm exec eslint .", "pnpm exec vue-tsc --noEmit"],
+        "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _BASE_ROLE_POSTURE,
         "skill_path": "skill/vue-typescript-fix/SKILL.md",
     },
@@ -198,7 +200,7 @@ def _specialization_ad(base_slug: str) -> dict[str, Any]:
         "slug": "python-reviewer",
         "extends": {"agent": base_slug, "version": 1},
         "prompt_template": "Review the change with stack-specific checks while following the Reviewer contract.",
-        "agent_commands": ["run the stack check"],
+        "agent_commands": _HARNESS_LAUNCH_COMMAND,
         "permissions_json": {"shell": "deny", "mcp": "deny"},
         "required_environment_capabilities": ["harness:opencodev1"],
         "snippets": [
@@ -358,7 +360,7 @@ async def test_proof_specialization_extends_blueprint_inherits_and_overrides_wit
     assert "APPROVE or REQUEST_CHANGES" not in verdict["body"]
     assert resolved["files"][0]["path"] == "skill/python-review/SKILL.md"
     assert resolved["files"][0]["origin"] == "version"
-    assert child_version.agent_commands == ["run the stack check"]
+    assert child_version.agent_commands == _HARNESS_LAUNCH_COMMAND
     assert resolved["model"]["modelClass"] == "builder"
     assert resolved["harness"] == "opencodev1"
     assert resolved["permissions"] == {"edit": "deny", "mcp": "deny", "network": "deny", "read": "allow", "shell": "deny", "task": "deny", "write": "deny"}
@@ -368,7 +370,7 @@ async def test_proof_specialization_extends_blueprint_inherits_and_overrides_wit
     assert exported["parent_version_id"] == str(base_version.id)
     assert exported["extends"] == {"agent": "reviewer-base", "version": 1}
     assert exported["is_executable"] is True
-    assert exported["agent_commands"] == ["run the stack check"]
+    assert exported["agent_commands"] == _HARNESS_LAUNCH_COMMAND
     exported_targets = {ref["target_key"] for ref in exported["snippet_refs"]}
     assert exported_targets == {"python-reviewer-role", "python-review-guidance", "reviewer-verdict-contract"}
     assert "agent-work-contract" not in exported_targets
@@ -407,6 +409,19 @@ def test_stack_specialization_seed_content(slug: str) -> None:
     assert {snippet["kind"] for snippet in content["snippets"]} == {"guidance"}
     assert {ref["target_key"] for ref in content["snippet_refs"]} == expected_snippet_slugs
     assert {ref["mode"] for ref in content["snippet_refs"]} == {"include"}
+
+
+def test_stack_specializations_launch_the_harness_not_the_stack_checks() -> None:
+    starter = _seed_blueprint_primitive("harness-agent-starter")
+    starter_commands = (starter.content_json or {})["agent_commands"]
+    assert starter_commands == _HARNESS_LAUNCH_COMMAND
+    for slug in _STACK_SPECIALIZATIONS:
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        commands = content["agent_commands"]
+        assert commands == starter_commands
+        for command in commands:
+            for term in _STACK_CHECK_COMMAND_TERMS:
+                assert term not in command
 
 
 def test_cross_cutting_lenses_are_shared_guidance_snippets() -> None:
