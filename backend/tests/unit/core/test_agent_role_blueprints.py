@@ -55,68 +55,91 @@ _STACK_SPECIALIZATIONS: dict[str, dict[str, Any]] = {
         "name": "Python Implementer",
         "base": "implementer-base",
         "role_target": "implementer-role",
-        "own_snippets": ("python-implementation-guidance",),
-        "shared_lenses": ("sql-migration-safety-lens", "security-review-lens"),
+        "snippets": ("python-stack-preset", "migration-safety-guidance"),
         "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _BASE_ROLE_POSTURE,
-        "skill_path": "skill/python-implementation/SKILL.md",
+        "prompt_template": "You are the Python Implementer.",
     },
     "python-reviewer": {
         "id": "00000000-0000-0000-0000-0000000000b6",
         "name": "Python Reviewer",
         "base": "reviewer-base",
         "role_target": "reviewer-role",
-        "own_snippets": ("python-review-correctness-lens", "python-review-typing-lens"),
-        "shared_lenses": ("security-review-lens", "sql-migration-safety-lens"),
+        "snippets": ("python-stack-preset", "migration-safety-guidance"),
         "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _REVIEWER_ROLE_POSTURE,
-        "skill_path": "skill/python-review/SKILL.md",
+        "prompt_template": "You are the Python Reviewer.",
     },
     "python-fixer": {
         "id": "00000000-0000-0000-0000-0000000000b7",
         "name": "Python Fixer",
         "base": "fixer-base",
         "role_target": "fixer-role",
-        "own_snippets": ("python-fix-guidance",),
-        "shared_lenses": ("security-review-lens", "sql-migration-safety-lens"),
+        "snippets": ("python-stack-preset", "migration-safety-guidance"),
         "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _BASE_ROLE_POSTURE,
-        "skill_path": "skill/python-fix/SKILL.md",
+        "prompt_template": "You are the Python Fixer.",
     },
     "vue-typescript-implementer": {
         "id": "00000000-0000-0000-0000-0000000000b8",
         "name": "TypeScript/Vue Implementer",
         "base": "implementer-base",
         "role_target": "implementer-role",
-        "own_snippets": ("vue-typescript-implementation-guidance",),
-        "shared_lenses": ("accessibility-review-lens", "security-review-lens"),
+        "snippets": ("vue-typescript-stack-preset",),
         "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _BASE_ROLE_POSTURE,
-        "skill_path": "skill/vue-typescript-implementation/SKILL.md",
+        "prompt_template": "You are the TypeScript and Vue Implementer.",
     },
     "vue-typescript-reviewer": {
         "id": "00000000-0000-0000-0000-0000000000b9",
         "name": "TypeScript/Vue Reviewer",
         "base": "reviewer-base",
         "role_target": "reviewer-role",
-        "own_snippets": ("vue-typescript-review-correctness-lens", "vue-typescript-review-performance-lens"),
-        "shared_lenses": ("accessibility-review-lens", "security-review-lens"),
+        "snippets": ("vue-typescript-stack-preset",),
         "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _REVIEWER_ROLE_POSTURE,
-        "skill_path": "skill/vue-typescript-review/SKILL.md",
+        "prompt_template": "You are the TypeScript and Vue Reviewer.",
     },
     "vue-typescript-fixer": {
         "id": "00000000-0000-0000-0000-0000000000ba",
         "name": "TypeScript/Vue Fixer",
         "base": "fixer-base",
         "role_target": "fixer-role",
-        "own_snippets": ("vue-typescript-fix-guidance",),
-        "shared_lenses": ("accessibility-review-lens", "security-review-lens"),
+        "snippets": ("vue-typescript-stack-preset",),
         "commands": _HARNESS_LAUNCH_COMMAND,
         "permissions": _BASE_ROLE_POSTURE,
-        "skill_path": "skill/vue-typescript-fix/SKILL.md",
+        "prompt_template": "You are the TypeScript and Vue Fixer.",
     },
 }
+_BASE_PROMPTS = {
+    "implementer-base": "You are an Implementer.",
+    "reviewer-base": "You are a Reviewer.",
+    "fixer-base": "You are a Fixer.",
+}
+_BASE_ROLE_TARGETS = {
+    "implementer-base": "implementer-role",
+    "reviewer-base": "reviewer-role",
+    "fixer-base": "fixer-role",
+}
+_STACK_PRESET_SLUGS = frozenset({"python-stack-preset", "vue-typescript-stack-preset"})
+_SCOPED_GUIDANCE_SLUGS = frozenset({"migration-safety-guidance"})
+_RETIRED_GENERIC_LENS_SLUGS = frozenset(
+    {
+        "security-review-lens",
+        "sql-migration-safety-lens",
+        "accessibility-review-lens",
+        "python-review-correctness-lens",
+        "python-review-typing-lens",
+        "vue-typescript-review-correctness-lens",
+        "vue-typescript-review-performance-lens",
+        "python-implementation-guidance",
+        "python-fix-guidance",
+        "python-review-guidance",
+        "vue-typescript-implementation-guidance",
+        "vue-typescript-fix-guidance",
+        "vue-typescript-review-guidance",
+    }
+)
 _BASE_SNIPPET_SLUGS = frozenset(
     {
         "agent-work-contract",
@@ -315,8 +338,22 @@ async def test_reviewer_blueprint_carries_verdict_contract(session: AsyncSession
     resolved = version.resolved_json or {}
     guidance_by_target = {item["targetKey"]: item for item in resolved["guidanceSnippets"]}
     verdict = guidance_by_target["reviewer-verdict-contract"]
-    assert "APPROVE or REQUEST_CHANGES" in verdict["body"]
-    assert "critical, major, or minor" in verdict["body"]
+    body = verdict["body"]
+    assert "APPROVE or REQUEST_CHANGES" in body
+    assert "critical, major, or minor" in body
+    assert "Severity definitions" in body
+    assert "critical: data loss or corruption" in body
+    assert "major: a correctness bug" in body
+    assert "minor: a style preference" in body
+    assert "Must block." in body
+    assert "Must not block." in body
+    assert "Request changes when at least one finding is critical or major" in body
+    assert "Approve when no critical or major finding remains" in body
+    assert "minor notes" in body
+    assert "Do not block on style preferences" in body
+    assert "Evidence sufficiency" in body
+    assert "never block on speculation" in body
+    assert "Choose APPROVE only when no blocking finding remains" not in body
 
 
 async def test_proof_specialization_extends_blueprint_inherits_and_overrides_without_copying(session: AsyncSession, registry: None) -> None:
@@ -397,18 +434,31 @@ def test_stack_specialization_seed_content(slug: str) -> None:
     assert content["harness"] == "opencodev1"
     assert content["model_class"] == "builder"
     assert content["required_environment_capabilities"] == ["harness:opencodev1"]
+    assert content["prompt_template"] == expected["prompt_template"]
     assert content["agent_commands"] == expected["commands"]
     assert content["permissions_json"] == expected["permissions"]
     assert not content["mcp_servers"]
     assert not content["secret_refs"]
-    assert [item["path"] for item in content["files"]] == [expected["skill_path"]]
-    expected_snippet_slugs = set(expected["own_snippets"]) | set(expected["shared_lenses"])
+    assert not content.get("files")
+    assert "skill/" not in json.dumps(content)
+    expected_snippet_slugs = set(expected["snippets"])
     snippet_slugs = {snippet["slug"] for snippet in content["snippets"]}
     assert snippet_slugs == expected_snippet_slugs
     assert snippet_slugs.isdisjoint(_BASE_SNIPPET_SLUGS)
+    assert snippet_slugs.isdisjoint(_RETIRED_GENERIC_LENS_SLUGS)
     assert {snippet["kind"] for snippet in content["snippets"]} == {"guidance"}
     assert {ref["target_key"] for ref in content["snippet_refs"]} == expected_snippet_slugs
     assert {ref["mode"] for ref in content["snippet_refs"]} == {"include"}
+    for snippet in content["snippets"]:
+        config = snippet["config_json"]
+        if snippet["slug"] in _SCOPED_GUIDANCE_SLUGS:
+            assert config["load"] == "scoped"
+            assert config["emit"] == "router"
+            assert config["scope"]
+            assert config["safety"] is False
+        else:
+            assert snippet["slug"] in _STACK_PRESET_SLUGS
+            assert not config
 
 
 def test_stack_specializations_launch_the_harness_not_the_stack_checks() -> None:
@@ -424,26 +474,127 @@ def test_stack_specializations_launch_the_harness_not_the_stack_checks() -> None
                 assert term not in command
 
 
-def test_cross_cutting_lenses_are_shared_guidance_snippets() -> None:
+def test_stack_presets_and_scoped_guidance_are_shared_snippets() -> None:
     occurrences: dict[str, list[dict[str, Any]]] = {}
     for slug in _STACK_SPECIALIZATIONS:
         content = _seed_blueprint_primitive(slug).content_json or {}
         for snippet in content["snippets"]:
             occurrences.setdefault(snippet["slug"], []).append(snippet)
-    for lens_slug in ("security-review-lens", "sql-migration-safety-lens", "accessibility-review-lens"):
-        variants = {json.dumps(item, sort_keys=True) for item in occurrences[lens_slug]}
+    expected_counts = {
+        "python-stack-preset": 3,
+        "vue-typescript-stack-preset": 3,
+        "migration-safety-guidance": 3,
+    }
+    for snippet_slug, expected_count in expected_counts.items():
+        variants = {json.dumps(item, sort_keys=True) for item in occurrences[snippet_slug]}
         assert len(variants) == 1
-        lens = occurrences[lens_slug][0]
-        assert lens["kind"] == "guidance"
-        assert lens["version"] == 1
-        assert lens["body"].strip()
-    assert len(occurrences["security-review-lens"]) == 6
-    assert len(occurrences["sql-migration-safety-lens"]) == 3
-    assert len(occurrences["accessibility-review-lens"]) == 3
+        assert len(occurrences[snippet_slug]) == expected_count
+        snippet = occurrences[snippet_slug][0]
+        assert snippet["kind"] == "guidance"
+        assert snippet["version"] == 1
+        assert snippet["body"].strip()
     for slug, expected in _STACK_SPECIALIZATIONS.items():
         content = _seed_blueprint_primitive(slug).content_json or {}
         attached = {snippet["slug"] for snippet in content["snippets"]}
-        assert set(expected["shared_lenses"]) <= attached
+        assert set(expected["snippets"]) <= attached
+
+
+def test_no_generic_always_on_lens_attachments() -> None:
+    for slug in _STACK_SPECIALIZATIONS:
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        for snippet in content["snippets"]:
+            assert snippet["slug"] not in _RETIRED_GENERIC_LENS_SLUGS
+            assert snippet["slug"] in _STACK_PRESET_SLUGS or snippet["slug"] in _SCOPED_GUIDANCE_SLUGS
+            if snippet["slug"] in _STACK_PRESET_SLUGS:
+                assert not snippet["config_json"]
+            else:
+                assert snippet["config_json"]["load"] == "scoped"
+                assert snippet["config_json"]["emit"] == "router"
+                assert snippet["config_json"]["scope"]
+                assert snippet["config_json"]["safety"] is False
+
+
+def test_stack_presets_are_labelled_assumptions_and_discover_first() -> None:
+    python_snippets = (_seed_blueprint_primitive("python-reviewer").content_json or {})["snippets"]
+    python_body = next(snippet["body"] for snippet in python_snippets if snippet["slug"] == "python-stack-preset")
+    vue_snippets = (_seed_blueprint_primitive("vue-typescript-reviewer").content_json or {})["snippets"]
+    vue_body = next(snippet["body"] for snippet in vue_snippets if snippet["slug"] == "vue-typescript-stack-preset")
+    for body in (python_body, vue_body):
+        assert "Assumption, override if wrong" in body
+        assert "Inspect" in body
+        assert "CI workflows" in body
+        assert "fall back" in body
+        assert len(body) < 1500
+    for term in ("pyproject.toml", "tox.ini", "Makefile"):
+        assert term in python_body
+    for term in ("tenant", "FastAPI", "Pydantic", "PostgreSQL", "ruff check .", "uv run mypy ."):
+        assert term not in python_body
+    for term in ("package.json", "tsconfig", "packageManager", "lockfile"):
+        assert term in vue_body
+    for term in ("script setup", "locale file", "locale files", "Avoid any", "pnpm exec", "vue-tsc --noEmit"):
+        assert term not in vue_body
+
+
+def test_agent_definitions_use_one_canonical_place_per_rule() -> None:
+    definitions: list[tuple[str, dict[str, Any]]] = []
+    for slug in _BLUEPRINT_SLUGS:
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        assert content["prompt_template"] == _BASE_PROMPTS[slug]
+        definitions.append((slug, content))
+    for slug, expected in _STACK_SPECIALIZATIONS.items():
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        assert content["prompt_template"] == expected["prompt_template"]
+        definitions.append((slug, content))
+    for slug, content in definitions:
+        assert "- " not in content["prompt_template"]
+        seen: dict[str, str] = {}
+        for snippet in content["snippets"]:
+            for raw_line in snippet["body"].splitlines():
+                line = raw_line.strip().lower()
+                if not line.startswith("- "):
+                    continue
+                assert line not in seen, f"{slug} repeats {line!r} in {snippet['slug']} and {seen[line]}"
+                seen[line] = snippet["slug"]
+
+
+def test_base_role_contracts_are_short_and_role_defining() -> None:
+    defining_phrase = {
+        "implementer-role": "implementation",
+        "reviewer-role": "Do not edit the code under review",
+        "fixer-role": "root cause",
+    }
+    for slug, role_target in _BASE_ROLE_TARGETS.items():
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        role = next(snippet for snippet in content["snippets"] if snippet["slug"] == role_target)
+        bullet_lines = [line for line in role["body"].splitlines() if line.strip().startswith("- ")]
+        assert 1 <= len(bullet_lines) <= 4
+        assert len(role["body"]) < 600
+        assert defining_phrase[role_target].lower() in role["body"].lower()
+
+
+def test_specializations_attach_no_one_line_skill_files() -> None:
+    for slug in _STACK_SPECIALIZATIONS:
+        content = _seed_blueprint_primitive(slug).content_json or {}
+        assert not content.get("files")
+        assert "skill/" not in json.dumps(content)
+
+
+def test_role_blueprint_docs_describe_trimmed_contract_and_shell_caveat() -> None:
+    from pathlib import Path
+
+    docs = (Path(__file__).resolve().parents[4] / "docs/operations/agent-role-blueprints.md").read_text(encoding="utf-8").lower()
+    for term in (
+        "minimum sufficient harness",
+        "one canonical place per rule",
+        "opinionated",
+        "override",
+        "discover-first",
+        "blocking",
+        "interactive",
+        "unattended",
+        "shell: ask",
+    ):
+        assert term in docs
 
 
 @pytest.mark.parametrize("slug", tuple(_STACK_SPECIALIZATIONS))
@@ -494,19 +645,18 @@ async def test_stack_specialization_composes_onto_its_base(session: AsyncSession
     for target_key, base_item in base_guidance.items():
         assert child_guidance[target_key]["origin"] == "parent"
         assert child_guidance[target_key]["body"] == base_item["body"]
-    expected_snippet_slugs = set(expected["own_snippets"]) | set(expected["shared_lenses"])
+    expected_snippet_slugs = set(expected["snippets"])
     assert set(child_guidance) == set(base_guidance) | expected_snippet_slugs
     base_bodies = {item["body"] for item in [*base_resolved["roleSnippets"], *base_resolved["guidanceSnippets"]]}
     for target_key in expected_snippet_slugs:
         assert child_guidance[target_key]["origin"] == "version"
         assert child_guidance[target_key]["body"].strip()
         assert child_guidance[target_key]["body"] not in base_bodies
-
-    expected_file = (primitive.content_json or {})["files"][0]
-    resolved_files = {item["path"]: item for item in resolved["files"]}
-    assert set(resolved_files) == {expected["skill_path"]}
-    assert resolved_files[expected["skill_path"]]["origin"] == "version"
-    assert resolved_files[expected["skill_path"]]["content"] == expected_file["content"]
+    if "migration-safety-guidance" in child_guidance:
+        scoped = child_guidance["migration-safety-guidance"]["configJson"]
+        assert scoped["load"] == "scoped"
+        assert scoped["scope"]
+    assert not resolved["files"]
 
     assert resolved["permissions"] == expected["permissions"]
     if expected["base"] == "reviewer-base":
@@ -547,20 +697,19 @@ async def test_stack_specialization_composes_onto_its_base(session: AsyncSession
         child_items = {item["targetKey"]: item["body"] for item in resolved[key]}
         imported_items = {item["targetKey"]: item["body"] for item in imported_resolved[key]}
         assert imported_items == child_items
-    imported_files = {item["path"]: item["content"] for item in imported_resolved["files"]}
-    assert imported_files == {expected["skill_path"]: expected_file["content"]}
+    assert not imported_resolved["files"]
     assert imported_resolved["permissions"] == resolved["permissions"]
     assert imported_resolved["harness"] == resolved["harness"]
     assert imported_resolved["model"]["modelClass"] == resolved["model"]["modelClass"]
 
 
-async def test_shared_cross_cutting_lens_reuses_one_snippet_version(session: AsyncSession, registry: None) -> None:
+async def test_shared_stack_preset_reuses_one_snippet_version(session: AsyncSession, registry: None) -> None:
     from farna.db.models.snippet import SnippetVersion
 
-    for base_slug in ("implementer-base", "reviewer-base"):
+    for base_slug in ("implementer-base", "reviewer-base", "fixer-base"):
         await _materialize_blueprint(session, base_slug)
     resolved_guidance: dict[str, dict[str, Any]] = {}
-    for slug in ("python-implementer", "python-reviewer"):
+    for slug in ("python-implementer", "python-reviewer", "python-fixer"):
         primitive = _seed_blueprint_primitive(slug)
         entry = _agent_bundle_entry(primitive, {})
         child_agent = await seed_agent(session, name=primitive.name, slug=f"{slug}-reuse-source", kind="harness")
@@ -575,10 +724,10 @@ async def test_shared_cross_cutting_lens_reuses_one_snippet_version(session: Asy
         )
         assert child_version is not None
         resolved_guidance[slug] = {item["targetKey"]: item for item in (child_version.resolved_json or {})["guidanceSnippets"]}
-    for lens_slug in ("security-review-lens", "sql-migration-safety-lens"):
-        rows = (await session.execute(select(SnippetVersion).join(Snippet, SnippetVersion.snippet_id == Snippet.id).where(Snippet.slug == lens_slug))).scalars().all()
+    for slug in ("python-stack-preset", "migration-safety-guidance"):
+        rows = (await session.execute(select(SnippetVersion).join(Snippet, SnippetVersion.snippet_id == Snippet.id).where(Snippet.slug == slug))).scalars().all()
         assert len(rows) == 1
-        shared_ids = {resolved_guidance[slug][lens_slug]["snippetVersionId"] for slug in resolved_guidance}
+        shared_ids = {resolved_guidance[slug_name][slug]["snippetVersionId"] for slug_name in resolved_guidance}
         assert shared_ids == {str(rows[0].id)}
 
 
