@@ -93,6 +93,20 @@ are detected and reused instead of duplicated. A valid no-confident-bug proposal
 returns `no_defect_found` with the inspected files and input hash; it is not a
 failure.
 
+A run of an installed pipeline whose snapshot `config_json` declares
+`onboarding_job.job == "find-and-fix"` routes through
+`PipelineExecutor._execute_onboarding_job_run`
+(`backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py`) into
+`run_find_and_fix_onboarding_job`
+(`backend/src/farna/core/onboarding_jobs/find_and_fix_runtime.py`), which parses
+the run input under the pipeline policy and calls `execute_find_and_fix_job`.
+The runtime resolves the code-source adapter from the run connector hub (or the
+local filesystem workspace), requires a local checkout workspace inside the
+organisation's runner workspace allowlist for the git sandbox, and resolves the
+agent callback from the run model backend hub. A workspace outside the allowlist
+or an over-scoped policy request fails closed. Pinned by
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
+
 ## Pipeline policy declaration hook
 
 The persisted source is `pipelines.config_json` (optional pipeline config,

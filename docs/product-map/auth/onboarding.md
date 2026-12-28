@@ -122,9 +122,15 @@ and write credentials permit, and otherwise reports the local branch and
 worktree path. It never writes the default branch, merges, force-pushes or
 deletes user work. A bounded time and cost budget applies; a no-confident-bug
 outcome is valid with evidence; observed facts stay separate from agent claims;
-repository and focus text is untrusted data; retries are idempotent. Pinned by
-`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py` and
-`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py`.
+repository and focus text is untrusted data; retries are idempotent. A run of
+the installed pipeline whose snapshot carries the `find-and-fix` onboarding
+policy is dispatched by `PipelineExecutor` into
+`execute_find_and_fix_job` through
+`backend/src/farna/core/onboarding_jobs/find_and_fix_runtime.py`, with the
+runtime refusing a workspace outside the organisation allowlist. Pinned by
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
 
 ## Onboarding model step
 

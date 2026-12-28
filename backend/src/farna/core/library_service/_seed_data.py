@@ -58,8 +58,6 @@ _REVIEW_DECISION_DESCRIPTION = "Review decision with optional comments."
 _PREREQ_MODEL_BACKEND_LABEL = "One model backend"
 _PREREQ_GITHUB_RW_LABEL = "GitHub token with read and write access"
 
-# Repeated seed slugs, tags and node ids (S1192): single-source the literals
-# that appear three or more times across the built-in catalogue.
 _SLUG_PRD_INPUT = "prd-input"
 _SLUG_PR_REVIEW_DECISION = "pr-review-decision"
 _SLUG_HARNESS_ROLE = "harness-role"
@@ -2600,9 +2598,6 @@ _BUILTIN_PRIMITIVES.extend(
     ]
 )
 
-# ---------------------------------------------------------------------------
-# Onboarding starter job: Find and Fix a Bug
-# ---------------------------------------------------------------------------
 _BUILTIN_PRIMITIVES.extend(
     [
         _make_native(

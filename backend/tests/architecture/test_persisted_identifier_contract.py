@@ -77,7 +77,9 @@ def test_builtin_trust_header_source_is_frozen() -> None:
     # branch-fixer collection (slug "branch-fixer"), FAR-2934; 10 adds the
     # licence-and-dependency-gate collection (slug "licence-dependency-gate"),
     # FAR-2935; 12 adds the improve-codebase and bug-hunter collections
-    # (slugs "improve-codebase" / "bug-hunter"), FAR-2939.
-    assert len(headers) == 12
+    # (slugs "improve-codebase" / "bug-hunter"), FAR-2939; 13 adds the
+    # find-and-fix onboarding collection (slug "onboarding-find-fix"),
+    # FAR-3562.
+    assert len(headers) == 13
     for header in headers:
         assert header == {"source": _KEPT_TRUST_SOURCE, "verified": True}

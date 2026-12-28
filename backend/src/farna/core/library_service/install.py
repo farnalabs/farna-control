@@ -1849,11 +1849,8 @@ def _append_pipeline_template_pin(
     and the template's edges are emitted as real pipeline edges with their
     live graph fields (HITL gate config, condition expression, ports) preserved.
 
-    Returns the template's optional pipeline ``config_json`` declaration so it
-    is carried onto the installed pipeline (for example an ``onboarding_job``
-    safety contract). Any triggers the template declares are collected
-    separately at the pin level (:func:`collect_trigger_declarations`) and
-    materialised after import.
+    Any triggers the template declares are collected separately at the pin
+    level (:func:`collect_trigger_declarations`) and materialised after import.
     """
     template_agents = content.get("agents", [])
     template_nodes = content.get("graph_nodes", [])

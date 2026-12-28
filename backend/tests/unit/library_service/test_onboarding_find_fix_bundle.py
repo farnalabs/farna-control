@@ -1,5 +1,3 @@
-"""Tests for the shipped Find and Fix a Bug onboarding starter bundle."""
-
 from __future__ import annotations
 
 import uuid
@@ -241,11 +239,49 @@ def test_agent_proposal_schema_matches_prompt_output_and_separates_claims() -> N
     }
     assert not list(validator.iter_errors(proposal))
     assert not list(validator.iter_errors({"found": False, "summary": "No confident bug found."}))
-    assert validator.is_valid({"found": True, "summary": "Minimal proposal without changes"})
+    assert not validator.is_valid({"found": True, "summary": "Minimal proposal without changes"})
+    assert not validator.is_valid({"found": True, "summary": "x", "defect": {"summary": "x"}, "test_command": "pytest", "test_files": [], "changes": []})
     assert not validator.is_valid({"found": "yes", "summary": "bad type"})
-    assert not validator.is_valid({"found": True, "summary": "x", "defect": {"line": 0}})
+    assert not validator.is_valid({"found": True, "summary": "x", "defect": {"summary": "x", "line": 0}})
     assert not validator.is_valid({"found": True, "summary": "x", "extra": 1})
+    from farna.core.onboarding_jobs.find_and_fix import validate_find_fix_proposal
+
+    accepted = validate_find_fix_proposal(proposal)
+    assert accepted.found is True
+    accepted_no_defect = validate_find_fix_proposal({"found": False, "summary": "No confident bug found."})
+    assert accepted_no_defect.found is False
     assert onboarding_find_fix.FIND_FIX_RESULT_SCHEMA != onboarding_find_fix.FIND_FIX_PROPOSAL_SCHEMA
+
+
+def test_input_schema_required_fields_match_the_parser() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import parse_find_fix_input
+
+    validator = Draft202012Validator(onboarding_find_fix.FIND_FIX_INPUT_SCHEMA)
+    scopes = sorted(onboarding_find_fix.REQUIRED_CREDENTIAL_SCOPES)
+    valid = {
+        "provider": "github",
+        "owner": "acme",
+        "repository": "repo",
+        "run_id": "run-1",
+        "credential_scopes": scopes,
+    }
+    assert not list(validator.iter_errors(valid))
+    parsed = parse_find_fix_input(valid)
+    assert parsed.run_id == "run-1"
+    local = {
+        "provider": "local",
+        "workspace": "/host/workspace",
+        "run_id": "run-1",
+        "credential_scopes": scopes,
+    }
+    assert not list(validator.iter_errors(local))
+    assert parse_find_fix_input(local).source.workspace == "/host/workspace"
+    assert not validator.is_valid({"provider": "github", "run_id": "run-1"})
+    assert not validator.is_valid({**valid, "provider": "unknown-forge"})
+    assert not validator.is_valid({**valid, "credential_scopes": ["repository.read"]})
+    assert not validator.is_valid({**local, "owner": "acme"})
+    assert not validator.is_valid({**valid, "max_seconds": 30})
+    assert not validator.is_valid({**valid, "open_pr": False, "credential_scopes": scopes})
 
 
 def test_result_schema_accepts_no_defect_outcome() -> None:

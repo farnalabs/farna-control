@@ -1,8 +1,8 @@
-"""Shipped Find and Fix a Bug onboarding starter bundle content."""
-
 from __future__ import annotations
 
 from typing import Any
+
+from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 
 AUTHOR = "Farna Control"
 JOB_NAME = "find-and-fix"
@@ -50,32 +50,63 @@ ONBOARDING_JOB_CONFIG: dict[str, Any] = {
     }
 }
 
+_CREDENTIAL_SCOPE_VALUES = sorted(allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=True))
+_OPEN_PR_FALSE_SCOPE_VALUES = sorted(allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=False))
+_CORE_SCOPE_VALUES = ["branch.create", "commit.create", "contents.write", "repository.read"]
+_PROVIDER_VALUES = ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "local", "filesystem"]
+
 FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "required": ["provider", "run_id"],
+    "required": ["provider", "run_id", "credential_scopes"],
     "properties": {
-        "provider": {"type": "string", "description": "The code-source provider: a forge or a local workspace."},
+        "provider": {
+            "type": "string",
+            "enum": _PROVIDER_VALUES,
+            "description": "The code-source provider: a forge or a local workspace.",
+        },
         "owner": {"type": "string", "description": "Repository owner, workspace or project where applicable."},
         "repository": {"type": "string", "description": "Repository or project name."},
         "workspace": {"type": "string", "description": "Selected local host workspace reference for a local code source."},
-        "ref": {"type": "string", "description": "The branch or commit to inspect."},
+        "ref": {"type": "string", "pattern": "\\S", "description": "The branch or commit to inspect."},
         "subfolder": {"type": "string", "description": "Optional repository-relative subfolder to inspect."},
-        "bug_focus": {"type": "string", "description": "Optional description of the bug or area to inspect; never required."},
+        "bug_focus": {"type": "string", "maxLength": 2000, "description": "Optional description of the bug or area to inspect; never required."},
         "open_pr": {"type": "boolean", "description": "Whether a pull request may be opened when the selected forge capability and credentials permit."},
         "credential_scopes": {
             "type": "array",
-            "items": {"type": "string"},
+            "minItems": 4,
+            "uniqueItems": True,
+            "items": {"type": "string", "enum": _CREDENTIAL_SCOPE_VALUES},
+            "allOf": [{"contains": {"const": scope}} for scope in _CORE_SCOPE_VALUES],
             "description": "Least-privilege scopes granted to the job for this run.",
         },
         "allowed_paths": {
             "type": "array",
-            "items": {"type": "string"},
+            "maxItems": 20,
+            "uniqueItems": True,
+            "items": {"type": "string", "minLength": 1},
             "description": "Optional repository-relative path prefixes the job may change.",
         },
-        "max_seconds": {"type": "integer", "description": "Optional wall-clock budget in seconds."},
-        "max_cost_usd": {"type": "number", "description": "Optional cost budget in USD."},
-        "default_branch": {"type": "string", "description": "The repository default branch the job must never write."},
+        "max_seconds": {"type": "integer", "minimum": 60, "maximum": 3300, "description": "Optional wall-clock budget in seconds."},
+        "max_cost_usd": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Optional cost budget in USD."},
+        "default_branch": {"type": "string", "minLength": 1, "description": "The repository default branch the job must never write."},
     },
+    "allOf": [
+        {
+            "if": {"properties": {"provider": {"enum": ["local", "filesystem"]}}, "required": ["provider"]},
+            "then": {
+                "required": ["workspace"],
+                "not": {"anyOf": [{"required": ["owner"]}, {"required": ["repository"]}]},
+            },
+            "else": {
+                "required": ["repository"],
+                "anyOf": [{"properties": {"provider": {"const": "gitlab"}}}, {"required": ["owner"]}],
+            },
+        },
+        {
+            "if": {"properties": {"open_pr": {"const": False}}, "required": ["open_pr"]},
+            "then": {"properties": {"credential_scopes": {"items": {"enum": _OPEN_PR_FALSE_SCOPE_VALUES}}}},
+        },
+    ],
 }
 
 _OBSERVED_OBJECT_SCHEMA: dict[str, Any] = {
@@ -155,34 +186,48 @@ FIND_FIX_PROPOSAL_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {
         "found": {"type": "boolean", "description": "Whether a confident, actionable defect was found."},
-        "summary": {"type": "string", "description": "One-paragraph outcome summary from the agent."},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "One-paragraph outcome summary from the agent."},
         "defect": {
             "type": "object",
+            "required": ["summary"],
             "additionalProperties": False,
             "properties": {
-                "summary": {"type": "string"},
-                "file": {"type": "string"},
+                "summary": {"type": "string", "minLength": 1, "maxLength": 1000},
+                "file": {"type": "string", "minLength": 1},
                 "line": {"type": "integer", "minimum": 1},
-                "evidence": {"type": "string"},
+                "evidence": {"type": "string", "minLength": 1, "maxLength": 2000},
             },
         },
-        "test_command": {"type": "string", "description": "The command that runs the new failing test."},
-        "test_files": {"type": "array", "items": {"type": "string"}},
-        "checks": {"type": "array", "items": {"type": "string"}},
+        "test_command": {"type": "string", "minLength": 1, "description": "The command that runs the new failing test."},
+        "test_files": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string", "minLength": 1}},
+        "checks": {"type": "array", "maxItems": 10, "items": {"type": "string", "minLength": 1}},
         "changes": {
             "type": "array",
+            "maxItems": 10,
             "items": {
                 "type": "object",
                 "required": ["path", "content"],
                 "additionalProperties": False,
                 "properties": {
-                    "path": {"type": "string"},
+                    "path": {"type": "string", "minLength": 1},
                     "content": {"type": "string"},
                 },
             },
         },
-        "agent_reported": {"type": "object", "additionalProperties": {"type": "string"}},
+        "agent_reported": {
+            "type": "object",
+            "maxProperties": 5,
+            "propertyNames": {"type": "string", "minLength": 1},
+            "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 2000},
+        },
     },
+    "allOf": [
+        {
+            "if": {"properties": {"found": {"const": True}}, "required": ["found"]},
+            "then": {"required": ["defect", "test_command", "test_files", "changes"], "properties": {"changes": {"minItems": 1}}},
+            "else": {"properties": {"changes": {"maxItems": 0}}},
+        }
+    ],
 }
 
 FIND_FIX_RESULT_SCHEMA: dict[str, Any] = {

@@ -1,20 +1,12 @@
-"""Find-and-fix onboarding job: inspect, prove a failing test, fix, publish safely.
-
-The job is the safety and evidence layer around an agent proposal. It reuses
-the shared onboarding contracts for credential scopes, branch safety, untrusted
-input boundaries, redaction, idempotency and audit, and the provider-neutral
-code-source contract for repository reads and forge writes. An injected agent
-callback produces the proposal; an injected sandbox/runtime performs commands
-and reports observed facts. Everything the agent claims stays separate from
-what Modulo observed.
-"""
-
 from __future__ import annotations
 
+import asyncio
 import inspect
 import math
 import posixpath
 import re
+import shlex
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -101,13 +93,42 @@ _INPUT_FIELDS = frozenset(
 _PROPOSAL_FIELDS = frozenset({"found", "summary", "defect", "test_command", "test_files", "checks", "changes", "agent_reported"})
 _DEFECT_FIELDS = frozenset({"summary", "file", "line", "evidence"})
 _CHANGE_FIELDS = frozenset({"path", "content"})
-_DANGEROUS_COMMANDS = (
-    re.compile(r"(?:^|[;&|`$()\s])git\s+(?:push|merge|rebase|reset|clean|tag)\b", re.IGNORECASE),
-    re.compile(r"(?:^|[;&|`$()\s])git\s+branch\s+-(?:d|D)\b"),
-    re.compile(r"(?:^|[;&|`$()\s])git\s+(?:checkout|switch)\s+(?:main|master|trunk|develop)\b", re.IGNORECASE),
-    re.compile(r"\bgh\s+pr\s+merge\b", re.IGNORECASE),
-    re.compile(r"(?:^|[;&|`$()\s])rm\s+-(?:rf|fr|r|f)\b", re.IGNORECASE),
+_SHELL_METACHARS = (";", "&", "|", "`", "$(", "${", "\n", "\r", "\x00", "(", ")")
+_SHELL_WRAPPERS = frozenset(
+    {
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "fish",
+        "csh",
+        "tcsh",
+        "cmd",
+        "cmd.exe",
+        "powershell",
+        "powershell.exe",
+        "pwsh",
+        "pwsh.exe",
+        "env",
+        "sudo",
+        "su",
+        "doas",
+        "eval",
+        "exec",
+        "command",
+        "xargs",
+        "busybox",
+    }
 )
+_DANGEROUS_GIT_SUBCOMMANDS = frozenset({"push", "merge", "rebase", "reset", "clean", "tag", "filter-branch", "update-ref", "gc", "prune"})
+_GIT_GLOBAL_VALUE_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix"})
+_DEFAULT_BRANCH_NAMES = frozenset({"main", "master", "trunk", "develop"})
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_BRANCH_DELETE_FLAG_RE = re.compile(r"^-[A-Za-z]*[dD][A-Za-z]*$")
+_RM_FLAG_RE = re.compile(r"^-[A-Za-z]*[rfRF][A-Za-z]*$")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_MARKER_TEXT_RE = re.compile(r"(?i)<\s*/?\s*untrusted-data")
 
 
 class FindFixError(RuntimeError):
@@ -280,19 +301,36 @@ class _BudgetTracker:
         self.max_cost_usd = max_cost_usd
         self.elapsed_seconds = 0.0
         self.cost_usd = 0.0
+        self._started_at = time.monotonic()
+        self._timed_out = False
+
+    def wall_elapsed(self) -> float:
+        return max(0.0, time.monotonic() - self._started_at)
 
     def record(self, observation: CommandObservation) -> None:
         self.elapsed_seconds += observation.elapsed_seconds
         self.cost_usd += observation.cost_usd
 
+    def record_agent_cost(self, cost_usd: float) -> None:
+        self.cost_usd += max(0.0, float(cost_usd))
+
+    def mark_timed_out(self) -> None:
+        self._timed_out = True
+
+    def elapsed_total(self) -> float:
+        return max(self.elapsed_seconds, self.wall_elapsed())
+
+    def remaining_seconds(self) -> float:
+        return max(0.0, self.max_seconds - self.elapsed_total())
+
     def exceeded(self) -> bool:
-        return self.elapsed_seconds > self.max_seconds or self.cost_usd > self.max_cost_usd
+        return self._timed_out or self.elapsed_total() > self.max_seconds or self.cost_usd > self.max_cost_usd
 
     def snapshot(self) -> dict[str, Any]:
         return {
             "max_seconds": self.max_seconds,
             "max_cost_usd": self.max_cost_usd,
-            "elapsed_seconds": round(self.elapsed_seconds, 3),
+            "elapsed_seconds": round(self.elapsed_total(), 3),
             "cost_usd": round(self.cost_usd, 6),
         }
 
@@ -449,7 +487,11 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
 
 
 def _is_repo_relative_path(value: str) -> bool:
-    if not value or "\x00" in value or "\\" in value or ":" in value:
+    if not value or "\\" in value or ":" in value:
+        return False
+    if _CONTROL_CHARS_RE.search(value) or _MARKER_TEXT_RE.search(value):
+        return False
+    if "<" in value or ">" in value:
         return False
     if value.startswith("/") or value.endswith(("/", ".")):
         return False
@@ -467,15 +509,71 @@ def _validate_repo_path(value: Any, label: str) -> str:
     return value
 
 
+def _reject_forbidden_command(command: str, label: str) -> None:
+    raise FindFixValidationError(f"{label} requests a forbidden shell or repository operation: {command!r}")
+
+
+def _git_subcommand(tokens: Sequence[str]) -> int:
+    index = 0
+    while index < len(tokens) and tokens[index].startswith("-"):
+        flag = tokens[index]
+        if flag in _GIT_GLOBAL_VALUE_FLAGS:
+            index += 2
+            continue
+        index += 1
+    return index
+
+
+def _validate_git_tokens(command: str, label: str, tokens: Sequence[str], start: int) -> None:
+    args = tokens[start:]
+    sub_index = _git_subcommand(args)
+    if sub_index >= len(args):
+        return
+    subcommand = args[sub_index].lower()
+    rest = args[sub_index + 1 :]
+    if subcommand in _DANGEROUS_GIT_SUBCOMMANDS:
+        _reject_forbidden_command(command, label)
+    if subcommand == "branch" and any(arg in {"-d", "-D", "--delete", "-m", "-M", "--move"} or _BRANCH_DELETE_FLAG_RE.fullmatch(arg) or arg.startswith("--delete=") for arg in rest):
+        _reject_forbidden_command(command, label)
+    if subcommand in {"checkout", "switch"}:
+        for index, arg in enumerate(rest):
+            lowered = arg.lower()
+            if lowered in _DEFAULT_BRANCH_NAMES:
+                _reject_forbidden_command(command, label)
+            if arg in {"-b", "-B"} and index + 1 < len(rest) and rest[index + 1].lower() in _DEFAULT_BRANCH_NAMES:
+                _reject_forbidden_command(command, label)
+
+
 def _validate_command(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise FindFixValidationError(f"{label} must be a non-empty command string")
     command = value.strip()
     if len(command) > MAX_COMMAND_CHARS or any(char in command for char in "\r\n\x00"):
         raise FindFixValidationError(f"{label} must be a single line of at most {MAX_COMMAND_CHARS} characters")
-    for pattern in _DANGEROUS_COMMANDS:
-        if pattern.search(command):
-            raise FindFixValidationError(f"{label} requests a forbidden repository or history operation")
+    if any(meta in command for meta in _SHELL_METACHARS):
+        _reject_forbidden_command(command, label)
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError as exc:
+        raise FindFixValidationError(f"{label} is not a parseable command: {exc}") from exc
+    index = 0
+    while index < len(tokens) and _ENV_ASSIGNMENT_RE.fullmatch(tokens[index]):
+        index += 1
+    if index >= len(tokens):
+        _reject_forbidden_command(command, label)
+    executable = tokens[index].strip()
+    if "/" in executable or "\\" in executable:
+        _reject_forbidden_command(command, label)
+    name = executable.lower()
+    if name in _SHELL_WRAPPERS:
+        _reject_forbidden_command(command, label)
+    args = tokens[index + 1 :]
+    if name == "git":
+        _validate_git_tokens(command, label, tokens, index + 1)
+    if name == "gh" and len(args) >= 2 and args[0].lower() == "pr" and args[1].lower() == "merge":
+        _reject_forbidden_command(command, label)
+    if name == "rm" and any(_RM_FLAG_RE.fullmatch(arg) or arg in {"--recursive", "--force"} for arg in args):
+        _reject_forbidden_command(command, label)
     return command
 
 
@@ -697,7 +795,7 @@ async def collect_find_fix_context(
     raw_entries: list[dict[str, str]] = []
     safe_entries: list[dict[str, str]] = []
     prompt_parts: list[str] = []
-    for path in selected:
+    for index, path in enumerate(selected):
         result = await adapter.read_file(
             path,
             ref=request.source.ref,
@@ -709,7 +807,7 @@ async def collect_find_fix_context(
         clipped = raw_content[:MAX_FILE_BYTES]
         safe_content = redact_secrets(clipped)
         safe_entries.append({"path": path, "content": safe_content})
-        prompt_parts.append(f"File {path}:\n{data_boundary(safe_content, label=f'file_{path}')}")
+        prompt_parts.append(data_boundary(f"File {path}:\n{safe_content}", label=f"file_{index}"))
     metadata = data_boundary(str(_source_metadata(request.source)), label="code_source")
     sections = [f"Selected code source:\n{metadata}"]
     if request.focus is not None:
@@ -798,6 +896,19 @@ def _ensure_record(
     return (*records, OperationRecord(key=key, operation=operation, identifier=identifier))
 
 
+def _upsert_record(
+    records: Sequence[OperationRecord],
+    *,
+    key: str,
+    operation: str,
+    identifier: str | None,
+) -> tuple[OperationRecord, ...]:
+    updated = [OperationRecord(key=key, operation=operation, identifier=identifier) if record.key == key else record for record in records]
+    if not any(record.key == key for record in records):
+        updated.append(OperationRecord(key=key, operation=operation, identifier=identifier))
+    return tuple(updated)
+
+
 def _capability_declared(provider: CodeSourceProvider, capability: CodeSourceCapability) -> bool:
     return capability in CODE_SOURCE_CAPABILITIES[provider]
 
@@ -878,7 +989,7 @@ def _pr_body(
 ) -> str:
     defect = proposal.defect
     defect_line = f"{defect.file}:{defect.line}" if defect and defect.file and defect.line else (defect.file if defect and defect.file else "not named")
-    test_lines = "\n".join(f"- {item.get('phase')}: exit {item.get('exit_code')} ({item.get('command')})" for item in test_runs)
+    test_lines = "\n".join(f"- {item.get('phase')}: exit {item.get('exit_code')} ({redact_secrets(str(item.get('command', '')))})" for item in test_runs)
     return (
         f"Find and fix: {_sanitise_message(proposal.summary)}\n\n"
         f"Defect: {_sanitise_message(defect.summary if defect else proposal.summary, 400)}\n"
@@ -941,6 +1052,16 @@ def _validate_observed_changed_paths(changed: Sequence[str], request: FindFixInp
     return tuple(normalized)
 
 
+def _assert_proposal_paths_in_scope(proposal: FindFixProposal, request: FindFixInput) -> None:
+    if not request.allowed_paths:
+        return
+    paths: list[str] = [change.path for change in proposal.changes]
+    paths.extend(proposal.test_files)
+    if proposal.defect is not None and proposal.defect.file is not None:
+        paths.append(proposal.defect.file)
+    assert_changed_paths_in_scope(list(dict.fromkeys(paths)), request.allowed_paths)
+
+
 def _failure_outcome(
     *,
     status: str,
@@ -991,10 +1112,24 @@ def _outcome(
     )
 
 
-async def _run_agent(run_agent: Callable[[FindFixContext], Any], context: FindFixContext) -> Any:
-    produced = run_agent(context)
+async def _invoke_agent(run_agent: Callable[[FindFixContext], Any], context: FindFixContext) -> Any:
+    if inspect.iscoroutinefunction(run_agent):
+        return await run_agent(context)
+    produced = await asyncio.get_running_loop().run_in_executor(None, run_agent, context)
     if inspect.isawaitable(produced):
         return await produced
+    return produced
+
+
+async def _run_agent(run_agent: Callable[[FindFixContext], Any], context: FindFixContext, budget: _BudgetTracker) -> Any:
+    remaining = budget.remaining_seconds()
+    if remaining <= 0:
+        raise TimeoutError
+    produced = await asyncio.wait_for(_invoke_agent(run_agent, context), timeout=remaining)
+    cost = 0.0
+    if isinstance(produced, tuple) and len(produced) == 2 and isinstance(produced[1], int | float) and not isinstance(produced[1], bool):
+        produced, cost = produced[0], float(produced[1])
+    budget.record_agent_cost(cost)
     return produced
 
 
@@ -1106,30 +1241,36 @@ async def _ensure_branch_pushed(
     records: Sequence[OperationRecord],
     observed: dict[str, Any],
     trail: _AuditTrail,
-) -> tuple[bool, str, tuple[OperationRecord, ...]]:
+) -> tuple[bool, str, tuple[OperationRecord, ...], str]:
     branch_record = _find_record(records, keys["branch"])
     try:
         remote_branch = await _find_existing_branch(adapter, branch=branch, request=request)
         observed["existing_branch"] = remote_branch is not None
+        remote_matches = remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request)
+        if remote_matches and remote_branch is not None:
+            recovery_action = "branch_push_already_recorded" if branch_record is not None else "existing_branch_matches_change"
+            trail.add(AuditEventType.RECOVERY, {"recovery_action": recovery_action, "branch": branch})
+            recorded_sha = branch_record.identifier if branch_record is not None else None
+            remote_sha = str(remote_branch.get("commit_sha") or recorded_sha or commit_sha)
+            records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
+            observed["commit_sha"] = remote_sha
+            return True, "", tuple(records), remote_sha
         if branch_record is not None:
-            trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
-        elif remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request):
-            trail.add(AuditEventType.RECOVERY, {"recovery_action": "existing_branch_matches_change", "branch": branch})
-            remote_sha = str(remote_branch.get("commit_sha") or commit_sha)
-            records = _ensure_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
-        else:
-            if remote_branch is None:
-                await adapter.create_branch(
-                    branch,
-                    from_ref=request.source.ref,
-                    repository=request.source.repository,
-                    owner=request.source.owner,
-                )
-            await _push_changes(adapter, request=request, branch=branch, changes=changes, proposal=proposal)
-            records = _ensure_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=commit_sha)
+            trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_record_reconciled", "branch": branch})
+        if remote_branch is None:
+            await adapter.create_branch(
+                branch,
+                from_ref=request.source.ref,
+                repository=request.source.repository,
+                owner=request.source.owner,
+            )
+        pushed_sha = await _push_changes(adapter, request=request, branch=branch, changes=changes, proposal=proposal)
+        actual_sha = pushed_sha or commit_sha
+        records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=actual_sha)
+        observed["commit_sha"] = actual_sha
     except CodeSourceError as exc:
-        return False, _error_code(exc), tuple(records)
-    return True, "", tuple(records)
+        return False, _error_code(exc), tuple(records), commit_sha
+    return True, "", tuple(records), actual_sha
 
 
 def _existing_pr_result(
@@ -1262,7 +1403,7 @@ async def _publish_forge_change(
             records=records,
             trail=trail,
         )
-    pushed, error_code, updated_records = await _ensure_branch_pushed(
+    pushed, error_code, updated_records, actual_commit_sha = await _ensure_branch_pushed(
         adapter,
         request=request,
         branch=branch,
@@ -1302,7 +1443,7 @@ async def _publish_forge_change(
         branch=branch,
         proposal=proposal,
         changed_files=changed_files,
-        commit_sha=commit_sha,
+        commit_sha=actual_commit_sha,
         marker=marker,
         keys=keys,
         records=updated_records,
@@ -1312,10 +1453,11 @@ async def _publish_forge_change(
     )
 
 
-async def _push_changes(adapter: Any, *, request: FindFixInput, branch: str, changes: Sequence[FileChange], proposal: FindFixProposal) -> None:
+async def _push_changes(adapter: Any, *, request: FindFixInput, branch: str, changes: Sequence[FileChange], proposal: FindFixProposal) -> str | None:
     message = f"Find and fix: {_sanitise_message(proposal.defect.summary if proposal.defect else proposal.summary, 80)}"
+    remote_sha: str | None = None
     for change in changes:
-        await adapter.push_branch(
+        result = await adapter.push_branch(
             branch,
             change.path,
             change.content,
@@ -1323,6 +1465,11 @@ async def _push_changes(adapter: Any, *, request: FindFixInput, branch: str, cha
             repository=request.source.repository,
             owner=request.source.owner,
         )
+        if isinstance(result, Mapping):
+            candidate = result.get("commit_sha")
+            if isinstance(candidate, str) and candidate.strip():
+                remote_sha = candidate.strip()
+    return remote_sha
 
 
 def _agent_report(proposal: FindFixProposal) -> dict[str, str]:
@@ -1347,11 +1494,20 @@ async def _run_sandbox_command(
     phase: str,
     budget: _BudgetTracker,
 ) -> tuple[CommandObservation, dict[str, Any]]:
-    observation = _coerce_command_observation(await sandbox.run_command(command))
+    remaining = budget.remaining_seconds()
+    try:
+        if remaining <= 0:
+            budget.mark_timed_out()
+            observation = CommandObservation(exit_code=124, output="command skipped: the job budget is exhausted")
+        else:
+            observation = _coerce_command_observation(await asyncio.wait_for(sandbox.run_command(command), timeout=remaining))
+    except TimeoutError:
+        budget.mark_timed_out()
+        observation = CommandObservation(exit_code=124, output="command exceeded the job time budget")
     budget.record(observation)
     record = {
         "phase": phase,
-        "command": command,
+        "command": redact_secrets(command),
         "exit_code": observation.exit_code,
         "passed": observation.exit_code == 0,
         "output_excerpt": _excerpt(observation.output),
@@ -1570,6 +1726,7 @@ async def _deliver_verified_change(
     budget: _BudgetTracker,
     trail: _AuditTrail,
 ) -> FindFixOutcome:
+    _assert_proposal_paths_in_scope(proposal, request)
     assert_clean_start(is_clean=await sandbox.is_clean())
     await sandbox.prepare(branch=branch, base_ref=request.source.ref)
     _audit_workspace(trail, "dedicated_branch_prepared")
@@ -1645,6 +1802,22 @@ async def execute_find_and_fix_job(
     current_records, branch_record = _prepare_recorded_state(records, keys=keys, request=request, trail=trail, branch=branch)
     budget = _BudgetTracker(request.max_seconds, request.max_cost_usd)
     observed = _base_observed(request, branch=branch, worktree_path=getattr(sandbox, "worktree_path", None), budget=budget)
+
+    def _budget_failure(input_sha256: str) -> FindFixOutcome:
+        observed["budget"] = budget.snapshot()
+        trail.add(AuditEventType.REFUSAL, {"refusal_reason": FAILURE_BUDGET_EXCEEDED})
+        return _failure_outcome(
+            status=STATUS_FAILED,
+            summary=_verification_failure_summary(FAILURE_BUDGET_EXCEEDED),
+            observed=observed,
+            agent_reported={},
+            input_sha256=input_sha256,
+            operation_key=keys["run"],
+            records=current_records,
+            trail=trail,
+            failure_code=FAILURE_BUDGET_EXCEEDED,
+        )
+
     recovery = await _existing_pr_recovery(
         adapter,
         request=request,
@@ -1658,10 +1831,27 @@ async def execute_find_and_fix_job(
     )
     if recovery is not None:
         return recovery
-    context = await collect_find_fix_context(adapter, request)
+    remaining = budget.remaining_seconds()
+    if remaining <= 0:
+        budget.mark_timed_out()
+        return _budget_failure(_request_hash(request))
+    try:
+        context = await asyncio.wait_for(collect_find_fix_context(adapter, request), timeout=remaining)
+    except TimeoutError:
+        budget.mark_timed_out()
+        return _budget_failure(_request_hash(request))
     observed["inspected_files"] = list(context.inspected_paths)
     trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": context.input_sha256})
-    proposal = validate_find_fix_proposal(await _run_agent(run_agent, context))
+    if budget.exceeded():
+        return _budget_failure(context.input_sha256)
+    try:
+        raw_proposal = await _run_agent(run_agent, context, budget)
+    except TimeoutError:
+        budget.mark_timed_out()
+        return _budget_failure(context.input_sha256)
+    if budget.exceeded():
+        return _budget_failure(context.input_sha256)
+    proposal = validate_find_fix_proposal(raw_proposal)
     agent_reported = _agent_report(proposal)
     if not proposal.found:
         _audit_workspace(trail, "no_defect_found")
