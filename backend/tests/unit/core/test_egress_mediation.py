@@ -277,6 +277,16 @@ def test_outbound_policy_seals_without_allowlist() -> None:
         '[{"host": "api.example.com", "port": "not-a-port"}]',
         '["not-an-object"]',
     ],
+    ids=[
+        "none",
+        "empty-list",
+        "invalid-json",
+        "object-not-array",
+        "missing-port",
+        "missing-host",
+        "port-not-int",
+        "entry-not-object",
+    ],
 )
 def test_selected_policy_without_usable_allowlist_is_refused(allowlist_json: str | None) -> None:
     with pytest.raises(EgressUnmediatedPathError) as exc_info:
@@ -441,11 +451,11 @@ async def test_probe_allow_networks_returns_empty_when_resolution_fails(
         raise OSError("name resolution failed")
 
     monkeypatch.setattr(egress_mediation.socket, "getaddrinfo", _fail)
-    assert await egress_mediation._probe_allow_networks("http://mediator:3128/health") == ()
+    assert not await egress_mediation._probe_allow_networks("http://mediator:3128/health")
 
 
 async def test_probe_allow_networks_returns_empty_without_host() -> None:
-    assert await egress_mediation._probe_allow_networks("http://:3128/health") == ()
+    assert not await egress_mediation._probe_allow_networks("http://:3128/health")
 
 
 async def test_probe_once_reports_each_unusable_answer(monkeypatch: pytest.MonkeyPatch) -> None:

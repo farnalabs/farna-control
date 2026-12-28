@@ -384,8 +384,10 @@ async def test_persist_failures_are_logged_and_never_raised(
 
 
 async def test_drain_model_call_captures_no_pending_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(model_call_capture, "_pending", set())
+    pending: set[object] = set()
+    monkeypatch.setattr(model_call_capture, "_pending", pending)
     await drain_model_call_captures(timeout_seconds=0.01)
+    assert not pending
 
 
 async def test_drain_model_call_captures_waits_for_pending_write(persisted: list[tuple[str | None, str, dict[str, Any]]]) -> None:

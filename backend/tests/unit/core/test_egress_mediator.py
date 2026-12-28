@@ -191,6 +191,23 @@ class _BlockingReader:
         ("not-an-ip", False),
         ("example.com", False),
     ],
+    ids=[
+        "public-ipv4",
+        "public-ipv6",
+        "ipv4-mapped-public",
+        "private-ipv4",
+        "loopback-ipv4",
+        "link-local",
+        "multicast",
+        "reserved",
+        "loopback-ipv6",
+        "ipv4-mapped-loopback",
+        "nat64-private",
+        "6to4-private",
+        "teredo-embedded",
+        "malformed",
+        "hostname-not-ip",
+    ],
 )
 def test_is_public_address_refuses_private_embedded_and_malformed(address: str, expected: bool) -> None:
     assert is_public_address(address) is expected
@@ -209,6 +226,17 @@ def test_is_public_address_refuses_private_embedded_and_malformed(address: str, 
         ("http://[broken", None),
         ("", None),
     ],
+    ids=[
+        "http-default-port",
+        "https-default-port",
+        "http-explicit-root",
+        "https-custom-port-path",
+        "ftp-scheme",
+        "missing-host",
+        "invalid-port",
+        "malformed-bracket",
+        "empty",
+    ],
 )
 def test_origin_key_parses_http_origins_and_rejects_unusable(url: str, expected: str | None) -> None:
     assert _origin_key(url) == expected
@@ -220,7 +248,7 @@ def test_parse_head_accepts_valid_request_and_strips_header_values() -> None:
     assert request.target == "http://example.com:80/p"
     assert request.headers == (("Host", "example.com"), ("X-Keep", "value"))
     assert request.header("x-keep") == "value"
-    assert request.header("missing") == ""
+    assert not request.header("missing")
 
 
 @pytest.mark.parametrize(
