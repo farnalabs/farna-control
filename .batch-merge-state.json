@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "1037d311d75adda8cfbf834d0a0abb0d0e8834ac",
-  "batch_head_sha": "1dda72179bf46ad7f8f0364e124a6a7ef529d1d8",
+  "batch_head_sha": "c7f0f88cf81c173c55f1e1b170f45affb2078e25",
   "batch_id": "1798423295-66eebe36",
   "branch": "batch/1798423295-66eebe36",
-  "checkpointed_at": "2026-12-28T02:02:18Z",
+  "checkpointed_at": "2026-12-28T02:02:23Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -62,6 +62,13 @@
       "included_count": 8,
       "pending_count": 4,
       "pr_number": 4841
+    },
+    {
+      "checkpointed_at": "2026-12-28T02:02:23Z",
+      "head_sha": "c7f0f88cf81c173c55f1e1b170f45affb2078e25",
+      "included_count": 9,
+      "pending_count": 3,
+      "pr_number": 4842
     }
   ],
   "created_at": "2026-12-28T02:01:36Z",
@@ -211,13 +218,7 @@
       ],
       "number": 4841,
       "title": "fix(FAR-366) [partial]: code_smells - cli apply SonarCloud findings"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "sonarqube/code-smells-4",
       "head_sha": "2eb710a11590f3a4ee906516431f6953445cfd2d",
@@ -229,7 +230,13 @@
       ],
       "number": 4842,
       "title": "fix(FAR-366) [partial]: code_smells - frontend composables SonarCloud findings"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "sonarqube/code-smells-5",
       "head_sha": "fcd549b9c3e12afe8f80e6d0f3a2f3ade606dc65",
@@ -270,6 +277,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T02:02:18Z",
+  "updated_at": "2026-12-28T02:02:23Z",
   "version": 1
 }
