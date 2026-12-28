@@ -940,6 +940,9 @@ scripts/run_check_e2e_route_methods.py	1
 scripts/run_coverage_gate.py	1
 scripts/run_generate_api_types.py	2
 scripts/run_release_preflight.py	6
+# FAR-3239: the import-relay forbidden-domain detector matches the retired
+# company domain as an internal identifier, not brand copy.
+scripts/scim_conformance/relay_import.py	1
 scripts/smoke-compose.sh	3
 scripts/support-bundle.sh	13
 scripts/test-windows-installer.ps1	39

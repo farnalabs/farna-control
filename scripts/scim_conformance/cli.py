@@ -21,6 +21,7 @@ from .core import (
     urllib_transport,
     write_fixture,
 )
+from .relay_import import import_relay_log
 from .scenarios import SCENARIOS
 
 EXIT_OK = 0
@@ -59,7 +60,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers.add_parser("scenarios", help="list the built-in capture scenarios")
+    _add_import_args(subparsers.add_parser("import-relay", help="anonymise a logging-relay recording into a fixture"))
     return parser
+
+
+def _add_import_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--input", required=True, help="relay recording (JSON Lines); never commit it")
+    parser.add_argument("--out", required=True, help="path of the anonymised JSON fixture to write")
+    parser.add_argument("--scenario", required=True, help="name recorded in provenance")
+    parser.add_argument("--tenant", required=True, help="IdP tenant label (never a tenant id)")
+    parser.add_argument("--build-sha", required=True, help="build SHA that served the recorded window")
+    parser.add_argument("--since", default="", help="keep exchanges at or after this ISO 8601 time")
+    parser.add_argument("--until", default="", help="keep exchanges before this ISO 8601 time")
+    parser.add_argument("--note", default="", help="free-text provenance note")
+    parser.add_argument(
+        "--current-expectation",
+        action="append",
+        default=[],
+        metavar="NAME=STATUS=REASON",
+        help="label an exchange whose recorded status is superseded by a fix (repeatable)",
+    )
+
+
+def _import_relay(args: argparse.Namespace) -> int:
+    count = import_relay_log(
+        args.input,
+        args.out,
+        scenario=args.scenario,
+        tenant=args.tenant,
+        build_sha=args.build_sha,
+        since=args.since,
+        until=args.until,
+        note=args.note,
+        current_expectations=args.current_expectation,
+    )
+    print(f"imported {count} transaction(s) to {args.out}")
+    return EXIT_OK
 
 
 def _add_connection_args(parser: argparse.ArgumentParser) -> None:
@@ -212,6 +248,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _capture(args)
         if args.command == "replay":
             return _replay(args)
+        if args.command == "import-relay":
+            return _import_relay(args)
         if args.command == "scenarios":
             _print_scenarios()
             return EXIT_OK

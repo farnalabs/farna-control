@@ -4185,7 +4185,9 @@ export default {
       "template_agents": "Template Agent definitions ({count})",
       "creating": "Creating...",
       "cancel": "Cancel",
-      "pipeline_ready": "{name} is ready."
+      "pipeline_ready": "{name} is ready.",
+      "model_backend": "Model backend",
+      "model_backend_placeholder": "Select a model backend"
     },
     "SettingsMcpView": {
       "mcp_configuration": "MCP Configuration",
