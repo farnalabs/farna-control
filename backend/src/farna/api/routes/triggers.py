@@ -152,6 +152,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "payload_mapping",
         "accepted_events",
         "event_filters",
+        "event_exclude_filters",
         "rate_limit",
         "work_item_ref_paths",
         # Tracker event intake (FAR-2960 — tracker_intake adapter)

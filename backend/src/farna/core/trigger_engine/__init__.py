@@ -5,9 +5,11 @@ Webhook processing pipeline:
   2. X-Farna-Control-Timestamp replay window check (±300s)
   3. HMAC-SHA256 validation over timestamp.body (if hmac_secret configured)
   4. Event filtering — accepted_events presence check + optional event_filters
-     value check (dotted payload path → allowed values); a non-matching payload
-     is logged, records an ``event_type_not_accepted`` TriggerEvent, and raises
-     without creating a run
+     value check (dotted payload path → allowed values) + optional
+     event_exclude_filters check (dotted payload path with list projection →
+     excluded values); a non-matching payload is logged, records an
+     ``event_type_not_accepted`` / ``event_value_filter_not_accepted``
+     TriggerEvent, and raises without creating a run
   5. Pre-trigger guardrail pass (FAR-214) — at the trigger boundary, BEFORE the
      dedup insert. A ``block``-action guardrail reject-and-retries: a
      ``guardrail_blocked`` TriggerEvent is recorded, the raw payload is stored
@@ -222,9 +224,11 @@ class TriggerBusyError(RuntimeError):
 class EventNotAcceptedError(RuntimeError):
     """Raised when the delivery payload does not satisfy the trigger's event acceptance config.
 
-    Covers both the ``accepted_events`` presence check (none of the configured
-    event-type keys found in the payload) and the ``event_filters`` value check
-    (a dotted-path value outside the allowlist). The audit ``TriggerEvent`` is
+    Covers the ``accepted_events`` presence check (none of the configured
+    event-type keys found in the payload), the ``event_filters`` value check
+    (a dotted-path value outside the allowlist) and the
+    ``event_exclude_filters`` value check (a dotted-path value, or any value
+    inside a projected list, inside the exclude list). The audit ``TriggerEvent`` is
     written inside the same session and committed via the in-transaction catch
     at the route boundary (mirroring ``GuardrailBlockedAtIntakeError``), so the
     rejection is always visible in the event log.
@@ -406,6 +410,66 @@ def _matches_event_filters(raw_payload: dict[str, Any], event_filters: Any) -> b
     return True
 
 
+def _project_field_values(payload: Any, parts: list[str]) -> list[Any]:
+    """Resolve dotted path segments, projecting the remaining walk over lists.
+
+    A dict segment descends by key; a list (intermediate or final) projects
+    the remaining segments over each element and collects every resolved value
+    (so ``pull_request.labels.name`` over
+    ``labels: [{"name": "bug"}, {"name": "manual-delivery"}]`` resolves to
+    ``["bug", "manual-delivery"]``, and a final list resolves to its elements).
+    A missing key, a scalar intermediate or an empty list resolves to no
+    values. A scalar path resolves to a single-element list, matching
+    ``_extract_field``'s walk.
+    """
+    if isinstance(payload, list):
+        values: list[Any] = []
+        for item in payload:
+            values.extend(_project_field_values(item, parts))
+        return values
+    if not parts:
+        return [payload]
+    if isinstance(payload, dict):
+        if parts[0] not in payload:
+            return []
+        return _project_field_values(payload[parts[0]], parts[1:])
+    return []
+
+
+def _extract_field_values(payload: dict[str, Any], path: str) -> list[Any]:
+    """Resolve a dotted payload *path* to every value it reaches, projecting over lists."""
+    return _project_field_values(payload, path.split("."))
+
+
+def _passes_event_exclude_filters(raw_payload: dict[str, Any], event_exclude_filters: Any) -> bool:
+    """Return True when no configured excluded value appears in the payload.
+
+    ``event_exclude_filters`` maps a dotted payload path (e.g.
+    ``"pull_request.labels.name"``) to a list of excluded values. The path is
+    resolved with list projection (a list intermediate projects the remaining
+    walk over each element), and the event is rejected when ANY resolved value
+    is in the excluded list. A path that resolves to nothing (missing key,
+    empty list) never excludes. Malformed config (non-dict config, non-string
+    path or empty path segment, a non-list/tuple/set exclude list, or a
+    non-scalar excluded value) rejects the event — exclusions fail closed,
+    consistent with ``_matches_event_filters``.
+    """
+    if not isinstance(event_exclude_filters, dict):
+        return False
+    for path, excluded_values in event_exclude_filters.items():
+        if not isinstance(path, str) or any(not segment for segment in path.split(".")):
+            return False
+        if not isinstance(excluded_values, (list, tuple, set)):
+            return False
+        for excluded in excluded_values:
+            if isinstance(excluded, (dict, list, tuple, set)):
+                return False
+        for value in _extract_field_values(raw_payload, path):
+            if any(value == excluded for excluded in excluded_values):
+                return False
+    return True
+
+
 def _apply_payload_mapping(raw_payload: dict[str, Any], mapping: dict[str, str]) -> dict[str, Any]:
     """Map raw webhook payload fields to input_payload using dot-notation paths.
 
@@ -528,6 +592,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "payload_mapping",
         "accepted_events",
         "event_filters",
+        "event_exclude_filters",
         "rate_limit",
         "work_item_ref_paths",
         # Tracker event intake (FAR-2960 — tracker_intake adapter)
@@ -2173,9 +2238,10 @@ class TriggerEngine:
         payload_subject: str,
         use_dot_notation: bool,
     ) -> None:
-        """Enforce the accepted-events and value-filter gates; reject on mismatch.
+        """Enforce the accepted-events and value-filter/exclusion gates; reject on mismatch.
 
-        Records an ``event_type_not_accepted`` TriggerEvent and raises
+        Records an ``event_type_not_accepted`` or
+        ``event_value_filter_not_accepted`` TriggerEvent and raises
         ``EventNotAcceptedError`` when the payload does not satisfy the trigger's
         event acceptance config. The TriggerEvent is written inside the caller's
         transaction; the in-transaction catch at the route boundary commits it
@@ -2210,7 +2276,7 @@ class TriggerEngine:
                 )
 
         event_filters = cfg.get("event_filters")
-        if event_filters and not _matches_event_filters(delivery.raw_payload, event_filters):
+        if event_filters is not None and not _matches_event_filters(delivery.raw_payload, event_filters):
             _log.info(
                 "%s event value filter not accepted for trigger %s (event_filters=%s, payload_keys=%s)",
                 log_prefix,
@@ -2229,6 +2295,26 @@ class TriggerEngine:
                 delivery.trigger.id,
                 reason=(f"event value filters {event_filters} not satisfied by {payload_subject} payload (keys: {list(delivery.raw_payload.keys())})"),
             )
+
+        event_exclude_filters = cfg.get("event_exclude_filters")
+        if event_exclude_filters is not None and not _passes_event_exclude_filters(delivery.raw_payload, event_exclude_filters):
+            exclusion_reason = f"event_exclude_filters {event_exclude_filters} excluded the {payload_subject} payload (keys: {list(delivery.raw_payload.keys())})"
+            _log.info(
+                "%s event value exclusion not accepted for trigger %s (event_exclude_filters=%s, payload_keys=%s)",
+                log_prefix,
+                delivery.trigger.id,
+                event_exclude_filters,
+                list(delivery.raw_payload.keys()),
+            )
+            await self._log_event(
+                session,
+                trigger=delivery.trigger,
+                org_id=delivery.org_id,
+                payload_hash=payload_hash,
+                result="event_value_filter_not_accepted",
+                error_detail=exclusion_reason[:2000],
+            )
+            raise EventNotAcceptedError(delivery.trigger.id, reason=exclusion_reason)
 
     async def _run_pre_trigger_guardrail(
         self,
