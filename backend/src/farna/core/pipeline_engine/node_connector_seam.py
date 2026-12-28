@@ -256,7 +256,6 @@ def _dispatch_arg(
 
 
 def _dispatch_result_to_state(value: Any) -> Any:
-    """Convert a connector action result into plain, JSON-safe state values."""
     if _dc_is_dataclass(value) and not isinstance(value, type):
         return _dispatch_result_to_state(_dc_asdict(value))
     if isinstance(value, dict):
