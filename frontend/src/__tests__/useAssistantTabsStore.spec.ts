@@ -287,14 +287,15 @@ describe('useAssistantTabsStore', () => {
   })
 
   it('reconcile skips first-mount seeding on subsequent calls', () => {
-    seedStoredTabs([['t1', 'session-1'], ['t2', 'session-2']])
     const store = useAssistantStore()
-    store.sessions = [makeSession('session-1', 'Alpha'), makeSession('session-2', 'Beta')]
-    store.activeSessionId = 'session-1'
+    store.sessions = [makeSession('session-1', 'Alpha')]
     const tabs = useAssistantTabsStore()
     tabs.reconcile()
+    expect(tabs.tabs).toHaveLength(0)
+
+    store.activeSessionId = 'session-1'
     tabs.reconcile()
-    expect(tabs.tabs).toHaveLength(2)
-    expect(store.activeSessionId).toBe('session-1')
+    expect(tabs.tabs).toHaveLength(0)
+    expect(store.activeSessionId).toBeNull()
   })
 })
