@@ -17,6 +17,12 @@ Over-scoped credentials raise `CredentialScopeError`. The granted set is never
 downgraded. `FORBIDDEN_DELIVERY_SCOPES` names the merge, tag, release, workflow,
 Actions, settings, member and secret capabilities that delivery rejects.
 
+These values are Farna Control pipeline capability names, not forge token
+scopes. The onboarding Source step labels them as pipeline job capabilities and
+shows the provider's own forge token scopes (the scopes the connector health
+check verifies, or the minimum scopes the connector operations need) separately
+in `SourceForgeScopeSummary.vue`.
+
 ## Branch safety
 
 `generate_branch_name` derives a collision-resistant `onboarding/<job>/<hash>`
