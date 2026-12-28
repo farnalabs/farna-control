@@ -2343,6 +2343,8 @@ def _build_connector_checklist(
         if not isinstance(agent, dict):
             continue
         for ref in agent.get("connector_type_refs", []) or []:
+            if isinstance(ref, dict) and ref.get("optional") is True:
+                continue
             ctid = connector_ref_type_id(ref)
             if ctid and ctid not in seen:
                 entry: dict[str, Any] = {

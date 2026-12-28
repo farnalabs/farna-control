@@ -57,6 +57,7 @@ def test_bundle_is_seeded_published_and_discoverable() -> None:
     assert collection.status == "published"
     assert collection.name == "Deliver a Ticket"
     assert collection.version == "1.0"
+    assert collection.content_json["trust_header"] == {"source": "modulo", "verified": True}
     assert collection.tags[0] == NO_QUALITY_CHECK_TAG
     assert {"library_collection", "deliver", "ticket", "onboarding", "sandbox", "quick-start"}.issubset(set(collection.tags))
 
@@ -79,11 +80,15 @@ def test_bundle_pins_resolve_and_declare_prerequisites() -> None:
 def test_bundle_declares_required_connectors_capabilities_model_and_runner() -> None:
     content = _collection().content_json
     requirement_types = [item["connector_type_id"] for item in content["connector_requirements"]]
-    assert requirement_types == ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "filesystem"]
-    for requirement in content["connector_requirements"]:
+    assert requirement_types == ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "filesystem", "linear", "jira"]
+    for requirement in content["connector_requirements"][:6]:
         assert requirement["capabilities"] == ["read", "write"]
         assert requirement["description"].strip()
         assert requirement["alternative_group"] == "code_source"
+    for requirement in content["connector_requirements"][6:]:
+        assert requirement["capabilities"] == ["read"]
+        assert requirement["description"].strip()
+        assert requirement["optional"] is True
     assert content["code_source_providers"] == list(job.SUPPORTED_CODE_SOURCE_PROVIDERS)
     assert content["required_runner"] == "sandbox_runner"
     assert content["required_model"] == "model_backend"
@@ -195,8 +200,9 @@ def test_pipeline_declares_a_sandbox_runner_node_with_safe_contract() -> None:
     assert "secrets" in prompt
     assert "{{ input | untrusted_data }}" in embedded["prompt_template"]
     refs = embedded["connector_type_refs"]
-    assert [ref["connector_type"] for ref in refs] == ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "filesystem"]
-    assert {ref["alternative_group"] for ref in refs} == {"code_source"}
+    assert [ref["connector_type"] for ref in refs] == ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "filesystem", "linear", "jira"]
+    assert {ref["alternative_group"] for ref in refs[:6]} == {"code_source"}
+    assert all(ref.get("optional") is True for ref in refs[6:])
 
 
 def test_shipped_prompt_renders_untrusted_input_boundary_and_neutralises_markers() -> None:

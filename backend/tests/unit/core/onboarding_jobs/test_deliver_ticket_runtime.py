@@ -94,7 +94,7 @@ def _policy(*, open_pr: bool = True, scopes: frozenset[str] | None = None, chang
 
 
 def _run_git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, timeout=60)  # noqa: S603, S607
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, timeout=60)  # noqa: S603, S607 - test repo fixture runs fixed git args
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -769,7 +769,7 @@ async def test_local_sandbox_lifecycle_and_check_outcomes(tmp_path: Path, monkey
 
 
 def _run_git_output(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, timeout=60, text=True).stdout.strip()  # noqa: S603, S607
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, timeout=60, text=True).stdout.strip()  # noqa: S603, S607 - test repo fixture runs fixed git args
 
 
 async def test_local_sandbox_prepare_and_commit_error_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

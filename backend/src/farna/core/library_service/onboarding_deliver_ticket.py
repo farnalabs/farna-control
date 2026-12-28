@@ -84,24 +84,40 @@ DELIVER_PROMPT_INSTRUCTIONS = (
 
 DELIVER_PROMPT = DELIVER_PROMPT_INSTRUCTIONS + "\n\nJob input:\n{{ input | untrusted_data }}"
 
-_CONNECTOR_REQUIREMENTS: list[dict[str, Any]] = [
-    {
-        "connector_type_id": forge,
-        "description": f"{forge} connector token with repository read access and write access limited to contents, branches and pull/merge requests",
-        "capabilities": ["read", "write"],
-        "alternative_group": "code_source",
-    }
-    for forge in SUPPORTED_FORGE_PROVIDERS
-] + [
-    {
-        "connector_type_id": LOCAL_CONNECTOR_TYPE,
-        "description": "An allowlisted local host workspace folder with repository read and branch/commit write access",
-        "capabilities": ["read", "write"],
-        "alternative_group": "code_source",
-    }
-]
+_CONNECTOR_REQUIREMENTS: list[dict[str, Any]] = (
+    [
+        {
+            "connector_type_id": forge,
+            "description": f"{forge} connector token with repository read access and write access limited to contents, branches and pull/merge requests",
+            "capabilities": ["read", "write"],
+            "alternative_group": "code_source",
+        }
+        for forge in SUPPORTED_FORGE_PROVIDERS
+    ]
+    + [
+        {
+            "connector_type_id": LOCAL_CONNECTOR_TYPE,
+            "description": "An allowlisted local host workspace folder with repository read and branch/commit write access",
+            "capabilities": ["read", "write"],
+            "alternative_group": "code_source",
+        }
+    ]
+    + [
+        {
+            "connector_type_id": provider,
+            "description": f"Optional {provider} tracker connector for reading a selected referenced ticket as untrusted data",
+            "capabilities": ["read"],
+            "optional": True,
+        }
+        for provider in SUPPORTED_TRACKER_PROVIDERS
+    ]
+)
 
-_CONNECTOR_REFS: list[dict[str, Any]] = [{"connector_type": forge, "capabilities": ["read", "write"], "alternative_group": "code_source"} for forge in SUPPORTED_FORGE_PROVIDERS] + [{"connector_type": LOCAL_CONNECTOR_TYPE, "capabilities": ["read", "write"], "alternative_group": "code_source"}]
+_CONNECTOR_REFS: list[dict[str, Any]] = (
+    [{"connector_type": forge, "capabilities": ["read", "write"], "alternative_group": "code_source"} for forge in SUPPORTED_FORGE_PROVIDERS]
+    + [{"connector_type": LOCAL_CONNECTOR_TYPE, "capabilities": ["read", "write"], "alternative_group": "code_source"}]
+    + [{"connector_type": provider, "capabilities": ["read"], "optional": True} for provider in SUPPORTED_TRACKER_PROVIDERS]
+)
 
 DELIVER_AGENT: dict[str, Any] = {
     "name": AGENT_NAME,
@@ -179,6 +195,7 @@ DELIVER_COLLECTION: dict[str, Any] = {
     "version": VERSION,
     "author": AUTHOR,
     "tags": ["library_collection", "deliver", "ticket", "onboarding", "sandbox", "quick-start"],
+    "trust_header": {"source": "modulo", "verified": True},
     "manifest_pins": [
         {"slug": SCHEMA_SLUG, "version": "1.0"},
         {"slug": PIPELINE_SLUG, "version": "1.0"},
