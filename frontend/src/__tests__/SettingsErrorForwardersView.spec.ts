@@ -4,8 +4,45 @@ import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import enUS from '../locales/en-US.js'
+import type { components } from '../lib/api/schema'
 
 type ApiResult = { data?: unknown; error?: Record<string, unknown> | undefined }
+type ForwarderConfigUpdate = components['schemas']['ForwarderConfigUpdate']
+
+interface ForwarderPathParams {
+  forwarder_type: string
+}
+
+interface ForwarderPutParams {
+  path: ForwarderPathParams
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isForwarderConfigUpdate(value: unknown): value is ForwarderConfigUpdate {
+  if (!isRecord(value)) return false
+  if ('enabled' in value && value.enabled !== null && typeof value.enabled !== 'boolean') return false
+  if ('config_json' in value && value.config_json !== null && !isRecord(value.config_json)) return false
+  return true
+}
+
+function isForwarderPutParams(value: unknown): value is ForwarderPutParams {
+  return isRecord(value) && isRecord(value.path) && typeof value.path.forwarder_type === 'string'
+}
+
+function recordedPutBody(init: unknown): ForwarderConfigUpdate {
+  if (!isRecord(init)) throw new Error('recorded PUT carried no request init')
+  if (!isForwarderConfigUpdate(init.body)) throw new Error('recorded PUT carried no forwarder config body')
+  return init.body
+}
+
+function recordedPutForwarderType(init: unknown): string {
+  if (!isRecord(init)) throw new Error('recorded PUT carried no request init')
+  if (!isForwarderPutParams(init.params)) throw new Error('recorded PUT carried no forwarder path params')
+  return init.params.path.forwarder_type
+}
 
 let mockForwarders: Array<Record<string, unknown>> = []
 let mockGetError: Record<string, unknown> | undefined
@@ -251,7 +288,7 @@ describe('SettingsErrorForwardersView', () => {
 
     // The PUT went out with the toggled `enabled: false`, not the stale true.
     const put = vi.mocked(api.PUT).mock.calls[0]
-    expect((put[1] as any).body.enabled).toBe(false)
+    expect(recordedPutBody(put[1]).enabled).toBe(false)
     wrapper.unmount()
   })
 
@@ -284,8 +321,8 @@ describe('SettingsErrorForwardersView', () => {
 
     const put = vi.mocked(api.PUT).mock.calls[0]
     expect(put[0]).toBe('/api/v1/errors/forwarders/{forwarder_type}')
-    expect((put[1] as any).params.path.forwarder_type).toBe('loki')
-    expect((put[1] as any).body).toEqual({
+    expect(recordedPutForwarderType(put[1])).toBe('loki')
+    expect(recordedPutBody(put[1])).toEqual({
       enabled: true,
       config_json: { push_url: 'https://loki.example.com/push', tenant_id: 'my-tenant' },
     })
