@@ -1,5 +1,137 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-28T17:30:40Z",
+  "attempt": 0,
+  "base_sha": "b245a45051351ab07282e7b649f58dc374b47e9a",
+  "batch_head_sha": "b245a45051351ab07282e7b649f58dc374b47e9a",
+  "batch_id": "1798480826-ca9c59c9",
+  "branch": "batch/1798480826-ca9c59c9",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-28T18:00:26Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "04ad66a5d69526dd2c6cf967db74510a347e6f98",
+      "number": 4857,
+      "reason": "not approved",
+      "title": "feat(FAR-3568): onboarding runner preflight and immutable run snapshot"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "fdd9522c11dd926d789a96436774664ac7626fb2",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "4a1262b38afff4de4c1bdc706e59371d33212cb0",
+      "number": 4884,
+      "reason": "not approved",
+      "title": "feat(FAR-3403): run digest-pinned job container with enforcement sidecar"
+    },
+    {
+      "head_sha": "2f0087fa6c1ae4a755ea0d8ce61bf58081122753",
+      "number": 4885,
+      "reason": "not approved",
+      "title": "ci(FAR-3675): trim high-frequency workflow triggers and runner spend"
+    },
+    {
+      "head_sha": "9b9ff666475ebcd1d17c7e1c404e52ad15c61e68",
+      "number": 4890,
+      "reason": "not approved",
+      "title": "feat(FAR-3656) [partial]: show admins which SCIM changes were rejected"
+    },
+    {
+      "head_sha": "2491b3c4be3bc018e7f5274de1c5525f0486eb3b",
+      "number": 4901,
+      "reason": "not approved",
+      "title": "feat(FAR-2922): release-scoped signed evidence pack with sign-off policy and index rows"
+    },
+    {
+      "head_sha": "e0aaab462ad8764a8bef4813ca650c6384ebabf0",
+      "number": 4902,
+      "reason": "not approved",
+      "title": "fix(FAR-3691): handle a missing or invalid trigger snapshot pin"
+    },
+    {
+      "head_sha": "2031743bca973cf9e72c0d68e8188825a04f9f68",
+      "number": 4905,
+      "reason": "not approved",
+      "title": "feat(FAR-3668): add the credential-scope GUC and team-blind org reads"
+    },
+    {
+      "head_sha": "43c68347bfd61999a7ddcfcd181ab15367d431e1",
+      "number": 4906,
+      "reason": "not approved",
+      "title": "fix(FAR-3695): add space between snapshot identity label and digest"
+    },
+    {
+      "head_sha": "76d0cfc96a4c0d13d5fd5b3979d34f1876974800",
+      "number": 4907,
+      "reason": "not approved",
+      "title": "feat(FAR-3667): add owner_unresolved to the three runs child tables"
+    },
+    {
+      "head_sha": "6aa7ddb1606bb21c54e2c566d4bca10abe4e1356",
+      "number": 4909,
+      "reason": "not approved",
+      "title": "fix(FAR-3698): re-check snapshots when restoring a variant group"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3653-watchdog-attempts",
+      "head_sha": "f2e84f1599f696801009e130a23862c364d1c51a",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4903,
+      "title": "feat(FAR-3653) [partial]: watchdog class cap and execution attempt count on runs"
+    },
+    {
+      "head_ref": "deliver/far-3697-drop-doks",
+      "head_sha": "c5bf7afa1e05e14d6058410be5d47b0f6b671f43",
+      "labels": [
+        "documentation",
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4908,
+      "title": "fix(FAR-3697): drop DOKS from managed conformance rotation"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-28T18:00:26Z",
   "version": 1
 }
