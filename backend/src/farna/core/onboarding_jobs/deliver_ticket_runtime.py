@@ -71,6 +71,9 @@ _MAX_CHECK_COMMAND_LENGTH = 500
 _MAX_CONTEXT_FILES = 50
 _MAX_CONTEXT_FILE_BYTES = 65536
 _MAX_CONTEXT_TOTAL_BYTES = 200_000
+_MAX_WORKSPACE_FILES = 5000
+_MAX_WORKSPACE_FILE_BYTES = 5_000_000
+_MAX_WORKSPACE_TOTAL_BYTES = 200_000_000
 _BINARY_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".jar", ".class", ".so", ".dll", ".exe", ".bin"})
 _PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", "dist", "build", ".next"})
 _SENSITIVE_CONTEXT_NAMES = frozenset({".env", ".env.local", ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519", "credentials", "secrets.json", "secrets.yaml", "secrets.yml"})
@@ -380,14 +383,35 @@ def _usage_cost(usage: Any) -> float:
     return input_tokens * float(INPUT_TOKEN_RATE) + output_tokens * float(OUTPUT_TOKEN_RATE)
 
 
+def _usage_tokens(usage: Any) -> dict[str, int]:
+    if not isinstance(usage, Mapping):
+        return {}
+    values: dict[str, int | None] = {}
+    for key in ("input_tokens", "output_tokens", "total_tokens"):
+        raw = usage.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, int | float) or raw < 0:
+            values[key] = None
+        else:
+            values[key] = int(raw)
+    if values["input_tokens"] is None and values["output_tokens"] is None and values["total_tokens"] is None:
+        return {}
+    input_tokens = values["input_tokens"] or 0
+    output_tokens = values["output_tokens"] or 0
+    total_tokens = values["total_tokens"] if values["total_tokens"] is not None else input_tokens + output_tokens
+    return {"input_tokens": input_tokens, "output_tokens": output_tokens, "total_tokens": total_tokens}
+
+
 class _DeliverModelInvoker:
     def __init__(self, backend: Any) -> None:
         self._backend = backend
         self.last_cost_usd = 0.0
+        self.last_usage: dict[str, int] = {}
 
     async def __call__(self, prompt: str) -> dict[str, Any]:
         reply = await self._backend.invoke([HumanMessage(content=prompt)])
-        self.last_cost_usd = _usage_cost(getattr(reply, "usage_metadata", None))
+        usage = getattr(reply, "usage_metadata", None)
+        self.last_usage = _usage_tokens(usage)
+        self.last_cost_usd = _usage_cost(usage)
         return _extract_json_object(_response_text(reply))
 
 
@@ -543,10 +567,21 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
     return files
 
 
-async def _materialize_forge_workspace(adapter: CodeSourceAdapter, ref: str, root: Path) -> None:
+async def _materialize_forge_workspace(
+    adapter: CodeSourceAdapter,
+    ref: str,
+    root: Path,
+    *,
+    started_at: float | None = None,
+    max_runtime_seconds: int | None = None,
+) -> None:
     cursor: str | None = None
     seen_cursors: set[str] = set()
+    written = 0
+    total_bytes = 0
     while True:
+        if started_at is not None and max_runtime_seconds is not None and _now() - started_at > max_runtime_seconds:
+            raise DeliverJobError("workspace preparation exceeded the time budget", error_code="budget_exceeded")
         page = await adapter.list_files(ref=ref, limit=100, cursor=cursor)
         raw_items = getattr(page, "items", None)
         items = raw_items if isinstance(raw_items, list) else []
@@ -569,9 +604,14 @@ async def _materialize_forge_workspace(adapter: CodeSourceAdapter, ref: str, roo
             content = record.get("content")
             if not isinstance(content, str):
                 continue
+            encoded_size = len(content.encode("utf-8"))
+            if encoded_size > _MAX_WORKSPACE_FILE_BYTES or written >= _MAX_WORKSPACE_FILES or total_bytes + encoded_size > _MAX_WORKSPACE_TOTAL_BYTES:
+                raise DeliverJobError("forge workspace exceeds the materialisation bounds", error_code="deliver_validation_failed")
             target = _safe_target(root, path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
+            written += 1
+            total_bytes += encoded_size
         next_cursor = getattr(page, "next_cursor", None)
         if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
             break
@@ -588,13 +628,21 @@ def _render_agent_prompt(request: DeliverSandboxRequest, files: Sequence[tuple[s
 
 
 class _WorkspaceDeliverSandbox:
-    def __init__(self, root: Path, *, local: bool, invoke: Callable[[str], Awaitable[dict[str, Any]]], sandbox: ProcessSandbox | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        local: bool,
+        invoke: Callable[[str], Awaitable[dict[str, Any]]],
+        sandbox: ProcessSandbox | None = None,
+        started_at: float | None = None,
+    ) -> None:
         self._root = root.resolve()
         self._local = local
         self._invoke = invoke
         self._sandbox = sandbox if sandbox is not None else ProcessSandbox()
         self._check_commands: list[tuple[str, list[str]]] = []
-        self._started_at: float | None = None
+        self._started_at: float | None = started_at
         self._cost_usd = 0.0
 
     def _safe_env(self) -> dict[str, str]:
@@ -643,7 +691,8 @@ class _WorkspaceDeliverSandbox:
         return process.returncode or 0, stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace")
 
     async def prepare_workspace(self, request: DeliverSandboxRequest) -> DeliverWorkspacePreparation:
-        self._started_at = _now()
+        if self._started_at is None:
+            self._started_at = _now()
         if not self._local:
             return DeliverWorkspacePreparation(clean=True, worktree_path=None)
         code, stdout, _stderr = await self._git("rev-parse", "--is-inside-work-tree")
@@ -837,6 +886,7 @@ async def run_deliver_ticket_onboarding_job(
     )
     local = deliver_input.provider is CodeSourceProvider.LOCAL
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
+    started_at = _now()
     try:
         if local:
             if selected_workspace is None:
@@ -845,8 +895,14 @@ async def run_deliver_ticket_onboarding_job(
         else:
             temp_dir = tempfile.TemporaryDirectory(prefix="farna-deliver-")
             root = Path(temp_dir.name)
-            await _materialize_forge_workspace(adapter, deliver_input.ref, root)
-        sandbox = _WorkspaceDeliverSandbox(root, local=local, invoke=invoke)
+            await _materialize_forge_workspace(
+                adapter,
+                deliver_input.ref,
+                root,
+                started_at=started_at,
+                max_runtime_seconds=deliver_input.max_runtime_seconds,
+            )
+        sandbox = _WorkspaceDeliverSandbox(root, local=local, invoke=invoke, started_at=started_at)
         connector_type = LOCAL_CONNECTOR_TYPE if local else deliver_input.provider.value
         outcome = await execute_deliver_job(
             adapter,
@@ -859,6 +915,13 @@ async def run_deliver_ticket_onboarding_job(
             changed_path_scope=policy.changed_path_scope,
             credential_identity="onboarding-job",
             selected_workspace=selected_workspace,
+        )
+        usage = getattr(invoke, "last_usage", None)
+        cost = getattr(invoke, "last_cost_usd", 0.0)
+        outcome = replace(
+            outcome,
+            model_usage=dict(usage) if isinstance(usage, Mapping) and usage else None,
+            model_cost_usd=float(cost) if isinstance(cost, int | float) and not isinstance(cost, bool) else 0.0,
         )
         await _emit_audit_events(session_factory=session_factory, org_id=org_id, run_id=str(run_id), outcome=outcome)
         return outcome

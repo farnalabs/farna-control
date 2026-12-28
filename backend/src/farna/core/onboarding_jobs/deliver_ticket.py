@@ -394,6 +394,8 @@ class DeliverJobOutcome:
     worktree_path: str | None
     operation_records: tuple[OperationRecord, ...]
     audit_events: tuple[AuditEvent, ...]
+    model_usage: dict[str, int] | None = None
+    model_cost_usd: float = 0.0
 
     @property
     def audit_event(self) -> AuditEvent:
@@ -1374,7 +1376,28 @@ async def _run_steps(
     branch_record = _existing_branch_record(facts, records)
     if deliver_input.provider is not CodeSourceProvider.LOCAL and branch_record is None and not await _branch_exists(adapter, facts):
         await adapter.create_branch(facts.branch, from_ref=deliver_input.ref, repository=deliver_input.repository, owner=deliver_input.owner)
-    checks_result = await sandbox.run_checks(request)
+    try:
+        checks_result = await sandbox.run_checks(request)
+    except Exception as exc:
+        preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
+        preserved = deliver_input.provider is CodeSourceProvider.LOCAL or bool(preserved_records)
+        return _failure(
+            facts,
+            status=DELIVER_STATUS_CHECKS_FAILED,
+            message=f"running checks failed; branch and diff preserved ({redact_secrets(str(exc))})" if preserved else f"running checks failed; branch preservation failed ({redact_secrets(str(exc))})",
+            last_successful_step=DELIVER_STEP_CHANGE_IMPLEMENTED,
+            agent_claims=agent_claims,
+            changed_files=changed_files,
+            diff_sha256=diff_sha256,
+            checks=(),
+            checks_passed=False,
+            worktree_path=worktree_path,
+            duration_seconds=0.0,
+            cost_usd=0.0,
+            error_code=_error_code(exc),
+            operation_records=preserved_records,
+            preserved=preserved,
+        )
     checks = _normalise_checks(checks_result.checks)
     checks_passed = bool(checks_result.passed)
     duration_seconds = _finite_non_negative(checks_result.duration_seconds, "duration_seconds")

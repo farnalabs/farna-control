@@ -111,7 +111,8 @@ The production runner executes checks through the OS process sandbox
 (`ProcessSandbox` with workspace-only file access and network denied, failing
 closed when the sandbox executor is unavailable — never an unsandboxed host
 fallback), with a scrubbed environment allowlist (no backend secrets or
-connector credentials), a bounded command count and command length, an
+connector credentials), a bounded command count and command length, prompt
+context capped at 50 files and 200 KB, an
 executable allowlist (test, lint and type-check runners such as `pytest`,
 `python -m pytest`, `ruff check`, `mypy`, package-manager test/lint scripts,
 `go test`, `cargo test`, `make test`, `tox`/`nox`), no shell metacharacters or
@@ -134,7 +135,7 @@ changed files and returns `branch_pushed` with a real `branch.push` record and n
 pull request. A successful forge publish pushes the changed files and opens a
 pull or merge request with a deterministic body marker, returning `pr_opened`.
 
-The structured outcome (`DeliverJobOutcome`, validated by
+The structured outcome (`DeliverJobOutcome`, described by
 `DELIVER_RESULT_SCHEMA`) keeps `observed` facts (provider, location, base ref,
 branch, worktree path, changed files, diff digest, checks, pull request, last
 successful step, preservation, error code and budget usage) separate from
@@ -179,7 +180,8 @@ production `DeliverSandboxRunner` and entry point
 workspace (refusing a read-only folder) and a team-visible forge connector,
 reads an optional selected tracker connector in the same team-visible way and
 supplies the ticket as untrusted data, materialises forge repository files
-(skipping sensitive files such as `.env`, keys and credential files) into a
+(skipping sensitive files such as `.env`, keys and credential files, bounded by
+5000 files, 5 MB per file and 200 MB total within the job time budget) into a
 temporary workspace, invokes the model backend with a time budget to produce
 full-file changes plus agent claims and check commands, commits local branch
 changes, runs the allowlisted check commands with a scrubbed environment and

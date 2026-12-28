@@ -1111,6 +1111,10 @@ async def test_executor_dispatch_reaches_deliver_job_end_to_end(tmp_path: Path, 
         del prompt
         return _agent_response()
 
+    cast("Any", _invoke).last_usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+    cast("Any", _invoke).last_cost_usd = 0.00025
+    progress = MagicMock()
+    executor.on_first_progress = progress
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._resolve_selected_workspace", AsyncMock(return_value=selected))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_deliver_agent", AsyncMock(return_value=_invoke))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._emit_audit_events", AsyncMock())
@@ -1123,11 +1127,15 @@ async def test_executor_dispatch_reaches_deliver_job_end_to_end(tmp_path: Path, 
             claim_token="tok",
         )
     assert result is finalized
+    progress.assert_called_once()
     finalize_kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert finalize_kwargs["final_status"] == "complete"
     output = finalize_kwargs["completed_node_outputs"][node_id]
     assert output["status"] == "local_branch"
     assert output["observed"]["changed_files"] == ["src/app.py"]
+    assert output["model_cost_usd"] == pytest.approx(0.00025)
+    assert output["model_tokens_total"] == 15
+    assert finalize_kwargs["node_token_usage"][node_id]["total_tokens"] == 15
 
 
 async def test_executor_leaves_non_onboarding_pipeline_to_stream_path() -> None:
@@ -1240,7 +1248,7 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
     await executor._execute_onboarding_job_run(snapshot=SimpleNamespace(config_json="not-a-dict"), **base)
     kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert kwargs["final_status"] == "failed"
-    assert kwargs["error_code"] == "invalid_shape"
+    assert kwargs["error_code"] == "onboarding.policy_invalid"
 
 
 def test_check_command_policy_allows_scoped_commands_and_rejects_others() -> None:

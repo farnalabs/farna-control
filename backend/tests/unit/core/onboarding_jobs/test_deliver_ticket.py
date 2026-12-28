@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -1347,6 +1348,27 @@ async def test_execute_local_and_forge_preservation_failure_paths(tmp_path: Any)
     assert forge_outcome.status == DELIVER_STATUS_CHECKS_FAILED
     assert forge_outcome.observed["preserved"] is False
     assert "branch preservation failed" in forge_outcome.message
+
+
+async def test_execute_forge_check_exception_preserves_branch_and_diff() -> None:
+    adapter = FakeDeliverAdapter()
+    sandbox = FakeDeliverSandbox()
+    sandbox.run_checks = AsyncMock(side_effect=RuntimeError("sandbox executor unavailable"))
+    outcome = await execute_deliver_job(
+        adapter,
+        sandbox,
+        connector_type="github",
+        run_id="run-check-exception",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+    )
+    assert outcome.status == DELIVER_STATUS_CHECKS_FAILED
+    assert outcome.observed["preserved"] is True
+    assert outcome.observed["last_successful_step"] == DELIVER_STEP_CHANGE_IMPLEMENTED
+    assert outcome.observed["error_code"] == "RuntimeError"
+    assert len(outcome.operation_records) == 1
+    assert outcome.operation_records[0].operation == "branch.push"
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch", "push_branch"]
 
 
 async def test_execute_refuses_empty_change_set() -> None:

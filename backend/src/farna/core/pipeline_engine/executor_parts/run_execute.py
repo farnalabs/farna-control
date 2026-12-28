@@ -1336,7 +1336,11 @@ class RunExecuteMixin(_ExecutorHost):
             DELIVER_STATUS_PUBLISH_FAILED,
         )
         from farna.core.onboarding_jobs.deliver_ticket_runtime import run_deliver_ticket_onboarding_job
-        from farna.core.onboarding_jobs.policy import OnboardingJobPolicyError, parse_onboarding_job_policy
+        from farna.core.onboarding_jobs.policy import (
+            ONBOARDING_JOB_POLICY_ERROR_CODE,
+            OnboardingJobPolicyError,
+            parse_onboarding_job_policy,
+        )
 
         raw_config = getattr(snapshot, "config_json", None)
         policy: Any = None
@@ -1351,9 +1355,13 @@ class RunExecuteMixin(_ExecutorHost):
             return None
         node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
         completed_node_outputs: dict[str, Any] = {}
+        node_token_usage: dict[str, Any] | None = None
         final_status = "complete"
         error_code: str | None = None
         error_detail: str | None = None
+        progress = getattr(self, "on_first_progress", None)
+        if progress is not None:
+            progress()
         try:
             if policy_error is not None:
                 raise policy_error
@@ -1370,7 +1378,26 @@ class RunExecuteMixin(_ExecutorHost):
             )
             node_id = next(iter(sorted(node_ids)), None)
             if node_id is not None:
-                completed_node_outputs[node_id] = outcome.to_dict()
+                output = outcome.to_dict()
+                output["model_cost_usd"] = outcome.model_cost_usd
+                if outcome.model_usage:
+                    usage = outcome.model_usage
+                    output["model_tokens_input"] = usage.get("input_tokens", 0)
+                    output["model_tokens_output"] = usage.get("output_tokens", 0)
+                    output["model_tokens_total"] = usage.get("total_tokens", 0)
+                    output["token_usage"] = {
+                        "input": usage.get("input_tokens", 0),
+                        "output": usage.get("output_tokens", 0),
+                        "total": usage.get("total_tokens", 0),
+                    }
+                    node_token_usage = {
+                        node_id: {
+                            "input_tokens": usage.get("input_tokens", 0),
+                            "output_tokens": usage.get("output_tokens", 0),
+                            "total_tokens": usage.get("total_tokens", 0),
+                        }
+                    }
+                completed_node_outputs[node_id] = output
             if outcome.status in {
                 DELIVER_STATUS_CHECKS_FAILED,
                 DELIVER_STATUS_PUBLISH_FAILED,
@@ -1381,8 +1408,9 @@ class RunExecuteMixin(_ExecutorHost):
                 error_code = str(outcome.observed.get("error_code") or outcome.status)
                 error_detail = outcome.message
         except Exception as exc:
+            _log.exception("onboarding_job.failed", extra={"run_id": str(run_id), "pipeline_id": str(pipeline_id)})
             final_status = "failed"
-            error_code = str(getattr(exc, "error_code", "") or getattr(exc, "reason", "") or type(exc).__name__)
+            error_code = str(getattr(exc, "error_code", "") or (ONBOARDING_JOB_POLICY_ERROR_CODE if isinstance(exc, OnboardingJobPolicyError) else "") or getattr(exc, "reason", "") or type(exc).__name__)
             error_detail = str(exc)
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
@@ -1406,7 +1434,7 @@ class RunExecuteMixin(_ExecutorHost):
             final_status=final_status,
             error_code=error_code,
             error_detail=error_detail,
-            node_token_usage=None,
+            node_token_usage=node_token_usage,
             completed_node_outputs=completed_node_outputs,
             node_ids=node_ids,
         )

@@ -1243,6 +1243,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     "onboarding.code_source_provider_error": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source provider failed."),
     "onboarding.code_source_validation_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source request failed validation."),
     "onboarding.code_source_unsupported_capability": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source provider does not support a required capability."),
+    "onboarding.policy_invalid": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket pipeline onboarding_job policy is invalid."),
 }
 
 
@@ -1557,6 +1558,9 @@ LEGACY_ALIASES: dict[str, str] = {
     "CredentialScopeError": "onboarding.credential_scope_exceeded",
     "WorkspacePathValidationError": "onboarding.invalid_workspace_path",
     "BranchSafetyError": "onboarding.validation_failed",
+    "invalid_run_id": "onboarding.input_invalid",
+    "unsupported_capability": "onboarding.code_source_unsupported_capability",
+    "ONBOARDING_JOB_POLICY_INVALID": "onboarding.policy_invalid",
 }
 
 #: Spellings that mean a guardrail/check block: the canonical dotted code and
