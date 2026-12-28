@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "7364631463ab9714429bd49cf11eaab72a8d1c0f",
-  "batch_head_sha": "548ffcb2442472ba038b84f76735e2dc8cc618bd",
+  "batch_head_sha": "0abeeaaaf2caef826040706c61eccbd25c80dcd1",
   "batch_id": "1798446628-be0de2a8",
   "branch": "batch/1798446628-be0de2a8",
   "checkpointed_at": "2026-12-28T08:31:13Z",
@@ -67,7 +67,7 @@
   "continuation_run_id": "47545606-95a6-482e-a94a-52703379f6e8",
   "created_at": "2026-12-28T08:30:28Z",
   "deterministic_repair": {
-    "at": "2026-12-28T09:40:30Z",
+    "at": "2026-12-28T09:50:47Z",
     "attempt": 2,
     "attempted_transforms": [],
     "changed_paths": [],
@@ -273,83 +273,36 @@
       "group_total": 1,
       "partial": false,
       "sha": "548ffcb2442472ba038b84f76735e2dc8cc618bd"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend unit (shard 1/6)",
+      "group_total": 1,
+      "partial": false,
+      "sha": "0abeeaaaf2caef826040706c61eccbd25c80dcd1"
     }
   ],
-  "repair_commit": "548ffcb2442472ba038b84f76735e2dc8cc618bd",
-  "repair_retries": {
-    "52264412490::job:Validation: backend unit (shard 1/6)": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "text\",\"text\":\"Repaired the SCIM evidence failures for `backend unit (shard 1/6)`.\\n\\n- Anonymised the live signoff evidence under `docs/scim/evidence/2026-12-28-signoff/` using deterministic UUID placeholders, example host origins, redacted internal names, and dropped platform request-id headers.\\n- Scoped fixture-shape tests in `backend/tests/unit/scripts/test_scim_relay_import.py` to the IdP relay fixtures (`okta`/`entra`), leaving all evidence files covered by the publishability scan.\\n- Updated the evidence manifest\u2019s redaction notes to match the artefacts.\\n\\nVerified with `find_forbidden` across all evidence files (0 findings), JSON parsing, `py_compile`, and `git diff --check`. Pytest/ruff were unavailable in the sandbox (no `.venv` or ruff install).\",\"time\":{\"start\":1798451337255,\"end\":1798451338143}}}\n{\"type\":\"step_finish\",\"timestamp\":1798451338211,\"sessionID\":\"ses_d43f7ad21ffev0LZEZzZYMPjHL\",\"part\":{\"id\":\"prt_2bc0d9ba2001lOtlWs9f2m2t3p\",\"reason\":\"stop\",\"messageID\":\"msg_2bc0d6ca4001B3HfRSKCNJ013Z\",\"sessionID\":\"ses_d43f7ad21ffev0LZEZzZYMPjHL\",\"type\":\"step-finish\",\"tokens\":{\"total\":114632,\"input\":258,\"output\":187,\"reasoning\":523,\"cache\":{\"write\":0,\"read\":113664}},\"cost\":0}}\n",
-        "quick_gate_failure": "- ruff_format: Would reformat: backend/tests/unit/scripts/test_scim_relay_import.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: backend unit (shard 1/6)",
-      "last_failure_at": "2026-12-28T09:48:59Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/tests/unit/scripts/test_scim_relay_import.py",
-          "docs/scim/evidence/2026-12-28-signoff/accounts-active-before-after.sql.txt",
-          "docs/scim/evidence/2026-12-28-signoff/atomicity.json",
-          "docs/scim/evidence/2026-12-28-signoff/audit-before-after.sql.txt",
-          "docs/scim/evidence/2026-12-28-signoff/break-glass.json",
-          "docs/scim/evidence/2026-12-28-signoff/deployment.json",
-          "docs/scim/evidence/2026-12-28-signoff/discovery-truth-probes.json",
-          "docs/scim/evidence/2026-12-28-signoff/discovery.json",
-          "docs/scim/evidence/2026-12-28-signoff/evidence-manifest.md",
-          "docs/scim/evidence/2026-12-28-signoff/filter-conformance-checklist.md",
-          "docs/scim/evidence/2026-12-28-signoff/filter-conformance.json",
-          "docs/scim/evidence/2026-12-28-signoff/front-door.json",
-          "docs/scim/evidence/2026-12-28-signoff/lifecycle.json",
-          "docs/scim/evidence/2026-12-28-signoff/media-and-errors.json",
-          "docs/scim/evidence/2026-12-28-signoff/patch-conformance-checklist.md",
-          "docs/scim/evidence/2026-12-28-signoff/patch-conformance.json",
-          "docs/scim/evidence/2026-12-28-signoff/replay-report.json"
+  "repair_commit": "0abeeaaaf2caef826040706c61eccbd25c80dcd1",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend unit (shard 1/6)"
         ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "name": "python_syntax",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "Would reformat: backend/tests/unit/scripts/test_scim_relay_import.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format",
-            "status": "failed"
-          },
-          {
-            "name": "json_parse",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "Would reformat: backend/tests/unit/scripts/test_scim_relay_import.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "run_id": 52264412490,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
+        "key": "job:Validation: backend unit (shard 1/6)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend unit (shard 1/6)"
+    ],
+    "run_id": 52264412490
   },
   "run_id": 52264412490,
-  "updated_at": "2026-12-28T09:49:01Z",
+  "updated_at": "2026-12-28T09:58:20Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4872,
   "version": 1
