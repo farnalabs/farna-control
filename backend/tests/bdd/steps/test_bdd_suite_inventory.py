@@ -15,7 +15,7 @@ _KNOWN_MISSING_TARGETS = frozenset(
 _MIN_EXECUTING_SCENARIO_HEADINGS = 2023
 
 
-def _evaluate_path_expression(node: ast.AST, module: Path, constants: dict[str, object]) -> object | None:
+def _evaluate_path_expression(node: ast.AST, module: Path, constants: dict[str, str | Path]) -> str | Path | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Name):
@@ -50,8 +50,8 @@ def _evaluate_path_expression(node: ast.AST, module: Path, constants: dict[str, 
     return None
 
 
-def _module_constants(tree: ast.Module, module: Path) -> dict[str, object]:
-    constants: dict[str, object] = {}
+def _module_constants(tree: ast.Module, module: Path) -> dict[str, str | Path]:
+    constants: dict[str, str | Path] = {}
     for statement in tree.body:
         if isinstance(statement, ast.Assign):
             if len(statement.targets) != 1 or not isinstance(statement.targets[0], ast.Name):
@@ -94,20 +94,23 @@ def _scenarios_targets(module: Path, tree: ast.Module) -> tuple[list[tuple[Path,
 
 def _target_contains_features(target: Path) -> bool:
     if target.is_file():
-        return True
+        return target.suffix == ".feature"
     return target.is_dir() and any(target.rglob("*.feature"))
 
 
 def _integration_hosted_features() -> set[Path]:
     hosted: set[Path] = set()
+    unresolved: list[str] = []
     for module in sorted(_INTEGRATION_ROOT.rglob("*.py")):
         tree = ast.parse(module.read_text(encoding="utf-8"), filename=str(module))
-        targets, _unresolved = _scenarios_targets(module, tree)
+        targets, unresolved_targets = _scenarios_targets(module, tree)
+        unresolved.extend(unresolved_targets)
         for target, _label in targets:
             if target.is_file():
                 hosted.add(target)
             elif target.is_dir():
                 hosted.update(path.resolve() for path in target.rglob("*.feature"))
+    assert not unresolved, "integration scenarios registrations have targets that cannot be statically resolved:\n  " + "\n  ".join(sorted(unresolved))
     return hosted
 
 

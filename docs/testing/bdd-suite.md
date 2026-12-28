@@ -92,9 +92,9 @@ pre-create the `alembic_version` table, set `DATABASE_URL`, `REDIS_URL`,
 
 ## Demo mode flag
 
-`scripts/check_doc_validity.py` rejects the retired legacy demo-mode
-environment variable in documentation and its message names
-`FARNA_CONTROL_DEMO_MODE`. Demo configuration uses the
+The retired legacy demo-mode environment variable is rejected in
+documentation by `scripts/check_doc_validity.py`, whose rejection message
+points readers at `FARNA_CONTROL_DEMO_MODE`. Demo configuration uses the
 `FARNA_CONTROL_DEMO_*` variables (`FARNA_CONTROL_DEMO_ENABLED`,
 `FARNA_CONTROL_DEMO_USER`,
 `FARNA_CONTROL_DEMO_PASSWORD`, `FARNA_CONTROL_DEMO_TOKEN_MINUTES`) and the
