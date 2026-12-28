@@ -729,6 +729,8 @@ def _resolve_location(
                 "a local code source requires a workspace selected from the organisation's runner workspace allowlist",
                 reason="workspace_not_allowlisted",
             )
+        if selected_workspace.read_only:
+            raise DeliverRepositoryContextError("the selected local workspace folder is read-only", reason="workspace_read_only")
         try:
             resolved = validate_host_workspace_path(deliver_input.workspace)
             allowed = validate_host_workspace_path(selected_workspace.path)
@@ -1349,6 +1351,8 @@ async def _run_steps(
     worktree_path = _resolve_worktree_path(deliver_input, preparation, workspace_root)
     implementation = await sandbox.implement(request)
     changed_files = _validated_changed_files(implementation, changed_path_scope)
+    if not changed_files:
+        raise DeliverValidationError("deliver-a-ticket agent produced no file changes")
     agent_claims = validate_agent_claims(implementation.agent_claims)
     diff_sha256 = hashlib.sha256(implementation.diff.encode()).hexdigest()
     branch_record = _existing_branch_record(facts, records)

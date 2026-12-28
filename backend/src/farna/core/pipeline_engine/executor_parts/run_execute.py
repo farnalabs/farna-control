@@ -1394,7 +1394,7 @@ class RunExecuteMixin(_ExecutorHost):
             completed_node_outputs=completed_node_outputs,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
-            node_type_map=node_type_map,
+            node_type_map=_ref("extend_node_type_map_from_edges")(node_type_map, graph_json),
         )
         error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
         return await self._finalize_then_publish_completed(

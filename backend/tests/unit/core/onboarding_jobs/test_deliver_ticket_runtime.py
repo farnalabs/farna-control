@@ -220,7 +220,7 @@ def test_apply_policy_payload_and_scope_validation() -> None:
         _apply_policy_payload({"task": "Fix", "provider": "github", "open_pr": True}, closed)
 
     assert _validate_policy_scopes(_policy(scopes=frozenset({"repository.read"})), CodeSourceProvider.LOCAL, False) == frozenset({"repository.read"})
-    assert _validate_policy_scopes(_policy(scopes=frozenset({"push"})), CodeSourceProvider.LOCAL, False) == frozenset()
+    assert not _validate_policy_scopes(_policy(scopes=frozenset({"push"})), CodeSourceProvider.LOCAL, False)
     assert _validate_policy_scopes(
         _policy(scopes=frozenset({"repository.read", "contents.write", "branch.create", "commit.create"})),
         CodeSourceProvider.LOCAL,
@@ -236,27 +236,27 @@ async def test_resolve_selected_workspace_local_forge_and_errors(tmp_path: Path,
     local_input = validate_deliver_input({"task": "Fix", "provider": "local", "workspace": str(workspace)})
     forge_input = validate_deliver_input({"task": "Fix", "provider": "github", "owner": "o", "repository": "r"})
     monkeypatch.setattr("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder]))
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
+    with patch("farna.db.background.apply_background_grant", AsyncMock()):
         selected = await _resolve_selected_workspace(local_input, org_id=VALID_ORG_ID, session_factory=_session_factory([]))
         assert selected is not None
         assert selected.path == str(workspace.resolve())
         assert await _resolve_selected_workspace(forge_input, org_id=VALID_ORG_ID, session_factory=_session_factory([])) is None
 
     missing = validate_deliver_input({"task": "Fix", "provider": "local", "workspace": str(tmp_path / "absent")})
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()), pytest.raises(DeliverRepositoryContextError) as invalid:
+    with patch("farna.db.background.apply_background_grant", AsyncMock()), pytest.raises(DeliverRepositoryContextError) as invalid:
         await _resolve_selected_workspace(missing, org_id=VALID_ORG_ID, session_factory=_session_factory([]))
     assert invalid.value.reason == "invalid_workspace_path"
 
     unlisted = validate_deliver_input({"task": "Fix", "provider": "local", "workspace": str(workspace)})
     other = RunnerWorkspaceFolder(id=uuid.uuid4(), name="other", path=str(tmp_path), read_only=False, is_default=False)
     monkeypatch.setattr("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[other]))
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()), pytest.raises(DeliverRepositoryContextError) as refused:
+    with patch("farna.db.background.apply_background_grant", AsyncMock()), pytest.raises(DeliverRepositoryContextError) as refused:
         await _resolve_selected_workspace(unlisted, org_id=VALID_ORG_ID, session_factory=_session_factory([]))
     assert refused.value.reason == "workspace_not_allowlisted"
 
     read_only = RunnerWorkspaceFolder(id=uuid.uuid4(), name="ws", path=str(workspace.resolve()), read_only=True, is_default=True)
     monkeypatch.setattr("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[read_only]))
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()), pytest.raises(DeliverRepositoryContextError) as read_only_refused:
+    with patch("farna.db.background.apply_background_grant", AsyncMock()), pytest.raises(DeliverRepositoryContextError) as read_only_refused:
         await _resolve_selected_workspace(unlisted, org_id=VALID_ORG_ID, session_factory=_session_factory([]))
     assert read_only_refused.value.reason == "workspace_read_only"
 
@@ -276,7 +276,7 @@ async def test_resolve_code_source_adapter_local_forge_and_errors(tmp_path: Path
     hub = MagicMock()
     hub.get.return_value = MagicMock()
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
     ):
@@ -295,7 +295,7 @@ async def test_resolve_code_source_adapter_local_forge_and_errors(tmp_path: Path
     missing_hub = MagicMock()
     missing_hub.get.side_effect = ConnectorNotFoundError(row.id)
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
         pytest.raises(DeliverJobError) as missing_connector,
@@ -313,7 +313,7 @@ async def test_resolve_code_source_adapter_local_forge_and_errors(tmp_path: Path
 
     ambiguous_factory.session.execute = _execute_ambiguous  # type: ignore[method-assign]
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
         pytest.raises(DeliverJobError) as ambiguous,
@@ -332,7 +332,7 @@ async def test_resolve_code_source_adapter_local_forge_and_errors(tmp_path: Path
 
     team_only_factory.session.execute = _execute_private  # type: ignore[method-assign]
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
         pytest.raises(DeliverJobError) as team_mismatch,
@@ -342,7 +342,7 @@ async def test_resolve_code_source_adapter_local_forge_and_errors(tmp_path: Path
 
     empty_factory = _session_factory([])
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
         pytest.raises(DeliverJobError) as none_active,
@@ -351,26 +351,87 @@ async def test_resolve_code_source_adapter_local_forge_and_errors(tmp_path: Path
     assert none_active.value.error_code == "deliver_connector_unavailable"
 
 
+def _result(*, one: Any = None, rows: list[Any] | None = None) -> Any:
+    class _Result:
+        def scalar_one_or_none(self) -> Any:
+            return one
+
+        def scalars(self) -> Any:
+            return self
+
+        def all(self) -> list[Any]:
+            return list(rows or [])
+
+    return _Result()
+
+
+def _scripted_factory(results: list[Any]) -> Any:
+    def _make() -> Any:
+        class _Session:
+            async def execute(self, statement: Any) -> Any:
+                del statement
+                return results.pop(0)
+
+            def begin(self) -> _Begin:
+                return _Begin()
+
+        class _Factory:
+            def __call__(self) -> Any:
+                return self
+
+            async def __aenter__(self) -> Any:
+                return _Session()
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+        return _Factory()
+
+    return _make()
+
+
+def _backend_row(backend_id: uuid.UUID, **overrides: Any) -> SimpleNamespace:
+    values: dict[str, Any] = {
+        "id": backend_id,
+        "status": "active",
+        "tier": "native",
+        "credentials_ciphertext": b"secret",
+        "visibility": "org",
+        "owner_team_id": None,
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
 async def test_resolve_deliver_agent_invokes_backend_and_resolves_active_fallback() -> None:
     with pytest.raises(DeliverJobError) as no_hub:
         await resolve_deliver_agent(org_id=VALID_ORG_ID, session_factory=MagicMock(), model_backend_hub=None, graph_json={"nodes": []})
     assert no_hub.value.error_code == "deliver_model_backend_unavailable"
 
+    from farna.core.onboarding_jobs.deliver_ticket_runtime import _usable_backend
+
+    assert _usable_backend(_backend_row(uuid.uuid4()), None)
+    assert not _usable_backend(_backend_row(uuid.uuid4(), status="inactive"), None)
+    assert not _usable_backend(_backend_row(uuid.uuid4(), tier="in_dev"), None)
+    assert not _usable_backend(_backend_row(uuid.uuid4(), credentials_ciphertext=None), None)
+    assert not _usable_backend(_backend_row(uuid.uuid4(), visibility="team", owner_team_id=uuid.uuid4()), uuid.uuid4())
+
     backend_id = uuid.uuid4()
     agent_id = uuid.uuid4()
     agent = SimpleNamespace(model_backend_id=backend_id)
+    declared = _backend_row(backend_id)
     reply = SimpleNamespace(content='```json\n{"changes": [], "checks": []}\n```', usage_metadata={"input_tokens": 1000, "output_tokens": 1000})
     backend = SimpleNamespace(invoke=AsyncMock(return_value=reply))
     hub = SimpleNamespace(get=AsyncMock(return_value=backend))
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.Agent", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
     ):
         invoke = await resolve_deliver_agent(
             org_id=VALID_ORG_ID,
-            session_factory=_session_factory([agent]),
+            session_factory=_scripted_factory([_result(one=agent), _result(one=declared)]),
             model_backend_hub=hub,
             graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}]},
         )
@@ -385,89 +446,51 @@ async def test_resolve_deliver_agent_invokes_backend_and_resolves_active_fallbac
     backend.invoke.assert_awaited_once()
 
     active_id = uuid.uuid4()
-    fallback_agent = SimpleNamespace(model_backend_id=None)
-    active_backend = SimpleNamespace(id=active_id)
     fallback_hub = SimpleNamespace(get=AsyncMock(return_value=backend))
-
-    class _AgentMissResult:
-        def scalar_one_or_none(self) -> Any:
-            return fallback_agent
-
-        def scalars(self) -> Any:
-            return self
-
-        def first(self) -> Any:
-            return active_backend
-
-    class _AgentMissSession:
-        async def execute(self, statement: Any) -> Any:
-            del statement
-            return _AgentMissResult()
-
-        def begin(self) -> _Begin:
-            return _Begin()
-
-    class _AgentMissFactory:
-        def __call__(self) -> Any:
-            return self
-
-        async def __aenter__(self) -> Any:
-            return _AgentMissSession()
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.Agent", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
     ):
-        await resolve_deliver_agent(
+        invoke = await resolve_deliver_agent(
             org_id=VALID_ORG_ID,
-            session_factory=_AgentMissFactory(),
+            session_factory=_scripted_factory([_result(one=None), _result(rows=[_backend_row(active_id)])]),
             model_backend_hub=fallback_hub,
             graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}, {"id": "m", "agent_id": 42}]},
         )
+    assert cast("Any", invoke) is not None
     fallback_hub.get.assert_awaited_once_with(active_id)
 
-    class _NoModelResult:
-        def scalar_one_or_none(self) -> Any:
-            return None
-
-        def scalars(self) -> Any:
-            return self
-
-        def first(self) -> Any:
-            return None
-
-    class _NoModelSession:
-        async def execute(self, statement: Any) -> Any:
-            del statement
-            return _NoModelResult()
-
-        def begin(self) -> _Begin:
-            return _Begin()
-
-    class _NoModelFactory:
-        def __call__(self) -> Any:
-            return self
-
-        async def __aenter__(self) -> Any:
-            return _NoModelSession()
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.Agent", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
         pytest.raises(DeliverJobError) as no_backend,
     ):
-        await resolve_deliver_agent(org_id=VALID_ORG_ID, session_factory=_NoModelFactory(), model_backend_hub=hub, graph_json={"nodes": ["bad", {"id": "n", "agent_id": "not-a-uuid"}]})
+        await resolve_deliver_agent(
+            org_id=VALID_ORG_ID,
+            session_factory=_scripted_factory([_result(rows=[])]),
+            model_backend_hub=fallback_hub,
+            graph_json={"nodes": [{"id": "n", "agent_id": "not-a-uuid"}]},
+        )
     assert no_backend.value.error_code == "deliver_model_backend_unavailable"
+
+    with (
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.Agent", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ModelBackend", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
+        pytest.raises(DeliverJobError) as ambiguous,
+    ):
+        await resolve_deliver_agent(
+            org_id=VALID_ORG_ID,
+            session_factory=_scripted_factory([_result(rows=[_backend_row(uuid.uuid4()), _backend_row(uuid.uuid4())])]),
+            model_backend_hub=fallback_hub,
+            graph_json={"nodes": []},
+        )
+    assert ambiguous.value.error_code == "deliver_model_backend_ambiguous"
 
 
 def test_repo_relative_safe_target_and_unified_diff(tmp_path: Path) -> None:
@@ -954,7 +977,7 @@ async def test_run_deliver_ticket_job_local_end_to_end(tmp_path: Path, monkeypat
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._emit_audit_events", AsyncMock())
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.ProcessSandbox", lambda: _FakeProcessSandbox())
     policy = _policy(scopes=frozenset({"repository.read", "contents.write", "branch.create", "commit.create"}))
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
+    with patch("farna.db.background.apply_background_grant", AsyncMock()):
         outcome = await run_deliver_ticket_onboarding_job(
             run_id="run-local",
             org_id=VALID_ORG_ID,
@@ -984,7 +1007,7 @@ async def test_run_deliver_ticket_job_local_end_to_end(tmp_path: Path, monkeypat
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime._resolve_selected_workspace", AsyncMock(return_value=None)),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_tracker_ticket", AsyncMock(return_value=None)),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_deliver_agent", AsyncMock(return_value=_invoke)),
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         patch("farna.core.onboarding_jobs.deliver_ticket_runtime._emit_audit_events", AsyncMock()),
         pytest.raises(DeliverRepositoryContextError) as missing_selection,
     ):
@@ -1014,7 +1037,7 @@ async def test_run_deliver_ticket_job_forge_end_to_end(monkeypatch: pytest.Monke
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._emit_audit_events", AsyncMock())
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.ProcessSandbox", lambda: _FakeProcessSandbox())
     policy = _policy()
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
+    with patch("farna.db.background.apply_background_grant", AsyncMock()):
         outcome = await run_deliver_ticket_onboarding_job(
             run_id="run-forge",
             org_id=VALID_ORG_ID,
@@ -1079,7 +1102,7 @@ async def test_executor_dispatch_reaches_deliver_job_end_to_end(tmp_path: Path, 
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.resolve_deliver_agent", AsyncMock(return_value=_invoke))
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._emit_audit_events", AsyncMock())
     monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.ProcessSandbox", lambda: _FakeProcessSandbox())
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
+    with patch("farna.db.background.apply_background_grant", AsyncMock()):
         result = await executor._execute_run(
             run_id=run_id,
             org_id=org_id,
@@ -1321,7 +1344,7 @@ async def test_sandbox_enforces_time_budget_and_refuses_hostile_checks(tmp_path:
     assert timed_out.value.error_code == "budget_exceeded"
 
 
-async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_resolve_tracker_ticket_and_audit_events(monkeypatch: pytest.MonkeyPatch) -> None:
     from farna.core.onboarding_jobs.audit import AuditEventType, build_audit_event
 
     deliver_input = validate_deliver_input({"task": "Fix", "provider": "github", "owner": "o", "repository": "r", "tracker_provider": "linear", "tracker_issue": "FAR-1"})
@@ -1348,7 +1371,7 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
         get_issue_body=AsyncMock(return_value="Ticket body details"),
     )
     hub = SimpleNamespace(get=MagicMock(return_value=connector))
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
+    with patch("farna.db.background.apply_background_grant", AsyncMock()):
         ticket = await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub)
     assert ticket is not None
     assert "FAR-1" in ticket
@@ -1358,20 +1381,20 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
 
     bodyless = SimpleNamespace(resolve=AsyncMock(return_value={"identifier": "FAR-1", "title": "Fix"}))
     bodyless_hub = SimpleNamespace(get=MagicMock(return_value=bodyless))
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
+    with patch("farna.db.background.apply_background_grant", AsyncMock()):
         assert await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=bodyless_hub) is not None
 
     jira_input = validate_deliver_input({"task": "Fix", "provider": "github", "owner": "o", "repository": "r", "tracker_provider": "jira", "tracker_issue": "ABC-1"})
     jira_connector = SimpleNamespace(query=AsyncMock(return_value=SimpleNamespace(records=[{"key": "ABC-1", "fields": {"summary": "Fix"}}])))
     jira_hub = SimpleNamespace(get=MagicMock(return_value=jira_connector))
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()):
+    with patch("farna.db.background.apply_background_grant", AsyncMock()):
         jira_ticket = await resolve_tracker_ticket(jira_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=jira_hub)
     assert jira_ticket is not None
     assert "ABC-1" in jira_ticket
 
     empty_ticket_hub = SimpleNamespace(get=MagicMock(return_value=SimpleNamespace(query=AsyncMock(return_value=SimpleNamespace(records=[])))))
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as empty_ticket,
     ):
         await resolve_tracker_ticket(jira_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=empty_ticket_hub)
@@ -1380,7 +1403,7 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
     failing_connector = SimpleNamespace(resolve=AsyncMock(side_effect=RuntimeError("boom ghp_abcdefghijklmnopqrstuvwxyz0123456789")))
     failing_hub = SimpleNamespace(get=MagicMock(return_value=failing_connector))
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as read_failed,
     ):
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=failing_hub)
@@ -1389,7 +1412,7 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
 
     non_mapping_hub = SimpleNamespace(get=MagicMock(return_value=SimpleNamespace(resolve=AsyncMock(return_value=["not", "mapping"]))))
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as bad_ticket,
     ):
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=non_mapping_hub)
@@ -1397,7 +1420,7 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
 
     missing_resolver_hub = SimpleNamespace(get=MagicMock(return_value=SimpleNamespace()))
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as missing_resolver,
     ):
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=missing_resolver_hub)
@@ -1411,7 +1434,7 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
 
     factory.session.execute = _empty_rows  # type: ignore[method-assign]
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as unavailable,
     ):
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub)
@@ -1427,7 +1450,7 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
 
     factory.session.execute = _private_rows  # type: ignore[method-assign]
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as mismatch,
     ):
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub, pipeline_owner_team_id=uuid.uuid4())
@@ -1441,7 +1464,7 @@ async def test_resolve_tracker_ticket_and_audit_events(tmp_path: Path, monkeypat
 
     factory.session.execute = _ambiguous_rows  # type: ignore[method-assign]
     with (
-        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.set_rls_org", AsyncMock()),
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as ambiguous_tracker,
     ):
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub)

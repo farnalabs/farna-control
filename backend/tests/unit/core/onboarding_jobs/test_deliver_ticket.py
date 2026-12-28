@@ -270,7 +270,7 @@ def test_validate_input_rejects_non_mapping_and_unknown_fields() -> None:
         validate_deliver_input(_github_payload(extra="nope"))
 
 
-async def test_execute_normalises_provider_pull_request_response_shapes() -> None:
+def test_execute_normalises_provider_pull_request_response_shapes() -> None:
     from farna.core.onboarding_jobs.deliver_ticket import _pr_payload
 
     github = _pr_payload(
@@ -874,6 +874,19 @@ async def test_execute_local_refuses_workspace_outside_the_selected_allowlisted_
             selected_workspace=_selected_workspace(workspace),
         )
     assert wrong_folder.value.reason == "workspace_not_allowlisted"
+    read_only = _selected_workspace(workspace)
+    read_only_folder = SelectedWorkspaceFolder(id=read_only.id, name=read_only.name, path=read_only.path, read_only=True, is_default=read_only.is_default)
+    with pytest.raises(DeliverRepositoryContextError) as read_only_refusal:
+        await execute_deliver_job(
+            adapter,
+            sandbox,
+            connector_type="filesystem",
+            run_id="run-local-read-only",
+            payload=_local_payload(str(workspace)),
+            credential_scopes=LOCAL_SCOPES,
+            selected_workspace=read_only_folder,
+        )
+    assert read_only_refusal.value.reason == "workspace_read_only"
     with pytest.raises(DeliverRepositoryContextError) as missing_selection:
         await execute_deliver_job(
             adapter,
@@ -945,7 +958,7 @@ async def test_execute_checks_failure_preserves_branch_and_diff_and_reports_last
 async def test_execute_budget_exceeded_preserves_work_and_skips_publishing(budget_exceeded: bool, duration: float, cost: float) -> None:
     adapter = FakeDeliverAdapter()
     sandbox = FakeDeliverSandbox(
-        implementation=DeliverImplementation(changed_files=(), diff="", files=(), agent_claims=None),
+        implementation=DeliverImplementation(changed_files=("src/app.py",), diff="diff", files=(DeliverChangedFile(path="src/app.py", content="x"),), agent_claims=None),
         checks=DeliverChecks(
             passed=True,
             checks=({"name": "unit", "status": "completed", "conclusion": "success"},),
@@ -970,9 +983,9 @@ async def test_execute_budget_exceeded_preserves_work_and_skips_publishing(budge
     assert outcome.observed["budget"]["max_cost_usd"] == 1.0
     assert outcome.observed["budget"]["duration_seconds"] == duration
     assert outcome.observed["budget"]["cost_usd"] == cost
-    assert not outcome.observed["changed_files"]
+    assert outcome.observed["changed_files"] == ["src/app.py"]
     assert not outcome.agent_claims["summary"]
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch"]
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch", "push_branch"]
     assert outcome.audit_event.event_type.value == "refusal"
     assert dict(outcome.audit_event.details)["refusal_reason"] == "budget_exceeded"
     assert not list(_schema_validator().iter_errors(outcome.to_dict()))
@@ -1277,10 +1290,10 @@ async def test_execute_uses_bounded_redacted_title_and_keeps_claims_out_of_obser
     assert not list(_schema_validator().iter_errors(outcome.to_dict()))
 
 
-async def test_execute_pr_body_uses_fallback_summary_and_no_files_text() -> None:
+async def test_execute_pr_body_uses_fallback_summary() -> None:
     adapter = FakeDeliverAdapter()
     sandbox = FakeDeliverSandbox(
-        implementation=DeliverImplementation(changed_files=(), diff="", files=(), agent_claims=None),
+        implementation=DeliverImplementation(changed_files=("src/app.py",), diff="diff", files=(DeliverChangedFile(path="src/app.py", content="x"),), agent_claims=None),
         checks=DeliverChecks(passed=True, checks=(), duration_seconds=1.0, cost_usd=0.0),
     )
     outcome = await execute_deliver_job(
@@ -1292,12 +1305,29 @@ async def test_execute_pr_body_uses_fallback_summary_and_no_files_text() -> None
         credential_scopes=FULL_SCOPES,
     )
     assert outcome.status == DELIVER_STATUS_PR_OPENED
-    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch", "create_pull_request"]
-    body = adapter.calls[3][4]
+    assert [call[0] for call in adapter.calls] == ["list_open_pull_requests", "list_branches", "create_branch", "push_branch", "create_pull_request"]
+    body = adapter.calls[4][4]
     assert "Delivered by the onboarding deliver-a-ticket job." in body
-    assert "none recorded" in body
+    assert "src/app.py" in body
     assert not outcome.agent_claims["summary"]
-    assert not outcome.observed["changed_files"]
+    assert outcome.observed["changed_files"] == ["src/app.py"]
+
+
+async def test_execute_refuses_empty_change_set() -> None:
+    adapter = FakeDeliverAdapter()
+    sandbox = FakeDeliverSandbox(
+        implementation=DeliverImplementation(changed_files=(), diff="", files=(), agent_claims=None),
+        checks=DeliverChecks(passed=True, checks=(), duration_seconds=1.0, cost_usd=0.0),
+    )
+    with pytest.raises(DeliverValidationError, match="no file changes"):
+        await execute_deliver_job(
+            adapter,
+            sandbox,
+            connector_type="github",
+            run_id="run-empty-changes",
+            payload=_github_payload(),
+            credential_scopes=FULL_SCOPES,
+        )
 
 
 async def test_execute_accepts_validated_deliver_input_and_create_branch_failure_propagates() -> None:

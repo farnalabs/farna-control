@@ -53,16 +53,16 @@ from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.onboarding_jobs.untrusted import data_boundary, redact_secrets
 from farna.core.runtime_provider import ExecResult
 from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxPolicy
-from farna.core.team_visibility import connector_team_mismatch
+from farna.core.team_visibility import connector_team_mismatch, model_backend_team_mismatch
 from farna.core.workspace_paths import (
     SelectedWorkspaceFolder,
     WorkspacePathValidationError,
     validate_host_workspace_path,
 )
+from farna.db.background import background_session
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
-from farna.db.rls import set_rls_org
 
 _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_COMMAND_OUTPUT_BYTES = 4096
@@ -72,6 +72,7 @@ _MAX_CONTEXT_FILES = 50
 _MAX_CONTEXT_FILE_BYTES = 65536
 _MAX_CONTEXT_TOTAL_BYTES = 200_000
 _BINARY_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".jar", ".class", ".so", ".dll", ".exe", ".bin"})
+_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", "dist", "build", ".next"})
 _SENSITIVE_CONTEXT_NAMES = frozenset({".env", ".env.local", ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519", "credentials", "secrets.json", "secrets.yaml", "secrets.yml"})
 _SENSITIVE_CONTEXT_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".secret")
 _SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
@@ -162,8 +163,7 @@ async def _resolve_selected_workspace(
         raise DeliverRepositoryContextError(str(exc), reason="invalid_workspace_path") from exc
     from farna.core.workspace_allowlist import list_runner_workspace_folders
 
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         folders = await list_runner_workspace_folders(session, org_id)
     for folder in folders:
         if folder.path == str(candidate):
@@ -195,8 +195,7 @@ async def resolve_code_source_adapter(
         return _LocalCodeSourceAdapter()
     if connector_hub is None:
         raise DeliverJobError("no connector hub is available for the selected forge", error_code="deliver_connector_unavailable")
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         rows = (
             (
                 await session.execute(
@@ -242,8 +241,7 @@ async def resolve_tracker_ticket(
         return None
     if connector_hub is None:
         raise DeliverJobError("no connector hub is available for the selected tracker", error_code="deliver_tracker_unavailable")
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         rows = (
             (
                 await session.execute(
@@ -302,7 +300,27 @@ async def _read_tracker_ticket(connector: Any, provider: str, issue_ref: str) ->
     return {str(key): value for key, value in records[0].items()}
 
 
-async def _resolve_backend_id(*, org_id: uuid.UUID, session_factory: Callable[[], Any], graph_json: Mapping[str, Any]) -> uuid.UUID:
+def _usable_backend(backend: Any, pipeline_owner_team_id: uuid.UUID | None) -> bool:
+    if getattr(backend, "status", None) != "active":
+        return False
+    if getattr(backend, "tier", None) == "in_dev":
+        return False
+    if not getattr(backend, "credentials_ciphertext", None):
+        return False
+    return not model_backend_team_mismatch(
+        getattr(backend, "visibility", None),
+        getattr(backend, "owner_team_id", None),
+        pipeline_owner_team_id,
+    )
+
+
+async def _resolve_backend_id(
+    *,
+    org_id: uuid.UUID,
+    session_factory: Callable[[], Any],
+    graph_json: Mapping[str, Any],
+    pipeline_owner_team_id: uuid.UUID | None = None,
+) -> uuid.UUID:
     agent_id: uuid.UUID | None = None
     for node in graph_json.get("nodes", []) or []:
         if not isinstance(node, Mapping):
@@ -315,16 +333,38 @@ async def _resolve_backend_id(*, org_id: uuid.UUID, session_factory: Callable[[]
                 agent_id = None
             if agent_id is not None:
                 break
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         if agent_id is not None:
             agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.id == agent_id))).scalar_one_or_none()
             if agent is not None and agent.model_backend_id is not None:
-                return cast(uuid.UUID, agent.model_backend_id)
-        backend = (await session.execute(select(ModelBackend).where(ModelBackend.organisation_id == org_id, ModelBackend.status == "active").limit(1))).scalars().first()
-    if backend is None:
-        raise DeliverJobError("no active model backend is configured for the deliver-a-ticket agent", error_code="deliver_model_backend_unavailable")
-    return cast(uuid.UUID, backend.id)
+                declared = (
+                    await session.execute(
+                        select(ModelBackend).where(
+                            ModelBackend.organisation_id == org_id,
+                            ModelBackend.id == agent.model_backend_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if declared is not None and _usable_backend(declared, pipeline_owner_team_id):
+                    return declared.id
+        rows = (
+            (
+                await session.execute(
+                    select(ModelBackend).where(
+                        ModelBackend.organisation_id == org_id,
+                        ModelBackend.status == "active",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    usable = [row for row in rows if _usable_backend(row, pipeline_owner_team_id)]
+    if not usable:
+        raise DeliverJobError("no usable model backend is configured for the deliver-a-ticket agent", error_code="deliver_model_backend_unavailable")
+    if len(usable) > 1:
+        raise DeliverJobError("multiple usable model backends are configured; select exactly one", error_code="deliver_model_backend_ambiguous")
+    return usable[0].id
 
 
 def _usage_cost(usage: Any) -> float:
@@ -357,10 +397,16 @@ async def resolve_deliver_agent(
     session_factory: Callable[[], Any],
     model_backend_hub: Any | None,
     graph_json: Mapping[str, Any],
+    pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> Callable[[str], Awaitable[dict[str, Any]]]:
     if model_backend_hub is None:
         raise DeliverJobError("no model backend hub is available for the deliver-a-ticket agent", error_code="deliver_model_backend_unavailable")
-    backend_id = await _resolve_backend_id(org_id=org_id, session_factory=session_factory, graph_json=graph_json)
+    backend_id = await _resolve_backend_id(
+        org_id=org_id,
+        session_factory=session_factory,
+        graph_json=graph_json,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+    )
     backend = await model_backend_hub.get(backend_id)
     return _DeliverModelInvoker(backend)
 
@@ -473,65 +519,68 @@ def _unified_diff(path: str, before: str, after: str) -> str:
 def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
     files: list[tuple[str, str]] = []
     total = 0
-    for path in sorted(root.rglob("*")):
-        if len(files) >= _MAX_CONTEXT_FILES:
-            break
-        if path.is_symlink() or not path.is_file():
-            continue
-        relative = path.relative_to(root).as_posix()
-        if ".git" in relative.split("/") or _sensitive_context_file(relative):
-            continue
-        if path.stat().st_size > _MAX_CONTEXT_FILE_BYTES:
-            continue
-        raw = path.read_bytes()
-        if b"\x00" in raw:
-            continue
-        text = raw.decode("utf-8", errors="replace")
-        if total + len(text) > _MAX_CONTEXT_TOTAL_BYTES and files:
-            break
-        total += len(text)
-        files.append((relative, text))
+    for current_dir, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(name for name in dirnames if name not in _PRUNED_DIRS)
+        for filename in sorted(filenames):
+            if len(files) >= _MAX_CONTEXT_FILES:
+                return files
+            path = Path(current_dir) / filename
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink() or _sensitive_context_file(relative):
+                continue
+            if not path.is_file():
+                continue
+            if path.stat().st_size > _MAX_CONTEXT_FILE_BYTES:
+                continue
+            raw = path.read_bytes()
+            if b"\x00" in raw:
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            if total + len(text) > _MAX_CONTEXT_TOTAL_BYTES and files:
+                return files
+            total += len(text)
+            files.append((relative, text))
     return files
 
 
 async def _materialize_forge_workspace(adapter: CodeSourceAdapter, ref: str, root: Path) -> None:
-    items: list[Mapping[str, Any]] = []
+    written = 0
     cursor: str | None = None
     seen_cursors: set[str] = set()
-    while True:
+    while written < _MAX_CONTEXT_FILES:
         page = await adapter.list_files(ref=ref, limit=100, cursor=cursor)
         raw_items = getattr(page, "items", None)
-        if isinstance(raw_items, list):
-            items.extend(item for item in raw_items if isinstance(item, Mapping))
+        items = raw_items if isinstance(raw_items, list) else []
+        for item in items:
+            if written >= _MAX_CONTEXT_FILES:
+                break
+            if not isinstance(item, Mapping):
+                continue
+            path = item.get("path")
+            if not isinstance(path, str) or item.get("type") == "tree" or not _repo_relative(path):
+                continue
+            if Path(path).suffix.lower() in _BINARY_SUFFIXES or _sensitive_context_file(path):
+                continue
+            try:
+                assert_changed_paths_not_forbidden([path])
+            except BranchSafetyError:
+                continue
+            try:
+                record = await adapter.read_file(path, ref=ref)
+            except (CodeSourceError, ConnectorPermissionError):
+                continue
+            content = record.get("content")
+            if not isinstance(content, str) or len(content) > _MAX_CONTEXT_FILE_BYTES:
+                continue
+            target = _safe_target(root, path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            written += 1
         next_cursor = getattr(page, "next_cursor", None)
         if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
             break
         seen_cursors.add(next_cursor)
         cursor = next_cursor
-    written = 0
-    for item in items:
-        if written >= _MAX_CONTEXT_FILES:
-            break
-        path = item.get("path")
-        if not isinstance(path, str) or item.get("type") == "tree" or not _repo_relative(path):
-            continue
-        if Path(path).suffix.lower() in _BINARY_SUFFIXES or _sensitive_context_file(path):
-            continue
-        try:
-            assert_changed_paths_not_forbidden([path])
-        except BranchSafetyError:
-            continue
-        try:
-            record = await adapter.read_file(path, ref=ref)
-        except (CodeSourceError, ConnectorPermissionError):
-            continue
-        content = record.get("content")
-        if not isinstance(content, str) or len(content) > _MAX_CONTEXT_FILE_BYTES:
-            continue
-        target = _safe_target(root, path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        written += 1
 
 
 def _render_agent_prompt(request: DeliverSandboxRequest, files: Sequence[tuple[str, str]]) -> str:
@@ -650,7 +699,7 @@ class _WorkspaceDeliverSandbox:
         remaining = self._remaining(request)
         if remaining <= 0:
             raise DeliverJobError("the deliver-a-ticket job exceeded its time budget before implementation", error_code="budget_exceeded")
-        files = _collect_workspace_files(self._root)
+        files = await asyncio.to_thread(_collect_workspace_files, self._root)
         try:
             response = await asyncio.wait_for(self._invoke(_render_agent_prompt(request, files)), timeout=remaining)
         except TimeoutError:
@@ -783,7 +832,13 @@ async def run_deliver_ticket_onboarding_job(
     )
     if tracker_ticket is not None:
         deliver_input = replace(deliver_input, tracker_ticket=tracker_ticket)
-    invoke = await resolve_deliver_agent(org_id=org_id, session_factory=session_factory, model_backend_hub=model_backend_hub, graph_json=graph_json)
+    invoke = await resolve_deliver_agent(
+        org_id=org_id,
+        session_factory=session_factory,
+        model_backend_hub=model_backend_hub,
+        graph_json=graph_json,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+    )
     local = deliver_input.provider is CodeSourceProvider.LOCAL
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
     try:
