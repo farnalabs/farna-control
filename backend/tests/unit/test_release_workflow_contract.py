@@ -4175,7 +4175,7 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
     # start (startup_failure, zero jobs) for every dispatch mode, so the
     # restore keeps promote dispatch-only: this job must be a plain job that
     # dispatches the bundle run and awaits it.
-    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = _release_workflow()
     jobs = workflow["jobs"]
 
     assert "promote-bundle" in jobs
@@ -4190,13 +4190,20 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
     assert job["timeout-minutes"] == 75
 
     # The release job must export the validated RC tag the promote step
-    # resolved; without it the dispatch gate and rc_tag input are empty.
+    # resolved; without it the dispatch gate and rc_tag input are empty. The
+    # step that writes it must declare `id: promote`, or the output resolves to
+    # an empty value and the bundle publish is silently skipped on every promote.
     release_outputs = jobs["release"]["outputs"]
     assert release_outputs["promote_rc_tag"] == "${{ steps.promote.outputs.rc_tag }}"
+    promote_steps = [step for step in jobs["release"]["steps"] if step.get("id") == "promote"]
+    assert len(promote_steps) == 1, "the release output resolves steps.promote, so its step must declare `id: promote`"
+    promote_script = str(promote_steps[0].get("run", ""))
+    assert 'echo "rc_tag=' in promote_script
 
     # Dispatch only: read the repository, write actions (dispatch + read the
-    # run). The dispatched run publishes with its own permissions and reads the
-    # repository secrets itself, so this job must never carry the signing key.
+    # run). The dispatched run publishes with its own permissions and its own
+    # secrets (including the `release` environment), so this job must never
+    # carry the signing key.
     assert job["permissions"] == {"contents": "read", "actions": "write"}
     assert "secrets" not in job
 
@@ -4226,7 +4233,7 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
     # workflow_dispatch contract, so a renamed input fails here rather than at
     # dispatch time (FAR-3108's class guard).
     dispatch_inputs = _triggers(_bundle_workflow())["workflow_dispatch"]["inputs"]
-    dispatched_names = set(re.findall(r'-f\s+"?([a-z_]+)=', scripts))
+    dispatched_names = set(re.findall(r'-f\s+"?([A-Za-z0-9_]+)=', scripts))
     undeclared = dispatched_names - set(dispatch_inputs)
     assert not undeclared, f"promote-bundle dispatches inputs bundle-release.yml does not declare: {sorted(undeclared)}"
     for name in ("version", "rc_tag", "ref", "runner_image_ref", "require_runner_image_pin", "publish_release"):
@@ -4234,17 +4241,21 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
 
     # It resolves the run it just created (a set-difference over `gh run list`,
     # never a clock comparison) and awaits its conclusion, bounded to an hour.
+    # A failed baseline snapshot must fail the step, never fall back to an
+    # empty baseline that would match an older run.
     assert "gh run list" in scripts
     assert "gh run view" in scripts
     assert "before_ids" in scripts
     assert "status" in scripts
     assert "conclusion" in scripts
     assert "3600" in scripts
+    assert 'if [ "$status" = "completed" ]; then' in scripts
+    assert 'if [ "$conclusion" != "success" ]; then' in scripts
+    baseline_block = scripts.split("before_ids=", 1)[1].split("args=(", 1)[0]
+    assert "|| true" not in baseline_block, "a failed baseline snapshot must fail the step, never fall back to an empty baseline"
 
     # The direct-dispatch publish path stays available on bundle-release.yml
     # and the script stays as the recovery for an already-promoted version.
-    for name in ("version", "rc_tag", "ref", "runner_image_ref", "require_runner_image_pin", "publish_release"):
-        assert name in dispatch_inputs
     assert BUNDLE_PUBLISH_SCRIPT.is_file(), "the post-promote bundle recovery script must exist"
     assert "bundle-release.yml" in BUNDLE_PUBLISH_SCRIPT.read_text(encoding="utf-8")
 
@@ -4261,7 +4272,7 @@ def test_only_the_cut_and_rehearsal_paths_call_bundle_release_as_a_reusable_work
     are exactly the two paths that predate the regression, they stay
     build-only, and the promote path is NOT among them.
     """
-    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = _release_workflow()
     jobs = workflow["jobs"]
 
     bundle_reusable_callers = {name for name, job in jobs.items() if isinstance(job, dict) and str(job.get("uses", "")).endswith("bundle-release.yml")}

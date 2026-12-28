@@ -7366,8 +7366,8 @@ jobs:
     timeout-minutes: 75
     # `actions: write` dispatches the workflow and reads the run; `contents:
     # read` is all this job needs - the dispatched run publishes with its own
-    # permissions and reads the repository secrets itself, so this job must
-    # never carry the signing key or a release-write token.
+    # permissions and its own secrets (including the `release` environment), so
+    # this job must never carry the signing key or a release-write token.
     permissions:
       contents: read
       actions: write
@@ -7399,9 +7399,10 @@ jobs:
 
           # Snapshot the run ids that already exist so the run THIS dispatch
           # creates can be identified by set difference, never by clock skew
-          # between this runner and GitHub.
+          # between this runner and GitHub. A failed snapshot fails the step:
+          # an empty baseline would match an older run as if it were ours.
           before_ids="$(gh run list --workflow bundle-release.yml --event workflow_dispatch \
-            --repo "${GITHUB_REPOSITORY}" --limit 50 --json databaseId --jq '.[].databaseId' || true)"
+            --repo "${GITHUB_REPOSITORY}" --limit 50 --json databaseId --jq '.[].databaseId')"
 
           args=(
             -f "version=${VERSION}"
