@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from farna.canonical_json import canonical_json_bytes
 from farna.credential_redaction import is_sensitive_key, mask_secret_values_in_text
+from farna.db.crud.agent_version import canonical_json_text
 from farna.db.models.snapshot_agent_pin import RESOLVED_AGENT_VERSION_FIELD
 from farna.provenance_classes import ProvenanceClass
 
@@ -51,6 +52,7 @@ _REASON_VERSION_MISSING = "The pinned agent version was not found."
 _REASON_BUNDLE_MISSING = "The pinned agent version has no stored bundle."
 _REASON_DIGEST_MISMATCH = "The stored bundle bytes do not match the published bundle digest."
 _REASON_BUNDLE_UNREADABLE = "The stored bundle could not be read."
+_REASON_METADATA_MISMATCH = "The stored agent version metadata does not match its published digest."
 _REASON_MCP_CONTENT = "The MCP server implementation is not available to Farna, so its content has no digest."
 _REASON_MCP_REVISION = "An MCP server reports no revision to Farna."
 _REASON_CONFIG_UNREADABLE = "The bundled MCP client configuration could not be read."
@@ -74,7 +76,7 @@ def _strip_url(match: re.Match[str]) -> str:
     head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
     tail = rest[len(head) :]
     host = head.rpartition("@")[2]
-    if ":" in host and not _HOST_PORT_RE.fullmatch(host) and tail.startswith(("?", "#")) and "@" in tail:
+    if ":" in host and not _HOST_PORT_RE.fullmatch(host) and tail.startswith("#") and "@" in tail:
         rest = tail.partition("@")[2]
         head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
         tail = rest[len(head) :]
@@ -259,6 +261,21 @@ def _resolved_entries(version: Any, key: str) -> list[Mapping[str, Any]]:
     return [entry for entry in entries if isinstance(entry, Mapping)]
 
 
+def _in_utf16_key_order(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _in_utf16_key_order(value[key]) for key in sorted(value, key=lambda name: name.encode("utf-16-be"))}
+    return [_in_utf16_key_order(item) for item in value] if isinstance(value, list) else value
+
+
+def _matches_resolved_digest(version: Any) -> bool:
+    expected: str | None = getattr(version, "resolved_digest", None)
+    if not expected:
+        return True
+    resolved = getattr(version, "resolved_json", None)
+    bundle_order = json.dumps(_in_utf16_key_order(resolved), ensure_ascii=False, separators=(",", ":"))
+    return any(hashlib.sha256(text.encode("utf-8")).hexdigest() == expected for text in (bundle_order, canonical_json_text(resolved)))
+
+
 def _skill_records(version: Any, files: Mapping[str, str]) -> list[dict[str, Any]]:
     skills: dict[str, list[list[str]]] = {}
     for path, content in files.items():
@@ -285,7 +302,9 @@ def _skill_records(version: Any, files: Mapping[str, str]) -> list[dict[str, Any
 
 
 def _mcp_records(version: Any, files: Mapping[str, str]) -> list[dict[str, Any]]:
-    metadata = {str(entry.get("bundleId")): entry for entry in _resolved_entries(version, "mcpServers")}
+    trusted = _matches_resolved_digest(version)
+    metadata = {str(entry.get("bundleId")): entry for entry in _resolved_entries(version, "mcpServers")} if trusted else {}
+    no_tools_reason = _REASON_TOOLS_HASH_MISSING if trusted else _REASON_METADATA_MISMATCH
     records: list[dict[str, Any]] = []
     for path in sorted(files):
         if not path.startswith(_MCP_PREFIX):
@@ -308,7 +327,7 @@ def _mcp_records(version: Any, files: Mapping[str, str]) -> list[dict[str, Any]]
                 "redacted_client_config_provenance": _derived(MCP_CONFIG_DIGEST_METHOD) if config_digest else _unavailable(_REASON_CONFIG_UNREADABLE),
                 "tool_definitions_digest": f"sha256:{tools_hash}" if tools_hash else None,
                 "tool_definitions_as_of": TOOL_DEFINITIONS_AS_OF if tools_hash else None,
-                "tool_definitions_provenance": ({"provenance_class": ProvenanceClass.REPORTED.value, "author": TOOL_DEFINITIONS_AUTHOR} if tools_hash else _unavailable(_REASON_TOOLS_HASH_MISSING)),
+                "tool_definitions_provenance": ({"provenance_class": ProvenanceClass.REPORTED.value, "author": TOOL_DEFINITIONS_AUTHOR} if tools_hash else _unavailable(no_tools_reason)),
             }
         )
     return records

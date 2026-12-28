@@ -165,7 +165,10 @@ whoever submits the tool observation, and it dates from when the agent version
 was published, not from the run. Endpoints, commands, arguments, headers and
 environment values are not recorded. A node with no pinned version, or whose
 bundle cannot be verified against its published digest, is `not_observed` with a
-reason. Use of a skill or server, and anything configured by the sandbox image,
+reason. When a version's stored resolved metadata does not match its published
+resolved digest, the node's MCP server ids, transports and tool-definition
+digests are recorded as unavailable and the rest of the node is kept; a version
+with no resolved digest is not checked. Use of a skill or server, and anything configured by the sandbox image,
 workspace repository or node commands, is recorded as not observed. Snapshots
 minted before this record have an empty configuration on the slot and are
 rendered and verified unchanged.

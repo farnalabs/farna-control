@@ -12,12 +12,14 @@ import pytest
 from farna.binding_snapshot import mint
 from farna.binding_snapshot.agent_components import build_agent_components, pinned_agent_version_ids
 from farna.binding_snapshot.build import build_slot_snapshots
+from farna.core.agent_bundle import canonical_json, sha256_hex
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack.build import build_evidence_pack
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.evidence_pack.verify import verify_evidence_pack
+from farna.db.crud.agent_version import canonical_json_text
 
 VERSION_ID = uuid.UUID("00000000-0000-0000-0000-0000000000f1")
 NODE_ID = "00000000-0000-0000-0000-0000000000d1"
@@ -116,6 +118,42 @@ def test_bundle_content_is_recorded_without_resolved_metadata(resolved_json: dic
     assert node["mcp_servers"][0]["tool_definitions_provenance"]["provenance_class"] == "unavailable"
 
 
+def _versioned(digest: str | None) -> SimpleNamespace:
+    version = _version()
+    version.resolved_json["provenance"] = {"\ue000": 1, "\U0001f600": 2, "caf\u00e9": 3}
+    version.resolved_digest = digest
+    return version
+
+
+@pytest.mark.parametrize("serialise", [canonical_json, canonical_json_text])
+def test_metadata_matching_the_published_digest_is_recorded(serialise: Any) -> None:
+    digest = sha256_hex(serialise(_versioned(None).resolved_json))
+
+    server = _only_node(_versioned(digest))["mcp_servers"][0]
+
+    assert server["mcp_server_id"] == "server-1"
+    assert server["transport"] == "http"
+    assert server["tool_definitions_digest"] == f"sha256:{TOOLS_HASH}"
+
+
+def test_metadata_not_matching_the_published_digest_drops_only_mcp_details() -> None:
+    intact = _only_node(_versioned(None))
+
+    node = _only_node(_versioned("a" * 64))
+
+    server = node["mcp_servers"][0]
+    assert node["status"] == "recorded"
+    assert node["skills"] == intact["skills"]
+    assert server["server_id"] == "tracker"
+    assert server["redacted_client_config_digest"] == intact["mcp_servers"][0]["redacted_client_config_digest"]
+    assert server["mcp_server_id"] is None
+    assert server["transport"] is None
+    assert server["tool_definitions_digest"] is None
+    assert server["tool_definitions_as_of"] is None
+    assert server["tool_definitions_provenance"]["provenance_class"] == "unavailable"
+    assert "published digest" in server["tool_definitions_provenance"]["reason"]
+
+
 def _config_digest(server: dict[str, Any]) -> str:
     return _only_node(_version(server=server))["mcp_servers"][0]["redacted_client_config_digest"]
 
@@ -140,6 +178,8 @@ def _stdio(*args: str) -> dict[str, Any]:
         (_stdio("server", "--password=one"), _stdio("server", "--password=two")),
         (_stdio("--header", "Authorization: one"), _stdio("--header", "Authorization: two")),
         (_stdio("--url=https://mcp.example/rpc?k=one"), _stdio("--url=https://mcp.example/rpc?k=two")),
+        (_http("https://h:80a?k=@fake-one"), _http("https://h:80a?k=@fake-two")),
+        (_http("x://h:a,b?password=p@fake-one"), _http("x://h:a,b?password=p@fake-two")),
     ],
 )
 def test_config_digest_ignores_secret_bearing_parts(first: dict[str, Any], second: dict[str, Any]) -> None:
