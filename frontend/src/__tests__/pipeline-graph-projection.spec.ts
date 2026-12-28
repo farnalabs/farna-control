@@ -163,11 +163,16 @@ describe('pipeline-graph-projection', () => {
     it('does not propagate extra unknown keys from wire payload', () => {
       // A wire payload that carries an unknown key (e.g. from a future API
       // version or a buggy client) must NOT appear in the projection.
-      const node = { ...makeWireNode(), unknown_future_field: 'should be dropped' } as any
+      const base = makeWireNode()
+      const node: typeof base & { unknown_future_field: string } = {
+        ...base,
+        unknown_future_field: 'should be dropped',
+      }
       const proj = projectGraphNode(node)
 
       // The projection is a constructed object; extra keys cannot exist
       // unless we explicitly spread the input (we don't).
+      expect(proj).not.toHaveProperty('unknown_future_field')
       expect(Object.keys(proj)).toEqual(expect.arrayContaining(['id', 'type', 'position', 'data']))
     })
   })

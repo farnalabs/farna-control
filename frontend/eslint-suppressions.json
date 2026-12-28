@@ -229,11 +229,6 @@
       "count": 2
     }
   },
-  "src/__tests__/pipeline-graph-projection.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/routerGuards.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 5
