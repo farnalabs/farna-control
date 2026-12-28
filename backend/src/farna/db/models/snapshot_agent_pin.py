@@ -50,6 +50,7 @@ AGENT_VERSION_MODEL_CLASS_UNRESOLVED = "agent_version_model_class_unresolved"
 AGENT_VERSION_ENVIRONMENT_PROFILE_MISSING = "agent_version_environment_profile_missing"
 AGENT_VERSION_PIN_MISSING = "agent_version_pin_missing"
 AGENT_VERSION_PIN_MISMATCH = "agent_version_pin_mismatch"
+AGENT_NOT_EXECUTABLE = "agent_not_executable"
 
 RESOLVED_AGENT_VERSION_FIELD = "_resolved_agent_version_id"
 AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT = "farna-bootstrapper>=0.5.1"

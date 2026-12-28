@@ -344,6 +344,24 @@ class TestTakeSnapshotEdgeArms:
         snapshot = take_upgrade_snapshot(_DB_URL, output_dir)
         assert snapshot_is_intact(snapshot.directory)
 
+    @pytest.mark.parametrize(
+        "raised",
+        [plain_dump.DumpError("pg_dump failed"), ValueError("invalid plain dump")],
+        ids=["dump-error", "value-error"],
+    )
+    def test_a_dump_value_error_maps_to_the_upgrade_abort(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: Exception) -> None:
+        output_dir = tmp_path / "backups"
+        _pin_snapshot_environment(monkeypatch, output_dir)
+
+        def _dump(_url: str, _dump_path: Path, **_kwargs: object) -> int:
+            raise raised
+
+        monkeypatch.setattr(plain_dump, "dump_plain_sql", _dump)
+        with pytest.raises(UpgradeError) as excinfo:
+            take_upgrade_snapshot(_DB_URL, output_dir)
+        assert str(excinfo.value) == f"pre-upgrade dump FAILED — upgrade ABORTED, no binary swap was made: {raised}"
+        assert not list(output_dir.glob(f"{SNAPSHOT_PREFIX}*"))
+
     def test_a_dump_raising_upgrade_error_is_swept_and_reraised(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         output_dir = tmp_path / "backups"
         _pin_snapshot_environment(monkeypatch, output_dir)

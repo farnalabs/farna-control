@@ -17,6 +17,7 @@ import hmac
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -413,3 +414,42 @@ async def test_tracker_create_run_unbound_slot_propagates_named_refusal() -> Non
     assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
     assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
     assert not _added_events(session)
+
+
+@pytest.mark.parametrize(
+    ("trigger_type", "trigger_logical_type", "alert_provider", "expected"),
+    [
+        ("agent_signal", "webhook", None, "agent_signal"),
+        (None, "webhook", None, "webhook"),
+        (None, "observability_alert", "sentry", "observability_alert"),
+        ("observability_alert", "observability_alert", "datadog", "observability_alert"),
+    ],
+)
+async def test_log_event_resolves_trigger_type(
+    trigger_type: str | None,
+    trigger_logical_type: str,
+    alert_provider: str | None,
+    expected: str,
+) -> None:
+    trigger = SimpleNamespace(id=uuid.uuid4(), trigger_type=trigger_logical_type, alert_provider=alert_provider)
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+
+    event = await TriggerEngine()._log_event(
+        session,
+        trigger=trigger,
+        org_id=_ORG_ID,
+        payload_hash="hash",
+        result="accepted",
+        trigger_type=trigger_type,
+    )
+
+    assert event.trigger_type == expected
+    if expected == "observability_alert":
+        assert event.stored_trigger_type == "webhook"
+        assert event.alert_provider == alert_provider
+    else:
+        assert event.stored_trigger_type == expected
+    session.add.assert_called_once_with(event)
+    session.flush.assert_awaited_once()

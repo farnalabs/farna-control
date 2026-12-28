@@ -53,6 +53,10 @@ validation-status banner above.
 
 ### Step 1 – Provision a VM at a mainstream provider
 
+For a step-by-step DigitalOcean Droplet walkthrough of this same T2b shape
+(including the cloud firewall and bridge-isolation checks), see
+`docs/operations/digitalocean.md`.
+
 Any provider works; the requirement is a Linux VM you can run Docker on and
 open a firewall for, e.g.:
 

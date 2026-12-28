@@ -741,6 +741,29 @@ describe('AgentEditorView', () => {
     wrapper.unmount()
   })
 
+  it('applies existing and seeded start_from query when the route changes', async () => {
+    const reactiveRoute = reactive({
+      name: 'agent-edit' as string | null,
+      params: { id: 'agent-1' } as Record<string, string>,
+      query: {} as Record<string, string>,
+    })
+    ;(useRoute as unknown as { mockReturnValue: (r: unknown) => void }).mockReturnValue(reactiveRoute)
+    seedEditAgentWith()
+
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+
+    reactiveRoute.query = { start_from: 'existing' }
+    reactiveRoute.name = 'agent-create'
+    reactiveRoute.params = {}
+    await vi.waitFor(() => expect(selectedValue(wrapper, 'agent-editor-start-mode')).toBe('existing'))
+
+    reactiveRoute.query = { start_from: 'seeded' }
+    reactiveRoute.params = { id: 'agent-2' }
+    await vi.waitFor(() => expect(selectedValue(wrapper, 'agent-editor-start-mode')).toBe('seeded'))
+    wrapper.unmount()
+  })
+
   it('creates an inline LLM agent without creating a version draft and hides publish', async () => {
     apiPOST.mockResolvedValue({ data: { id: 'agent-inline' }, error: undefined })
     const wrapper = mountEdit()

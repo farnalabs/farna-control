@@ -56,10 +56,22 @@ def test_release_exports_the_full_runner_image_ref_for_native_bundles() -> None:
     release = workflow["jobs"]["release"]
     assert release["outputs"]["runner_image_ref"] == ("${{ steps.publish_runner_image.outputs.runner_image_ref || steps.resume_images.outputs.runner_image_ref || steps.retag_images.outputs.runner_image_ref }}")
 
-    publish_runner = _step(workflow, "release", "Publish runner image and bake its digest")
-    assert 'echo "runner_image_ref=$SHIPPED_REF" >> "$GITHUB_OUTPUT"' in publish_runner["run"]
-    assert "scripts/inject_bundled_runner_image_ref.py" in publish_runner["run"]
-    assert "scripts/check_released_runner_image_ref.py" in publish_runner["run"]
+    # The runner-opencode manifest is assembled by assemble-runner-image from
+    # two native architecture digests; the release job re-verifies that index
+    # and exports its full reference.
+    publish_runner = _step(workflow, "release", "Verify assembled runner-opencode manifest and export digest")
+    assert 'echo "runner_image_ref=${RUNNER_IMAGE_REF}" >> "$GITHUB_OUTPUT"' in publish_runner["run"]
+    assert publish_runner["env"]["RUNNER_IMAGE_REF"] == "${{ needs.assemble-runner-image.outputs.runner_image_ref }}"
+    # Every all-in-one and backend native build bakes and gates the pinned
+    # reference before it builds the image.
+    build_steps = workflow["jobs"]["build-release-images"]["steps"]
+    bake = _step(workflow, "build-release-images", "Bake and verify the released runner image reference")
+    assert bake["if"] == "matrix.image != 'frontend'"
+    assert "scripts/inject_bundled_runner_image_ref.py" in bake["run"]
+    assert "scripts/check_released_runner_image_ref.py" in bake["run"]
+    bake_index = next(index for index, step in enumerate(build_steps) if step.get("name") == "Bake and verify the released runner image reference")
+    build_index = next(index for index, step in enumerate(build_steps) if str(step.get("uses", "")).startswith("docker/build-push-action@"))
+    assert bake_index < build_index
 
     # A resume never rebuilds the runner image, so it must export the ref it
     # proved instead.

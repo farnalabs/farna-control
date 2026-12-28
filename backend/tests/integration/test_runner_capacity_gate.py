@@ -154,7 +154,7 @@ async def _seed_run(
         "organisation_id": org_id,
         "pipeline_id": pipeline_id,
         "snapshot_id": snapshot_id,
-        "trigger_type": "manual",
+        "stored_trigger_type": "manual",
         "status": status,
         "input_hash": _hash(_next_run_number()),
         "langgraph_thread_id": _thread_id(org_id, run_id),

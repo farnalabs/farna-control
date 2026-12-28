@@ -30,7 +30,7 @@ from unittest.mock import patch
 
 import pytest
 
-from farna.core.connector_hub import ConnectorHub
+from farna.core.connector_hub import ConnectorHub, _bare_credential_key
 from farna.core.library.integrations import __all__ as integration_exports
 from farna.core.library.integrations import definitions as integration_defs
 from farna.core.secrets_backend import create_secrets_backend
@@ -92,30 +92,52 @@ def _parity_checkable_types() -> list[str]:
     return [ct for ct in _defined_types() if ct not in EXCLUDED_TYPES]
 
 
-def _single_field_types() -> list[str]:
-    """Defined parity-checkable types whose credential_fields name exactly one key.
+def _bare_scalar_heal_types() -> list[str]:
+    """Defined parity-checkable types whose bare-scalar ciphertext heals.
 
-    The bare-scalar heal contract is only defined for these: a single-field
-    type wraps a bare scalar under its own credential key, so a bare-scalar
-    ciphertext row must round-trip all the way into a registered connector.
+    A bare scalar wraps under ``_bare_credential_key``. It heals when that key
+    is the definition's ONLY required credential field (optional extras such as
+    Sentry's ``webhook_signing_secret`` do not change the bare scalar's meaning,
+    and the connector builds without them). Multi-required-field types such as
+    Datadog intentionally do NOT heal from a bare scalar.
     """
-    return [ct for ct in _parity_checkable_types() if len(_definition_for(ct)["credential_fields"]) == 1]
+    heal_types: list[str] = []
+    for connector_type in _parity_checkable_types():
+        fields = _definition_for(connector_type)["credential_fields"]
+        bare_key = _bare_credential_key(connector_type)
+        required = [key for key, spec in fields.items() if bool(spec.get("required", False))]
+        if bare_key in fields and required == [bare_key]:
+            heal_types.append(connector_type)
+    return heal_types
 
 
 def _parity_checkable_field_cases() -> list[tuple[str, str]]:
-    """Every (connector_type, credential-key) pair under the per-field contract.
+    """Every REQUIRED (connector_type, credential-key) pair under the per-field contract.
 
     Parametrizing per KEY (not per type) means one drifting key cannot abort the
     probes for its siblings: each key is its own test item, so a single broken
     read surfaces every affected key in one run rather than only the first.
+    Optional fields (``required: False``) are probed separately: their absence
+    must NOT skip the connector.
     """
     cases: list[tuple[str, str]] = []
     for connector_type in _parity_checkable_types():
-        cases.extend((connector_type, key) for key in _definition_for(connector_type)["credential_fields"])
+        fields = _definition_for(connector_type)["credential_fields"]
+        cases.extend((connector_type, key) for key, spec in fields.items() if bool(spec.get("required", False)))
+    return cases
+
+
+def _optional_field_cases() -> list[tuple[str, str]]:
+    """Every OPTIONAL (connector_type, credential-key) pair declared by a definition."""
+    cases: list[tuple[str, str]] = []
+    for connector_type in _parity_checkable_types():
+        fields = _definition_for(connector_type)["credential_fields"]
+        cases.extend((connector_type, key) for key, spec in fields.items() if not bool(spec.get("required", False)))
     return cases
 
 
 _PARITY_FIELD_CASES = _parity_checkable_field_cases()
+_OPTIONAL_FIELD_CASES = _optional_field_cases()
 
 
 @pytest.mark.parametrize("connector_type", _parity_checkable_types())
@@ -184,13 +206,42 @@ async def test_definition_credential_fields_are_load_bearing(connector_type: str
     assert f"'{removed_key}'" in summary.split("Missing credential key")[1], f"skip summary for {connector_type!r} does not name the missing field {removed_key!r}: {summary!r}"
 
 
-@pytest.mark.parametrize("connector_type", _single_field_types())
+@pytest.mark.parametrize(
+    ("connector_type", "optional_key"),
+    _OPTIONAL_FIELD_CASES,
+    ids=[f"{connector_type}-without-{key}" for connector_type, key in _OPTIONAL_FIELD_CASES],
+)
+async def test_optional_credential_fields_are_truly_optional(connector_type: str, optional_key: str) -> None:
+    """An optional declared credential field must not be required by the hub build.
+
+    Removing it from an otherwise complete credential dict must still register
+    the connector (its build path reads it with a default instead of ``_get_cred``).
+    """
+    definition = _definition_for(connector_type)
+    required_keys = [key for key, spec in definition["credential_fields"].items() if bool(spec.get("required", False))]
+    creds = dict.fromkeys(required_keys, "test-value")
+    assert optional_key not in creds
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id=connector_type,
+        config_json=_CONFIGS.get(connector_type, {}),
+        credentials_ciphertext=encrypt_credentials(creds),
+    )
+    backend = create_secrets_backend(fernet_key=_KEY, backend_name="fernet")
+    with patch.object(backend, "get_secret", return_value=json.dumps(creds)):
+        hub = ConnectorHub(secrets_backend=backend)
+        await hub.initialise([ci])
+    summary = hub.skipped.get(ci.id)
+    assert ci.id in hub.connector_ids, f"optional credential {optional_key!r} for {connector_type!r} was treated as required at initialise: {summary!r}"
+
+
+@pytest.mark.parametrize("connector_type", _bare_scalar_heal_types())
 async def test_bare_scalar_ciphertext_heals_under_definition_key(connector_type: str) -> None:
-    """FAR-496 contract from the definitions side: a single-field definition type
-    wraps a bare-scalar ciphertext row under its own credential key, so the row
-    instantiates rather than failing with "Missing credential key '<key>'".
-    (Multi-field types intentionally do NOT heal to enumerable keys — their
-    bare-scalar behaviour is pinned by the hub-side tests in test_connector_hub.py.)
+    """FAR-496 contract from the definitions side: a bare-scalar ciphertext row
+    wraps under the connector type's own credential key, so the row instantiates
+    rather than failing with "Missing credential key '<key>'". (Multi-required-
+    field types intentionally do NOT heal to enumerable keys — their bare-scalar
+    behaviour is pinned by the hub-side tests in test_connector_hub.py.)
     """
     bare_value = "def-pat-value-123"
     ci = _FakeCI(

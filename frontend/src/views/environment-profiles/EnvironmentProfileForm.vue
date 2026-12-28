@@ -75,6 +75,18 @@
         </p>
       </div>
 
+      <WorkspaceFolderSelector
+        v-if="workspaceSupported"
+        id="environmentprofileform-workspace-folder"
+        v-model="form.workspace_folder_id"
+        :provider-type="form.provider_type"
+        :capability="workspaceCapability"
+        :loading="workspaceCapabilityLoading"
+        :loaded="workspaceCapabilityLoaded"
+        :error="workspaceCapabilityError"
+        @retry="retryWorkspaceCapability"
+      />
+
       <Field
         id="environmentprofileform-field-4"
         :label="$t('views.EnvironmentProfileForm.image_reference')"
@@ -274,6 +286,13 @@ import { runnerTierForProvider, runnerTierLabelKey } from '../../lib/runnerTiers
 import { ArrowLeft, ShieldCheck, AlertTriangle } from '@lucide/vue'
 import Button from '../../components/ui/Button.vue'
 import Select from '../../components/shared/AppSelect.vue'
+import WorkspaceFolderSelector from '../../components/runners/WorkspaceFolderSelector.vue'
+import {
+  supportsWorkspaceSelection,
+  useWorkspaceCapability,
+  workspaceSelectionIssue,
+} from '../../composables/workspaceFolderSelection'
+import { getApiErrorCode } from '../../lib/api/apiError'
 
 const props = defineProps<{
   profileId?: string
@@ -309,6 +328,7 @@ const form = reactive({
   network_policy: 'outbound',
   initialisation_strategy: 'git_clone',
   persistence_policy: 'ephemeral',
+  workspace_folder_id: null as string | null,
 })
 
 const submitted = ref(false)
@@ -356,6 +376,70 @@ const providerTypeOptions = computed(() => [
   { value: 'e2b', label: t('views.EnvironmentProfileForm.e2b_sandboxed_cloud') },
   { value: 'kubernetes', label: t('views.EnvironmentProfileForm.kubernetes_external') },
 ])
+
+const {
+  capability: workspaceCapability,
+  loading: workspaceCapabilityLoading,
+  loaded: workspaceCapabilityLoaded,
+  error: workspaceCapabilityError,
+  load: loadWorkspaceCapability,
+  ensureLoaded: ensureWorkspaceCapabilityLoaded,
+} = useWorkspaceCapability()
+const workspaceSupported = computed(() => supportsWorkspaceSelection(form.provider_type))
+
+watch(
+  workspaceSupported,
+  (supported) => {
+    if (supported) void ensureWorkspaceCapabilityLoaded()
+  },
+  { immediate: true },
+)
+
+function retryWorkspaceCapability() {
+  void loadWorkspaceCapability()
+}
+
+const WORKSPACE_ERROR_KEYS: Record<string, string> = {
+  workspace_selection_unsupported: 'views.EnvironmentProfileForm.workspace_error_unsupported_provider',
+  workspace_path_not_allowed: 'views.EnvironmentProfileForm.workspace_error_path_not_allowed',
+  workspace_folder_id_invalid: 'views.EnvironmentProfileForm.workspace_error_folder_id_invalid',
+  workspace_allowlist_unavailable: 'views.EnvironmentProfileForm.workspace_error_allowlist_unavailable',
+  workspace_folder_not_allowlisted: 'views.EnvironmentProfileForm.workspace_error_folder_not_allowlisted',
+  workspace_folder_unavailable: 'views.EnvironmentProfileForm.workspace_error_folder_unavailable',
+  workspace_read_only_unsupported: 'views.EnvironmentProfileForm.workspace_error_read_only_unsupported',
+}
+
+function workspaceErrorKey(issue: ReturnType<typeof workspaceSelectionIssue>): string | null {
+  if (issue === 'loading') return 'views.EnvironmentProfileForm.workspace_error_loading'
+  if (issue === 'unverified') return 'views.EnvironmentProfileForm.workspace_error_unverified'
+  if (issue === 'stale') return 'views.EnvironmentProfileForm.workspace_error_stale'
+  if (issue === 'missing_on_disk') return 'views.EnvironmentProfileForm.workspace_error_missing'
+  if (issue === 'read_only_unsupported') return 'views.EnvironmentProfileForm.workspace_error_read_only'
+  return null
+}
+
+function buildProfileConfigJson(): Record<string, unknown> | undefined {
+  const stored = { ...loadedConfigJson.value }
+  const hadWorkspaceKey = Object.hasOwn(stored, 'workspace_folder_id')
+  if (workspaceSupported.value) {
+    const selected = (form.workspace_folder_id ?? '').trim()
+    if (selected) stored.workspace_folder_id = selected
+    else delete stored.workspace_folder_id
+    if (form.provider_type === 'local') {
+      const storedSandbox =
+        typeof stored.sandbox === 'object' && stored.sandbox !== null && !Array.isArray(stored.sandbox)
+          ? (stored.sandbox as Record<string, unknown>)
+          : {}
+      stored.sandbox = { ...storedSandbox, engine: 'mxc' }
+    }
+    return stored
+  }
+  if (hadWorkspaceKey) {
+    delete stored.workspace_folder_id
+    return stored
+  }
+  return undefined
+}
 
 // FAR-1779 / ADR 059 §4: digest pinning is docs-advised, never enforced. A
 // `name[@tag]@<algorithm>:<lowercase hex>` ref is immutable and visibly
@@ -544,16 +628,18 @@ function toggleCapability(cap: string) {
   }
 }
 
-async function handleSubmit() {
-  submitted.value = true
-  formError.value = null
+function workspaceValidationErrorKey(): string | null {
+  if (!workspaceSupported.value) return null
+  const issue = workspaceSelectionIssue(form.provider_type, form.workspace_folder_id, {
+    capability: workspaceCapability.value,
+    loaded: workspaceCapabilityLoaded.value,
+    loading: workspaceCapabilityLoading.value,
+    error: workspaceCapabilityError.value,
+  })
+  return workspaceErrorKey(issue)
+}
 
-  if (!form.name.trim()) return
-  if (!form.provider_type) return
-
-  const profileId = props.profileId || (route.params.id as string)
-  const isUpdate = !!(profileId && profileId !== 'new')
-
+function buildSavePayload(isUpdate: boolean): ProfileCreatePayload {
   const payload: ProfileCreatePayload = {
     name: form.name.trim(),
     description: form.description.trim() || null,
@@ -566,21 +652,40 @@ async function handleSubmit() {
     persistence_policy: form.persistence_policy,
     visibility: isUpdate ? loadedVisibility.value : 'org',
   }
-  // FAR-3279: a `local` profile is OS-sandboxed only — it must declare the
-  // sandbox engine. The backend refuses to create/save it otherwise. MERGE into
-  // the stored config_json so other stored keys (timeout_seconds, memory_mb,
-  // existing sandbox options) survive the save.
-  if (form.provider_type === 'local') {
-    const storedConfig = loadedConfigJson.value
-    const storedSandbox =
-      typeof storedConfig.sandbox === 'object' && storedConfig.sandbox !== null && !Array.isArray(storedConfig.sandbox)
-        ? (storedConfig.sandbox as Record<string, unknown>)
-        : {}
-    payload.config_json = {
-      ...storedConfig,
-      sandbox: { ...storedSandbox, engine: 'mxc' },
-    }
+  const configJson = buildProfileConfigJson()
+  if (configJson !== undefined) {
+    payload.config_json = configJson
   }
+  return payload
+}
+
+function applySaveError(e: unknown) {
+  const code = getApiErrorCode(e)
+  const key = code ? WORKSPACE_ERROR_KEYS[code] : undefined
+  if (key) {
+    store.error = null
+    formError.value = t(key)
+  } else {
+    formError.value = e instanceof Error ? e.message : t('views.EnvironmentProfileForm.save_failed')
+  }
+}
+
+async function handleSubmit() {
+  submitted.value = true
+  formError.value = null
+
+  if (!form.name.trim()) return
+  if (!form.provider_type) return
+
+  const workspaceKey = workspaceValidationErrorKey()
+  if (workspaceKey) {
+    formError.value = t(workspaceKey)
+    return
+  }
+
+  const profileId = props.profileId || (route.params.id as string)
+  const isUpdate = !!(profileId && profileId !== 'new')
+  const payload = buildSavePayload(isUpdate)
 
   try {
     if (isUpdate) {
@@ -590,7 +695,7 @@ async function handleSubmit() {
     }
     router.push('/environment-profiles')
   } catch (e: unknown) {
-    formError.value = e instanceof Error ? e.message : t('views.EnvironmentProfileForm.save_failed')
+    applySaveError(e)
   }
 }
 
@@ -603,6 +708,8 @@ onMounted(async () => {
       loadingProfile.value = true
       const storedConfig = (p as unknown as { config_json?: Record<string, unknown> }).config_json
       loadedConfigJson.value = storedConfig && typeof storedConfig === 'object' ? structuredClone(toRaw(storedConfig)) : {}
+      const storedWorkspace = loadedConfigJson.value.workspace_folder_id
+      form.workspace_folder_id = typeof storedWorkspace === 'string' && storedWorkspace.trim() ? storedWorkspace : null
       form.name = p.name
       form.description = p.description ?? ''
       form.provider_type = p.provider_type

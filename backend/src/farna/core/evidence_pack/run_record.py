@@ -33,6 +33,7 @@ from typing import Any
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.redaction import scrub_run_record_credentials
+from farna.core.governance_posture import serialize_governance_posture
 from farna.core.run_field_provenance import canonicalize_run_record_error_code, serialize_run_field_provenance
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
@@ -107,6 +108,7 @@ def build_run_record(
     *,
     agent_provenance: Mapping[str, Any] | None = None,
     binding_snapshot: Mapping[str, Any] | None = None,
+    agent_pins_malformed: bool = False,
 ) -> dict[str, Any]:
     """Build the run/delivery record payload from a run row.
 
@@ -143,6 +145,12 @@ def build_run_record(
         # FAR-2812: what the run did not cover or verify, composed by the same
         # helper as the run detail API so the two surfaces cannot drift.
         "not_proven": build_run_not_proven(run),
+        "governance_posture": serialize_governance_posture(
+            run,
+            agent_provenance=agent_provenance,
+            binding_snapshot=binding_snapshot,
+            agent_pins_malformed=agent_pins_malformed,
+        ),
         "status": _str_or_none(getattr(run, "status", None)),
         "created_at": _iso_or_none(getattr(run, "created_at", None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),
@@ -169,6 +177,7 @@ def encode_run_record(
     *,
     agent_provenance: Mapping[str, Any] | None = None,
     binding_snapshot: Mapping[str, Any] | None = None,
+    agent_pins_malformed: bool = False,
 ) -> bytes:
     """Serialise the run/delivery record to canonical JSON bytes.
 
@@ -176,4 +185,11 @@ def encode_run_record(
     deterministic for a given row, so the same run always hashes to the same
     manifest digest.
     """
-    return canonical_json_bytes(build_run_record(run, agent_provenance=agent_provenance, binding_snapshot=binding_snapshot))
+    return canonical_json_bytes(
+        build_run_record(
+            run,
+            agent_provenance=agent_provenance,
+            binding_snapshot=binding_snapshot,
+            agent_pins_malformed=agent_pins_malformed,
+        )
+    )

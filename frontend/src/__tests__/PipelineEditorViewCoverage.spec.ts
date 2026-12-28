@@ -25,25 +25,28 @@ import type { FolderItem } from '../lib/api/folders'
 import type { CapabilityScopeLike } from '../utils/pipeline-graph'
 import type { ParameterValueMap } from '../views/parameterValues'
 import { defaultEdgeForm } from '../views/pipelineEditorConstants'
-import type {
-  CanvasEdgeData,
-  CanvasFlowEdge,
-  CanvasNodeData,
-  CanvasNodeProjection,
-} from '../types/pipeline-graph-projection'
-import type {
-  AgentRecord,
-  CanvasEdgeClickEvent,
-  CanvasNodeClickEvent,
-  ConnectorRecord,
-  EditorEdge,
-  EditorNode,
-  HitlReviewConfigWire,
-  ParameterDefinition,
-  ParameterSchemaRecord,
-  ParameterSetRecord,
-  PipelineRecord,
+import type { CanvasNodeProjection } from '../types/pipeline-graph-projection'
+import {
+  isPlainRecord,
+  type CanvasEdgeClickEvent,
+  type CanvasNodeClickEvent,
+  type HitlReviewConfigWire,
+  type ParameterDefinition,
 } from '../views/pipelineEditorTypes'
+import {
+  makeEditorVmGuard,
+  requireEditorVm,
+  type AgentFixture,
+  type ConnectorFixture,
+  type FlowEdgeFixture,
+  type FlowNodeFixture,
+  type HitlConfigFixture,
+  type ParameterSchemaFixture,
+  type ParameterSetFixture,
+  type PipelineFixture,
+  type RawEdgeFixture,
+  type RawNodeFixture,
+} from './helpers/pipelineEditorFixtures'
 
 // ---------------------------------------------------------------------------
 // The view's setup bindings, declared for the specs.
@@ -54,91 +57,6 @@ import type {
 // they touch are declared here and `editorVm` checks the instance carries
 // them before handing it back.
 // ---------------------------------------------------------------------------
-
-/**
- * A HITL gate config as a spec seeds it. Older payloads carry keys the current
- * schema does not declare, and the editor must keep tolerating them, so the
- * fixture keeps an open tail.
- */
-type HitlConfigFixture = Omit<Partial<HitlReviewConfigWire>, 'check_condition'> & {
-  check_condition?: Partial<NonNullable<HitlReviewConfigWire['check_condition']>>
-  [extra: string]: unknown
-}
-
-/**
- * A raw graph node as a spec seeds it: wider than the generated wire schema,
- * because the editor must tolerate and preserve payloads that schema does not
- * model (a legacy `agent_command` scalar, `execution_metadata`, non-string
- * command rows, a canvas-only `type`).
- */
-interface RawNodeFixture extends Omit<EditorNode, 'node_type' | 'hitl_config' | 'agent_commands'> {
-  node_type?: string
-  hitl_config?: HitlConfigFixture | null
-  agent_command?: string | null
-  agent_commands?: unknown[] | null
-  execution_metadata?: Record<string, unknown>
-  [extra: string]: unknown
-}
-
-/**
- * A raw graph edge as a spec seeds it: same licence as {@link RawNodeFixture}.
- * The wire fields are optional because the editor also accepts legacy import
- * shapes, and `source_port`/`target_port` are never read by the edge form.
- */
-interface RawEdgeFixture
-  extends Omit<
-    EditorEdge,
-    | 'id'
-    | 'source_node_id'
-    | 'target_node_id'
-    | 'edge_type'
-    | 'hitl_review_config'
-    | 'source_port'
-    | 'target_port'
-  > {
-  id: string
-  source_node_id?: string
-  target_node_id?: string
-  edge_type?: string
-  source_port?: string
-  target_port?: string
-  hitl_review_config?: HitlConfigFixture | null
-  default_target?: string | null
-  [extra: string]: unknown
-}
-
-/**
- * A canvas node as a spec seeds it: the id plus the projection fields the case
- * reads. The view always builds a complete {@link CanvasNodeProjection}; specs
- * fill in only the fields they assert on.
- */
-interface FlowNodeFixture extends Partial<Omit<CanvasNodeProjection, 'id' | 'data'>> {
-  id: string
-  data: Partial<CanvasNodeData>
-}
-
-/** Canvas edge as a spec seeds it - same rationale as {@link FlowNodeFixture}. */
-interface FlowEdgeFixture extends Partial<Omit<CanvasFlowEdge, 'id' | 'data'>> {
-  id: string
-  data: Partial<Omit<CanvasEdgeData, 'hitl_review_config'>> & {
-    hitl_review_config?: HitlConfigFixture | null
-  }
-}
-
-/** Catalog fixtures are partial by design: a case seeds just the fields it reads. */
-type AgentFixture = Partial<AgentRecord>
-type ConnectorFixture = Partial<ConnectorRecord>
-type ParameterSchemaFixture = Partial<ParameterSchemaRecord>
-type ParameterSetFixture = Partial<ParameterSetRecord>
-
-/**
- * The pipeline is a partial too. `retry_policy` is re-declared as `unknown`
- * because the specs deliberately seed malformed policies (arrays, non-numeric
- * fields) to drive the panel's defensive parsing.
- */
-type PipelineFixture = Omit<Partial<PipelineRecord>, 'retry_policy'> & {
-  retry_policy?: Record<string, unknown> | unknown[] | null
-}
 
 /** The raw-node fields `nodeCommandFields` reads. */
 interface CommandFieldsSourceFixture {
@@ -283,45 +201,26 @@ interface PipelineEditorVm {
   onRunDialogKeydown: (event: KeyboardEvent) => void
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
+const isPipelineEditorVm = makeEditorVmGuard<PipelineEditorVm>({
+  keys: ['flowNodes', 'rawNodes', 'pipeline'],
+  functions: ['saveGraph'],
+})
 
-/**
- * Runtime check that the mounted instance carries the setup bindings these
- * specs drive. It asserts presence, not a shape: the binding types above are
- * the view's own, and the compiler governs their use.
- */
-function isPipelineEditorVm(value: unknown): value is PipelineEditorVm {
-  return (
-    isRecord(value) &&
-    'flowNodes' in value &&
-    'rawNodes' in value &&
-    'pipeline' in value &&
-    typeof Reflect.get(value, 'saveGraph') === 'function'
-  )
-}
-
-/** The mounted component instance, typed as the bindings these specs drive. */
 function editorVm(wrapper: { vm: unknown }): PipelineEditorVm {
-  const vm = wrapper.vm
-  if (!isPipelineEditorVm(vm)) {
-    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
-  }
-  return vm
+  return requireEditorVm(wrapper, isPipelineEditorVm)
 }
 
 /** The JSON body of a recorded request; throws when the call carried none. */
 function requestBody(init: unknown): Record<string, unknown> {
-  const body = isRecord(init) ? init.body : undefined
-  if (!isRecord(body)) throw new Error('recorded request carried no JSON body')
+  const body = isPlainRecord(init) ? init.body : undefined
+  if (!isPlainRecord(body)) throw new Error('recorded request carried no JSON body')
   return body
 }
 
 /** True when the recorded request body carries `field`. */
 function bodyHas(init: unknown, field: string): boolean {
-  const body = isRecord(init) ? init.body : undefined
-  return isRecord(body) && field in body
+  const body = isPlainRecord(init) ? init.body : undefined
+  return isPlainRecord(body) && field in body
 }
 
 /** A saved graph payload: the PUT body the editor writes. */
@@ -331,7 +230,7 @@ interface SavedGraphBody {
 }
 
 function isSavedGraphBody(value: unknown): value is SavedGraphBody {
-  return isRecord(value) && Array.isArray(value.nodes) && Array.isArray(value.edges)
+  return isPlainRecord(value) && Array.isArray(value.nodes) && Array.isArray(value.edges)
 }
 
 /** The saved graph payload of a recorded request; throws when absent. */
@@ -347,7 +246,7 @@ interface RetryPolicyPatchBody {
 }
 
 function isRetryPolicyPatchBody(value: unknown): value is RetryPolicyPatchBody {
-  return isRecord(value) && isRecord(value.retry_policy)
+  return isPlainRecord(value) && isPlainRecord(value.retry_policy)
 }
 
 beforeEach(async () => {

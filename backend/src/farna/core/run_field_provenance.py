@@ -35,6 +35,7 @@ __all__ = [
     "AgentProvenanceReported",
     "AgentReportedOutput",
     "RunAgentProvenance",
+    "agent_pins_malformed",
     "bootstrap_failure_for_error_code",
     "bootstrap_stage_for_error_code",
     "build_run_agent_provenance",
@@ -436,6 +437,58 @@ def _reported_outputs(node_ids: list[str], outputs: Mapping[str, Any] | None) ->
             continue
         reported.append(AgentReportedOutput(node_id=node_id, status=status, summary=summary, pr_url=pr_url))
     return reported
+
+
+def _non_empty_string(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _agent_pin_entry_malformed(node_id: Any, entry: Any) -> bool:
+    if not _non_empty_string(node_id):
+        return True
+    if not isinstance(entry, Mapping):
+        return True
+    return not _non_empty_string(entry.get("agent_id")) or not _non_empty_string(entry.get("agent_version_id"))
+
+
+def _agent_pins_nodes_malformed(raw_pins: Any) -> bool:
+    if raw_pins is None:
+        return False
+    if not isinstance(raw_pins, Mapping):
+        return True
+    nodes = raw_pins.get("nodes")
+    if nodes is None:
+        return False
+    if not isinstance(nodes, Mapping):
+        return True
+    return any(_agent_pin_entry_malformed(node_id, entry) for node_id, entry in nodes.items())
+
+
+def _env_leaf_malformed(node_id: Any, leaf: Any) -> bool:
+    if not _non_empty_string(node_id):
+        return True
+    if not isinstance(leaf, Mapping):
+        return True
+    return any((value := leaf.get(key)) is not None and not _non_empty_string(value) for key in ("effective_profile_id", "scope_source", "profile_runtime_digest"))
+
+
+def _env_pins_leaves_malformed(raw_env: Any) -> bool:
+    if raw_env is None:
+        return False
+    if not isinstance(raw_env, Mapping):
+        return True
+    leaves = raw_env.get("leaves")
+    if leaves is None:
+        return False
+    if not isinstance(leaves, Mapping):
+        return True
+    return any(_env_leaf_malformed(node_id, leaf) for node_id, leaf in leaves.items())
+
+
+def agent_pins_malformed(snapshot: Any | None) -> bool:
+    if snapshot is None:
+        return False
+    return _agent_pins_nodes_malformed(getattr(snapshot, "agent_pins_json", None)) or _env_pins_leaves_malformed(getattr(snapshot, "environment_profile_pins_json", None))
 
 
 def build_run_agent_provenance(

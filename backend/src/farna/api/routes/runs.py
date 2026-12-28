@@ -74,6 +74,7 @@ from farna.core.exceptions import (
     SnapshotPipelineMismatchError,
     TriggersPausedError,
 )
+from farna.core.governance_posture import RunGovernancePosture, build_governance_posture
 from farna.core.guardrails import GuardrailSummary
 from farna.core.guardrails.coverage import SeamCoverageStatement, parse_seam_coverage
 from farna.core.line_diff import iter_line_diffs
@@ -102,7 +103,7 @@ from farna.core.pipeline_engine.recovery import (
 )
 from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
-from farna.core.run_field_provenance import RunAgentProvenance, build_run_agent_provenance, build_run_field_provenance, canonicalize_run_error_code
+from farna.core.run_field_provenance import RunAgentProvenance, agent_pins_malformed, build_run_agent_provenance, build_run_field_provenance, canonicalize_run_error_code
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
@@ -1474,6 +1475,7 @@ class RunResponse(BaseModel):
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
     agent_provenance: RunAgentProvenance | None = None
+    governance_posture: RunGovernancePosture | None = None
     # SNAP-02: the immutable mint-time binding snapshot rendered for this
     # historical read (slot adapter identity/capabilities, model identity with
     # provenance, frozen binding configuration). Read ONLY from the run's
@@ -1730,6 +1732,7 @@ def _build_run_response(
     outputs_json: dict[str, Any] | None = None,
     telemetry: dict[str, Any] | None = None,
     binding_snapshot: dict[str, Any] | None = None,
+    historical_read: bool = False,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
 
@@ -1766,6 +1769,18 @@ def _build_run_response(
 
     snapshot_id, snapshot_version = _resolve_snapshot_display(run)
     input_payload = _resolve_masked_input_payload(run)
+    attached_snapshot = _attached_snapshot(run)
+    agent_provenance = build_run_agent_provenance(attached_snapshot, run=run, telemetry=telemetry, outputs=outputs_json)
+    governance_posture = (
+        build_governance_posture(
+            run,
+            agent_provenance=agent_provenance,
+            binding_snapshot=binding_snapshot,
+            agent_pins_malformed=agent_pins_malformed(attached_snapshot),
+        )
+        if historical_read
+        else None
+    )
 
     return RunResponse(
         run_id=run.id,
@@ -1810,7 +1825,8 @@ def _build_run_response(
         # own copy or drift from the others.
         **run_provenance_fields(run),
         field_provenance=build_run_field_provenance(run),
-        agent_provenance=build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json),
+        agent_provenance=agent_provenance,
+        governance_posture=governance_posture,
         binding_snapshot=binding_snapshot,
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
@@ -2343,6 +2359,7 @@ async def get_run_status(
         outputs_json=outputs_json,
         telemetry=telemetry,
         binding_snapshot=binding_snapshot,
+        historical_read=True,
     )
 
 

@@ -333,7 +333,7 @@ def _is_local_or_unspecified_host(host: str) -> bool:
         return True
     try:
         infos = socket.getaddrinfo(normalized, 0, socket.AF_UNSPEC, socket.SOCK_STREAM)
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, ValueError):
         return False
     for info in infos:
         sockaddr = info[4]
@@ -991,6 +991,8 @@ async def run_agent_bundle_bootstrap_fetch(
     mapper = getattr(provider, "map_sandbox_env", None)
     if callable(mapper):
         fetch_env = mapper(provider_ref, fetch_env)
+        bootstrap.fetch_env.clear()
+        bootstrap.fetch_env.update(fetch_env)
     try:
         process = await provider.exec_command_stream(
             provider_ref,

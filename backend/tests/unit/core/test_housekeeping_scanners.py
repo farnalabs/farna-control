@@ -451,6 +451,88 @@ class TestStaleApiKeys:
 
         assert _candidate_names(candidates) == ["never-used", "stale"]
 
+    async def test_excludes_active_revoked_and_orphaned_internal_run_keys(self, session: AsyncSession) -> None:
+        now = datetime.now(UTC)
+        active_run_id = uuid.uuid4()
+        revoked_run_id = uuid.uuid4()
+        orphan_run_id = uuid.uuid4()
+        odd_run_id = uuid.uuid4()
+        session.add_all(
+            [
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name="never-used-user",
+                    lookup_prefix="ij",
+                    hashed_secret="v",
+                    role="operator",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(days=30),
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name="stale-user",
+                    lookup_prefix="kl",
+                    hashed_secret="w",
+                    role="operator",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(days=30),
+                    last_used_at=now - timedelta(weeks=5),
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name=f"run:{active_run_id}:node:node-a",
+                    lookup_prefix="mn",
+                    hashed_secret="x",
+                    role="runner",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(hours=1),
+                    run_id=active_run_id,
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name=f"run:{revoked_run_id}:node:node-b",
+                    lookup_prefix="op",
+                    hashed_secret="y",
+                    role="runner",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(hours=1),
+                    run_id=revoked_run_id,
+                    revoked_at=now,
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name=f"run:{orphan_run_id}:node:node-c",
+                    lookup_prefix="qr",
+                    hashed_secret="z",
+                    role="runner",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(hours=1),
+                    last_used_at=now - timedelta(weeks=5),
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name="renamed-run-key",
+                    lookup_prefix="st",
+                    hashed_secret="q",
+                    role="runner",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(hours=1),
+                    run_id=odd_run_id,
+                ),
+            ]
+        )
+        await session.commit()
+
+        candidates = await _scan_stale_api_keys(session, _ORG_A)
+
+        assert _candidate_names(candidates) == ["never-used-user", "stale-user"]
+
 
 class TestEmptyLifecycleMaps:
     async def test_flags_empty_content_maps(self, session: AsyncSession) -> None:

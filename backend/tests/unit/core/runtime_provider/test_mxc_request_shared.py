@@ -140,3 +140,35 @@ def test_windows_and_posix_quoting_helpers_cover_the_edge_tokens() -> None:
     assert shared.quote_posix_arg("a'b") == "'a'\\''b'"
     assert shared.join_command(["cmd.exe", "/d", "/s", "/c", 'echo "hi"'], platform="win32") == 'cmd.exe /d /s /c "echo "hi""'
     assert shared.join_command(["/bin/sh", "-c", "printf %s MXC_PROBE_OK"], platform="linux") == "/bin/sh -c 'printf %s MXC_PROBE_OK'"
+
+
+def test_control_dir_is_appended_to_readwrite_paths(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    control = tmp_path / "control"
+    control.mkdir()
+    request = shared.build_request(
+        containment="bubblewrap",
+        workspace_dir=str(workspace),
+        control_dir=str(control),
+        command="./probe.sh",
+        container_id="cid",
+    )
+    readwrite = request["filesystem"]["readwritePaths"]
+    assert readwrite == [str(workspace.resolve()), str(control.resolve())]
+    assert request["process"]["cwd"] == str(workspace.resolve())
+    without_control = shared.build_request(
+        containment="bubblewrap",
+        workspace_dir=str(workspace),
+        command="./probe.sh",
+        container_id="cid",
+    )
+    assert without_control["filesystem"]["readwritePaths"] == [str(workspace.resolve())]
+    same_as_workspace = shared.build_request(
+        containment="bubblewrap",
+        workspace_dir=str(workspace),
+        control_dir=str(workspace),
+        command="./probe.sh",
+        container_id="cid",
+    )
+    assert same_as_workspace["filesystem"]["readwritePaths"] == [str(workspace.resolve())]

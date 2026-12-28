@@ -217,7 +217,14 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
         return 'views.SettingsTriggersView.target_runs_invalid'
       }
     }
+    if (triggerType === 'observability_alert' && !form.value.connector_instance_id.trim()) {
+      return 'views.SettingsTriggersView.connector_instance_id_required'
+    }
     return ''
+  }
+
+  function buildObservabilityAlertConfigJson(): Record<string, unknown> {
+    return { connector_instance_id: form.value.connector_instance_id.trim() }
   }
 
   /** Build the config_json payload for a webhook trigger. Returns an i18n error key on invalid JSON. */
@@ -291,6 +298,8 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
         return buildAgentSignalConfigJson()
       case 'ongoing':
         return buildOngoingConfigJson()
+      case 'observability_alert':
+        return buildObservabilityAlertConfigJson()
       default:
         return {}
     }

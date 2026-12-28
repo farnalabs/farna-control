@@ -38,6 +38,7 @@ from farna.core.run_admission import (
     count_trigger_slot_occupancy,
 )
 from farna.core.trigger_engine import is_guardrail_blocked_run, record_dependent_suppressed
+from farna.core.wire_keys import AGENT_SIGNAL
 from farna.db.crud.run import create_run
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
@@ -145,7 +146,7 @@ async def fire_agent_signal(
     results: list[dict[str, Any]] = []
 
     stmt = select(Trigger).where(
-        Trigger.trigger_type == "agent_signal",
+        Trigger.stored_trigger_type == AGENT_SIGNAL,
         Trigger.active.is_(True),
         Trigger.organisation_id == org_id,
     )

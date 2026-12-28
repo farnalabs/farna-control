@@ -14,6 +14,10 @@ An unknown, read-only or not-implemented path is rejected with the RFC 7644
 error envelope (``invalidPath`` or ``mutability``); an invalid value is rejected
 with ``invalidValue``. No path is ever silently ignored.
 
+Two values that identity providers echo back are accepted and discarded: the
+``display`` of a ``members`` entry, and, in a path-less add or replace, an
+``id`` equal to the target resource's own id.
+
 The engine is split in two: :func:`parse_patch_operations` parses and validates
 every operation against a schema without touching a resource, and the resource
 appliers (:func:`apply_user_patch_operations`,
@@ -28,7 +32,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from fastapi import HTTPException, status
 
@@ -62,8 +66,19 @@ from farna.scim.schema import (
     strip_schema_urn_prefix,
 )
 
+_LIT_EXTERNAL_ID: Final = "externalId"
+SCIM_KEY_FAMILY_NAME: Final = "familyName"
+SCIM_KEY_FORMATTED: Final = "formatted"
+SCIM_KEY_GIVEN_NAME: Final = "givenName"
+_LIT_MEMBERS: Final = "members"
+SCIM_KEY_MIDDLE_NAME: Final = "middleName"
+SCIM_KEY_PRIMARY: Final = "primary"
+_LIT_REMOVE: Final = "remove"
+_LIT_SCIM_MANAGER_VALUE: Final = "scim_manager_value"
+_LIT_SCIM_UNASSIGNED: Final = "scim_unassigned"
+
 #: RFC 7644 PATCH verbs, matched case-insensitively.
-_SUPPORTED_OPS = frozenset({"add", "replace", "remove"})
+_SUPPORTED_OPS = frozenset({"add", "replace", _LIT_REMOVE})
 
 _PATCH_PATH_MUST_BE_STRINGS = "PATCH attribute paths must be strings"
 
@@ -150,10 +165,10 @@ _ENTERPRISE_SCALAR_FIELDS: Mapping[str, str] = {
 }
 
 _NAME_SUB_MARKERS: Mapping[str, str] = {
-    "formatted": UNASSIGNED_NAME_FORMATTED,
-    "givenName": UNASSIGNED_NAME_GIVEN,
-    "middleName": UNASSIGNED_NAME_MIDDLE,
-    "familyName": UNASSIGNED_NAME_FAMILY,
+    SCIM_KEY_FORMATTED: UNASSIGNED_NAME_FORMATTED,
+    SCIM_KEY_GIVEN_NAME: UNASSIGNED_NAME_GIVEN,
+    SCIM_KEY_MIDDLE_NAME: UNASSIGNED_NAME_MIDDLE,
+    SCIM_KEY_FAMILY_NAME: UNASSIGNED_NAME_FAMILY,
 }
 
 
@@ -166,22 +181,22 @@ def _normalize_email_entry(entry: Any) -> dict[str, object] | None:
         return None
     raw_type = find_attribute_value(entry, "type")
     email_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "work"
-    raw_primary = find_attribute_value(entry, "primary")
+    raw_primary = find_attribute_value(entry, SCIM_KEY_PRIMARY)
     primary = raw_primary if isinstance(raw_primary, bool) else False
-    return {"value": raw_value, "type": email_type, "primary": primary}
+    return {"value": raw_value, "type": email_type, SCIM_KEY_PRIMARY: primary}
 
 
 def _enforce_single_primary(normalized: list[dict[str, object]]) -> None:
     """Demote extra primaries, then promote the first entry when none is primary."""
     has_primary = False
     for email in normalized:
-        if email["primary"] is not True:
+        if email[SCIM_KEY_PRIMARY] is not True:
             continue
         if has_primary:
-            email["primary"] = False
+            email[SCIM_KEY_PRIMARY] = False
         has_primary = True
     if normalized and not has_primary:
-        normalized[0]["primary"] = True
+        normalized[0][SCIM_KEY_PRIMARY] = True
 
 
 def normalize_emails(entries: Sequence[Mapping[str, Any]] | None) -> list[dict[str, object]]:
@@ -212,6 +227,10 @@ class GroupPatchTarget:
     set_external_id: Callable[[str | None], Awaitable[None]] | None = None
 
 
+def _quoted(value: str) -> str:
+    return f"'{value}'"
+
+
 def patch_error(detail: str, scim_type: str) -> HTTPException:
     """Build a 400 SCIM error exception carrying the RFC 7644 keyword."""
     return HTTPException(
@@ -220,18 +239,32 @@ def patch_error(detail: str, scim_type: str) -> HTTPException:
     )
 
 
+def _invalid_path(raw_path: str) -> HTTPException:
+    return patch_error(f"Invalid attribute path {_quoted(raw_path)}", SCIM_TYPE_INVALID_PATH)
+
+
+def _invalid_extension_schemas(extension: ScimSchema) -> HTTPException:
+    return patch_error(
+        f"A PATCH value for {_quoted(extension.urn)} carries an invalid schemas attribute",
+        SCIM_TYPE_INVALID_VALUE,
+    )
+
+
 def parse_patch_operations(
     schema: ScimSchema,
     operations: Sequence[PatchOperationLike],
     *,
     extensions: Sequence[ScimSchema] = (),
+    resource_id: uuid.UUID | None = None,
 ) -> list[ParsedOperation]:
     """Parse and validate every operation against *schema* and *extensions*.
 
     A no-path operation's value object is expanded into one operation per
     attribute key, so the resource applier only ever sees addressed paths. A
     path may carry the schema URN prefix (core or an extension schema) and an
-    extension attribute may also be addressed bare by name.
+    extension attribute may also be addressed bare by name. *resource_id* is the
+    target resource's id: a no-path add or replace may echo it, and it is
+    dropped; any other ``id`` value is refused as ``mutability``.
     """
     if not operations:
         raise patch_error("A PatchOp request requires at least one operation", SCIM_TYPE_INVALID_VALUE)
@@ -239,7 +272,7 @@ def parse_patch_operations(
     for operation in operations:
         verb = _parse_verb(operation.op)
         if operation.path is None:
-            parsed.extend(_parse_no_path_operation(schema, verb, operation.value, extensions))
+            parsed.extend(_parse_no_path_operation(schema, verb, operation.value, extensions, resource_id))
             continue
         extension_operations = _parse_extension_root_operations(schema, verb, operation.path, operation.value, extensions)
         if extension_operations is not None:
@@ -268,12 +301,12 @@ def _parse_extension_root_operations(
     extension = _extension_root_schema(schema, extensions, raw_path)
     if extension is None:
         return None
-    if verb == "remove":
+    if verb == _LIT_REMOVE:
         if raw_value is not None:
-            raise patch_error(f"Removing '{raw_path}' must not carry a value", SCIM_TYPE_INVALID_VALUE)
+            raise patch_error(f"Removing {_quoted(raw_path)} must not carry a value", SCIM_TYPE_INVALID_VALUE)
         return [
             ParsedOperation(
-                op="remove",
+                op=_LIT_REMOVE,
                 path=_parse_path(schema, f"{extension.urn}:{attribute.name}", extensions),
                 value=None,
             )
@@ -281,14 +314,14 @@ def _parse_extension_root_operations(
             if attribute.implemented
         ]
     if not isinstance(raw_value, Mapping):
-        raise patch_error(f"A {verb} operation for '{raw_path}' requires an object value", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"A {verb} operation for {_quoted(raw_path)} requires an object value", SCIM_TYPE_INVALID_VALUE)
     if verb == "add" and not raw_value:
-        raise patch_error(f"A {verb} operation for '{raw_path}' requires an extension attribute", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"A {verb} operation for {_quoted(raw_path)} requires an extension attribute", SCIM_TYPE_INVALID_VALUE)
     operations: list[ParsedOperation] = []
     if verb == "replace":
         operations.extend(
             ParsedOperation(
-                op="remove",
+                op=_LIT_REMOVE,
                 path=_parse_path(schema, f"{extension.urn}:{attribute.name}", extensions),
                 value=None,
             )
@@ -304,29 +337,20 @@ def _parse_extension_root_operations(
         path = _parse_path(schema, f"{extension.urn}:{raw_name}", extensions)
         operations.append(ParsedOperation(op=verb, path=path, value=_validate_operation_value(path, verb, attribute_value)))
     if verb == "add" and not operations:
-        raise patch_error(f"A {verb} operation for '{raw_path}' requires an extension attribute", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"A {verb} operation for {_quoted(raw_path)} requires an extension attribute", SCIM_TYPE_INVALID_VALUE)
     return operations
 
 
 def _validate_extension_root_schemas(extension: ScimSchema, raw_value: Any) -> None:
     if not isinstance(raw_value, Sequence) or isinstance(raw_value, (str, bytes, bytearray)) or not raw_value:
-        raise patch_error(
-            f"A PATCH value for '{extension.urn}' carries an invalid schemas attribute",
-            SCIM_TYPE_INVALID_VALUE,
-        )
+        raise _invalid_extension_schemas(extension)
     entries: list[str] = []
     for entry in raw_value:
         if not isinstance(entry, str):
-            raise patch_error(
-                f"A PATCH value for '{extension.urn}' carries an invalid schemas attribute",
-                SCIM_TYPE_INVALID_VALUE,
-            )
+            raise _invalid_extension_schemas(extension)
         entries.append(entry.lower())
     if extension.urn.lower() not in entries:
-        raise patch_error(
-            f"A PATCH value for '{extension.urn}' carries an invalid schemas attribute",
-            SCIM_TYPE_INVALID_VALUE,
-        )
+        raise _invalid_extension_schemas(extension)
 
 
 @dataclass(slots=True)
@@ -346,6 +370,7 @@ def apply_user_patch_operations(
     operations: Sequence[PatchOperationLike],
     *,
     extensions: Sequence[ScimSchema] = (),
+    resource_id: uuid.UUID | None = None,
 ) -> UserPatchOutcome:
     """Apply validated User PATCH operations to *account*.
 
@@ -356,7 +381,7 @@ def apply_user_patch_operations(
     ``scim_*`` members and persisted by the route.
     """
     state = _UserPatchState()
-    for operation in parse_patch_operations(schema, operations, extensions=extensions):
+    for operation in parse_patch_operations(schema, operations, extensions=extensions, resource_id=resource_id):
         _apply_user_operation(account, state, operation)
     return UserPatchOutcome(
         deactivate_requested=state.deactivate_requested,
@@ -382,7 +407,7 @@ def _apply_user_operation(account: UserPatchTarget, state: _UserPatchState, oper
     elif attribute_name == "emails":
         _apply_emails(account, operation)
         state.attributes_changed = True
-    elif attribute_name == "externalId":
+    elif attribute_name == _LIT_EXTERNAL_ID:
         _apply_external_id_operation(state, operation)
     elif attribute_name in _ENTERPRISE_SCALAR_FIELDS:
         _apply_enterprise_scalar(account, operation, _ENTERPRISE_SCALAR_FIELDS[attribute_name])
@@ -398,7 +423,7 @@ def _apply_user_operation(account: UserPatchTarget, state: _UserPatchState, oper
 
 
 def _apply_active_operation(target: Any, state: _UserPatchState, operation: ParsedOperation) -> None:
-    if operation.op == "remove":
+    if operation.op == _LIT_REMOVE:
         _mark_unassigned(target, UNASSIGNED_ACTIVE)
         state.attributes_changed = True
         return
@@ -412,22 +437,24 @@ def _apply_active_operation(target: Any, state: _UserPatchState, operation: Pars
 
 def _apply_external_id_operation(state: _UserPatchState, operation: ParsedOperation) -> None:
     state.external_id_changed = True
-    state.external_id = None if operation.op == "remove" else str(operation.value)
+    state.external_id = None if operation.op == _LIT_REMOVE else str(operation.value)
 
 
 async def apply_group_patch_operations(
     target: GroupPatchTarget,
     schema: ScimSchema,
     operations: Sequence[PatchOperationLike],
+    *,
+    resource_id: uuid.UUID | None = None,
 ) -> None:
     """Apply validated Group PATCH operations through *target*."""
-    for operation in parse_patch_operations(schema, operations):
+    for operation in parse_patch_operations(schema, operations, resource_id=resource_id):
         attribute_name = operation.path.attribute.name
         if attribute_name == "displayName":
             await target.rename(str(operation.value))
-        elif attribute_name == "members":
+        elif attribute_name == _LIT_MEMBERS:
             await _apply_group_members(target, operation)
-        elif attribute_name == "externalId":
+        elif attribute_name == _LIT_EXTERNAL_ID:
             await _apply_group_external_id(target, operation)
         else:
             raise patch_error(
@@ -442,7 +469,7 @@ async def _apply_group_external_id(target: GroupPatchTarget, operation: ParsedOp
             "Attribute 'externalId' is not supported by the Group PATCH engine",
             SCIM_TYPE_INVALID_PATH,
         )
-    await target.set_external_id(None if operation.op == "remove" else str(operation.value))
+    await target.set_external_id(None if operation.op == _LIT_REMOVE else str(operation.value))
 
 
 def parse_member_uuid(value: Any) -> uuid.UUID | None:
@@ -471,6 +498,7 @@ def _parse_no_path_operation(
     verb: str,
     value: Any,
     extensions: Sequence[ScimSchema],
+    resource_id: uuid.UUID | None,
 ) -> list[ParsedOperation]:
     if not isinstance(value, Mapping):
         raise patch_error("A PATCH operation without a path requires a value object", SCIM_TYPE_INVALID_VALUE)
@@ -482,7 +510,9 @@ def _parse_no_path_operation(
             raise patch_error(_PATCH_PATH_MUST_BE_STRINGS, SCIM_TYPE_INVALID_VALUE)
         nested = _nested_schema_for_urn(schema, extensions, raw_path)
         if nested is not None:
-            parsed.extend(_expand_nested_schema_object(schema, extensions, verb, nested, raw_value))
+            parsed.extend(_expand_nested_schema_object(schema, extensions, verb, nested, raw_value, resource_id))
+            continue
+        if _is_echoed_resource_id(schema, verb, raw_path, raw_value, resource_id):
             continue
         path = _parse_path(schema, raw_path, extensions)
         parsed.append(ParsedOperation(op=verb, path=path, value=_validate_operation_value(path, verb, raw_value)))
@@ -495,6 +525,7 @@ def _expand_nested_schema_object(
     verb: str,
     nested_schema: ScimSchema,
     raw_value: Any,
+    resource_id: uuid.UUID | None,
 ) -> list[ParsedOperation]:
     """Expand a value object keyed by a schema URN (core or extension)."""
     if not isinstance(raw_value, Mapping):
@@ -506,9 +537,26 @@ def _expand_nested_schema_object(
     for attribute_name, attribute_value in raw_value.items():
         if not isinstance(attribute_name, str):
             raise patch_error(_PATCH_PATH_MUST_BE_STRINGS, SCIM_TYPE_INVALID_VALUE)
-        path = _parse_path(schema, f"{nested_schema.urn}:{attribute_name}", extensions)
+        qualified = f"{nested_schema.urn}:{attribute_name}"
+        if _is_echoed_resource_id(schema, verb, qualified, attribute_value, resource_id):
+            continue
+        path = _parse_path(schema, qualified, extensions)
         parsed.append(ParsedOperation(op=verb, path=path, value=_validate_operation_value(path, verb, attribute_value)))
     return parsed
+
+
+def _is_echoed_resource_id(
+    schema: ScimSchema,
+    verb: str,
+    raw_key: str,
+    raw_value: Any,
+    resource_id: uuid.UUID | None,
+) -> bool:
+    if verb == _LIT_REMOVE or resource_id is None:
+        return False
+    stripped = strip_schema_urn_prefix((schema,), raw_key)
+    name = raw_key.strip() if stripped is None else stripped[1]
+    return name.lower() == "id" and raw_value == str(resource_id)
 
 
 def _nested_schema_for_urn(schema: ScimSchema, extensions: Sequence[ScimSchema], raw_path: str) -> ScimSchema | None:
@@ -539,26 +587,26 @@ def _resolve_attribute(
         except KeyError:
             continue
         if not attribute.implemented:
-            raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+            raise _invalid_path(raw_path)
         extension_urn = candidate.urn if candidate.extension else None
         return attribute, extension_urn
-    raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+    raise _invalid_path(raw_path)
 
 
 def _find_implemented_sub_attribute(attribute: ScimAttribute, name: str, raw_path: str) -> ScimAttribute:
     try:
         sub_attribute = attribute.find_sub_attribute(name)
     except KeyError:
-        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH) from None
+        raise _invalid_path(raw_path) from None
     if not sub_attribute.implemented:
-        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+        raise _invalid_path(raw_path)
     return sub_attribute
 
 
 def _require_writable(attribute: ScimAttribute, raw_path: str) -> None:
     if attribute.mutability != READ_WRITE:
         raise patch_error(
-            f"Attribute '{raw_path}' is {attribute.mutability} and cannot be modified",
+            f"Attribute {_quoted(raw_path)} is {attribute.mutability} and cannot be modified",
             SCIM_TYPE_MUTABILITY,
         )
 
@@ -567,7 +615,7 @@ def _parse_path_filter(attribute: ScimAttribute, filter_text: str | None, raw_pa
     if filter_text is None:
         return None
     if not attribute.multi_valued:
-        raise patch_error(f"Path '{raw_path}' applies a value filter to a single-valued attribute", SCIM_TYPE_INVALID_PATH)
+        raise patch_error(f"Path {_quoted(raw_path)} applies a value filter to a single-valued attribute", SCIM_TYPE_INVALID_PATH)
     return _parse_value_filter(attribute, filter_text, raw_path)
 
 
@@ -576,7 +624,7 @@ def _parse_path_sub_attribute(attribute: ScimAttribute, sub_name: str | None, ra
         return None
     if attribute.multi_valued:
         raise patch_error(
-            f"Path '{raw_path}' targets a sub-attribute of a multi-valued attribute",
+            f"Path {_quoted(raw_path)} targets a sub-attribute of a multi-valued attribute",
             SCIM_TYPE_INVALID_PATH,
         )
     sub_attribute = _find_implemented_sub_attribute(attribute, sub_name, raw_path)
@@ -588,7 +636,7 @@ def _parse_path(schema: ScimSchema, raw_path: str, extensions: Sequence[ScimSche
     normalized, prefix_schema, prefix_extension_urn = _strip_schema_urn(schema, extensions, raw_path)
     match = _PATH_PATTERN.fullmatch(normalized)
     if match is None:
-        raise patch_error(f"Invalid attribute path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+        raise _invalid_path(raw_path)
     attribute, extension_urn = _resolve_attribute(schema, extensions, prefix_schema, match.group("attribute"), raw_path)
     _require_writable(attribute, raw_path)
     value_filter = _parse_path_filter(attribute, match.group("filter"), raw_path)
@@ -605,7 +653,7 @@ def _parse_path(schema: ScimSchema, raw_path: str, extensions: Sequence[ScimSche
 def _parse_value_filter(attribute: ScimAttribute, filter_text: str, raw_path: str) -> ValueFilter:
     match = _FILTER_PATTERN.fullmatch(filter_text.strip())
     if match is None:
-        raise patch_error(f"Invalid value filter in path '{raw_path}'", SCIM_TYPE_INVALID_PATH)
+        raise patch_error(f"Invalid value filter in path {_quoted(raw_path)}", SCIM_TYPE_INVALID_PATH)
     filter_attribute = _find_implemented_sub_attribute(attribute, match.group("attribute"), raw_path)
     return ValueFilter(attribute=filter_attribute, value=match.group("value"))
 
@@ -614,39 +662,39 @@ def _parse_value_filter(attribute: ScimAttribute, filter_text: str, raw_path: st
 
 
 def _validate_operation_value(path: PatchPath, verb: str, raw_value: Any) -> Any:
-    if verb == "remove":
+    if verb == _LIT_REMOVE:
         return _validate_remove_value(path, raw_value)
     if path.value_filter is not None:
         raise patch_error(
-            f"Path '{path.raw}' selects a value filter, which only supports remove",
+            f"Path {_quoted(path.raw)} selects a value filter, which only supports remove",
             SCIM_TYPE_INVALID_PATH,
         )
     if raw_value is None:
-        raise patch_error(f"A {verb} operation for '{path.raw}' requires a value", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"A {verb} operation for {_quoted(path.raw)} requires a value", SCIM_TYPE_INVALID_VALUE)
     return _coerce_path_target_value(path.target, raw_value, path.raw)
 
 
 def _validate_remove_value(path: PatchPath, raw_value: Any) -> Any:
     if path.value_filter is not None:
         if raw_value is not None:
-            raise patch_error(f"Removing '{path.raw}' must not carry a value", SCIM_TYPE_INVALID_VALUE)
+            raise patch_error(f"Removing {_quoted(path.raw)} must not carry a value", SCIM_TYPE_INVALID_VALUE)
         return None
-    if path.attribute.name == "members" and path.sub_attribute is None:
+    if path.attribute.name == _LIT_MEMBERS and path.sub_attribute is None:
         if raw_value is None:
             return None
         return _coerce_multi_complex(path.attribute, raw_value, path.raw)
     if raw_value is not None:
-        raise patch_error(f"Removing '{path.raw}' must not carry a value", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"Removing {_quoted(path.raw)} must not carry a value", SCIM_TYPE_INVALID_VALUE)
     if path.target.required:
-        raise patch_error(f"Attribute '{path.raw}' is required and cannot be removed", SCIM_TYPE_MUTABILITY)
+        raise patch_error(f"Attribute {_quoted(path.raw)} is required and cannot be removed", SCIM_TYPE_MUTABILITY)
     return None
 
 
 def _coerce_path_target_value(attribute: ScimAttribute, value: Any, field: str) -> Any:
     if not attribute.implemented:
-        raise patch_error(f"Invalid attribute path '{field}'", SCIM_TYPE_INVALID_PATH)
+        raise patch_error(f"Invalid attribute path {_quoted(field)}", SCIM_TYPE_INVALID_PATH)
     if attribute.mutability != READ_WRITE:
-        raise patch_error(f"Attribute '{field}' is {attribute.mutability} and cannot be modified", SCIM_TYPE_MUTABILITY)
+        raise patch_error(f"Attribute {_quoted(field)} is {attribute.mutability} and cannot be modified", SCIM_TYPE_MUTABILITY)
     if attribute.type == TYPE_COMPLEX:
         if attribute.multi_valued:
             return _coerce_multi_complex(attribute, value, field)
@@ -656,16 +704,18 @@ def _coerce_path_target_value(attribute: ScimAttribute, value: Any, field: str) 
 
 def _coerce_complex(attribute: ScimAttribute, value: Any, field: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
-        raise patch_error(f"Attribute '{field}' requires an object value", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"Attribute {_quoted(field)} requires an object value", SCIM_TYPE_INVALID_VALUE)
     coerced: dict[str, Any] = {}
     for raw_name, raw_value in value.items():
         if not isinstance(raw_name, str):
-            raise patch_error(f"Attribute '{field}' requires string sub-attribute names", SCIM_TYPE_INVALID_VALUE)
+            raise patch_error(f"Attribute {_quoted(field)} requires string sub-attribute names", SCIM_TYPE_INVALID_VALUE)
         sub_path = f"{field}.{raw_name}"
         try:
             sub_attribute = attribute.find_sub_attribute(raw_name)
         except KeyError:
             raise patch_error(f"Invalid attribute path '{sub_path}'", SCIM_TYPE_INVALID_PATH) from None
+        if attribute.name == _LIT_MEMBERS and sub_attribute.name == "display":
+            continue
         coerced[sub_attribute.name] = _coerce_path_target_value(sub_attribute, raw_value, sub_path)
     for sub_attribute in attribute.sub_attributes:
         if sub_attribute.required and sub_attribute.implemented and sub_attribute.name not in coerced:
@@ -681,7 +731,7 @@ def _coerce_multi_complex(attribute: ScimAttribute, value: Any, field: str) -> l
         items = list(value)
     else:
         raise patch_error(
-            f"Attribute '{field}' requires an object or an array of objects",
+            f"Attribute {_quoted(field)} requires an object or an array of objects",
             SCIM_TYPE_INVALID_VALUE,
         )
     return [_coerce_complex(attribute, item, field) for item in items]
@@ -690,7 +740,7 @@ def _coerce_multi_complex(attribute: ScimAttribute, value: Any, field: str) -> l
 def _check_scalar_length(attribute: ScimAttribute, value: str, field: str) -> None:
     if attribute.max_length is not None and len(value) > attribute.max_length:
         raise patch_error(
-            f"Attribute '{field}' exceeds the maximum length of {attribute.max_length} characters",
+            f"Attribute {_quoted(field)} exceeds the maximum length of {attribute.max_length} characters",
             SCIM_TYPE_INVALID_VALUE,
         )
 
@@ -705,11 +755,11 @@ def _coerce_scalar(attribute: ScimAttribute, value: Any, field: str) -> str | bo
                 return True
             if lowered == "false":
                 return False
-        raise patch_error(f"Attribute '{field}' requires a boolean value", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"Attribute {_quoted(field)} requires a boolean value", SCIM_TYPE_INVALID_VALUE)
     if not isinstance(value, str):
-        raise patch_error(f"Attribute '{field}' requires a string value", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"Attribute {_quoted(field)} requires a string value", SCIM_TYPE_INVALID_VALUE)
     if attribute.required and not value:
-        raise patch_error(f"Attribute '{field}' is required", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"Attribute {_quoted(field)} is required", SCIM_TYPE_INVALID_VALUE)
     _check_scalar_length(attribute, value, field)
     return value
 
@@ -723,12 +773,12 @@ def _target_str(target: Any, name: str) -> str | None:
 
 
 def _unassigned_markers(target: Any) -> set[str]:
-    return set(normalize_unassigned_markers(getattr(target, "scim_unassigned", None)))
+    return set(normalize_unassigned_markers(getattr(target, _LIT_SCIM_UNASSIGNED, None)))
 
 
 def _write_unassigned_markers(target: Any, markers: set[str]) -> None:
     normalized = normalize_unassigned_markers(markers)
-    _set_transient(target, "scim_unassigned", normalized or None)
+    _set_transient(target, _LIT_SCIM_UNASSIGNED, normalized or None)
 
 
 def _mark_unassigned(target: Any, name: str) -> None:
@@ -747,7 +797,7 @@ def _clear_unassigned(target: Any, *names: str) -> bool:
 
 
 def _apply_display_name(target: Any, operation: ParsedOperation) -> None:
-    if operation.op == "remove":
+    if operation.op == _LIT_REMOVE:
         target.scim_display_name = None
         _mark_unassigned(target, UNASSIGNED_DISPLAY_NAME)
         return
@@ -775,7 +825,7 @@ def _checked_joined_display_name(given: str, family: str, field: str) -> str:
     joined = _join_name(given, family)
     if len(joined) > SCIM_STRING_MAX_LENGTH:
         raise patch_error(
-            f"Attribute '{field}' combined givenName and familyName exceeds the maximum length of {SCIM_STRING_MAX_LENGTH} characters",
+            f"Attribute {_quoted(field)} combined givenName and familyName exceeds the maximum length of {SCIM_STRING_MAX_LENGTH} characters",
             SCIM_TYPE_INVALID_VALUE,
         )
     return joined
@@ -789,7 +839,7 @@ def _read_name_state(target: Any) -> tuple[str, str | None, str, str | None]:
     a sensible given/family projection. An explicitly unassigned ``name`` starts
     empty instead of re-deriving from the account.
     """
-    if attribute_is_unassigned(getattr(target, "scim_unassigned", None), UNASSIGNED_NAME):
+    if attribute_is_unassigned(getattr(target, _LIT_SCIM_UNASSIGNED, None), UNASSIGNED_NAME):
         return "", None, "", None
     given = _target_str(target, "scim_name_given")
     middle = _target_str(target, "scim_name_middle")
@@ -823,7 +873,7 @@ def _apply_name(target: Any, operation: ParsedOperation) -> None:
 def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str) -> None:
     given, middle, family, formatted = _read_name_state(target)
     marker = _NAME_SUB_MARKERS[name]
-    if operation.op == "remove" or operation.value == "":
+    if operation.op == _LIT_REMOVE or operation.value == "":
         given, middle, family, formatted = _remove_name_sub_attribute(name, given, middle, family)
         _write_name_state(target, given, middle, family, formatted)
         _mark_unassigned(target, marker)
@@ -839,7 +889,7 @@ def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str
     )
     if formatted_changed and formatted is not None:
         display_name = bound_display_name(formatted)
-    elif name in ("givenName", "familyName"):
+    elif name in (SCIM_KEY_GIVEN_NAME, SCIM_KEY_FAMILY_NAME):
         display_name = _checked_joined_display_name(given, family, operation.path.raw)
     else:
         display_name = bound_display_name(_join_name(given, family))
@@ -854,11 +904,11 @@ def _remove_name_sub_attribute(
     middle: str | None,
     family: str,
 ) -> tuple[str, str | None, str, str | None]:
-    if name == "givenName":
+    if name == SCIM_KEY_GIVEN_NAME:
         return "", middle, family, None
-    if name == "middleName":
+    if name == SCIM_KEY_MIDDLE_NAME:
         return given, None, family, None
-    if name == "familyName":
+    if name == SCIM_KEY_FAMILY_NAME:
         return given, middle, "", None
     return given, middle, family, None
 
@@ -870,11 +920,11 @@ def _set_name_sub_attribute(
     middle: str | None,
     family: str,
 ) -> tuple[str, str | None, str, str | None, bool]:
-    if name == "givenName":
+    if name == SCIM_KEY_GIVEN_NAME:
         return value, middle, family, None, False
-    if name == "middleName":
+    if name == SCIM_KEY_MIDDLE_NAME:
         return given, value, family, None, False
-    if name == "familyName":
+    if name == SCIM_KEY_FAMILY_NAME:
         return given, middle, value, None, False
     return given, middle, family, value, True
 
@@ -887,7 +937,7 @@ def _unassign_name(target: Any) -> None:
 
 def _name_object_values(value: Mapping[str, Any]) -> dict[str, str]:
     values: dict[str, str] = {}
-    for key in ("givenName", "middleName", "familyName", "formatted"):
+    for key in (SCIM_KEY_GIVEN_NAME, SCIM_KEY_MIDDLE_NAME, SCIM_KEY_FAMILY_NAME, SCIM_KEY_FORMATTED):
         if key in value:
             values[key] = str(value[key])
     return values
@@ -902,7 +952,7 @@ def _store_name_object(
     family: str,
     formatted_text: str | None,
 ) -> None:
-    supplied_name_part = "givenName" in supplied or "familyName" in supplied
+    supplied_name_part = SCIM_KEY_GIVEN_NAME in supplied or SCIM_KEY_FAMILY_NAME in supplied
     joined = _checked_joined_display_name(given, family, operation.path.raw) if supplied_name_part else bound_display_name(_join_name(given, family))
     if formatted_text is not None:
         target.display_name = bound_display_name(formatted_text)
@@ -920,7 +970,7 @@ def _store_name_object(
 
 def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
     given, middle, family, formatted = _read_name_state(target)
-    if operation.op == "remove":
+    if operation.op == _LIT_REMOVE:
         _unassign_name(target)
         return
     value = operation.value
@@ -929,10 +979,10 @@ def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
     if operation.op != "add":
         given, middle, family, formatted = "", None, "", None
     supplied = _name_object_values(value)
-    given = supplied.get("givenName", given)
-    middle = supplied.get("middleName", middle)
-    family = supplied.get("familyName", family)
-    formatted_text = supplied.get("formatted")
+    given = supplied.get(SCIM_KEY_GIVEN_NAME, given)
+    middle = supplied.get(SCIM_KEY_MIDDLE_NAME, middle)
+    family = supplied.get(SCIM_KEY_FAMILY_NAME, family)
+    formatted_text = supplied.get(SCIM_KEY_FORMATTED)
     if formatted_text is not None:
         formatted = formatted_text
     if operation.op != "add" and not any((given, middle, family, formatted)):
@@ -949,7 +999,7 @@ def _stored_email_entries(target: Any) -> list[dict[str, object]]:
 
 
 def _current_emails(target: Any) -> list[dict[str, object]]:
-    if attribute_is_unassigned(getattr(target, "scim_unassigned", None), UNASSIGNED_EMAILS):
+    if attribute_is_unassigned(getattr(target, _LIT_SCIM_UNASSIGNED, None), UNASSIGNED_EMAILS):
         return []
     stored = _stored_email_entries(target)
     if stored:
@@ -957,7 +1007,7 @@ def _current_emails(target: Any) -> list[dict[str, object]]:
     email = _target_str(target, "email")
     if not email:
         return []
-    return [{"value": email, "type": "work", "primary": True}]
+    return [{"value": email, "type": "work", SCIM_KEY_PRIMARY: True}]
 
 
 def _apply_emails_filter(target: Any, value_filter: ValueFilter) -> None:
@@ -989,7 +1039,7 @@ def _apply_emails(target: Any, operation: ParsedOperation) -> None:
     if value_filter is not None:
         _apply_emails_filter(target, value_filter)
         return
-    if operation.op == "remove":
+    if operation.op == _LIT_REMOVE:
         target.scim_emails = None
         _mark_unassigned(target, UNASSIGNED_EMAILS)
         return
@@ -1009,15 +1059,15 @@ def _apply_emails(target: Any, operation: ParsedOperation) -> None:
 
 
 def _apply_enterprise_scalar(target: Any, operation: ParsedOperation, field: str) -> None:
-    if operation.op == "remove":
+    if operation.op == _LIT_REMOVE:
         setattr(target, field, None)
         return
     setattr(target, field, str(operation.value))
 
 
 def _apply_manager(target: Any, operation: ParsedOperation) -> None:
-    if operation.op == "remove":
-        _set_transient(target, "scim_manager_value", None)
+    if operation.op == _LIT_REMOVE:
+        _set_transient(target, _LIT_SCIM_MANAGER_VALUE, None)
         return
     sub_attribute = operation.path.sub_attribute
     if sub_attribute is not None:
@@ -1025,20 +1075,20 @@ def _apply_manager(target: Any, operation: ParsedOperation) -> None:
             manager_value = manager_value_from_ref(operation.value)
             if manager_value is None:
                 raise patch_error("Attribute 'manager.$ref' requires a User resource URI", SCIM_TYPE_INVALID_VALUE)
-            _set_transient(target, "scim_manager_value", manager_value)
+            _set_transient(target, _LIT_SCIM_MANAGER_VALUE, manager_value)
             return
         value = str(operation.value)
-        _set_transient(target, "scim_manager_value", value or None)
+        _set_transient(target, _LIT_SCIM_MANAGER_VALUE, value or None)
         return
     value = operation.value
     if value.get("value"):
-        _set_transient(target, "scim_manager_value", str(value["value"]))
+        _set_transient(target, _LIT_SCIM_MANAGER_VALUE, str(value["value"]))
         return
     if "$ref" in value:
         manager_value = manager_value_from_ref(value["$ref"])
         if manager_value is None:
             raise patch_error("Attribute 'manager.$ref' requires a User resource URI", SCIM_TYPE_INVALID_VALUE)
-        _set_transient(target, "scim_manager_value", manager_value)
+        _set_transient(target, _LIT_SCIM_MANAGER_VALUE, manager_value)
         return
     raise patch_error("Attribute 'manager' requires a value", SCIM_TYPE_INVALID_VALUE)
 
@@ -1051,7 +1101,7 @@ async def _apply_group_members(target: GroupPatchTarget, operation: ParsedOperat
     if value_filter is not None:
         await _remove_filtered_group_members(target, value_filter)
         return
-    if operation.op == "remove":
+    if operation.op == _LIT_REMOVE:
         await _remove_group_members(target, operation.value)
         return
     desired = await _resolve_target_members(target, _member_values(operation.value))

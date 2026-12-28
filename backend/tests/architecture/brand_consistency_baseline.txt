@@ -207,6 +207,7 @@ backend/src/farna/core/runtime_provider/docker.py	4
 backend/src/farna/core/runtime_provider/e2b.py	3
 backend/src/farna/core/runtime_provider/k8s.py	10
 backend/src/farna/core/runtime_provider/local.py	1
+backend/src/farna/core/runtime_provider/workspace_layout.py	3
 backend/src/farna/core/schema_registry/contract.py	1
 backend/src/farna/core/secrets_backend/vault.py	2
 backend/src/farna/core/ssrf.py	2
@@ -814,6 +815,7 @@ frontend/src/__tests__/components/LifecycleMapRenderer.spec.ts	15
 frontend/src/__tests__/components/PipelineSnapshotCompare.spec.ts	7
 frontend/src/__tests__/components/SidebarRail.spec.ts	1
 frontend/src/__tests__/components/SsoProviderForm.spec.ts	2
+frontend/src/__tests__/composables/workspaceFolderSelection.spec.ts	1
 frontend/src/__tests__/demo-handoff.spec.ts	3
 frontend/src/__tests__/determination/DeterminationEvidence.spec.ts	1
 frontend/src/__tests__/determination/useDetermination.spec.ts	1
@@ -1088,3 +1090,9 @@ backend/tests/unit/test_branch_fixer_retry_policy_workflow.py	2
 # is a tracked repository path asserted by the test, an internal identifier, not
 # brand copy. Count frozen at the one occurrence in that file.
 backend/tests/architecture/test_high_availability_copy.py	1
+
+# Added for FAR-3532 (Farna Agents operator runbook): `modulo-opencode` is the
+# real internal E2B sandbox template identifier (declared in
+# graph_validator/__init__.py and already baselined in docs/agent-config.md),
+# not brand copy. Count frozen at the one occurrence in that file.
+docs/operations/farna-agents.md	1

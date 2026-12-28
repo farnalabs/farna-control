@@ -1,4 +1,4 @@
-# PR Conflict Reconciler (FAR-805)
+# PR Conflict Reconciler (FAR-805, FAR-3606)
 #
 # WHY: When a PR becomes mergeable=CONFLICTING against a fast-moving main,
 # GitHub cannot build a merge commit, so NO pull_request workflows fire.
@@ -7,9 +7,14 @@
 #   - ci.yml's notify-pr-failure never fires → Branch Fixer is never dispatched → nothing resolves the conflict.
 # The PR deadlocks permanently and looks like a "stuck quality gate" (cost a whole session on PR #404).
 #
-# This cron reconciler detects conflicted open PRs and dispatches the existing
+# This reconciler detects conflicted open PRs and dispatches the existing
 # Branch Fixer to resolve them. It also surfaces manual-delivery conflicts
 # (human-driven PRs) without auto-dispatching.
+#
+# ONE OWNER (FAR-3606): this workflow is the product-side owner of merge-conflict
+# detection and Branch Fixer dispatch for conflicted PRs. The deterministic
+# lifecycle supervisor (FAR-3604/3605, built separately) is to stop dispatching
+# conflict fixes, leaving this workflow as the single dispatch path.
 #
 # Pattern: mirrors ci.yml notify-pr-failure job's webhook invocation for the Branch Fixer,
 # and the merge pipeline's cron/gh/jq conventions.
@@ -17,10 +22,27 @@
 name: "Fix: PR Conflict Reconciler"
 
 on:
+  # A batch landing on main is what CREATES conflicts on other open PRs, so
+  # reconcile immediately on every push to main.
+  push:
+    branches: [main]
   schedule:
-    # Fallback poller (not a primary trigger): hourly at :17. A conflicted PR stays deadlocked until the next tick, so detection latency rises to up to ~1h - an accepted cost for a fallback that exists only to unstick PRs the webhook path cannot see.
+    # Fallback poller only (not the primary trigger): hourly at :17. It catches
+    # conflicts the push path cannot see (for example a base change outside
+    # main, or a missed push delivery), so detection latency is at most ~1h on
+    # that path - an accepted cost for a fallback.
     - cron: "17 * * * *"
   workflow_dispatch:
+
+env:
+  # Canonical Branch Fixer commit identity (FAR-3603) — must match ci.yml
+  # (a test compares the two workflows so they cannot drift). New Branch Fixer
+  # commits are authored as "Branch Fixer Bot". The legacy aliases below are
+  # TRANSITIONAL: they are kept ONLY so fixer commits authored under an old
+  # name are still recognised until such commits have aged out of the recent
+  # commit history these workflows read; remove them then.
+  BRANCH_FIXER_CANONICAL_COMMITTER: "Branch Fixer Bot"
+  BRANCH_FIXER_LEGACY_COMMITTERS: "modulo-branch-fixer,Branch Fixer"
 
 permissions:
   actions: write
@@ -50,10 +72,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Fetch open PRs with the fields we need. NOTE: --limit caps at 200;
-          # if the repo ever exceeds 200 open PRs this silently truncates and
-          # conflicted PRs beyond the cap would go undetected for a cycle. Raise
-          # the limit (or page) if modulo's open-PR count approaches this bound.
+          # Fetch open PRs with the fields we need.
+          # gh pr list caps this request at 1000 rows; a repository with more open
+          # PRs needs an explicit pagination change rather than silently assuming
+          # the returned set is complete. The product currently stays below that
+          # cap, and the high limit avoids the old 200-PR blind spot.
           #
           # --repo is required on any gh call that infers the repository.
           # Historical context: this job originally had NO actions/checkout
@@ -75,7 +98,7 @@ jobs:
           # instead of the documented FAR-528 graceful skip. Capture the exit
           # code instead of letting `set -e` fire.
           GH_RC=0
-          gh pr list --repo farnalabs/farna-control --state open --limit 200 \
+          gh pr list --repo farnalabs/farna-control --state open --limit 1000 \
             --json number,headRefName,mergeable,isDraft,labels \
             > /tmp/open_prs.json 2>/tmp/gh_pr_list_stderr.txt || GH_RC=$?
 
@@ -191,18 +214,34 @@ jobs:
             BRANCH=$(jq -r ".[$i].headRefName" /tmp/dispatch_prs.json)
 
             # Dedup: check if the Branch Fixer was recently active on this PR.
-            # The fixer commits under the canonical committer names "Branch
-            # Fixer Bot" (live prompt), "modulo-branch-fixer" and "Branch
-            # Fixer" (historic runs) — fetch the PR's recent commits and look
-            # for the most recent fixer-authored commit date matching any of
-            # the three. This mirrors the committer-name signal used in ci.yml's
-            # notify-pr-failure FIX_COUNT calculation.
-            # Backstop: the Branch Fixer labels unresolvable PRs
+            # The committer identity comes from the workflow-level env
+            # (FAR-3603): the canonical "Branch Fixer Bot" plus the transitional
+            # legacy aliases, so fixer commits under an old name are still
+            # recognised (this workflow checks only the latest fixer commit
+            # against its 30m recency guard). Fetch the PR's commits (paged so
+            # the endpoint's full 250-commit result is read, not only its first
+            # page; beyond that ceiling the oldest-first listing omits the
+            # newest) and look for the most recent fixer-authored commit date.
+            # This mirrors the
+            # committer-name signal used in ci.yml's notify-pr-failure retry
+            # check. Backstop: the Branch Fixer labels unresolvable PRs
             # "cant-autofix", which this workflow excludes at the detect
             # step, so re-dispatch is bounded even if the recency check misses.
-            FIXER_DATE=$(gh api "/repos/farnalabs/farna-control/pulls/${PR_NUM}/commits?per_page=100" \
-              --jq '[.[] | select(.commit.committer.name == "Branch Fixer Bot" or .commit.committer.name == "modulo-branch-fixer" or .commit.committer.name == "Branch Fixer")] | last | .commit.committer.date // empty' \
-              2>/dev/null || echo "")
+            FIXER_NAMES_JSON=$(jq -cn --arg canonical "$BRANCH_FIXER_CANONICAL_COMMITTER" --arg legacy "$BRANCH_FIXER_LEGACY_COMMITTERS" '[$canonical] + ($legacy | split(",") | map(select(length > 0)))')
+            FIXER_MATCH=$(jq -nr --argjson names "$FIXER_NAMES_JSON" '$names | map(".commit.committer.name == " + @json) | join(" or ")')
+            COMMITS_RC=0
+            COMMITS_ERR=$(mktemp)
+            FIXER_COMMIT_PAGES=$(gh api --paginate --slurp "/repos/farnalabs/farna-control/pulls/${PR_NUM}/commits?per_page=100" 2>"$COMMITS_ERR") || COMMITS_RC=$?
+            FIXER_DATE=""
+            if [ "$COMMITS_RC" -eq 0 ] && [ -n "$FIXER_COMMIT_PAGES" ]; then
+              FIXER_DATE=$(printf '%s' "$FIXER_COMMIT_PAGES" | jq -r "[add // [] | .[] | select(${FIXER_MATCH})] | last | .commit.committer.date // empty" 2>"$COMMITS_ERR") || COMMITS_RC=$?
+            fi
+            if [ "$COMMITS_RC" -ne 0 ]; then
+              ERR=$(head -c 300 "$COMMITS_ERR" 2>/dev/null | tr '\n' ' ' || true)
+              echo "::warning::Could not read commits for PR #${PR_NUM} (rc=${COMMITS_RC}) to check recent Branch Fixer activity; skipping this PR this cycle rather than dispatching without the 30m recency guard.${ERR:+ gh api stderr: $ERR}"
+              SKIPPED=$((SKIPPED + 1))
+              continue
+            fi
             if [ -n "$FIXER_DATE" ]; then
               FIXER_EPOCH=$(date -d "$FIXER_DATE" +%s 2>/dev/null || echo "0")
               NOW_EPOCH=$(date +%s)
