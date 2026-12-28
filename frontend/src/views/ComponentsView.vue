@@ -141,7 +141,7 @@
             :data-testid="`components-item-${component.id}`"
           >
             <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-base font-semibold" data-testid="components-item-name">{{ component.name }}</h3>
+              <h3 class="text-base font-medium" data-testid="components-item-name">{{ component.name }}</h3>
               <Badge :variant="component.status === 'present' ? 'success' : 'warning'" data-testid="components-item-status">
                 {{ component.status === 'present' ? $t('views.ComponentsView.status_present') : $t('views.ComponentsView.status_pending') }}
               </Badge>

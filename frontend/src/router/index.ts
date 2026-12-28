@@ -40,7 +40,6 @@ declare module 'vue-router' {
 const AnalyticsView = () => import('../views/AnalyticsView.vue')
 const DashboardView = () => import('../views/DashboardView.vue')
 const GovernanceStackView = () => import('../views/GovernanceStackView.vue')
-const ComponentsView = () => import('../views/ComponentsView.vue')
 const LibraryView = () => import('../views/LibraryView.vue')
 const LibraryPipelineWizard = () => import('../views/LibraryPipelineWizard.vue')
 const CollectionCreateView = () => import('../views/CollectionCreateView.vue')
@@ -210,11 +209,7 @@ const router = createRouter({
       name: 'governance-stack',
       component: GovernanceStackView,
     },
-    {
-      path: '/components',
-      name: 'components',
-      component: ComponentsView,
-    },
+    { path: '/components', name: 'components', component: () => import('../views/ComponentsView.vue') },
     {
       path: '/workspace-rules',
       name: 'workspace-rules',
@@ -1360,5 +1355,4 @@ router.afterEach((to, _from, failure) => {
 // Vue Router calls a listener as (error, to, from); only the error is ours —
 // passing `to` through as the second argument would land in `assign`.
 router.onError((err) => handleRouteChunkError(err))
-
 export default router

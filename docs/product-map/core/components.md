@@ -39,7 +39,7 @@ render, and `GET /api/v1/components` serves that generated artifact read-only.
 Each installed component shows its version or version source, digest (or "not
 pinned"), licence and licence/notices link, pin source, status and curatorial
 health. The page also shows
-the reference stack and its supported stack tuple, the supported stack tuples
+the reference stack and its declared stack tuple, the supported stack tuples
 with their exact versions, support window and proof record, the declared stack
 tuples not yet supported, and the capability deltas. Curatorial health is a
 curation signal about the component record, never a readiness assessment.
