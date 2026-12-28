@@ -3122,13 +3122,6 @@ def test_summary_reports_coverage_from_the_job_result_and_never_empties_failed_j
 
 
 # --- FAR-3675: trigger-trim job conditions are pinned ------------------------
-#
-# The workflow trigger trims added job-level `if:` conditions that skip a
-# runner on events whose payload cannot change the job's verdict. Those arms
-# are load-bearing in both directions: dropping a needed arm turns a gate
-# green because it never ran, while adding a broad arm silently re-spends the
-# runner minutes the trim removed. Pin each expression exactly so neither can
-# drift without a deliberate test edit.
 
 PROVE_THE_FIX_YML = WORKFLOWS / "prove-the-fix.yml"
 DUPLICATE_DELIVERY_GUARD_YML = WORKFLOWS / "duplicate-delivery-guard.yml"

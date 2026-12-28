@@ -55,8 +55,6 @@ def test_gate0_covers_bundled_boot_critical_modules() -> None:
         "backend/src/farna/settings.py",
         "backend/src/farna/api/main.py",
         "backend/src/farna/launcher/service.py",
-        # Imported at runtime by the launcher boot/upgrade path (entry, doctor,
-        # upgrade, config_source, api.main). Narrowing db/** must not drop them.
         "backend/src/farna/db/alignment.py",
         "backend/src/farna/db/bootstrap.py",
         "backend/src/farna/db/bootstrap_role.py",
