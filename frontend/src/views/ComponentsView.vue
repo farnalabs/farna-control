@@ -291,15 +291,17 @@ async function load(): Promise<void> {
   }
 }
 
-function tupleVersionLabel(key: string): string {
-  const labels: Record<string, string> = {
+type TupleVersionKey = (typeof TUPLE_VERSION_KEYS)[number]
+
+function tupleVersionLabel(key: TupleVersionKey): string {
+  const labels: Record<TupleVersionKey, string> = {
     language: t('views.ComponentsView.version_language'),
     toolchain: t('views.ComponentsView.version_toolchain'),
     package_manager: t('views.ComponentsView.version_package_manager'),
     test: t('views.ComponentsView.version_test'),
     lint: t('views.ComponentsView.version_lint'),
   }
-  return labels[key] ?? key
+  return labels[key]
 }
 
 function tupleStatusLabel(status: string): string {
@@ -332,8 +334,7 @@ function plainOr(value: string | null | undefined, fallback: string): string {
 }
 
 function lowercaseFirst(text: string): string {
-  if (text.length === 0) return text
-  return text[0].toLowerCase() + text.slice(1)
+  return text.charAt(0).toLowerCase() + text.slice(1)
 }
 
 function capabilityDeltaSentence(delta: ComponentCapabilityDelta): string {

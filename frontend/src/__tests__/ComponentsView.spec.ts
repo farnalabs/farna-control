@@ -113,6 +113,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
         digest: null,
         digest_pinned: false,
         licence: 'AGPLv3 / RSALv2 / SSPLv1',
+        pin_source: null,
         note: 'The reference stack licence policy blocks this component.',
         curatorial_health: {
           state: 'needs_attention',
@@ -127,7 +128,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
         version_source: null,
         digest: null,
         digest_pinned: false,
-        pin_source: 'Resolved to a digest at release time',
+        pin_source: null,
         pending_reason: 'The reference runner image is not built yet.',
         curatorial_health: { state: 'pending', reasons: ['The reference runner image is not built yet.'] },
       }),
@@ -273,6 +274,90 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
 
     expect(wrapper.get('[data-testid="components-error"]').text()).toContain('The components inventory response was incomplete.')
     expect(wrapper.find('[data-testid="components-list"]').exists()).toBe(false)
+  })
+
+  it('renders the empty supported stack tuple state when none are supported', async () => {
+    mockGet.mockResolvedValue(ok(inventory({ supported_stack_tuples: [], declared_stack_tuples: [] })))
+
+    const wrapper = await mountView()
+
+    expect(wrapper.get('[data-testid="components-supported-stack-tuples-empty"]').text()).toBe('No supported stack tuples are recorded yet.')
+    expect(wrapper.find('[data-testid="components-declared-stack-tuples"]').exists()).toBe(false)
+  })
+
+  it('shows an error when the inventory response is not an object', async () => {
+    mockGet.mockResolvedValue(ok('not-an-object'))
+
+    const wrapper = await mountView()
+
+    expect(wrapper.get('[data-testid="components-error"]').text()).toContain('The components inventory response was incomplete.')
+  })
+
+  it('shows a retryable error when the components request rejects', async () => {
+    mockGet.mockRejectedValue(new Error('network down'))
+
+    const wrapper = await mountView()
+
+    expect(wrapper.get('[data-testid="components-error"]').text()).toContain('network down')
+  })
+
+  it('renders version source fallbacks and an unknown curatorial health state', async () => {
+    mockGet.mockResolvedValue(
+      ok(
+        inventory({
+          supported_stack_tuples: [
+            {
+              id: 'typescript-pnpm-vitest',
+              name: 'TypeScript with pnpm and vitest',
+              milestone: 'v1',
+              status: 'supported',
+              versions: { language: '6.0.2', toolchain: null },
+              support_window: null,
+              repository_probe: null,
+              declined_outcome: null,
+              proof_cell: null,
+              pending_reason: null,
+            },
+          ],
+          declared_stack_tuples: [
+            {
+              id: 'python-uv-pytest',
+              name: 'Python with uv and pytest',
+              milestone: 'Beta',
+              status: 'planned',
+              versions: {},
+              support_window: null,
+              repository_probe: null,
+              declined_outcome: null,
+              proof_cell: null,
+              pending_reason: null,
+            },
+          ],
+          components: [
+            component({
+              id: 'worker',
+              name: 'Worker',
+              version: null,
+              version_source: 'backend/pyproject.toml [project].version',
+              digest: null,
+              digest_pinned: false,
+              curatorial_health: { state: 'unexpected', reasons: [] },
+            }),
+          ],
+          capability_deltas: [],
+        }),
+      ),
+    )
+
+    const wrapper = await mountView()
+
+    const supported = wrapper.get('[data-testid="components-stack-tuple-typescript-pnpm-vitest"]')
+    expect(supported.text()).toContain('Not recorded')
+    expect(wrapper.get('[data-testid="components-declared-stack-tuples"]').text()).toContain('Planned')
+    const worker = wrapper.get('[data-testid="components-item-worker"]')
+    expect(worker.get('[data-testid="components-item-version"]').text()).toBe('From backend/pyproject.toml [project].version')
+    expect(worker.get('[data-testid="components-item-curatorial-health"]').text()).toContain('Not reported')
+    expect(wrapper.get('[data-testid="components-capability-deltas-empty"]').text()).toBe('No absent or degraded optional capabilities are recorded.')
   })
 
   it('labels curatorial health as a curation signal and not a readiness check', async () => {

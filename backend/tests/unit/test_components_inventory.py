@@ -54,6 +54,8 @@ def _seeded_manifest_data() -> dict[str, Any]:
     components["control_plane"]["version_source"] = None
     components["control_plane"]["digest"] = "sha256:" + "a" * 64
     components["control_plane"]["licence"] = "BUSL-1.1"
+    components["worker"]["version_source"] = None
+    components["worker"]["digest"] = "sha256:" + "d" * 64
     components["queue"]["licence"] = "AGPLv3 / RSALv2 / SSPLv1"
     data["capability_deltas"][0]["reason"] = "The tracker is addressed by issue reference and does not list work items."
     data["capability_deltas"][0]["effect"] = "The run proceeds without work-item listing; ticket read, link and write remain available."
@@ -102,6 +104,11 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
     assert application.pin_source == "published image ghcr.io/farnalabs/farna-control"
     assert application.curatorial_health.state == "complete"
     assert not application.curatorial_health.reasons
+
+    worker = components["worker"]
+    assert worker.digest_pinned is True
+    assert worker.curatorial_health.state == "needs_attention"
+    assert "version is not recorded" in worker.curatorial_health.reasons
 
     queue = components["queue"]
     assert queue.digest is None
@@ -191,6 +198,11 @@ def test_curatorial_health_is_a_curation_signal_derived_from_the_record() -> Non
         assert component.curatorial_health.state in {"complete", "needs_attention", "pending"}
         if component.curatorial_health.state != "complete":
             assert component.curatorial_health.reasons
+
+
+def test_write_components_inventory_reports_a_write_failure(tmp_path: Path) -> None:
+    with pytest.raises(ComponentsInventoryError, match="cannot write components inventory"):
+        write_components_inventory(tmp_path)
 
 
 def test_load_generated_components_inventory_rejects_missing_and_malformed_artifacts(tmp_path: Path) -> None:
