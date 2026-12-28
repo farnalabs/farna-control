@@ -593,6 +593,93 @@ class TestRunEvidenceProbe:
             rows = (await session.execute(select(RunEvidence))).scalars().all()
         assert not rows
 
+    async def test_write_evidence_row_marks_a_legacy_parents_child(self, sqlite_factory) -> None:
+        """ADR 070 Phase 1B: a legacy-unowned parent run produces a marked child."""
+        run_id = uuid.uuid4()
+        org_id = uuid.uuid4()
+        async with sqlite_factory() as session, session.begin():
+            session.add(
+                Run(
+                    id=run_id,
+                    organisation_id=org_id,
+                    pipeline_id=uuid.uuid4(),
+                    snapshot_id=uuid.uuid4(),
+                    trigger_type="manual",
+                    status="complete",
+                    run_number=1,
+                    input_hash="a" * 64,
+                    langgraph_thread_id=f"thread-{run_id}",
+                    owner_unresolved=True,
+                )
+            )
+            await session.flush()
+            await write_evidence_row(session, run_id=run_id, node_id=str(_NODE_A), evidence_state="verified_empty", evidence_detail=None)
+        async with sqlite_factory() as session, session.begin():
+            row = (await session.execute(select(RunEvidence))).scalars().one()
+        assert row.owner_unresolved is True
+        assert row.owner_team_id is None
+
+    async def test_write_evidence_row_heals_an_unmarked_legacy_child(self, sqlite_factory) -> None:
+        run_id = uuid.uuid4()
+        org_id = uuid.uuid4()
+        async with sqlite_factory() as session, session.begin():
+            session.add(
+                Run(
+                    id=run_id,
+                    organisation_id=org_id,
+                    pipeline_id=uuid.uuid4(),
+                    snapshot_id=uuid.uuid4(),
+                    trigger_type="manual",
+                    status="complete",
+                    run_number=1,
+                    input_hash="a" * 64,
+                    langgraph_thread_id=f"thread-{run_id}",
+                    owner_unresolved=True,
+                )
+            )
+            session.add(
+                RunEvidence(
+                    organisation_id=org_id,
+                    run_id=run_id,
+                    node_id=_NODE_A,
+                    evidence_state="has_work",
+                    owner_unresolved=None,
+                )
+            )
+            await session.flush()
+            await write_evidence_row(session, run_id=run_id, node_id=str(_NODE_A), evidence_state="verified_empty", evidence_detail=None)
+        async with sqlite_factory() as session, session.begin():
+            row = (await session.execute(select(RunEvidence))).scalars().one()
+        assert row.owner_unresolved is True
+
+    async def test_write_evidence_row_carries_a_team_owned_parents_marker(self, sqlite_factory) -> None:
+        """A team-owned parent (owner stamped, marker NULL) yields an unmarked child
+        that agrees with its parent."""
+        run_id = uuid.uuid4()
+        org_id = uuid.uuid4()
+        team_id = uuid.uuid4()
+        async with sqlite_factory() as session, session.begin():
+            session.add(
+                Run(
+                    id=run_id,
+                    organisation_id=org_id,
+                    pipeline_id=uuid.uuid4(),
+                    snapshot_id=uuid.uuid4(),
+                    trigger_type="manual",
+                    status="complete",
+                    run_number=1,
+                    input_hash="a" * 64,
+                    langgraph_thread_id=f"thread-{run_id}",
+                    owner_team_id=team_id,
+                )
+            )
+            await session.flush()
+            await write_evidence_row(session, run_id=run_id, node_id=str(_NODE_A), evidence_state="verified_empty", evidence_detail=None)
+        async with sqlite_factory() as session, session.begin():
+            row = (await session.execute(select(RunEvidence))).scalars().one()
+        assert row.owner_team_id == team_id
+        assert row.owner_unresolved is None
+
 
 # ---------------------------------------------------------------------------
 # §15.14 metric fires-when (fake meter pattern from test_cost_metrics.py)

@@ -86,3 +86,78 @@ def test_the_manifest_step_runs_the_whole_network_free_file() -> None:
     args = run.split()
     assert MANIFEST_TEST in args, f"the manifest step must run {MANIFEST_TEST}"
     assert "-k" not in args, "a -k subset drops the checker decision tests and the window-cadence band when only the checker changes"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3672: cheap per-PR waste reductions in ci.yml
+# ---------------------------------------------------------------------------
+
+
+def _jobs() -> dict:
+    return (yaml.safe_load(CI_YML.read_text(encoding="utf-8")).get("jobs")) or {}
+
+
+def _checkout_step(job: dict) -> dict:
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    matches = [step for step in steps if str(step.get("uses") or "").startswith("actions/checkout@")]
+    assert len(matches) == 1, f"expected exactly one actions/checkout step, found {len(matches)}"
+    return matches[0]
+
+
+def test_changes_detector_publishes_a_fail_open_contract_roundtrip_output() -> None:
+    """The path detector publishes contract_roundtrip and defaults it true off-PR."""
+    jobs = _jobs()
+    outputs = jobs["changes"].get("outputs") or {}
+    assert outputs.get("contract_roundtrip") == "${{ steps.detect.outputs.contract_roundtrip }}"
+    steps = jobs["changes"].get("steps") or []
+    assert len(steps) == 1
+    run = str(steps[0].get("run") or "")
+    assert 'echo "contract_roundtrip=true"' in run, "the non-PR / fail-open path must set contract_roundtrip=true"
+    assert 'echo "contract_roundtrip=${CONTRACT_ROUNDTRIP}"' in run
+    assert "backend/src/farna/api/" in run
+    assert "contract_roundtrip_baseline" in run
+
+
+def test_contract_roundtrip_setup_is_gated_on_the_changes_output() -> None:
+    """Unrelated PRs skip the full-history checkout, venv sync and diff; the job stays green."""
+    job = _jobs()["contract-roundtrip"]
+    needs = job.get("needs") or []
+    assert "changes" in needs, "contract-roundtrip must depend on the changes detector"
+    assert "current-head-gate" in needs
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    gate = "needs.changes.outputs.contract_roundtrip == 'true'"
+    checkout = _checkout_step(job)
+    assert checkout.get("if") == gate, "the full-history checkout must be gated on contract_roundtrip"
+    sync = next(step for step in steps if "uv_sync_with_retry.sh" in str(step.get("run") or ""))
+    assert sync.get("if") == gate, "the venv sync must be gated on contract_roundtrip"
+    detect = next(step for step in steps if step.get("name") == "Detect changed API route / schema files")
+    assert detect.get("if") == gate, "the changed-API diff must be gated on contract_roundtrip"
+    run_step = next(step for step in steps if step.get("name") == "Run contract round-trip")
+    assert run_step.get("if") == "steps.changed.outputs.run == 'true'", "the round-trip itself must keep its own diff-based gate"
+
+
+def test_backend_affected_tests_skips_its_full_history_checkout_on_non_backend_prs() -> None:
+    """A frontend/docs-only PR must not pay for the full-history backend checkout."""
+    job = _jobs()["backend-affected-tests"]
+    checkout = _checkout_step(job)
+    assert checkout.get("if") == "needs.changes.outputs.backend != 'false'"
+
+
+def test_superseded_pr_runs_skip_the_remaining_unconditional_jobs() -> None:
+    """Superseded PR runs must not start jobs that never consulted the current-head gate."""
+    jobs = _jobs()
+    for job_id in (
+        "uv-lock-check",
+        "gitleaks",
+        "copy-consistency",
+        "scim-frontdoor-parity",
+        "migration-heads-check",
+        "renovate-config",
+    ):
+        job = jobs.get(job_id)
+        assert isinstance(job, dict), f"ci.yml: job {job_id!r} is missing"
+        needs = job.get("needs") or []
+        if isinstance(needs, str):
+            needs = [needs]
+        assert "current-head-gate" in needs, f"ci.yml/{job_id}: needs must include current-head-gate"
+        assert job.get("if") == "needs.current-head-gate.outputs.current == 'true'", f"ci.yml/{job_id}: must be gated on the current-head output"

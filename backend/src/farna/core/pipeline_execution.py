@@ -3316,9 +3316,9 @@ async def _write_node_completion(
                     )
                 )
             ).scalar_one_or_none()
-            if row is None:
-                from farna.db.run_ownership import resolve_run_ownership
+            from farna.db.run_ownership import resolve_run_ownership
 
+            if row is None:
                 owner_team_id, owner_unresolved = await resolve_run_ownership(session, uuid.UUID(run_id))
                 row = RunNodeOutput(
                     run_id=uuid.UUID(run_id),
@@ -3331,6 +3331,10 @@ async def _write_node_completion(
                     attempt_key=_completion_attempt_key(run_id, node_id, claim_token),
                 )
                 session.add(row)
+            elif row.owner_unresolved is not True:
+                _, owner_unresolved = await resolve_run_ownership(session, uuid.UUID(run_id))
+                if owner_unresolved is True:
+                    row.owner_unresolved = True
             row.completed_at = datetime.now(UTC)
     except Exception:
         _log.warning(

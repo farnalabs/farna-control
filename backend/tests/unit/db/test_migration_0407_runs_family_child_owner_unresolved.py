@@ -1,14 +1,32 @@
+"""0407 - legacy-unowned marker on the three runs-family child tables (ADR 070 Phase 1B).
+
+Unit-level proof (no database):
+
+* the revision continues the single linear migration head;
+* the migration passes the expand-only classifier;
+* ``upgrade`` adds one nullable, default-less column to each of the three child
+  tables and marks legacy rows only in bounded, keyset-paginated batches;
+* ``downgrade`` drops the three columns.
+
+The real-Postgres backfill execution (seed a legacy run, a team-owned run and an
+org-level run, upgrade, assert only the legacy run's children are marked) lives
+in ``tests/integration/db/test_runs_family_owner_team.py``
+(``test_0407_marks_children_of_legacy_runs_only``).
+"""
+
 from __future__ import annotations
 
 import importlib.util
-import uuid
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
-import sqlalchemy as sa
 from alembic import op
+
+from farna.migration_gate import classify_file
+from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
 _MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0407_runs_family_child_owner_unresolved.py"
 
@@ -18,232 +36,120 @@ def _load_migration() -> ModuleType:
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
-class _FakeDialect:
-    def __init__(self, name: str) -> None:
-        self.name = name
+def test_revision_continues_the_single_linear_head() -> None:
+    module = _load_migration()
+
+    assert module.revision == "0407_runs_family_child_owner_unresolved"
+    assert module.down_revision == "0406_break_glass_function_ownership"
+    head = assert_single_linear_head(script_directory())
+    assert head == "0407_runs_family_child_owner_unresolved"
+
+
+def test_migration_passes_the_expand_only_classifier() -> None:
+    assert not classify_file(_MIGRATION_PATH)
+
+
+def test_upgrade_adds_a_nullable_column_to_each_child_table() -> None:
+    module = _load_migration()
+    assert module.CHILD_TABLES == ("run_attempts", "run_node_outputs", "run_evidence")
+
+    source = _MIGRATION_PATH.read_text(encoding="utf-8")
+    upgrade_body = source.split("def upgrade() -> None:", 1)[1].split("def downgrade() -> None:", 1)[0]
+    assert 'sa.Column("owner_unresolved", sa.Boolean(), nullable=True)' in upgrade_body
+    assert "server_default" not in upgrade_body
+    assert "op.drop_" not in upgrade_body
+    assert "op.alter_column(" not in upgrade_body
+
+
+def test_backfill_sql_is_bounded_legacy_only_and_resumable() -> None:
+    module = _load_migration()
+    sql = module._BACKFILL_SQL_TEMPLATE
+
+    assert "r.owner_unresolved IS TRUE" in sql
+    assert "r.owner_team_id IS NULL" in sql
+    assert "r.id > CAST(:after_id AS uuid)" in sql
+    assert "ORDER BY r.id" in sql
+    assert "LIMIT CAST(:batch AS integer)" in sql
+    assert "c.owner_unresolved IS NULL" in sql
+    assert "SET owner_unresolved = TRUE" in sql
+    assert "WHERE c.run_id = r.id" in sql
+
+
+def test_downgrade_drops_the_three_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_migration()
+    dropped: list[tuple[str, str]] = []
+    monkeypatch.setattr(op, "drop_column", lambda table, name: dropped.append((table, name)))
+
+    module.downgrade()
+
+    assert dropped == [
+        ("run_evidence", "owner_unresolved"),
+        ("run_node_outputs", "owner_unresolved"),
+        ("run_attempts", "owner_unresolved"),
+    ]
 
 
 class _FakeResult:
-    def __init__(self, rows: list[tuple[Any, ...]], rowcount: int = 0, scalar_value: Any = None) -> None:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
         self._rows = rows
-        self.rowcount = rowcount
-        self._scalar_value = scalar_value
 
     def all(self) -> list[tuple[Any, ...]]:
-        return list(self._rows)
-
-    def scalar(self) -> Any:
-        return self._scalar_value
-
-
-class _FakeConnectionHandle:
-    def __init__(self, engine: _FakeEngine) -> None:
-        self._engine = engine
-
-    def execution_options(self, **kwargs: Any) -> _FakeConnectionHandle:
-        self._engine.isolation_levels.append(kwargs.get("isolation_level"))
-        return self
-
-    def __enter__(self) -> _FakeBind:
-        return self._engine.connection
-
-    def __exit__(self, *_args: object) -> bool:
-        return False
-
-
-class _FakeEngine:
-    def __init__(self, connection: _FakeBind) -> None:
-        self.connection = connection
-        self.connects = 0
-        self.isolation_levels: list[Any] = []
-
-    def connect(self) -> _FakeConnectionHandle:
-        self.connects += 1
-        return _FakeConnectionHandle(self)
+        return self._rows
 
 
 class _FakeBind:
-    def __init__(
-        self,
-        batches: list[list[tuple[Any, ...]]],
-        *,
-        dialect_name: str = "postgresql",
-        rowcount: int = 1,
-        engine: _FakeEngine | None = None,
-        to_regclass: str | None = "public.run_attempts",
-    ) -> None:
-        self.dialect = _FakeDialect(dialect_name)
-        self._batches = list(batches)
-        self._rowcount = rowcount
-        self._to_regclass = to_regclass
-        self.engine = engine
-        self.calls: list[tuple[str, dict[str, Any]]] = []
+    """Scripted bind: each execute call returns the next scripted batch."""
 
-    def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _FakeResult:
-        text = getattr(statement, "text", str(statement))
-        self.calls.append((text, dict(params or {})))
-        if "to_regclass" in text:
-            return _FakeResult([], scalar_value=self._to_regclass)
-        if "FROM public.runs" in text:
-            return _FakeResult(self._batches.pop(0) if self._batches else [])
-        return _FakeResult([], rowcount=self._rowcount)
+    def __init__(self, batches: list[list[tuple[Any, ...]]]) -> None:
+        self._batches = batches
+        self.calls: list[dict[str, Any]] = []
+
+    def execute(self, statement: Any, params: dict[str, Any]) -> _FakeResult:
+        self.calls.append({"sql": str(statement), "params": dict(params)})
+        return _FakeResult(self._batches.pop(0))
 
 
-def test_revision_continues_the_current_single_head() -> None:
+def test_backfill_table_iterates_bounded_batches_until_empty() -> None:
     module = _load_migration()
-    assert module.revision == "0407_runs_family_child_owner_unresolved"
-    assert module.down_revision == "0406_break_glass_function_ownership"
+    bind = _FakeBind(
+        [
+            [("00000000-0000-0000-0000-0000000000aa",), ("00000000-0000-0000-0000-0000000000bb",)],
+            [("00000000-0000-0000-0000-0000000000cc",)],
+            [],
+        ]
+    )
 
+    marked = module._backfill_table(bind, "run_attempts")  # type: ignore[arg-type]  # fake bind stands in for sa.Connection
 
-def test_upgrade_adds_nullable_boolean_columns_and_downgrade_drops_them(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _load_migration()
-    added: list[tuple[str, str, bool | None, Any]] = []
-    dropped: list[tuple[str, str]] = []
-
-    def _add_column(table: str, column: sa.Column[Any]) -> None:
-        added.append((table, column.name, column.nullable, column.server_default))
-
-    monkeypatch.setattr(op, "add_column", _add_column)
-    monkeypatch.setattr(op, "drop_column", lambda table, name: dropped.append((table, name)))
-    bind = _FakeBind([], dialect_name="sqlite")
-    monkeypatch.setattr(op, "get_bind", lambda: bind)
-
-    module.upgrade()
-
-    assert {(table, column) for table, column, _nullable, _default in added} == {(table, "owner_unresolved") for table in module.CHILD_TABLES}
-    assert {nullable for _table, _column, nullable, _default in added} == {True}
-    assert {default for _table, _column, _nullable, default in added} == {None}
-    assert not bind.calls
-
-    module.downgrade()
-    assert set(dropped) == {(table, "owner_unresolved") for table in module.CHILD_TABLES}
-
-
-def test_upgrade_runs_backfill_on_postgresql_and_reports_counts(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    module = _load_migration()
-    added: list[str] = []
-    monkeypatch.setattr(op, "add_column", lambda table, column: added.append(table))
-    run_id = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
-    bind = _FakeBind([[(run_id,)], []], dialect_name="postgresql", rowcount=1)
-    monkeypatch.setattr(op, "get_bind", lambda: bind)
-
-    module.upgrade()
-
-    assert set(added) == set(module.CHILD_TABLES)
-    assert any("FROM public.runs" in text for text, _params in bind.calls)
-    assert any("UPDATE public.run_attempts" in text for text, _params in bind.calls)
-    out = capsys.readouterr().out
-    assert "0407_runs_family_child_owner_unresolved" in out
-    assert "3 child row(s)" in out
-
-
-def test_upgrade_uses_autocommit_side_connection_when_tables_are_visible(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    module = _load_migration()
-    added: list[str] = []
-    monkeypatch.setattr(op, "add_column", lambda table, column: added.append(table))
-    run_id = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
-    side = _FakeBind([[(run_id,)], []], rowcount=1)
-    engine = _FakeEngine(side)
-    bind = _FakeBind([], engine=engine)
-    monkeypatch.setattr(op, "get_bind", lambda: bind)
-
-    module.upgrade()
-
-    assert not added
-    assert engine.connects == 1
-    assert engine.isolation_levels == ["AUTOCOMMIT"]
-    for table in module.CHILD_TABLES:
-        expected = f"ALTER TABLE public.{table} ADD COLUMN IF NOT EXISTS owner_unresolved boolean"
-        assert any(text == expected for text, _params in side.calls)
-    assert any("UPDATE public.run_attempts" in text for text, _params in side.calls)
-    assert not bind.calls
-    out = capsys.readouterr().out
-    assert "3 child row(s)" in out
-
-
-def test_upgrade_falls_back_to_bind_when_side_connection_cannot_see_tables(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _load_migration()
-    added: list[str] = []
-    monkeypatch.setattr(op, "add_column", lambda table, column: added.append(table))
-    run_id = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
-    side = _FakeBind([], to_regclass=None)
-    engine = _FakeEngine(side)
-    bind = _FakeBind([[(run_id,)], []], rowcount=1, engine=engine)
-    monkeypatch.setattr(op, "get_bind", lambda: bind)
-
-    module.upgrade()
-
-    assert set(added) == set(module.CHILD_TABLES)
-    assert [text for text, _params in side.calls] == ["SELECT to_regclass('public.run_attempts')"]
-    assert any("FROM public.runs" in text for text, _params in bind.calls)
-    assert any("UPDATE public.run_attempts" in text for text, _params in bind.calls)
-
-
-def test_upgrade_rehearsal_uses_migration_connection_without_side(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _load_migration()
-    monkeypatch.setenv("ALEMBIC_REHEARSAL", "1")
-    added: list[str] = []
-    monkeypatch.setattr(op, "add_column", lambda table, column: added.append(table))
-    run_id = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
-    side = _FakeBind([], rowcount=1)
-    engine = _FakeEngine(side)
-    bind = _FakeBind([[(run_id,)], []], rowcount=1, engine=engine)
-    monkeypatch.setattr(op, "get_bind", lambda: bind)
-
-    module.upgrade()
-
-    assert set(added) == set(module.CHILD_TABLES)
-    assert engine.connects == 0
-    assert not side.calls
-    assert any("FROM public.runs" in text for text, _params in bind.calls)
-    assert any("UPDATE public.run_attempts" in text for text, _params in bind.calls)
-
-
-def test_backfill_sql_selects_legacy_parents_and_updates_by_run_id() -> None:
-    module = _load_migration()
-    assert module.CHILD_TABLES == ("run_attempts", "run_evidence", "run_node_outputs")
-    assert module._MIN_UUID == "00000000-0000-0000-0000-000000000000"
-
-    select_sql = module._LEGACY_RUN_BATCH_SQL.text
-    assert "id > CAST(:after_id AS uuid)" in select_sql
-    assert "owner_team_id IS NULL" in select_sql
-    assert "owner_unresolved IS TRUE" in select_sql
-    assert "ORDER BY id" in select_sql
-    assert "LIMIT CAST(:batch AS integer)" in select_sql
-
-    for table, statement in module._MARK_CHILD_STATEMENTS:
-        sql = statement.text
-        assert f"UPDATE public.{table}" in sql
-        assert "SET owner_unresolved = TRUE" in sql
-        assert "run_id = ANY(string_to_array(:run_ids, ',')::uuid[])" in sql
-        assert "owner_unresolved IS NULL" in sql
-
-
-def test_backfill_walks_bounded_batches_with_forward_keyset_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _load_migration()
-    monkeypatch.setattr(module, "_BATCH_SIZE", 2)
-    first = [uuid.UUID("00000000-0000-0000-0000-0000000000a1"), uuid.UUID("00000000-0000-0000-0000-0000000000b2")]
-    second = [uuid.UUID("00000000-0000-0000-0000-0000000000c3")]
-    bind = _FakeBind([[(row,) for row in first], [(row,) for row in second], []], rowcount=1)
-
-    counts = module._backfill_legacy_children(bind)
-
-    select_calls = [(text, params) for text, params in bind.calls if "FROM public.runs" in text]
-    assert [params["after_id"] for _text, params in select_calls] == [
+    assert marked == 3
+    assert [call["params"]["after_id"] for call in bind.calls] == [
         module._MIN_UUID,
-        str(first[-1]),
-        str(second[-1]),
+        "00000000-0000-0000-0000-0000000000bb",
+        "00000000-0000-0000-0000-0000000000cc",
     ]
-    assert {params["batch"] for _text, params in select_calls} == {2}
+    assert all(call["params"]["batch"] == module._BATCH_SIZE for call in bind.calls)
+    assert all("public.run_attempts" in call["sql"] for call in bind.calls)
 
-    update_calls = [(text, params) for text, params in bind.calls if "UPDATE public." in text]
-    assert len(update_calls) == 6
-    assert [params["run_ids"] for text, params in update_calls if "run_attempts" in text] == [
-        f"{first[0]},{first[1]}",
-        str(second[0]),
+
+def test_upgrade_adds_columns_and_backfills_each_child_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_migration()
+    added: list[tuple[str, str, bool | None]] = []
+    monkeypatch.setattr(op, "add_column", lambda table, column: added.append((table, column.name, column.nullable)))
+    bind = _FakeBind([[], [], []])
+    monkeypatch.setattr(op, "get_bind", lambda: bind)
+
+    module.upgrade()
+
+    assert added == [
+        ("run_attempts", "owner_unresolved", True),
+        ("run_node_outputs", "owner_unresolved", True),
+        ("run_evidence", "owner_unresolved", True),
     ]
-    assert counts == dict.fromkeys(module.CHILD_TABLES, 2)
+    assert len(bind.calls) == 3
+    for table, call in zip(module.CHILD_TABLES, bind.calls, strict=True):
+        assert f"public.{table}" in call["sql"]

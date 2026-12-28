@@ -124,6 +124,10 @@ def _http(url: str) -> dict[str, Any]:
     return {"type": "http", "url": url}
 
 
+def _run(command: str, *args: str) -> dict[str, Any]:
+    return {"type": "stdio", "command": command, "args": list(args)}
+
+
 def _stdio(*args: str) -> dict[str, Any]:
     return {"type": "stdio", "command": "npx", "args": list(args)}
 
@@ -153,6 +157,162 @@ def test_config_digest_ignores_secret_bearing_parts(first: dict[str, Any], secon
 )
 def test_config_digest_changes_with_host_path_or_argument(first: dict[str, Any], second: dict[str, Any]) -> None:
     assert _config_digest(first) != _config_digest(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_stdio("--header=Authorization: fake-one"), _stdio("--header=Authorization: fake-two")),
+        (_stdio("--header=X-Api-Key: fake-one"), _stdio("--header=X-Api-Key: fake-two")),
+        (_stdio("-u", "fake-one"), _stdio("-u", "fake-two")),
+        (_run("server", "-p", "fake-one"), _run("server", "-p", "fake-two")),
+        (_stdio("-p=fake-one"), _stdio("-p=fake-two")),
+        (_stdio("--pat", "fake-one"), _stdio("--pat", "fake-two")),
+        (_stdio('{"api_key": "fake-one"}'), _stdio('{"api_key": "fake-two"}')),
+        (_stdio('--config={"a": [{"token": "fake-one"}]}'), _stdio('--config={"a": [{"token": "fake-two"}]}')),
+        (_stdio('{"token": "fake-one",}'), _stdio('{"token": "fake-two",}')),
+        (_stdio("--token", "-fake-one"), _stdio("--token", "-fake-two")),
+        (_stdio("--token", "--password", "fake-one"), _stdio("--token", "--password", "fake-two")),
+        (_stdio("alice:fake-one@db.example:5432"), _stdio("alice:fake-two@db.example:5432")),
+        (_stdio("--db=alice:fake=one@db.example"), _stdio("--db=alice:fake=two@db.example")),
+        (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:two#x@mcp.example/rpc")),
+        (_http("https://alice:one?x@mcp.example/rpc"), _http("https://alice:two?x@mcp.example/rpc")),
+        (_http("https://alice:one/x@mcp.example/rpc"), _http("https://alice:two/x@mcp.example/rpc")),
+    ],
+    ids=[
+        "header-auth",
+        "header-api-key",
+        "short-u",
+        "short-p",
+        "short-p-equals",
+        "pat",
+        "json-blob",
+        "json-config-flag",
+        "invalid-json",
+        "dash-value",
+        "consecutive-flags",
+        "bare-userinfo",
+        "bare-userinfo-flag",
+        "url-hash",
+        "url-question",
+        "url-slash",
+    ],
+)
+def test_config_digest_ignores_further_secret_forms(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) == _config_digest(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_stdio("--no-auth", "package-one"), _stdio("--no-auth", "package-two")),
+        (_stdio("--no-password", "package-one"), _stdio("--no-password", "package-two")),
+        (_stdio("--bypass-cache", "package-one"), _stdio("--bypass-cache", "package-two")),
+        (_stdio("mcp-auth:1.2.0"), _stdio("mcp-auth:1.3.0")),
+        (_stdio('{"mode": "one"}'), _stdio('{"mode": "two"}')),
+        (_stdio("{workspace}/one"), _stdio("{workspace}/two")),
+        (_stdio("npm:@scope/one@1.0.0"), _stdio("npm:@scope/two@1.0.0")),
+        (_stdio("npm:package-one@1.0.0"), _stdio("npm:package-two@1.0.0")),
+        (_stdio("registry:5000/one@sha256:abc"), _stdio("registry:5000/two@sha256:abc")),
+        (_stdio("image:1@sha256:abc"), _stdio("other:1@sha256:abc")),
+        (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:one#x@other.example/rpc")),
+    ],
+    ids=[
+        "no-auth",
+        "no-password",
+        "bypass-cache",
+        "package-version",
+        "json-non-secret",
+        "braced-placeholder",
+        "npm-scoped",
+        "npm-unscoped",
+        "image-port",
+        "image-tag",
+        "url-host",
+    ],
+)
+def test_config_digest_keeps_non_secret_parts(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) != _config_digest(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_http("https://mcp.example?password=p@fake-one"), _http("https://mcp.example?password=p@fake-two")),
+        (_http("https://mcp.example#k=p@fake-one"), _http("https://mcp.example#k=p@fake-two")),
+        (_http("https://u:p@mcp.example?k=p@fake-one"), _http("https://u:p@mcp.example?k=p@fake-two")),
+        (_http("https://a:x#y@mcp.example?k=p@fake-one"), _http("https://a:x#y@mcp.example?k=p@fake-two")),
+        (_stdio("--bypass", "fake-one"), _stdio("--bypass", "fake-two")),
+        (_stdio("x-vercel-protection-bypass: fake-one"), _stdio("x-vercel-protection-bypass: fake-two")),
+        (_stdio("x-auth:1.2.3"), _stdio("x-auth:4.5.6")),
+        (_stdio("db-pass:latest"), _stdio("db-pass:1.0.0")),
+        (_stdio("--skip-auth-token", "fake-one"), _stdio("--skip-auth-token", "fake-two")),
+        (_stdio('["--password", "fake:one"]'), _stdio('["--password", "fake:two"]')),
+        (_run("npx", "server", "-p", "fake-one"), _run("npx", "server", "-p", "fake-two")),
+        (_run("docker", "-u", "alice:fake-one"), _run("docker", "-u", "alice:fake-two")),
+    ],
+    ids=[
+        "url-query-at",
+        "url-fragment-at",
+        "url-userinfo-and-query-at",
+        "url-hash-password-and-query-at",
+        "bypass-flag",
+        "bypass-header",
+        "versioned-auth",
+        "versioned-pass",
+        "skip-auth-token",
+        "json-list-flag",
+        "server-password-after-package",
+        "docker-user-password",
+    ],
+)
+def test_config_digest_never_reads_secrets_behind_exemptions(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) == _config_digest(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_http("https://one.example?k=p@tail"), _http("https://two.example?k=p@tail")),
+        (_run("npx", "-y", "-p", "package-one", "bin"), _run("npx", "-y", "-p", "package-two", "bin")),
+        (_run("/usr/bin/uvx", "-p", "3.12", "tool"), _run("/usr/bin/uvx", "-p", "3.13", "tool")),
+        (_run("python", "-u", "one.py"), _run("python", "-u", "two.py")),
+        (_run("python", "-u", "-m", "module_one"), _run("python", "-u", "-m", "module_two")),
+        (_run("docker", "-p", "8080:80"), _run("docker", "-p", "9090:80")),
+        (_run("docker", "-p=127.0.0.1:8080:80/tcp"), _run("docker", "-p=127.0.0.1:9090:80/tcp")),
+        (_stdio("npm:one@^1.0.0"), _stdio("npm:two@^1.0.0")),
+        (_stdio("npm:one@next"), _stdio("npm:two@next")),
+    ],
+    ids=["url-host-query-at", "npx-package", "uvx-python", "python-script", "python-module", "port-mapping", "port-mapping-equals", "npm-range", "npm-tag"],
+)
+def test_config_digest_keeps_clearly_non_secret_values(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) != _config_digest(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_stdio('{"token": "fake", "other": "fake-one"}'), _stdio('{"token": "fake", "other": "fake-two"}')),
+        (_stdio('--config={"other": "fake-one", "a": [{"token": "fake"}]}'), _stdio('--config={"other": "fake-two", "a": [{"token": "fake"}]}')),
+        (_stdio('["secret","a:fake-one"]'), _stdio('["secret","a:fake-two"]')),
+    ],
+    ids=["sibling-of-secret-key", "nested-secret-key", "secret-prefixed-list"],
+)
+def test_config_digest_excludes_json_holding_a_secret_whole(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) == _config_digest(second)
+
+
+def test_config_without_a_command_still_excludes_short_flag_values() -> None:
+    first = {"type": "stdio", "args": ["-p", "fake-one"]}
+    second = {"type": "stdio", "args": ["-p", "fake-two"]}
+
+    assert _config_digest(first) == _config_digest(second)
+
+
+def test_config_digest_masks_secret_shaped_json_keys() -> None:
+    blob = '{"ghp_' + "a" * 24 + '": 1}'
+
+    assert _config_digest(_stdio(blob)) == _config_digest(_stdio(blob.replace("a", "b")))
 
 
 def test_unparseable_url_is_excluded_from_the_config_digest() -> None:

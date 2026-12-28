@@ -1,5 +1,6 @@
 """SSO routes: OIDC and SAML 2.0 login flows."""
 
+import asyncio
 import hmac
 import logging
 import secrets
@@ -30,6 +31,7 @@ from farna.auth.sso import (
     SSO_ERROR_NOT_INVITED,
     SSO_ERROR_PROVIDER_UNAVAILABLE,
     SsoCallbackError,
+    SsoLinkDeniedError,
     SsoProvisioningDeniedError,
     _read_system_saml_provider_by_slug,
     _set_default_rls_org,
@@ -44,6 +46,7 @@ from farna.auth.sso import (
     verify_state,
 )
 from farna.core.audit_coverage import audited_system, bind_audit_org
+from farna.core.audit_logger import append_audit_event
 from farna.core.runtime_config.key_bridge import get_public_url
 from farna.core.sanitize_log import sanitise_log_value
 from farna.db.crud.sso_provider import (
@@ -233,6 +236,27 @@ async def _resolve_org_slug_for_error(session: AsyncSession, org_id: uuid.UUID |
         return None
 
 
+async def _audit_link_refused_fail_open(session: AsyncSession, refusal: SsoLinkDeniedError) -> None:
+    """Record ``sso_link_refused`` in a fresh transaction (the sign-in's rolled back)."""
+    if refusal.org_id is None:
+        return
+    try:
+        async with session.begin():
+            await set_rls_org(session, refusal.org_id)
+            await append_audit_event(
+                session,
+                org_id=refusal.org_id,
+                event_type="sso_link_refused",
+                resource_type="account",
+                resource_id=refusal.account_id,
+                payload_json={"account_id": str(refusal.account_id)},
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("sso.link_refusal_audit_failed", exc_info=True)
+
+
 async def _run_sso_callback_process(
     session: AsyncSession,
     process: Callable[[], Awaitable[dict[str, str]]],
@@ -260,6 +284,10 @@ async def _run_sso_callback_process(
         _log.warning("%s join denied: %s", log_context, sanitise_log_value(exc), exc_info=True)
         slug = await _resolve_org_slug_for_error(session, exc.org_id)
         raise SsoCallbackError(SSO_ERROR_NOT_INVITED, slug) from exc
+    except SsoLinkDeniedError as exc:
+        _log.warning("%s identity link refused", log_context)
+        await _audit_link_refused_fail_open(session, exc)
+        raise SsoCallbackError(SSO_ERROR_AUTH_FAILED) from exc
     except ValueError as exc:
         _log.warning("%s failed: %s", log_context, sanitise_log_value(exc), exc_info=True)
         raise SsoCallbackError(SSO_ERROR_AUTH_FAILED) from exc

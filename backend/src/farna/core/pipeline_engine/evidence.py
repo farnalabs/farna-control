@@ -42,7 +42,7 @@ from enum import StrEnum
 from typing import Any, Protocol, cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -441,8 +441,18 @@ async def write_evidence_row(
                 )
             )
     except IntegrityError:
-        # A concurrent probe/sweep already wrote this (run_id, node_id) — the
-        # row is already correct; the savepoint rollback kept the outer tx intact.
+        # A concurrent probe/sweep already wrote this (run_id, node_id); the
+        # savepoint rollback kept the outer tx intact.
+        if owner_unresolved is True:
+            await session.execute(
+                update(RunEvidence)
+                .where(
+                    RunEvidence.run_id == run_id,
+                    RunEvidence.node_id == node_uuid,
+                    RunEvidence.owner_unresolved.is_(None),
+                )
+                .values(owner_unresolved=True)
+            )
         return
 
 

@@ -180,6 +180,203 @@ class TestRecordValidation:
 # ---------------------------------------------------------------------------
 
 
+def _run(run_id: uuid.UUID, *, owner_team_id: uuid.UUID | None = None, owner_unresolved: bool | None = None) -> Run:
+    return Run(
+        id=run_id,
+        organisation_id=_ORG,
+        pipeline_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        trigger_type="manual",
+        status="complete",
+        run_number=1,
+        input_hash="a" * 64,
+        langgraph_thread_id=f"thread-{run_id}",
+        owner_team_id=owner_team_id,
+        owner_unresolved=owner_unresolved,
+    )
+
+
+class TestOwnerUnresolvedMarker:
+    """ADR 070 Phase 1B: both workspace-input writers stamp the parent run's marker."""
+
+    @pytest.mark.anyio
+    async def test_record_resolved_inputs_marks_a_legacy_parents_child(self, session: AsyncSession) -> None:
+        session.add(_run(_RUN_ID, owner_unresolved=True))
+        await session.flush()
+        await record_resolved_inputs(
+            session,
+            run_id=_RUN_ID,
+            organisation_id=_ORG,
+            node_id="sandbox-1",
+            attempt_key="attempt-0",
+            records=[_make_record()],
+            status="resolved",
+        )
+        await session.flush()
+
+        from sqlalchemy import select
+
+        row = (
+            await session.execute(
+                select(RunNodeOutput).where(
+                    RunNodeOutput.run_id == _RUN_ID,
+                    RunNodeOutput.node_id == AUDIT_NODE_ID,
+                    RunNodeOutput.attempt_key == "attempt-0",
+                )
+            )
+        ).scalar_one()
+        assert row.owner_team_id is None
+        assert row.owner_unresolved is True
+
+    @pytest.mark.anyio
+    async def test_record_drift_stamps_a_previously_unmarked_legacy_child(self, session: AsyncSession) -> None:
+        session.add(_run(_RUN_ID, owner_unresolved=True))
+        session.add(
+            RunNodeOutput(
+                run_id=_RUN_ID,
+                organisation_id=_ORG,
+                node_id=AUDIT_NODE_ID,
+                attempt_key="attempt-0",
+                outputs_json={
+                    "workspace_inputs": [_make_record().to_audit_dict()],
+                    "status": "resolved",
+                    "resolved_for_node_id": "sandbox-1",
+                },
+                owner_team_id=None,
+                owner_unresolved=None,
+            )
+        )
+        await session.flush()
+        await record_drift(
+            session,
+            run_id=_RUN_ID,
+            organisation_id=_ORG,
+            node_id="sandbox-1",
+            attempt_key="attempt-0",
+            final_shas={"my-repo": "b" * 40},
+        )
+        await session.flush()
+
+        from sqlalchemy import select
+
+        row = (
+            await session.execute(
+                select(RunNodeOutput).where(
+                    RunNodeOutput.run_id == _RUN_ID,
+                    RunNodeOutput.node_id == AUDIT_NODE_ID,
+                    RunNodeOutput.attempt_key == "attempt-0",
+                )
+            )
+        ).scalar_one()
+        assert row.owner_team_id is None
+        assert row.owner_unresolved is True
+
+    @pytest.mark.anyio
+    async def test_record_resolved_inputs_heals_an_unmarked_legacy_child(self, session: AsyncSession) -> None:
+        session.add(_run(_RUN_ID, owner_unresolved=True))
+        session.add(
+            RunNodeOutput(
+                run_id=_RUN_ID,
+                organisation_id=_ORG,
+                node_id=AUDIT_NODE_ID,
+                attempt_key="attempt-0",
+                outputs_json={
+                    "workspace_inputs": [_make_record().to_audit_dict()],
+                    "status": "resolved",
+                    "resolved_for_node_id": "sandbox-1",
+                },
+                owner_unresolved=None,
+            )
+        )
+        await session.flush()
+        await record_resolved_inputs(
+            session,
+            run_id=_RUN_ID,
+            organisation_id=_ORG,
+            node_id="sandbox-1",
+            attempt_key="attempt-0",
+            records=[_make_record()],
+            status="resolved",
+        )
+        await session.flush()
+
+        from sqlalchemy import select
+
+        row = (
+            await session.execute(
+                select(RunNodeOutput).where(
+                    RunNodeOutput.run_id == _RUN_ID,
+                    RunNodeOutput.node_id == AUDIT_NODE_ID,
+                    RunNodeOutput.attempt_key == "attempt-0",
+                )
+            )
+        ).scalar_one()
+        assert row.owner_unresolved is True
+
+    @pytest.mark.anyio
+    async def test_record_drift_never_clears_an_existing_marker_when_the_parent_is_unresolvable(self, session: AsyncSession) -> None:
+        orphan_run_id = uuid.uuid4()
+        session.add(
+            RunNodeOutput(
+                run_id=orphan_run_id,
+                organisation_id=_ORG,
+                node_id=AUDIT_NODE_ID,
+                attempt_key="attempt-0",
+                outputs_json={
+                    "workspace_inputs": [_make_record().to_audit_dict()],
+                    "status": "resolved",
+                    "resolved_for_node_id": "sandbox-1",
+                },
+                owner_unresolved=True,
+            )
+        )
+        await session.flush()
+        await record_drift(
+            session,
+            run_id=orphan_run_id,
+            organisation_id=_ORG,
+            node_id="sandbox-1",
+            attempt_key="attempt-0",
+            final_shas={"my-repo": "b" * 40},
+        )
+        await session.flush()
+
+        from sqlalchemy import select
+
+        row = (await session.execute(select(RunNodeOutput).where(RunNodeOutput.run_id == orphan_run_id))).scalar_one()
+        assert row.owner_unresolved is True
+
+    @pytest.mark.anyio
+    async def test_team_owned_parent_leaves_the_marker_null(self, session: AsyncSession) -> None:
+        team_id = uuid.uuid4()
+        session.add(_run(_RUN_ID, owner_team_id=team_id))
+        await session.flush()
+        await record_resolved_inputs(
+            session,
+            run_id=_RUN_ID,
+            organisation_id=_ORG,
+            node_id="sandbox-1",
+            attempt_key="attempt-0",
+            records=[_make_record()],
+            status="resolved",
+        )
+        await session.flush()
+
+        from sqlalchemy import select
+
+        row = (
+            await session.execute(
+                select(RunNodeOutput).where(
+                    RunNodeOutput.run_id == _RUN_ID,
+                    RunNodeOutput.node_id == AUDIT_NODE_ID,
+                    RunNodeOutput.attempt_key == "attempt-0",
+                )
+            )
+        ).scalar_one()
+        assert row.owner_team_id == team_id
+        assert row.owner_unresolved is None
+
+
 class TestRecordResolvedInputs:
     @pytest.mark.anyio
     async def test_writes_audit_row(self, session: AsyncSession) -> None:

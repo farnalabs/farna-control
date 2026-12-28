@@ -124,7 +124,11 @@ from farna.db.models.run_node_outputs import (
     json_bytes,
 )
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
-from farna.db.run_ownership import resolve_run_ownership, run_owner_team_id_subquery, run_owner_unresolved_subquery
+from farna.db.run_ownership import (
+    resolve_run_ownership,
+    run_owner_team_id_subquery,
+    run_owner_unresolved_subquery,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -670,6 +674,19 @@ def _row_changed_predicate(stmt: Any, columns: Sequence[Any]) -> Any:
     return or_(*comparisons)
 
 
+def _row_changed_or_marker_promoted(stmt: Any, columns: Sequence[Any]) -> Any:
+    """Update when the written payload changed OR a legacy marker can be promoted.
+
+    The promotion term fires only when the stored marker is NULL and the parent
+    run's marker is TRUE, so an unresolvable parent (excluded NULL) can never
+    trigger an update or clear an existing TRUE value.
+    """
+    if not columns:
+        return false()
+    promotion = and_(RunNodeOutput.owner_unresolved.is_(None), stmt.excluded.owner_unresolved.is_(True))
+    return or_(_row_changed_predicate(stmt, columns), promotion)
+
+
 def _targeted_upsert_stmt(insert_factory: Any, values: dict[str, Any], column: str) -> Any:
     """INSERT ... ON CONFLICT DO UPDATE for ONE payload column.
 
@@ -682,10 +699,15 @@ def _targeted_upsert_stmt(insert_factory: Any, values: dict[str, Any], column: s
     error that no SQLite-backed test can see (:func:`_row_changed_predicate`).
     """
     stmt = insert_factory(RunNodeOutput).values(**values)
+    set_ = {
+        "updated_at": func.current_timestamp(),
+        column: getattr(stmt.excluded, column),
+        "owner_unresolved": func.coalesce(stmt.excluded.owner_unresolved, RunNodeOutput.owner_unresolved),
+    }
     return stmt.on_conflict_do_update(
         index_elements=["run_id", "node_id", "attempt_key"],
-        set_={"updated_at": func.current_timestamp(), column: getattr(stmt.excluded, column)},
-        where=_row_changed_predicate(stmt, (column,)),
+        set_=set_,
+        where=_row_changed_or_marker_promoted(stmt, (column,)),
     )
 
 
@@ -725,7 +747,10 @@ def _upsert_group_stmt(
     stmt = insert_factory(RunNodeOutput).values(**values)
     if ignore_conflicts:
         return stmt.on_conflict_do_nothing(index_elements=["run_id", "node_id", "attempt_key"])
-    set_: dict[str, Any] = {"updated_at": func.current_timestamp()}
+    set_: dict[str, Any] = {
+        "updated_at": func.current_timestamp(),
+        "owner_unresolved": func.coalesce(stmt.excluded.owner_unresolved, RunNodeOutput.owner_unresolved),
+    }
     written: list[str] = []
     for present, column in zip(signature, _SIDE_COLUMNS, strict=True):
         if present:
@@ -734,7 +759,7 @@ def _upsert_group_stmt(
     return stmt.on_conflict_do_update(
         index_elements=["run_id", "node_id", "attempt_key"],
         set_=set_,
-        where=_row_changed_predicate(stmt, written),
+        where=_row_changed_or_marker_promoted(stmt, written),
     )
 
 
@@ -1613,9 +1638,6 @@ async def persist_artifact_pointers(
     values = {
         "run_id": run_id,
         "organisation_id": organisation_id,
-        # ADR 070 Phase 1A: this upsert bypasses ``upsert_rows`` and binds
-        # ``values`` per row, so the run's owner is resolved to a plain value here
-        # (a scalar subquery would be bound as a parameter).
         "owner_team_id": owner_team_id,
         "owner_unresolved": owner_unresolved,
         "node_id": node_id,
@@ -1659,8 +1681,6 @@ async def persist_schema_enforcement_record(
     values = {
         "run_id": run_id,
         "organisation_id": organisation_id,
-        # ADR 070 Phase 1A: same rule as persist_artifact_pointers - this upsert
-        # binds ``values`` per row, so the owner is resolved, not a subquery.
         "owner_team_id": owner_team_id,
         "owner_unresolved": owner_unresolved,
         "node_id": node_id,

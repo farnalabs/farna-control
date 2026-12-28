@@ -199,7 +199,7 @@ def test_0407_backfills_legacy_children_and_downgrades_cleanly(pre_change_db) ->
 
         module = _load_migration()
         with engine.begin() as bind:
-            counts = module._backfill_legacy_children(bind)
+            counts = {table: module._backfill_table(bind, table) for table in _CHILD_TABLES}
         assert counts == dict.fromkeys(_CHILD_TABLES, 0)
         for table in _CHILD_TABLES:
             assert _markers(engine, table, seed.legacy_run) == {True}, table
