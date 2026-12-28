@@ -129,6 +129,37 @@
       "title": "feat(FAR-3647): show archived pipelines in the Pipelines list"
     }
   ],
+  "failed_at": "2026-12-28T10:26:49Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 161662539098,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 161662821389,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 3,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 161662539098,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 161662821389,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52271073776
+  },
   "included": [
     {
       "head_ref": "slop/FAR-3175-pipeline-editor-keyboard-spec",
@@ -228,7 +259,7 @@
     "batch_size": 8,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52257347557,
     52264412490
@@ -256,7 +287,8 @@
   ],
   "repair_commit": "0abeeaaaf2caef826040706c61eccbd25c80dcd1",
   "run_id": 52271073776,
-  "updated_at": "2026-12-28T09:58:57Z",
+  "updated_at": "2026-12-28T10:26:49Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4872,
   "version": 1
 }
