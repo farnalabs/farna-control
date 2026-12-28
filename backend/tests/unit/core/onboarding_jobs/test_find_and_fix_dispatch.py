@@ -909,7 +909,14 @@ async def test_resolve_agent_falls_back_to_active_backend_with_invalid_graph_nod
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
     ):
-        callback = await resolve_find_fix_agent(request, org_id=uuid.uuid4(), session_factory=_Factory(), model_backend_hub=hub, graph_json=graph_json)
+        callback = await resolve_find_fix_agent(
+            request,
+            org_id=uuid.uuid4(),
+            session_factory=_Factory(),
+            model_backend_hub=hub,
+            graph_json=graph_json,
+            pipeline_owner_team_id=uuid.uuid4(),
+        )
         result = await callback(SimpleNamespace(prompt_input="DATA"))
     assert result == ({"found": False, "summary": "none"}, 0.0, None)
     hub.get.assert_awaited_once_with(active_id)
@@ -1613,3 +1620,181 @@ async def test_run_job_replays_recorded_pr_without_resolving_dependencies() -> N
     assert outcome.status == "pr_opened"
     assert outcome.observed["pull_request"]["url"] == pr_url
     assert outcome.observed["pull_request"]["existing"] is True
+
+
+async def test_resolve_workspace_root_requires_exact_allowlisted_folder_and_writable(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    sub_request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(tmp_path / "sub")}, policy=policy)
+    exact_request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(tmp_path)}, policy=policy)
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[SimpleNamespace(path=str(tmp_path), read_only=False)])),
+        pytest.raises(FindFixError, match="allowlist"),
+    ):
+        await resolve_code_source_adapter(sub_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[SimpleNamespace(path=str(tmp_path), read_only=True)])),
+        pytest.raises(FindFixError, match="read-only"),
+    ):
+        await resolve_code_source_adapter(exact_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[SimpleNamespace(path=str(tmp_path), read_only=False)])),
+    ):
+        adapter = await resolve_code_source_adapter(exact_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert isinstance(adapter, _LocalCodeSourceAdapter)
+
+
+async def test_resolve_forge_adapter_refuses_team_private_connector_for_other_team() -> None:
+    policy = _policy()
+    request = build_find_fix_input(
+        run_id="run-1",
+        input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"},
+        policy=policy,
+    )
+    team = uuid.uuid4()
+    row = SimpleNamespace(id=uuid.uuid4(), visibility="team", owner_team_id=team)
+
+    class _Session:
+        async def execute(self, statement: Any) -> Any:
+            result = MagicMock()
+            result.scalars.return_value.all.return_value = [row]
+            return result
+
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    hub = MagicMock()
+    hub.get.return_value = MagicMock()
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.ConnectorInstance", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
+    ):
+        with pytest.raises(FindFixError, match="no connector usable") as exc_info:
+            await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=hub, pipeline_owner_team_id=None)
+        forbidden = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=hub, pipeline_owner_team_id=team)
+    assert exc_info.value.error_code == "find_fix_connector_forbidden"
+    assert forbidden.provider is CodeSourceProvider.GITHUB
+
+
+async def test_resolve_agent_refuses_team_private_backend_for_other_team() -> None:
+    policy = _policy()
+    request = build_find_fix_input(
+        run_id="run-1",
+        input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"},
+        policy=policy,
+    )
+    backend_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    other_team = uuid.uuid4()
+    agent = SimpleNamespace(model_backend_id=backend_id)
+    backend_row = SimpleNamespace(id=backend_id, visibility="team", owner_team_id=other_team)
+
+    class _Result:
+        def __init__(self, value: Any) -> None:
+            self.value = value
+
+        def scalar_one_or_none(self) -> Any:
+            return self.value
+
+        def scalars(self) -> Any:
+            return self
+
+        def first(self) -> Any:
+            return self.value
+
+    class _Session:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def execute(self, statement: Any) -> Any:
+            self.calls += 1
+            return _Result(agent if self.calls == 1 else backend_row)
+
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    hub = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(invoke=AsyncMock())))
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
+        pytest.raises(FindFixError, match="private to another team") as exc_info,
+    ):
+        await resolve_find_fix_agent(
+            request,
+            org_id=uuid.uuid4(),
+            session_factory=_Factory(),
+            model_backend_hub=hub,
+            graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}]},
+        )
+    assert exc_info.value.error_code == "find_fix_model_backend_forbidden"
+
+
+async def test_local_git_sandbox_disables_git_hooks(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "calc.py").write_text("initial\n", encoding="utf-8")
+    _run_git(tmp_path, "add", ".")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    hook = tmp_path / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    await sandbox.prepare(branch="onboarding/test", base_ref="main")
+    await sandbox.write_file("src/calc.py", "fixed\n")
+    commit = await sandbox.commit("change")
+    assert len(commit.commit_sha) >= 7
+
+
+async def test_local_git_sandbox_lists_unicode_changed_path(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    await sandbox.write_file("café.py", "print('café')\n")
+    changed = await sandbox.changed_files()
+    assert "café.py" in changed

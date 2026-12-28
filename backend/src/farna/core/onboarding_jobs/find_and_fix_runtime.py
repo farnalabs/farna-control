@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from langchain_core.messages import HumanMessage
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from farna.connectors.code_source import (
     CodeSourceAdapter,
@@ -28,6 +28,7 @@ from farna.core.library_service.onboarding_find_fix import FIND_FIX_INPUT_SCHEMA
 from farna.core.onboarding_jobs.branch_safety import BranchSafetyError, assert_valid_ref_name
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.find_and_fix import (
+    MAX_FILE_BYTES,
     CommandObservation,
     CommitObservation,
     FindFixContext,
@@ -46,6 +47,7 @@ from farna.core.onboarding_jobs.find_and_fix import (
 from farna.core.onboarding_jobs.idempotency import OPERATIONS, OperationRecord, operation_key
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pricing import get_pricing
+from farna.core.team_visibility import connector_team_mismatch, model_backend_team_mismatch
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
 from farna.db.crud.run_node_outputs import read_run_outputs
 from farna.db.models.agent import Agent
@@ -137,7 +139,9 @@ class _LocalCodeSourceAdapter:
 
     def _read_file_sync(self, path: str) -> dict[str, Any]:
         target = validate_path_within_root(self._root / path, self._root)
-        return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
+        with target.open("rb") as handle:
+            data = handle.read(MAX_FILE_BYTES * 4)
+        return {"path": path, "content": data.decode("utf-8", errors="replace")}
 
 
 class _LocalGitSandbox:
@@ -154,6 +158,8 @@ class _LocalGitSandbox:
     async def _git(self, *args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
         process = await asyncio.create_subprocess_exec(
             "git",
+            "-c",
+            f"core.hooksPath={os.devnull}",
             *args,
             cwd=str(self._root),
             env=_scrubbed_command_env(),
@@ -243,7 +249,7 @@ class _LocalGitSandbox:
         )
 
     async def changed_files(self) -> Sequence[str]:
-        code, stdout, _stderr = await self._git("status", "--porcelain", "--untracked-files=all")
+        code, stdout, _stderr = await self._git("-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all")
         if code != 0:
             raise FindFixError("could not list changed files", error_code="find_fix_git_failed")
         paths: list[str] = []
@@ -352,7 +358,7 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
     try:
         candidate = validate_host_workspace_path(workspace)
     except WorkspacePathValidationError as exc:
-        raise FindFixError(str(exc), error_code="find_fix_workspace_invalid") from exc
+        raise FindFixError(f"workspace path is invalid ({exc.code})", error_code="find_fix_workspace_invalid") from exc
     from farna.core.workspace_allowlist import list_runner_workspace_folders
 
     async with session_factory() as session, session.begin():
@@ -360,10 +366,14 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
         folders = await list_runner_workspace_folders(session, org_id)
     for folder in folders:
         try:
-            validate_path_within_root(candidate, folder.path)
+            folder_root = validate_host_workspace_path(folder.path)
         except WorkspacePathValidationError:
             continue
-        return candidate
+        if candidate != folder_root:
+            continue
+        if getattr(folder, "read_only", False):
+            raise FindFixError("the selected workspace folder is read-only", error_code="find_fix_workspace_read_only")
+        return folder_root
     raise FindFixError("workspace is not in the organisation allowlist", error_code="find_fix_workspace_not_allowed")
 
 
@@ -373,6 +383,7 @@ async def resolve_code_source_adapter(
     org_id: uuid.UUID,
     session_factory: Callable[[], Any],
     connector_hub: Any | None,
+    pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> Any:
     if request.source.provider is CodeSourceProvider.LOCAL:
         root = await _resolve_workspace_root(request, org_id=org_id, session_factory=session_factory)
@@ -394,7 +405,8 @@ async def resolve_code_source_adapter(
             .scalars()
             .all()
         )
-    for row in rows:
+    usable = [row for row in rows if not connector_team_mismatch(getattr(row, "visibility", "org"), getattr(row, "owner_team_id", None), pipeline_owner_team_id)]
+    for row in usable:
         try:
             connector = connector_hub.get(row.id)
         except ConnectorNotFoundError:
@@ -406,6 +418,8 @@ async def resolve_code_source_adapter(
             repository=request.source.repository,
             workspace=request.source.workspace,
         )
+    if rows and not usable:
+        raise FindFixError(f"no connector usable by this pipeline is available for {request.source.provider.value}", error_code="find_fix_connector_forbidden")
     raise FindFixError(f"no active {request.source.provider.value} connector is available", error_code="find_fix_connector_unavailable")
 
 
@@ -447,7 +461,13 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     return parsed
 
 
-async def _resolve_backend_id(*, org_id: uuid.UUID, session_factory: Callable[[], Any], graph_json: Mapping[str, Any]) -> uuid.UUID:
+async def _resolve_backend_id(
+    *,
+    org_id: uuid.UUID,
+    session_factory: Callable[[], Any],
+    graph_json: Mapping[str, Any],
+    pipeline_owner_team_id: uuid.UUID | None = None,
+) -> uuid.UUID:
     agent_id: uuid.UUID | None = None
     for node in graph_json.get("nodes", []) or []:
         if not isinstance(node, Mapping):
@@ -460,16 +480,41 @@ async def _resolve_backend_id(*, org_id: uuid.UUID, session_factory: Callable[[]
                 agent_id = None
             if agent_id is not None:
                 break
+    selected: uuid.UUID | None = None
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
         if agent_id is not None:
             agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.id == agent_id))).scalar_one_or_none()
             if agent is not None and agent.model_backend_id is not None:
-                return cast(uuid.UUID, agent.model_backend_id)
-        backend = (await session.execute(select(ModelBackend).where(ModelBackend.organisation_id == org_id, ModelBackend.status == "active").limit(1))).scalars().first()
-    if backend is None:
-        raise FindFixError("no active model backend is configured for the find-and-fix agent", error_code="find_fix_model_backend_unavailable")
-    return cast(uuid.UUID, backend.id)
+                backend_row = (await session.execute(select(ModelBackend).where(ModelBackend.organisation_id == org_id, ModelBackend.id == agent.model_backend_id))).scalar_one_or_none()
+                if backend_row is None:
+                    return cast(uuid.UUID, agent.model_backend_id)
+                if not model_backend_team_mismatch(getattr(backend_row, "visibility", "org"), getattr(backend_row, "owner_team_id", None), pipeline_owner_team_id):
+                    return cast(uuid.UUID, agent.model_backend_id)
+                raise FindFixError("the selected model backend is private to another team", error_code="find_fix_model_backend_forbidden")
+        visibility_filter = ModelBackend.visibility != "team"
+        if pipeline_owner_team_id is not None:
+            visibility_filter = or_(visibility_filter, ModelBackend.owner_team_id == pipeline_owner_team_id)
+        backend = (
+            (
+                await session.execute(
+                    select(ModelBackend)
+                    .where(
+                        ModelBackend.organisation_id == org_id,
+                        ModelBackend.status == "active",
+                        visibility_filter,
+                    )
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if backend is not None:
+            selected = cast(uuid.UUID, backend.id)
+    if selected is not None:
+        return selected
+    raise FindFixError("no active model backend is configured for the find-and-fix agent", error_code="find_fix_model_backend_unavailable")
 
 
 def _coerce_token_count(value: Any) -> int | None:
@@ -525,11 +570,17 @@ async def resolve_find_fix_agent(
     session_factory: Callable[[], Any],
     model_backend_hub: Any | None,
     graph_json: Mapping[str, Any],
+    pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> Callable[[FindFixContext], Any]:
     del request
     if model_backend_hub is None:
         raise FindFixError("no model backend hub is available for the find-and-fix agent", error_code="find_fix_model_backend_unavailable")
-    backend_id = await _resolve_backend_id(org_id=org_id, session_factory=session_factory, graph_json=graph_json)
+    backend_id = await _resolve_backend_id(
+        org_id=org_id,
+        session_factory=session_factory,
+        graph_json=graph_json,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+    )
     backend = await model_backend_hub.get(backend_id)
     provider, model_id = _backend_provider_model(backend)
 
@@ -604,13 +655,20 @@ async def run_find_and_fix_onboarding_job(
     model_backend_hub: Any | None,
     graph_json: Mapping[str, Any],
     records: Sequence[OperationRecord] | None = None,
+    pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> FindFixOutcome:
     request = build_find_fix_input(run_id=run_id, input_payload=input_payload, policy=policy)
     effective_records = tuple(records) if records is not None else await load_find_fix_operation_records(run_id=run_id, org_id=org_id, session_factory=session_factory)
     pr_key = operation_key(job=JobKind.FIND_AND_FIX, target=_target_label(request.source), operation="pr.create", run_id=request.run_id)
     if any(record.key == pr_key and record.operation == "pr.create" for record in effective_records):
         return await _replay_recorded_outcome(request, effective_records)
-    adapter = await resolve_code_source_adapter(request, org_id=org_id, session_factory=session_factory, connector_hub=connector_hub)
+    adapter = await resolve_code_source_adapter(
+        request,
+        org_id=org_id,
+        session_factory=session_factory,
+        connector_hub=connector_hub,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+    )
     sandbox = await resolve_find_fix_sandbox(request, org_id=org_id, session_factory=session_factory)
     run_agent = await resolve_find_fix_agent(
         request,
@@ -618,6 +676,7 @@ async def run_find_and_fix_onboarding_job(
         session_factory=session_factory,
         model_backend_hub=model_backend_hub,
         graph_json=graph_json,
+        pipeline_owner_team_id=pipeline_owner_team_id,
     )
     return await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=run_agent, records=effective_records)
 

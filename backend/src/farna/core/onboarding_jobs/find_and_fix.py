@@ -1366,14 +1366,35 @@ def _pr_body(
     )
 
 
+def _first_pr_value(item: Mapping[str, Any], keys: Sequence[str]) -> Any:
+    for key in keys:
+        value = item.get(key)
+        if value is not None:
+            return value
+    return None
+
+
+def _pr_url(item: Mapping[str, Any]) -> Any:
+    url = _first_pr_value(item, ("url", "html_url", "web_url"))
+    if url:
+        return url
+    links = item.get("_links") or item.get("links")
+    if not isinstance(links, Mapping):
+        return None
+    html = links.get("html")
+    if not isinstance(html, Mapping):
+        return None
+    return html.get("href")
+
+
 def _result_pull_request(item: Mapping[str, Any], *, existing: bool = False) -> dict[str, Any]:
-    identifier = item.get("id")
-    if identifier is None:
-        identifier = item.get("number")
+    identifier = _first_pr_value(item, ("id", "number", "iid", "pullRequestId"))
+    number = _first_pr_value(item, ("number", "iid", "pullRequestId", "id"))
+    url = _pr_url(item)
     return {
         "id": str(identifier) if identifier is not None else None,
-        "number": str(item.get("number")) if item.get("number") is not None else None,
-        "url": str(item.get("url")) if item.get("url") else None,
+        "number": str(number) if number is not None else None,
+        "url": str(url) if url else None,
         "existing": existing,
     }
 
@@ -1839,6 +1860,21 @@ async def _publish_forge_change(
     )
 
 
+def _commit_sha_from_push_result(result: Any) -> str | None:
+    if not isinstance(result, Mapping):
+        return None
+    for key in ("commit_sha", "hash", "sha", "commit_id", "objectId"):
+        candidate = result.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    commit = result.get("commit")
+    if isinstance(commit, Mapping):
+        candidate = commit.get("sha") or commit.get("id")
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
 async def _push_changes(adapter: Any, *, request: FindFixInput, branch: str, changes: Sequence[FileChange], proposal: FindFixProposal) -> str | None:
     message = f"Find and fix: {_sanitise_message(proposal.defect.summary if proposal.defect else proposal.summary, 80)}"
     remote_sha: str | None = None
@@ -1851,10 +1887,15 @@ async def _push_changes(adapter: Any, *, request: FindFixInput, branch: str, cha
             repository=request.source.repository,
             owner=request.source.owner,
         )
-        if isinstance(result, Mapping):
-            candidate = result.get("commit_sha")
-            if isinstance(candidate, str) and candidate.strip():
-                remote_sha = candidate.strip()
+        candidate = _commit_sha_from_push_result(result)
+        if candidate is not None:
+            remote_sha = candidate
+    if remote_sha is None and _capability_declared(request.source.provider, CodeSourceCapability.RESOLVE_REF) and hasattr(adapter, "resolve_ref"):
+        try:
+            ref_info = await adapter.resolve_ref(branch, repository=request.source.repository, owner=request.source.owner)
+        except CodeSourceError:
+            ref_info = None
+        remote_sha = _commit_sha_from_push_result(ref_info)
     return remote_sha
 
 
@@ -2081,7 +2122,51 @@ async def _verify_observed_changes(
     unexpected = [path for path in changed_files if path not in proposed_paths]
     if unexpected:
         raise FindFixValidationError(f"observed changed files are outside the proposal: {unexpected}")
+    missing = [change.path for change in proposal.changes if change.path not in changed_files]
+    if missing:
+        raise FindFixValidationError(f"proposed files were not observed as changed: {missing}")
     return changed_files
+
+
+async def _deliver_recorded_branch(
+    adapter: Any,
+    *,
+    request: FindFixInput,
+    proposal: FindFixProposal,
+    agent_reported: dict[str, str],
+    context: FindFixContext,
+    provider: CodeSourceProvider,
+    branch: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    branch_record: OperationRecord,
+    observed: dict[str, Any],
+    budget: _BudgetTracker,
+    trail: _AuditTrail,
+) -> FindFixOutcome:
+    _assert_proposal_paths_in_scope(proposal, request)
+    changed_files = tuple(change.path for change in proposal.changes)
+    observed["changed_files"] = list(changed_files)
+    observed["commit_sha"] = branch_record.identifier
+    observed["budget"] = budget.snapshot()
+    trail.add(AuditEventType.CHANGED_PATHS, {"changed_paths": list(changed_files)})
+    _audit_workspace(trail, "recorded_branch_publish_recovery")
+    marker = f"<!-- {MARKER_PREFIX}{keys['pr']} -->"
+    return await _publish_forge_change(
+        adapter,
+        request=request,
+        branch=branch,
+        proposal=proposal,
+        changes=proposal.changes,
+        changed_files=changed_files,
+        commit_sha=branch_record.identifier or "",
+        marker=marker,
+        keys=keys,
+        records=records,
+        observed=observed,
+        trail=trail,
+        input_sha256=context.input_sha256,
+    )
 
 
 async def _commit_verified_change(
@@ -2141,6 +2226,8 @@ async def _deliver_verified_change(
             trail=trail,
             failure_code=code,
         )
+    for change in proposal.changes:
+        await sandbox.write_file(change.path, change.content)
     changed_files = await _verify_observed_changes(sandbox, request=request, proposal=proposal)
     observed["changed_files"] = list(changed_files)
     trail.add(AuditEventType.CHANGED_PATHS, {"changed_paths": list(changed_files)})
@@ -2253,6 +2340,22 @@ async def execute_find_and_fix_job(
             input_sha256=context.input_sha256,
             operation_key=keys["run"],
             records=current_records,
+            trail=trail,
+        )
+    if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
+        return await _deliver_recorded_branch(
+            adapter,
+            request=request,
+            proposal=proposal,
+            agent_reported=agent_reported,
+            context=context,
+            provider=provider,
+            branch=branch,
+            keys=keys,
+            records=current_records,
+            branch_record=branch_record,
+            observed=observed,
+            budget=budget,
             trail=trail,
         )
     return await _deliver_verified_change(

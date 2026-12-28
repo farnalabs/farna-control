@@ -155,10 +155,20 @@ A run of an installed pipeline whose snapshot `config_json` declares
 (`backend/src/farna/core/onboarding_jobs/find_and_fix_runtime.py`), which parses
 the run input under the pipeline policy and calls `execute_find_and_fix_job`.
 The runtime resolves the code-source adapter from the run connector hub (or the
-local filesystem workspace), requires a local checkout workspace inside the
-organisation's runner workspace allowlist for the git sandbox, and resolves the
-agent callback from the run model backend hub. A workspace outside the allowlist
-or an over-scoped policy request fails closed. An expected job failure keeps its
+local filesystem workspace), requires a local checkout workspace that is exactly
+an allowlisted read-write folder root (subfolders are not implicitly allowed and
+read-only folders are refused) for the git sandbox, and resolves the agent
+callback from the run model backend hub. Connector and model-backend selection
+honours team visibility: an org-visible row is shared across the organisation,
+while a team-private row is usable only by a pipeline owned by the same team.
+The git sandbox disables repository hooks for its own git operations. A
+workspace outside the allowlist or an over-scoped policy request fails closed.
+Recorded PR responses are normalised across provider-native field shapes, and a
+pushed branch commit SHA is read from the push response or resolved from the
+branch ref, so observed evidence carries the actual remote commit. When a
+recorded `branch.push` exists, a retry reuses the preserved branch/commit and
+publishes without re-running verification, so a retry after a publish failure
+can complete. An expected job failure keeps its
 typed error code (branch-safety and credential-scope refusals map to
 `find_fix_branch_safety_refused` and `find_fix_credential_scope_exceeded`); an
 unexpected failure is logged as a sanitized structured record (`error_code`,

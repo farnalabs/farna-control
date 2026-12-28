@@ -560,6 +560,7 @@ async def test_branch_push_record_prevents_duplicate_branch_and_push_on_retry() 
     assert outcome.observed["commit_sha"] == "abc123def456"
     audit_types = {audit.event_type.value for audit in outcome.audits}
     assert "recovery" in audit_types
+    assert not sandbox.calls
     _assert_schema_valid(outcome)
 
 
@@ -1885,3 +1886,80 @@ async def test_generated_command_artifacts_are_ignored_in_observed_changes() -> 
     assert outcome.status == STATUS_PR_OPENED
     assert outcome.observed["changed_files"] == ["tests/test_calc.py", "src/calc.py"]
     _assert_schema_valid(outcome)
+
+
+async def test_missing_proposed_changed_file_is_refused() -> None:
+    adapter = FakeAdapter()
+    sandbox = FakeSandbox(script=_valid_script(), changed_override=["tests/test_calc.py"])
+    with pytest.raises(FindFixValidationError, match="not observed"):
+        await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+
+
+async def test_check_commands_cannot_diverge_committed_content_from_proposal() -> None:
+    class _MutatingCheckSandbox(FakeSandbox):
+        async def run_command(self, command: str, *, timeout_seconds: float | None = None) -> CommandObservation:
+            del timeout_seconds
+            if command.startswith("ruff"):
+                self.files["src/calc.py"] = "tampered by check\n"
+            return await super().run_command(command)
+
+    sandbox = _MutatingCheckSandbox(script=_valid_script())
+    outcome = await execute_find_and_fix_job(FakeAdapter(), sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_PR_OPENED
+    assert sandbox.files["src/calc.py"] == VALID_PROPOSAL["changes"][1]["content"]
+    assert sandbox.files["src/calc.py"] != "tampered by check\n"
+
+
+def test_result_pull_request_normalises_provider_shapes() -> None:
+    azure = _result_pull_request({"pullRequestId": 4, "_links": {"html": {"href": "https://dev.azure.com/web/pr/4"}}})
+    assert azure["id"] == "4"
+    assert azure["number"] == "4"
+    assert azure["url"] == "https://dev.azure.com/web/pr/4"
+    gitlab = _result_pull_request({"iid": 5, "web_url": "https://gitlab.test/mr/5"})
+    assert gitlab["id"] == "5"
+    assert gitlab["number"] == "5"
+    assert gitlab["url"] == "https://gitlab.test/mr/5"
+    github = _result_pull_request({"number": 13, "html_url": "https://github.test/pr/13"})
+    assert github["id"] == "13"
+    assert github["number"] == "13"
+    assert github["url"] == "https://github.test/pr/13"
+    minimal = _result_pull_request({"id": 10})
+    assert minimal["id"] == "10"
+    assert minimal["number"] == "10"
+    assert minimal["url"] is None
+
+
+async def test_push_response_shapes_and_resolve_ref_fallback() -> None:
+    class _NestedCommitAdapter(FakeAdapter):
+        async def push_branch(self, branch: str, path: str, content: str, *, message: str = "", **kwargs: Any) -> Any:
+            self.calls.append(("push_branch", branch, path, content, message, kwargs))
+            self.remote_files[(branch, path)] = content
+            return {"commit": {"sha": "nested-remote-sha"}}
+
+    nested = await execute_find_and_fix_job(_NestedCommitAdapter(), FakeSandbox(script=_valid_script()), request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert nested.status == STATUS_PR_OPENED
+    assert nested.observed["commit_sha"] == "nested-remote-sha"
+
+    class _ResolveRefAdapter(FakeAdapter):
+        resolve_fail = False
+
+        async def push_branch(self, branch: str, path: str, content: str, *, message: str = "", **kwargs: Any) -> Any:
+            self.calls.append(("push_branch", branch, path, content, message, kwargs))
+            self.remote_files[(branch, path)] = content
+            return {"ref": f"refs/heads/{branch}"}
+
+        async def resolve_ref(self, ref: str, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(("resolve_ref", ref, kwargs))
+            if self.resolve_fail:
+                raise CodeSourceProviderError("resolve failed")
+            return {"name": ref, "commit_sha": "resolved-remote-sha"}
+
+    resolve_adapter = _ResolveRefAdapter()
+    resolved = await execute_find_and_fix_job(resolve_adapter, FakeSandbox(script=_valid_script()), request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert resolved.observed["commit_sha"] == "resolved-remote-sha"
+    assert any(call[0] == "resolve_ref" for call in resolve_adapter.calls)
+
+    failing_adapter = _ResolveRefAdapter()
+    failing_adapter.resolve_fail = True
+    fallback = await execute_find_and_fix_job(failing_adapter, FakeSandbox(script=_valid_script()), request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert fallback.observed["commit_sha"] == "abc123def456"

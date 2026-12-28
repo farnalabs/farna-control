@@ -1251,6 +1251,7 @@ class RunExecuteMixin(_ExecutorHost):
             node_type_map=node_type_map,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
+            pipeline_owner_team_id=getattr(pipeline, "owner_team_id", None),
         )
         if onboarding_run is not None:
             clear_run_binding_snapshot()
@@ -1327,6 +1328,7 @@ class RunExecuteMixin(_ExecutorHost):
         node_type_map: dict[str, str],
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
+        pipeline_owner_team_id: uuid.UUID | None = None,
     ) -> Run | None:
         from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
         from farna.core.onboarding_jobs.contracts import CredentialScopeError, JobKind
@@ -1356,6 +1358,7 @@ class RunExecuteMixin(_ExecutorHost):
                 connector_hub=connector_hub,
                 model_backend_hub=model_backend_hub,
                 graph_json=graph_json,
+                pipeline_owner_team_id=pipeline_owner_team_id,
             )
             if node_id is not None:
                 completed_node_outputs[node_id] = outcome.to_dict()
