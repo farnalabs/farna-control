@@ -542,12 +542,6 @@ class TestRunEvidenceProbe:
         assert row.organisation_id == org_id
 
     async def test_write_evidence_row_copies_the_parent_legacy_marker(self, sqlite_factory) -> None:
-        """ADR 070 Phase 1B: the evidence row copies the parent run's marker.
-
-        A team-owned parent's ``owner_unresolved`` is NULL, so the child stays
-        NULL; a legacy-unowned parent (``owner_unresolved = TRUE``) produces a
-        marked child in the same read that stamps ``owner_team_id``.
-        """
         team_run_id = uuid.uuid4()
         legacy_run_id = uuid.uuid4()
         org_id = uuid.uuid4()

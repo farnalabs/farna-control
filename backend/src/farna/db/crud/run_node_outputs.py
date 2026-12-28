@@ -712,13 +712,11 @@ def _upsert_group_stmt(
     INSERT still happens for a new row.
     """
     values: dict[str, Any] = {"run_id": run_id, "organisation_id": organisation_id}
-    # ADR 070 Phase 1A/1B: stamp the parent run's team AND legacy-unowned marker.
-    # Both are statement-scoped scalar subqueries, so the hot path (every node
-    # completion) spends no extra round trip, and they read ``runs`` inside this
-    # transaction - the run's ownership facts are immutable, and copying the LIVE
-    # pipeline instead would silently move a historical run's visibility to a
-    # reassigned team (db/run_ownership.py). Stamped together so a child can
-    # never disagree with its parent.
+    # ADR 070 Phase 1A: stamp the parent run's team. It is a statement-scoped
+    # scalar subquery, so the hot path (every node completion) spends no extra
+    # round trip, and it reads ``runs`` inside this transaction - the run's owner
+    # is immutable, and copying the LIVE pipeline instead would silently move a
+    # historical run's visibility to a reassigned team (db/run_ownership.py).
     values["owner_team_id"] = run_owner_team_id_subquery(run_id)
     values["owner_unresolved"] = run_owner_unresolved_subquery(run_id)
     for present, column in zip(signature, _SIDE_COLUMNS, strict=True):
@@ -1615,9 +1613,9 @@ async def persist_artifact_pointers(
     values = {
         "run_id": run_id,
         "organisation_id": organisation_id,
-        # ADR 070 Phase 1A/1B: this upsert bypasses ``upsert_rows`` and binds
-        # ``values`` per row, so the run's ownership facts are resolved to plain
-        # values here (a scalar subquery would be bound as a parameter).
+        # ADR 070 Phase 1A: this upsert bypasses ``upsert_rows`` and binds
+        # ``values`` per row, so the run's owner is resolved to a plain value here
+        # (a scalar subquery would be bound as a parameter).
         "owner_team_id": owner_team_id,
         "owner_unresolved": owner_unresolved,
         "node_id": node_id,
@@ -1661,9 +1659,8 @@ async def persist_schema_enforcement_record(
     values = {
         "run_id": run_id,
         "organisation_id": organisation_id,
-        # ADR 070 Phase 1A/1B: same rule as persist_artifact_pointers - this
-        # upsert binds ``values`` per row, so the ownership facts are resolved,
-        # not subqueries, and stamped together.
+        # ADR 070 Phase 1A: same rule as persist_artifact_pointers - this upsert
+        # binds ``values`` per row, so the owner is resolved, not a subquery.
         "owner_team_id": owner_team_id,
         "owner_unresolved": owner_unresolved,
         "node_id": node_id,

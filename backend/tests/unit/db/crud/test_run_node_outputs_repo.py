@@ -1380,13 +1380,6 @@ class TestBytesAccounting:
 
 
 async def test_owner_unresolved_is_stamped_from_the_parent_run(session: AsyncSession) -> None:
-    """ADR 070 Phase 1B: every run_node_outputs row copies the parent marker.
-
-    A team-owned parent's ``owner_unresolved`` is NULL, so the child stays NULL;
-    a legacy-unowned parent (``owner_unresolved = TRUE``) produces a marked
-    child. Both the primary ``replace_run_node_outputs`` path and the targeted
-    writers stamp the paired ownership facts together.
-    """
     team_run = await _seed_run(session, owner_team_id=uuid.uuid4())
     legacy_run = await _seed_run(session, owner_unresolved=True)
 

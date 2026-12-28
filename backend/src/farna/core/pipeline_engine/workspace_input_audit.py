@@ -188,10 +188,9 @@ async def record_resolved_inputs(
         values: dict[str, Any] = {
             "run_id": run_id,
             "organisation_id": organisation_id,
-            # ADR 070 Phase 1A/1B: this writer bypasses ``upsert_rows`` and binds
-            # ``values`` as the row param, so the run's ownership facts are
-            # resolved to plain values (db/run_ownership.py explains why they come
-            # from the run) and stamped together.
+            # ADR 070 Phase 1A: this writer bypasses ``upsert_rows`` and binds
+            # ``values`` as the row param, so the run's owner is resolved to a
+            # plain value (db/run_ownership.py explains why it comes from the run).
             "owner_team_id": owner_team_id,
             "owner_unresolved": owner_unresolved,
             "node_id": AUDIT_NODE_ID,
@@ -298,8 +297,7 @@ async def record_drift(
         values = {
             "run_id": run_id,
             "organisation_id": organisation_id,
-            # ADR 070 Phase 1A/1B: same rule as record_resolved_inputs above -
-            # ownership facts resolved together from the parent run.
+            # ADR 070 Phase 1A: same rule as record_resolved_inputs above.
             "owner_team_id": owner_team_id,
             "owner_unresolved": owner_unresolved,
             "node_id": AUDIT_NODE_ID,

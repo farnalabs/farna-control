@@ -10,24 +10,18 @@ after a run was created (``db/crud/pipeline._enforce_team_ownership_move``), so
 copying it would silently move a historical run's visibility - and therefore its
 logs, node outputs and evidence - to the reassigned team.
 
-ADR 070 Phase 1B adds the parent's ``owner_unresolved`` LEGACY-UNOWNED marker
-to the three flipping children as well, stamped in the SAME transaction that
-resolves ``owner_team_id`` so a child can never disagree with its parent.
-
 Two shapes, one rule:
 
-* :func:`resolve_run_owner_team_id` - one ``SELECT`` for writers that need only
-  the team in Python (ORM inserts, executemany parameter dicts).
-* :func:`resolve_run_ownership` - one ``SELECT`` returning BOTH
-  ``(owner_team_id, owner_unresolved)`` for the writers that stamp the marker.
-* :func:`run_owner_team_id_subquery` / :func:`run_owner_unresolved_subquery` -
-  scalar subqueries for writers that build a Core ``INSERT`` and must not spend
-  a round trip (``run_node_outputs`` is written on every node completion).
+* :func:`resolve_run_owner_team_id` - one ``SELECT`` for writers that need the
+  value in Python (ORM inserts, executemany parameter dicts).
+* :func:`run_owner_team_id_subquery` - a scalar subquery for writers that build a
+  Core ``INSERT`` and must not spend a round trip (``run_node_outputs`` is
+  written on every node completion).
 
-All are transaction-scoped reads of ``runs`` and therefore see the row under the
+Both are transaction-scoped reads of ``runs`` and therefore see the row under the
 caller's RLS organisation context, exactly like the write they feed. A missing
 run yields ``NULL`` (the FK on the child then rejects the insert, as it does
-today), never a fabricated owner or marker.
+today), never a fabricated owner.
 """
 
 from __future__ import annotations

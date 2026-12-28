@@ -216,7 +216,6 @@ class TestRecordResolvedInputs:
 
     @pytest.mark.anyio
     async def test_stamps_legacy_marker_from_the_parent_run(self, session: AsyncSession) -> None:
-        """ADR 070 Phase 1B: the audit row copies the parent run's marker."""
         run_id = uuid.uuid4()
         async with session.begin():
             session.add(

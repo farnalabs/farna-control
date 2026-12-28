@@ -1,5 +1,3 @@
-"""Tests for the shared parent-run ownership resolution helpers (ADR 070 Phase 1B)."""
-
 from __future__ import annotations
 
 import uuid

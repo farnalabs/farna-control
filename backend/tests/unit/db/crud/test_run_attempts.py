@@ -177,12 +177,6 @@ class TestStartAttempt:
         assert other_attempt.owner_team_id is None
 
     async def test_owner_unresolved_is_stamped_from_the_run(self, maker: async_sessionmaker[AsyncSession]) -> None:
-        """ADR 070 Phase 1B: the attempt copies the parent run's legacy marker.
-
-        A team-owned parent's ``owner_unresolved`` is NULL, so the child stays
-        NULL; a legacy-unowned parent (``owner_unresolved = TRUE``) produces a
-        marked child in the same read that stamps ``owner_team_id``.
-        """
         team_id = uuid.uuid4()
         async with maker() as session:
             await session.execute(text("INSERT INTO teams (id) VALUES (:id)"), {"id": team_id.hex})

@@ -1,21 +1,3 @@
-"""ADR 070 Phase 1B PR1 - owner_unresolved child backfill on real Postgres.
-
-Proves, against a real database and the REAL Alembic chain:
-
-* 0407 adds a nullable boolean ``owner_unresolved`` to ``run_attempts``,
-  ``run_node_outputs`` and ``run_evidence``;
-* the backfill marks only children of legacy-unowned parent runs
-  (``runs.owner_unresolved = TRUE``): children of a run whose parent has a team
-  are untouched, and children of a proven org-level run stay NULL;
-* a second backfill run changes nothing (idempotent);
-* the downgrade drops the three columns.
-
-The fixture applies the chain to ``0406_break_glass_function_ownership`` (the
-state a real install is in immediately before this change), seeds legacy,
-team-owned and org-level parent runs plus children of each, then upgrades to
-0407.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -72,7 +54,6 @@ def _with_credentials(database_url: str, user: str, password: str) -> str:
 
 @pytest.fixture
 def pre_change_db(monkeypatch: pytest.MonkeyPatch):
-    """A real Postgres migrated to 0405. Yields the superuser sync URL and config."""
     pg = PostgresContainer("postgres:16-alpine")
     pg.start()
     raw = pg.get_connection_url().replace("postgresql://", "postgresql+asyncpg://", 1).replace("psycopg2", "asyncpg")
@@ -212,14 +193,10 @@ def test_0407_backfills_legacy_children_and_downgrades_cleanly(pre_change_db) ->
 
         for table in _CHILD_TABLES:
             assert "owner_unresolved" in _column_names(engine, table), table
-            # Legacy parent's child is marked TRUE.
             assert _markers(engine, table, seed.legacy_run) == {True}, table
-            # A parent run with a team is never touched, and a proven org-level
-            # run's child stays NULL.
             assert _markers(engine, table, seed.team_run) == {None}, table
             assert _markers(engine, table, seed.org_level_run) == {None}, table
 
-        # The backfill is idempotent: a second run changes nothing and reports 0.
         module = _load_migration()
         with engine.begin() as bind:
             counts = module._backfill_legacy_children(bind)

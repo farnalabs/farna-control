@@ -195,11 +195,6 @@ async def test_completion_writer_copies_parent_legacy_marker(
     sqlite_engine: AsyncEngine,
     sqlite_sessionmaker: async_sessionmaker[AsyncSession],
 ) -> None:
-    """ADR 070 Phase 1B: a newly created completion row copies the parent's marker.
-
-    A team-owned parent's ``owner_unresolved`` is NULL; a legacy-unowned parent
-    produces a marked completion row in the same transaction.
-    """
     team_run_id = uuid.uuid4()
     legacy_run_id = uuid.uuid4()
     async with sqlite_sessionmaker() as session, session.begin():
