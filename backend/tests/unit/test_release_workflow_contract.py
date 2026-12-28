@@ -4251,16 +4251,15 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
     # never a clock comparison) and awaits its conclusion, bounded to an hour.
     # A failed baseline snapshot must fail the step, never fall back to an
     # empty baseline that would match an older run.
+    assert "set -euo pipefail" in scripts
     assert "gh run list" in scripts
     assert "gh run view" in scripts
-    assert "before_ids" in scripts
-    assert "status" in scripts
-    assert "conclusion" in scripts
-    assert "3600" in scripts
     assert 'if [ "$status" = "completed" ]; then' in scripts
     assert 'if [ "$conclusion" != "success" ]; then' in scripts
-    baseline_block = scripts.split("before_ids=", 1)[1].split("args=(", 1)[0]
-    assert "|| true" not in baseline_block, "a failed baseline snapshot must fail the step, never fall back to an empty baseline"
+    assert "deadline=$(( $(date -u +%s) + 3600 ))" in scripts
+    baseline = re.search(r'before_ids="\$\(gh run list[^)]*\)"', scripts)
+    assert baseline is not None, "the pre-dispatch baseline snapshot must be present"
+    assert "|| true" not in baseline.group(0), "a failed baseline snapshot must fail the step, never fall back to an empty baseline"
 
     # The direct-dispatch publish path stays available on bundle-release.yml
     # and the script stays as the recovery for an already-promoted version.
@@ -4268,18 +4267,19 @@ def test_release_unified_publishes_the_bundle_on_promote() -> None:
     assert "bundle-release.yml" in BUNDLE_PUBLISH_SCRIPT.read_text(encoding="utf-8")
 
 
-def test_only_the_cut_and_rehearsal_paths_call_bundle_release_as_a_reusable_workflow() -> None:
+def test_release_unified_reusable_bundle_callers_are_cut_and_dry_run_only() -> None:
     """Keep promote dispatch-only after the reusable wiring was reverted.
 
     FAR-3108: the nested reusable-workflow promote wiring was added by #4102
     and release-unified.yml failed to start (startup_failure, zero jobs), so it
     was reverted. A blanket "no reusable call anywhere" guard cannot hold
     because the cut/recut (`bundle`) and rehearsal (`dry-run-bundle`) paths are
-    legitimate pre-existing reusable calls. So pin the precise invariant
-    instead: the reusable `bundle-release.yml` callers are exactly the two
-    paths that predate the regression, they stay build-only, and every caller
-    passes only declared inputs and required secrets. The promote path is NOT
-    among them.
+    legitimate pre-existing reusable calls. So pin the precise release-unified
+    invariant instead: its reusable `bundle-release.yml` callers are exactly
+    those two paths, they stay build-only, and both pass only declared inputs
+    and required secrets. The promote path is NOT among them. Other workflows
+    also call bundle-release.yml; the sibling test_workflow_call_inputs.py owns
+    the repo-wide `with:` input contract.
     """
     workflow = _release_workflow()
     jobs = workflow["jobs"]
@@ -4288,18 +4288,17 @@ def test_only_the_cut_and_rehearsal_paths_call_bundle_release_as_a_reusable_work
     assert bundle_reusable_callers == {"bundle", "dry-run-bundle"}
 
     bundle_call = _triggers(_bundle_workflow())["workflow_call"]
-    declared_inputs = set(bundle_call["inputs"])
     declared_secrets = bundle_call["secrets"]
-    required_secrets = {name for name, spec in declared_secrets.items() if spec.get("required") is True}
+    required_secrets = {name for name, spec in declared_secrets.items() if isinstance(spec, dict) and spec.get("required") is True}
 
     for job_id in bundle_reusable_callers:
         job = jobs[job_id]
         overridden = dict(job.get("with") or {})
-        undeclared_inputs = set(overridden) - declared_inputs
-        assert not undeclared_inputs, f"{job_id} passes undeclared bundle-release.yml inputs: {sorted(undeclared_inputs)}"
         publish = overridden.get("publish_release")
         assert publish is not True, f"{job_id} must stay build-only; publish_release belongs to the promote-bundle dispatch"
-        supplied_secrets = dict(job.get("secrets") or {})
+        secrets_block = job.get("secrets")
+        assert isinstance(secrets_block, dict), f"{job_id} must pass bundle-release.yml secrets as an explicit mapping"
+        supplied_secrets = dict(secrets_block)
         undeclared_secrets = set(supplied_secrets) - set(declared_secrets)
         assert not undeclared_secrets, f"{job_id} passes undeclared bundle-release.yml secrets: {sorted(undeclared_secrets)}"
         missing_secrets = required_secrets - set(supplied_secrets)
