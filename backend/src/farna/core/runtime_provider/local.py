@@ -314,6 +314,28 @@ def _is_logical_path_value(value: str, *, host_backed: bool) -> bool:
     return bool(host_backed and (value == WORKSPACE_MOUNT or value.startswith(WORKSPACE_MOUNT + "/")))
 
 
+def _is_logical_env_path(value: str, normalized: str, *, host_backed: bool) -> bool:
+    return _is_logical_path_value(normalized, host_backed=host_backed) or _is_logical_path_value(value.replace("\\", "/"), host_backed=host_backed)
+
+
+def _map_sandbox_env_value(
+    value: str,
+    *,
+    workspace_dir: str,
+    control_dir: str | None,
+    input_roots: dict[str, str],
+) -> str:
+    normalized = _normalise_logical_path(value)
+    if _is_logical_env_path(value, normalized, host_backed=control_dir is not None):
+        input_mapped = _map_registered_input_value(normalized, workspace_dir, input_roots)
+        if input_mapped is not None:
+            return input_mapped
+        return _resolve_workspace_path(workspace_dir, normalized, control_dir=control_dir)
+    if normalized != value and _is_logical_path_value(normalized, host_backed=True):
+        return normalized
+    return value
+
+
 def _map_registered_input_value(value: str, workspace_dir: str, input_roots: dict[str, str]) -> str | None:
     normalized = _normalise_logical_path(value)
     if is_reserved_control_path(normalized):
@@ -990,18 +1012,16 @@ class LocalRuntimeProvider(RuntimeProvider):
         selected host-folder subdirectories before the control-root mapping
         applies, and ``FARNA_CONTROL_WORKSPACE_DIR`` is injected when absent so
         the run environment carries the workspace root like the Docker runner.
+        String values are normalised before the logical-prefix check, so
+        backslash-separated and dot-segment forms match their canonical
+        forward-slash spellings.
         """
         workspace_dir = self._require_workspace(provider_ref)
         control_dir = self._control_dirs.get(provider_ref)
         input_roots = dict(self._registered_input_roots(provider_ref)) if control_dir is not None else {}
         mapped: dict[str, str] = {}
         for key, value in env.items():
-            if isinstance(value, str) and _is_logical_path_value(value, host_backed=control_dir is not None):
-                normalized_value = _normalise_logical_path(value)
-                input_mapped = _map_registered_input_value(normalized_value, workspace_dir, input_roots)
-                mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, normalized_value, control_dir=control_dir)
-            else:
-                mapped[key] = value
+            mapped[key] = _map_sandbox_env_value(value, workspace_dir=workspace_dir, control_dir=control_dir, input_roots=input_roots) if isinstance(value, str) else value
         if control_dir is not None:
             mapped.setdefault(WORKSPACE_DIR_ENV, str(Path(workspace_dir).resolve()))
         return mapped

@@ -2488,7 +2488,7 @@ import {
   codePointLength,
   findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
 } from '../composables/legacyHitlIssues'
-import { formatApiError, isFeatureRequiredProblem, throwOnError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
 
 import FormDialog from '../components/shared/FormDialog.vue'
@@ -2551,6 +2551,7 @@ import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelin
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
 import { narrowValueMap, onTextInput, textValue } from './parameterValues'
 import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
+import { usePipelineEditorPipelineSettings } from '../composables/usePipelineEditorPipelineSettings'
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -2863,18 +2864,7 @@ watch(runPrompt, () => {
   }
 })
 
-const maxDurationInput = ref<number | undefined>(undefined)
-// FAR-1163: pipeline autonomy ceiling. null = inherit (effective ceiling is
-// the pipeline's default_autonomy_level).
-const maxAutonomyInput = ref<string | null>(null)
-
-// FAR-1182: monthly spend circuit breaker. '' = disabled (null on the API).
-const circuitBreakerInput = ref<string | number>('')
-const resettingCircuitBreaker = ref(false)
-const { orgRole, isSystemAdmin, isOperator } = useCurrentUser()
-// Mirrors the backend reset gate: POST /admin/costs/circuit-breaker/{id}/reset
-// requires the org-admin `cost.manage` permission (no plan gate).
-const canResetCircuitBreaker = computed(() => orgRole.value === 'admin')
+const { isSystemAdmin, isOperator } = useCurrentUser()
 // FAR-2855: which write controls this role may use. `graphReadOnly` is the one
 // switch for everything that changes the graph: the historic view is read-only
 // for everyone, the latest view for a role without `pipeline.graph.update`.
@@ -2889,99 +2879,37 @@ const {
 } = usePipelineEditorPermissions()
 const graphReadOnly = computed(() => isViewing.value || !canEditGraph.value)
 
-// FAR-1257: per-pipeline HITL review window override (seconds; 60..604800).
-// '' = no override (inherit the org default). Empty on save sends an explicit
-// null so the backend's exclude_unset path CLEARS the column rather than
-// leaving it untouched.
-const HITL_WINDOW_MIN_SECONDS = 60
-const HITL_WINDOW_MAX_SECONDS = 604800
-const hitlReviewWindowInput = ref<string | number>('')
-
-function syncHitlReviewWindowFromPipeline() {
-  const stored = (pipeline.value as { hitl_review_window_seconds?: number | null } | null)?.hitl_review_window_seconds
-  hitlReviewWindowInput.value = stored ?? ''
-}
-
-async function updateHitlReviewWindow() {
-  if (!canUpdatePipeline.value) return
-  const raw = String(hitlReviewWindowInput.value ?? '').trim()
-  let seconds: number | null
-  if (raw === '') {
-    seconds = null
-  } else {
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < HITL_WINDOW_MIN_SECONDS || parsed > HITL_WINDOW_MAX_SECONDS) {
-      saveGraphError.value = t('views.PipelineEditorView.hitl_review_window_out_of_range', {
-        min: HITL_WINDOW_MIN_SECONDS,
-        max: HITL_WINDOW_MAX_SECONDS,
-      })
-      // Never display a value the server would reject — restore the stored one.
-      syncHitlReviewWindowFromPipeline()
-      return
-    }
-    seconds = parsed
-  }
-  try {
-    await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { hitl_review_window_seconds: seconds },
-      signal,
-    }))
-    if (pipeline.value) pipeline.value.hitl_review_window_seconds = seconds
-    hitlReviewWindowInput.value = seconds ?? ''
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.hitl_review_window_update_failed', { error: formatApiError(e) })
-    syncHitlReviewWindowFromPipeline()
-  }
-}
-
-// FAR-1883: per-pipeline capacity-queue timeout (seconds; 1..604800).
-// '' = never (the default - a capacity-queued run waits indefinitely). Empty
-// on save sends an explicit null so the backend's exclude_unset path CLEARS
-// the column rather than leaving it untouched.
-const QUEUE_TIMEOUT_MIN_SECONDS = 1
-const QUEUE_TIMEOUT_MAX_SECONDS = 604800
-const queueTimeoutInput = ref<string | number>('')
-
-function syncQueueTimeoutFromPipeline() {
-  const stored = (pipeline.value as { queue_timeout_seconds?: number | null } | null)?.queue_timeout_seconds
-  queueTimeoutInput.value = stored ?? ''
-}
-
-async function updateQueueTimeout() {
-  if (!canUpdatePipeline.value) return
-  const raw = String(queueTimeoutInput.value ?? '').trim()
-  let seconds: number | null
-  if (raw === '') {
-    seconds = null
-  } else {
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < QUEUE_TIMEOUT_MIN_SECONDS || parsed > QUEUE_TIMEOUT_MAX_SECONDS) {
-      saveGraphError.value = t('views.PipelineEditorView.queue_timeout_out_of_range', {
-        min: QUEUE_TIMEOUT_MIN_SECONDS,
-        max: QUEUE_TIMEOUT_MAX_SECONDS,
-      })
-      // Never display a value the server would reject - restore the stored one.
-      syncQueueTimeoutFromPipeline()
-      return
-    }
-    seconds = parsed
-  }
-  try {
-    await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { queue_timeout_seconds: seconds },
-      signal,
-    }))
-    if (pipeline.value) pipeline.value.queue_timeout_seconds = seconds
-    queueTimeoutInput.value = seconds ?? ''
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.queue_timeout_update_failed', { error: formatApiError(e) })
-    syncQueueTimeoutFromPipeline()
-  }
-}
+const {
+  maxDurationInput,
+  updateMaxDuration,
+  circuitBreakerInput,
+  resettingCircuitBreaker,
+  canResetCircuitBreaker,
+  updateCircuitBreakerThreshold,
+  resetCircuitBreaker,
+  maxAutonomyInput,
+  maxAutonomyOptions,
+  updateMaxAutonomyLevel,
+  hitlReviewWindowInput,
+  updateHitlReviewWindow,
+  syncHitlReviewWindowFromPipeline,
+  queueTimeoutInput,
+  updateQueueTimeout,
+  syncQueueTimeoutFromPipeline,
+  ownerTeamInput,
+  ownerTeamSelectOptions,
+  ownerTeamError,
+  ownerTeamStatus,
+  teamNamesById,
+  syncOwnerTeamFromPipeline,
+  loadOwnerTeamsIfEntitled,
+  updateOwnerTeam,
+} = usePipelineEditorPipelineSettings({
+  pipelineId,
+  pipeline,
+  canUpdatePipeline,
+  saveGraphError,
+})
 
 // FAR-1257: does ANYONE own this pipeline? A human-only gate with no required
 // team on an unowned pipeline has no assignable reviewer — it can only age out
@@ -4056,216 +3984,9 @@ async function handleDelete() {
   }
 }
 
-async function updateMaxDuration() {
-  if (!canUpdatePipeline.value) return
-  const val = maxDurationInput.value && maxDurationInput.value > 0 ? maxDurationInput.value : undefined
-  try {
-    await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { max_duration_seconds: val },
-      signal,
-    }))
-    if (pipeline.value) pipeline.value.max_duration_seconds = val
-    saveGraphError.value = null
-  } catch (e) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_update_max_duration', { error: formatApiError(e) })
-  }
-}
-
-async function updateCircuitBreakerThreshold() {
-  if (!canUpdatePipeline.value) return
-  const raw = circuitBreakerInput.value
-  const empty = raw === '' || raw === null || raw === undefined
-  const parsed = empty ? null : Number(raw)
-  if (parsed !== null && (!Number.isFinite(parsed) || parsed <= 0)) {
-    saveGraphError.value = t('views.PipelineEditorView.spend_circuit_breaker_invalid')
-    return
-  }
-  try {
-    const { data } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { circuit_breaker_threshold: parsed },
-      signal,
-    }))
-    if (pipeline.value) pipeline.value.circuit_breaker_threshold = data?.circuit_breaker_threshold ?? parsed
-    circuitBreakerInput.value = data?.circuit_breaker_threshold ?? parsed ?? ''
-    saveGraphError.value = null
-  } catch (e) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_update_spend_circuit_breaker', { error: formatApiError(e) })
-  }
-}
-
-async function resetCircuitBreaker() {
-  if (!canResetCircuitBreaker.value) return
-  resettingCircuitBreaker.value = true
-  try {
-    await withTimeout((signal) => api.POST('/api/v1/admin/costs/circuit-breaker/{pipeline_id}/reset', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }))
-    if (pipeline.value) {
-      pipeline.value.circuit_breaker_tripped = false
-      pipeline.value.circuit_breaker_tripped_at = null
-    }
-    saveGraphError.value = null
-  } catch (e) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_reset_circuit_breaker', { error: formatApiError(e) })
-  } finally {
-    resettingCircuitBreaker.value = false
-  }
-}
-
-async function updateMaxAutonomyLevel(selected: unknown) {
-  if (!canUpdatePipeline.value) return
-  // The control emits a level string (or null); narrow explicitly so an object
-  // can never stringify into "[object Object]" as a level value.
-  const raw = typeof selected === 'string' ? selected : ''
-  const val = raw === '' ? null : raw
-  maxAutonomyInput.value = val
-  try {
-    const { error, response } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { max_autonomy_level: val },
-      signal,
-    }))
-    if (error) {
-      // A 422 means the ceiling is below the pipeline's default level.
-      saveGraphError.value = response?.status === 422
-        ? t('views.PipelineEditorView.max_autonomy_below_default', { error: formatApiError(error) })
-        : t('views.PipelineEditorView.failed_to_update_max_autonomy', { error: formatApiError(error) })
-      // The optimistic set above must not outlive a failed PATCH — restore the
-      // control to the persisted value (pipeline.value was never updated).
-      maxAutonomyInput.value = pipeline.value?.max_autonomy_level ?? null
-      return
-    }
-    if (pipeline.value) pipeline.value.max_autonomy_level = val
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_update_max_autonomy', { error: formatApiError(e) })
-    // Timeout / network failure: same revert — never display a value the
-    // server rejected.
-    maxAutonomyInput.value = pipeline.value?.max_autonomy_level ?? null
-  }
-}
-
-// FAR-2279: owner team. The select is the only send site: "" sends an
-// explicit null (org-wide), a team id assigns it. The server re-validates team
-// membership and the environment-profile binding, so a refusal reverts the
-// control and shows an alert rather than failing silently.
-const ownerTeamInput = ref('')
-const ownerTeams = ref<Array<{ id: string; name: string }>>([])
-const ownerTeamLoadError = ref<string | null>(null)
-const ownerTeamUpdateError = ref<string | null>(null)
-const ownerTeamStatus = ref<string | null>(null)
-
-const ownerTeamOptions = computed(() => {
-  const rows = ownerTeams.value.map((tm) => ({ id: tm.id, label: tm.name }))
-  const current = ownerTeamInput.value
-  if (current && !rows.some((row) => row.id === current)) {
-    rows.unshift({ id: current, label: t('views.PipelineEditorView.owner_team_unavailable') })
-  }
-  return rows
-})
-
-// AppSelect option lists for the editor chrome. Each control was a native
-// <select>; the leading empty entry is the same "none / inherit" choice.
-const maxAutonomyOptions = computed(() => [
-  { value: '', label: t('views.PipelineEditorView.max_autonomy_level_inherit') },
-  { value: 'manual_approval', label: t('views.PipelineEditorView.autonomy_manual_approval') },
-  { value: 'notify_on_complete', label: t('views.PipelineEditorView.autonomy_notify_on_complete') },
-  { value: 'fully_autonomous', label: t('views.PipelineEditorView.autonomy_fully_autonomous') },
-])
-
-const ownerTeamSelectOptions = computed(() => [
-  { value: '', label: t('views.PipelineEditorView.owner_team_none') },
-  ...ownerTeamOptions.value.map((row) => ({ value: row.id, label: row.label })),
-])
-
-// Resolves a HITL gate's team ID to the name only from teams this editor has
-// already loaded, so a node's gate pill never invents or fetches a team name.
-const teamNamesById = computed<Record<string, string>>(() =>
-  Object.fromEntries(ownerTeams.value.map((tm) => [tm.id, tm.name])),
-)
-// Vue Flow renders node cards through `nodeTypes`, which cannot forward
-// arbitrary props, so the extracted cards inject this map instead.
 provide(PIPELINE_TEAM_NAMES_KEY, teamNamesById)
-// The node cards also inject the editor's loaded connectors so a bound node's
-// semantic badge can resolve the connector's allowed operations.
 provide(PIPELINE_CONNECTORS_KEY, connectors)
-
-const ownerTeamError = computed(() => {
-  if (ownerTeamUpdateError.value) return ownerTeamUpdateError.value
-  // FAR-2855: a list that cannot be read only matters to someone choosing from
-  // it; a read-only user still sees the stored value.
-  if (ownerTeamLoadError.value && canUpdatePipeline.value) {
-    return t('views.PipelineEditorView.owner_team_load_failed', { error: ownerTeamLoadError.value })
-  }
-  return null
-})
-
-function syncOwnerTeamFromPipeline() {
-  const stored = (pipeline.value as { owner_team_id?: string | null } | null)?.owner_team_id
-  ownerTeamInput.value = stored ?? ''
-}
-
-async function loadOwnerTeamsIfEntitled() {
-  if (!planStore.loaded) await planStore.fetchPlan()
-  if (planStore.loaded && !planStore.hasEntitlement('identity')) return
-  try {
-    const { data, error, response } = await api.GET('/api/v1/teams', { params: { query: { page_size: 100 } } })
-    if (error) {
-      if (isFeatureRequiredProblem(error, response)) return
-      ownerTeamLoadError.value = formatApiError(error)
-      return
-    }
-    ownerTeams.value = (data?.items ?? []).map((tm) => ({ id: tm.id, name: tm.name }))
-  } catch (e: unknown) {
-    ownerTeamLoadError.value = formatApiError(e)
-  }
-}
 void loadOwnerTeamsIfEntitled()
-
-function ownerTeamLabelForId(id: string): string {
-  return ownerTeams.value.find((tm) => tm.id === id)?.name ?? id
-}
-
-async function updateOwnerTeam(selected: unknown) {
-  if (!canUpdatePipeline.value) return
-  // The control emits a team id string (or null); narrow explicitly so an
-  // object can never stringify into "[object Object]" as a team id.
-  const raw = typeof selected === 'string' ? selected : ''
-  const val = raw === '' ? null : raw
-  ownerTeamInput.value = raw
-  ownerTeamUpdateError.value = null
-  ownerTeamStatus.value = null
-  try {
-    const { data, error } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { owner_team_id: val },
-      signal,
-    }))
-    if (error) {
-      ownerTeamUpdateError.value = t('views.PipelineEditorView.owner_team_update_failed', {
-        error: formatApiError(error),
-      })
-      syncOwnerTeamFromPipeline()
-      return
-    }
-    if (pipeline.value) (pipeline.value as { owner_team_id?: string | null }).owner_team_id = val
-    const rebind = Boolean((data as { connector_rebind_required?: boolean } | undefined)?.connector_rebind_required)
-    ownerTeamStatus.value = val
-      ? t('views.PipelineEditorView.owner_team_set', { label: ownerTeamLabelForId(val) })
-      : t('views.PipelineEditorView.owner_team_cleared')
-    if (rebind) {
-      ownerTeamStatus.value += ' ' + t('views.PipelineEditorView.owner_team_rebind_required')
-    }
-  } catch (e: unknown) {
-    ownerTeamUpdateError.value = t('views.PipelineEditorView.owner_team_update_failed', {
-      error: formatApiError(e),
-    })
-    syncOwnerTeamFromPipeline()
-  }
-}
 
 const environmentProfilesStore = useEnvironmentProfilesStore()
 const showEnvironmentProfileControl = computed(() =>

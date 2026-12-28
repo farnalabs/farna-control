@@ -137,7 +137,7 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
 ## Catalogue naming and prerequisites (FAR-2941)
 
 The shipped catalogue is **thirteen `library_collection` entries among
-sixty-four built-in primitives**. Simplest Workflow is a `workflow` primitive,
+seventy built-in primitives**. Simplest Workflow is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
