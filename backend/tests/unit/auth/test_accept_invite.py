@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_INTERNAL_SERVER_ERROR
 from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.routes.auth import router as auth_router
+from farna.auth.jwt import CLIENT_KIND_BROWSER, create_access_token
+from farna.auth.login_lockout import LockoutVerdict
 from farna.settings import Settings, get_settings
 
 _VALID_32 = "a" * 32
@@ -119,6 +121,28 @@ def _base_patches(invitation: MagicMock) -> dict[str, object]:
     }
 
 
+def _password_proof(*, correct: bool = True) -> dict[str, object]:
+    """Patches for the existing-account password check and its lockout."""
+    return {
+        "authenticate_db_user": MagicMock(return_value=correct),
+        "begin_login_attempt": AsyncMock(return_value=LockoutVerdict(locked=False)),
+        "reset_account_failures": AsyncMock(),
+    }
+
+
+def _signed_in_as(account: MagicMock) -> dict[str, str]:
+    token = create_access_token(
+        "invited@example.com",
+        _VALID_32,
+        organisation_id="",
+        account_id=str(account.id),
+        org_role="",
+        ttl_minutes=5,
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
 def test_accept_invite_creates_account_and_membership(client: TestClient) -> None:
     invitation = _make_invitation()
     patches = _base_patches(invitation)
@@ -203,6 +227,7 @@ def test_accept_invite_existing_account_keeps_password_and_flags(client: TestCli
         "farna.api.routes.auth.__dict__",
         {
             **patches,
+            **_password_proof(),
             "validate_password_strength": MagicMock(),
             "get_account_by_email": AsyncMock(return_value=account),
             "get_membership_by_account_and_org": AsyncMock(return_value=None),
@@ -224,6 +249,7 @@ def test_accept_invite_existing_member_does_not_duplicate_membership(client: Tes
         "farna.api.routes.auth.__dict__",
         {
             **patches,
+            **_password_proof(),
             "validate_password_strength": MagicMock(),
             "get_account_by_email": AsyncMock(return_value=account),
             "get_membership_by_account_and_org": AsyncMock(return_value=MagicMock(deactivated_at=None)),
@@ -250,7 +276,11 @@ def test_accept_invite_passwordless_local_account_is_adopted(client: TestClient)
             "create_membership": AsyncMock(return_value=MagicMock()),
         },
     ):
-        resp = client.post("/api/v1/auth/accept-invite", json={"token": "tok", "password": _STRONG_PASSWORD})
+        resp = client.post(
+            "/api/v1/auth/accept-invite",
+            json={"token": "tok", "password": _STRONG_PASSWORD},
+            headers=_signed_in_as(account),
+        )
     assert resp.status_code == 200
     assert resp.json()["existing_account"] is False
     assert isinstance(account.password_hash, str)
@@ -414,6 +444,7 @@ def test_accept_invite_tombstoned_membership_is_reactivated(client: TestClient) 
         "farna.api.routes.auth.__dict__",
         {
             **patches,
+            **_password_proof(),
             "validate_password_strength": MagicMock(),
             "get_account_by_email": AsyncMock(return_value=account),
             "get_membership_by_account_and_org": AsyncMock(return_value=tombstoned),

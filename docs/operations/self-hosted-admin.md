@@ -168,6 +168,30 @@ command refuses before writing anything; pass `--force` to proceed, exactly as
 with `users add` and `users reset-password`. Add `--data-dir <dir>` when the
 launcher data dir is not the default.
 
+### 2.6 Invitations and Accounts Shared Between Organisations
+
+An account is shared by every organisation it belongs to, and so is its password.
+
+**Accepting an invitation.** A new person chooses a password. Someone who
+already has an account must show it is theirs: enter its current password on the
+accept page, or accept while signed in as that account. Otherwise the request is
+refused (`403`), and repeated wrong passwords count towards the same lockout as
+sign-in. Single sign-on and SCIM accounts join through their identity provider
+instead. A local account that has no password can only accept while signed in as
+it.
+
+**Resetting passwords.** An organisation admin can reset the password of an
+account that belongs only to their organisation. Once the account has a
+membership in any other organisation (including a removed one), only a system
+admin can reset it (`403` otherwise). In the same way, only a system admin can
+use "create user" to set a password on a passwordless account that already
+exists.
+
+**If a member has no password and cannot accept an invitation,** an admin who is
+allowed to reset their password does so; they then enter that temporary password
+on the accept page. An account with no memberships at all can be set up by a
+system admin.
+
 ---
 
 ## 3. Key Recovery

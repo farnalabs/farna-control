@@ -87,8 +87,9 @@ clients.
       flag for forced password change on first login
       <!-- behaviour: auth-07 | tests: backend/tests/unit/auth/test_login_endpoint.py::test_me_reports_must_change_password, backend/tests/unit/api/test_auth_routes_coverage.py::test_me_happy_path_returns_live_role -->
 - [x] Invitation enrollment handles four account-resolution branches: new account,
-      SSO rejection (409), local account without password adopts password, local
-      account with password reports existing_account=true
+      SSO rejection (409), local account without password adopts password (only
+      when signed in as it), local account with password reports
+      existing_account=true (only with its current password or a session of it)
       <!-- behaviour: auth-08 | tests: backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_new_account_creates_membership, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_non_local_account_returns_409, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_passwordless_account_adopts_password, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_existing_local_account_keeps_password -->
 - [x] Password change clears `must_change_password`, invalidates refresh-token
       families, and records an audit event

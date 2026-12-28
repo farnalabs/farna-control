@@ -21,6 +21,7 @@ vi.mock('../composables/useApi', () => ({
 }))
 
 import AcceptInviteView from '../views/AcceptInviteView.vue'
+import { ApiError } from '../lib/api/apiError'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 
 const VALIDATE_PATH = '/api/v1/auth/accept-invite/validate'
@@ -296,5 +297,63 @@ describe('AcceptInviteView', () => {
     // the pending timer rather than leak it.
     wrapper.unmount()
     expect(wrapper.exists()).toBe(false)
+  })
+
+  it('asks for the current password when the server will not enroll an existing account', async () => {
+    window.history.replaceState({}, '', '/accept-invite#token=tok')
+    mockPost.mockRejectedValueOnce(new ApiError('refused', 403))
+    const wrapper = await mountAndWaitForSubmit()
+
+    await fillAndSubmit(wrapper)
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="accept-invite-error"]').text()).toContain('enter its current password')
+    })
+    expect(wrapper.find('[data-testid="accept-invite-confirm"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="accept-invite-password"]').attributes('autocomplete')).toBe('current-password')
+  })
+
+  it('submits a current password without applying the new-password rules', async () => {
+    window.history.replaceState({}, '', '/accept-invite#token=tok')
+    const wrapper = await mountAndWaitForSubmit()
+    await wrapper.find('[data-testid="accept-invite-toggle-existing"]').trigger('click')
+
+    await wrapper.find('form').trigger('submit')
+    expect(wrapper.find('[data-testid="accept-invite-error"]').text()).toContain('Enter your current password')
+    expect(submitCalls()).toHaveLength(0)
+
+    await wrapper.find('[data-testid="accept-invite-password"]').setValue('weak')
+    await wrapper.find('form').trigger('submit')
+
+    await vi.waitFor(() => {
+      expect(submitCalls()).toEqual([[SUBMIT_PATH, { token: 'tok', password: 'weak' }]])
+    })
+  })
+
+  it('returns to the new-password form when the toggle is pressed again', async () => {
+    window.history.replaceState({}, '', '/accept-invite#token=tok')
+    const wrapper = await mountAndWaitForSubmit()
+    const toggle = wrapper.find('[data-testid="accept-invite-toggle-existing"]')
+
+    await toggle.trigger('click')
+    await toggle.trigger('click')
+
+    expect(wrapper.find('[data-testid="accept-invite-confirm"]').exists()).toBe(true)
+  })
+
+  it('shows the joining label while a current password is being checked', async () => {
+    window.history.replaceState({}, '', '/accept-invite#token=tok')
+    mockPost.mockReturnValue(new Promise(() => {}))
+    const wrapper = await mountAndWaitForSubmit()
+    await wrapper.find('[data-testid="accept-invite-toggle-existing"]').trigger('click')
+    const submit = () => wrapper.find('[data-testid="accept-invite-submit"]')
+    expect(submit().text()).toBe('Join')
+
+    await wrapper.find('[data-testid="accept-invite-password"]').setValue('weak')
+    await wrapper.find('form').trigger('submit')
+
+    await vi.waitFor(() => {
+      expect(submit().text()).toBe('Joining...')
+    })
   })
 })
