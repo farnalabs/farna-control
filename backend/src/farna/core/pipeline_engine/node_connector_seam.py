@@ -256,15 +256,7 @@ def _dispatch_arg(
 
 
 def _dispatch_result_to_state(value: Any) -> Any:
-    """Convert a connector action result into plain, JSON-safe state values.
-
-    FAR-1141 / FAR-3489: ``dataclasses.asdict`` recurses ``CIRun`` / ``CIRunLog``
-    / ``ConnectorResult`` into dicts but leaves leaf values that ``json.dumps``
-    cannot encode. Normalise every such leaf so run state stays
-    JSON-serialisable: enum members -> their value (``CIRunStatus`` is a
-    StrEnum), ``datetime`` / ``date`` -> ISO-8601 string, ``UUID`` / ``Path`` /
-    ``Decimal`` -> ``str``, sets / tuples -> list. Never raises.
-    """
+    """Convert a connector action result into plain, JSON-safe state values."""
     if _dc_is_dataclass(value) and not isinstance(value, type):
         return _dispatch_result_to_state(_dc_asdict(value))
     if isinstance(value, dict):
