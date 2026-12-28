@@ -1809,6 +1809,42 @@ def test_coerce_agent_usage_handles_invalid_values() -> None:
     assert _coerce_agent_usage({"input_tokens": 1.5, "output_tokens": 2}) == (1, 2)
 
 
+def test_find_fix_failure_codes_are_registered() -> None:
+    from farna.core.pipeline_engine.error_codes import ERROR_CODE_REGISTRY, map_legacy_code
+
+    codes = [
+        "find_fix_error",
+        "find_fix_validation_failed",
+        "find_fix_invalid_input",
+        "failing_test_did_not_fail",
+        "fix_verification_failed",
+        "budget_exceeded",
+        "publish_failed",
+        "find_fix_branch_safety_refused",
+        "find_fix_credential_scope_exceeded",
+        "find_fix_workspace_unavailable",
+        "find_fix_workspace_invalid",
+        "find_fix_workspace_read_only",
+        "find_fix_workspace_not_allowed",
+        "find_fix_connector_unavailable",
+        "find_fix_connector_forbidden",
+        "find_fix_model_backend_unavailable",
+        "find_fix_model_backend_forbidden",
+        "find_fix_invalid_run_id",
+        "find_fix_git_timeout",
+        "find_fix_git_failed",
+        "find_fix_invalid_branch",
+        "find_fix_prepare_failed",
+        "find_fix_wrong_branch",
+        "find_fix_nothing_to_commit",
+        "find_fix_commit_failed",
+        "find_fix_recovery_error",
+    ]
+    for code in codes:
+        assert code in ERROR_CODE_REGISTRY
+        assert map_legacy_code(code) == code
+
+
 async def test_paginated_existing_pr_and_branch_lookup() -> None:
     request = _input()
     branch = _branch_for(request)
