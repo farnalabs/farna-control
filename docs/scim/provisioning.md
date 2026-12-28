@@ -49,6 +49,31 @@ a multi-tenant or shared-deployment feature.
 - There is no SCIM admin UI. Provisioning is driven entirely by the identity
   provider.
 
+## Protected accounts
+
+SCIM does not take over accounts it should not control.
+
+| Request | Target account | Result |
+|---|---|---|
+| `POST /Users` | A system admin | `409` `uniqueness`, no change |
+| `POST /Users` | A local-password account that is not a member of the target organisation | `409` `uniqueness`, no change |
+| `PUT`, `PATCH`, `DELETE /Users/{id}` | A system admin | `403`, no change |
+
+The `409` is the same response as any other `userName` collision. Each refusal
+is recorded in the audit log with the reason `system_admin_protected` or
+`local_account_protected`. System admins who are members stay readable and can
+still be added to or removed from SCIM groups. This changes their team
+membership and can change their team role: a group replace (`PUT`) re-adds each
+member as `viewer`. A `PUT` or `PATCH` on a system admin returns `403` even when
+it would change nothing, so an identity provider may report a sync error for
+that user. To deprovision a system admin, remove the system admin grant first.
+
+Accepting an invite link cannot reactivate a system admin's deactivated
+membership.
+
+Accounts created by SCIM or SSO without a local password, existing members, and
+re-creating a user after `DELETE` work as before.
+
 ## Enabling the surface
 
 The router is mounted only when all of the following hold:
