@@ -411,6 +411,24 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
               licence: 'PostgreSQL',
               licence_links: [{ licence: 'PostgreSQL', url: 'javascript:alert(1)' }],
             }),
+            component({
+              id: 'queue',
+              name: 'Queue',
+              licence: 'Queue',
+              licence_links: [{ licence: 'Queue', url: '' }],
+            }),
+            component({
+              id: 'worker',
+              name: 'Worker',
+              licence: 'Worker',
+              licence_links: [{ licence: 'Worker', url: null }],
+            }),
+            component({
+              id: 'runner_service',
+              name: 'Runner service',
+              licence: 'Runner service',
+              licence_links: null,
+            }),
           ],
         }),
       ),
@@ -426,8 +444,15 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
     expect(router.get('[data-testid="components-item-licence"]').text()).toBe('MIT (wrapped gateway); BUSL-1.1 (wrapper)')
     expect(links.every((link) => link.attributes('rel') === 'noopener noreferrer')).toBe(true)
 
-    const postgres = wrapper.get('[data-testid="components-item-postgres"]')
-    expect(postgres.find('[data-testid="components-item-licence-link"]').exists()).toBe(false)
-    expect(postgres.get('[data-testid="components-item-licence"]').text()).toBe('PostgreSQL')
+    for (const [id, licence] of [
+      ['postgres', 'PostgreSQL'],
+      ['queue', 'Queue'],
+      ['worker', 'Worker'],
+      ['runner_service', 'Runner service'],
+    ] as const) {
+      const item = wrapper.get(`[data-testid="components-item-${id}"]`)
+      expect(item.find('[data-testid="components-item-licence-link"]').exists()).toBe(false)
+      expect(item.get('[data-testid="components-item-licence"]').text()).toBe(licence)
+    }
   })
 })
