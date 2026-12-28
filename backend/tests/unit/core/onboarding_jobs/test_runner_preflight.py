@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
@@ -24,6 +23,7 @@ from farna.core.onboarding_jobs.preflight import (
     RunnerPreflightRequest,
     build_runner_preflight,
 )
+from farna.db.bundled_runner_template import BUNDLED_RUNNER_CAPABILITIES
 from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -68,6 +68,7 @@ async def _seed(
     profile_status: str = "active",
     model_status: str = "active",
     image_ref: str | None = None,
+    profile_name: str = "Selected runner",
 ) -> None:
     session.add(Organisation(id=_ORG, name="Preflight org", slug=f"preflight-{uuid.uuid4().hex[:8]}"))
     session.add(Account(id=_ACCOUNT, email="preflight@example.com", display_name="Preflight"))
@@ -76,12 +77,12 @@ async def _seed(
         EnvironmentProfile(
             id=_PROFILE,
             organisation_id=_ORG,
-            name="Selected runner",
+            name=profile_name,
             provider_type=provider_type,
             account_id=_ACCOUNT,
             visibility="org",
             status=profile_status,
-            capabilities_json=capabilities_json or [],
+            capabilities_json=capabilities_json if capabilities_json is not None else list(BUNDLED_RUNNER_CAPABILITIES),
             image_ref=image_ref,
             config_json=config_json or {},
         )
@@ -131,6 +132,7 @@ async def _run_preflight(
     model_status: str = "active",
     image_ref: str | None = None,
     probe_rows: list[object] | None = None,
+    profile_name: str = "Selected runner",
 ) -> object:
     maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
     async with maker() as session, session.begin():
@@ -144,6 +146,7 @@ async def _run_preflight(
             profile_status=profile_status,
             model_status=model_status,
             image_ref=image_ref,
+            profile_name=profile_name,
         )
     req = request or RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX)
     rows = probe_rows if probe_rows is not None else [SimpleNamespace(engine_reachable=True, images_present=True, probed_at=datetime.now(UTC))]
@@ -222,7 +225,7 @@ async def test_preflight_ready_for_configured_runner(engine: AsyncEngine, tmp_pa
     assert response.workspace == {"selected": True, "folder_id": str(_FOLDER), "name": "Project", "read_only": False, "is_default": False}
     assert response.model["id"] == str(_MODEL)
     assert response.model["status"] == "active"
-    assert response.source == {"ref": "main", "sha": "abc123"}
+    assert response.source == {"ref": "main", "sha": "abc123", "state": "supplied_unverified"}
     assert str(folder) not in response.model_dump_json()
 
 
@@ -296,6 +299,50 @@ async def test_preflight_refuses_unapproved_capability(engine: AsyncEngine) -> N
     )
     assert response.state == "refused"
     assert response.error_code == "capability_not_approved"
+    assert response.missing_capabilities == ["merge"]
+
+
+async def test_preflight_refuses_otherwise_ready_profile_missing_job_capability(engine: AsyncEngine) -> None:
+    response = await _run_preflight(
+        engine,
+        capabilities_json=[],
+        request=RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX),
+    )
+    assert response.state == "refused"
+    assert response.error_code == "capability_not_approved"
+    assert response.missing_capabilities == ["harness:opencodev1"]
+
+
+async def test_preflight_refuses_job_requested_without_required_credential_scope(engine: AsyncEngine) -> None:
+    response = await _run_preflight(
+        engine,
+        request=RunnerPreflightRequest(
+            profile_id=_PROFILE,
+            job=JobKind.FIND_AND_FIX,
+            credential_scopes=["push"],
+        ),
+    )
+    assert response.state == "refused"
+    assert response.error_code == "capability_not_approved"
+    assert response.missing_capabilities == ["repository.read"]
+
+
+async def test_preflight_defaults_credential_scopes_from_the_job_policy(engine: AsyncEngine) -> None:
+    response = await _run_preflight(
+        engine,
+        request=RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.REVIEW_A_PR),
+    )
+    assert response.state == "ready"
+
+
+def test_preflight_rejects_malformed_source_shape() -> None:
+    with pytest.raises(ValueError, match="commit SHA"):
+        RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX, source_sha="not-hex")
+    with pytest.raises(ValueError, match="repository ref"):
+        RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX, source_ref="bad ref")
+    empty_source = RunnerPreflightRequest(profile_id=_PROFILE, job=JobKind.FIND_AND_FIX, source_ref=None, source_sha=None)
+    assert empty_source.source_ref is None
+    assert empty_source.source_sha is None
 
 
 async def test_preflight_refuses_unavailable_model(engine: AsyncEngine) -> None:
@@ -512,16 +559,28 @@ def test_preflight_ready_route_does_not_audit_a_refusal(client: TestClient) -> N
 async def test_preflight_refuses_docker_workspace_folder_inaccessible_to_runner(engine: AsyncEngine, tmp_path: Path) -> None:
     folder = tmp_path / "private"
     folder.mkdir()
-    folder.chmod(0o700)
-    if os.getuid() == 1001:
-        pytest.skip("uid 1001 owns the fixture; access check cannot be made to fail")
+    with patch("farna.core.workspace_selection._docker_runner_can_access", return_value=False):
+        response = await _run_preflight(
+            engine,
+            config_json={"workspace_folder_id": str(_FOLDER)},
+            folder_path=str(folder),
+        )
+    assert response.state == "refused"
+    assert response.error_code == "workspace_folder_not_accessible_to_runner"
+
+
+async def test_preflight_accepts_runner_profile_name_containing_a_comma(engine: AsyncEngine, tmp_path: Path) -> None:
+    folder = tmp_path / "comma-name"
+    folder.mkdir()
+    folder.chmod(0o777)
     response = await _run_preflight(
         engine,
         config_json={"workspace_folder_id": str(_FOLDER)},
         folder_path=str(folder),
+        profile_name="Runner, One",
     )
-    assert response.state == "refused"
-    assert response.error_code == "workspace_folder_not_accessible_to_runner"
+    assert response.state == "ready"
+    assert response.runner == "Runner, One"
 
 
 async def test_dispatch_workspace_validation_refuses_missing_org_context(engine: AsyncEngine) -> None:

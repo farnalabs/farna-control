@@ -583,9 +583,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
     },
     {
-        # FAR-3568 added the onboarding runner preflight. A live call needs a
-        # seeded runner profile + allowlisted folder, so the wire shape is
-        # pinned deterministically against ``RunnerPreflightResponse``.
         "path": "/api/v1/onboarding/runner-preflight",
         "method": "post",
         "operation_id": "runner_preflight_api_v1_onboarding_runner_preflight_post",
@@ -2090,7 +2087,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "capabilities": ["workspace.exec"],
         "missing_capabilities": [],
-        "source": {"ref": "main", "sha": "abc123"},
+        "source": {"ref": "main", "sha": "abc123", "state": "supplied_unverified"},
         "model": {"id": "00000000-0000-0000-0000-000000000033", "status": "active", "provider": "openai"},
         "error_code": None,
         "detail": None,

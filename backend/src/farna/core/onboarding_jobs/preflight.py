@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.first_run.readiness import resolve_runner_readiness
-from farna.core.onboarding_jobs.contracts import CredentialScopeError, JobKind, validate_credential_scopes
+from farna.core.onboarding_jobs.contracts import (
+    CredentialScopeError,
+    JobKind,
+    required_capabilities_for,
+    required_credential_scopes_for,
+    validate_credential_scopes,
+)
 from farna.core.runtime_provider import configured_runner_providers
 from farna.core.runtime_provider.process_sandbox import local_runner_status
 from farna.core.workspace_allowlist import get_runner_workspace_folder
@@ -40,6 +47,11 @@ NAME_KEY = "name"
 IS_DEFAULT_KEY = "is_default"
 ID_KEY = "id"
 ACTIVE_VALUE = "active"
+SOURCE_STATE_KEY = "state"
+SOURCE_STATE_SUPPLIED = "supplied_unverified"
+SOURCE_REF_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
+SOURCE_SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{4,64}$")
+CAPABILITY_NOT_APPROVED = "capability_not_approved"
 
 
 class RunnerPreflightRequest(BaseModel):
@@ -51,6 +63,24 @@ class RunnerPreflightRequest(BaseModel):
     source_ref: str | None = None
     source_sha: str | None = None
     model_backend_id: uuid.UUID | None = None
+
+    @field_validator("source_ref")
+    @classmethod
+    def _validate_source_ref(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not SOURCE_REF_PATTERN.fullmatch(value) or ".." in value or value.endswith(("/", ".")):
+            raise ValueError("source_ref must be a repository ref name")
+        return value
+
+    @field_validator("source_sha")
+    @classmethod
+    def _validate_source_sha(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not SOURCE_SHA_PATTERN.fullmatch(value):
+            raise ValueError("source_sha must be a 4-64 character hexadecimal commit SHA")
+        return value
 
 
 class RunnerPreflightResponse(BaseModel):
@@ -68,6 +98,12 @@ class RunnerPreflightResponse(BaseModel):
     detail: str | None = None
 
 
+def _source_summary(request: RunnerPreflightRequest) -> dict[str, str | None]:
+    if request.source_ref is None and request.source_sha is None:
+        return {"ref": None, "sha": None}
+    return {"ref": request.source_ref, "sha": request.source_sha, SOURCE_STATE_KEY: SOURCE_STATE_SUPPLIED}
+
+
 def _refused(
     request: RunnerPreflightRequest,
     profile: EnvironmentProfile | None,
@@ -75,7 +111,9 @@ def _refused(
     detail: str,
     *,
     capabilities: Iterable[str] = (),
+    missing_capabilities: Iterable[str] = (),
 ) -> RunnerPreflightResponse:
+    missing = sorted({str(value).strip() for value in missing_capabilities if str(value).strip()})
     return RunnerPreflightResponse(
         state="refused",
         profile_id=profile.id if profile is not None else request.profile_id,
@@ -84,7 +122,8 @@ def _refused(
         runner=profile.name if profile is not None else "",
         workspace={},
         capabilities=sorted(capabilities),
-        source={"ref": request.source_ref, "sha": request.source_sha},
+        missing_capabilities=missing,
+        source=_source_summary(request),
         model={ID_KEY: str(request.model_backend_id) if request.model_backend_id else None, STATUS_FIELD: None},
         error_code=code,
         detail=detail,
@@ -131,9 +170,9 @@ async def _runner_available(session: AsyncSession, org_id: uuid.UUID, profile: E
             runner_profiles=[profile],
             probe_rows=probe_rows,
             now=datetime.now(UTC),
-            configured_providers=configured_runner_providers(),
+            configured_providers=(),
         )
-        return readiness.state == "ready" and profile.name in (readiness.runner or "").split(", ")
+        return readiness.state == "ready" and readiness.runner == profile.name
     if provider == "e2b":
         return "e2b" in configured_runner_providers()
     if provider == "kubernetes":
@@ -143,30 +182,47 @@ async def _runner_available(session: AsyncSession, org_id: uuid.UUID, profile: E
 
 
 def _check_capabilities(request: RunnerPreflightRequest, profile: EnvironmentProfile, provider: str) -> tuple[RunnerPreflightResponse | None, set[str]]:
+    requested_scopes = frozenset(str(value).strip() for value in request.credential_scopes if str(value).strip())
+    required_scopes = required_credential_scopes_for(request.job)
+    effective_scopes = requested_scopes or required_scopes
     try:
-        validate_credential_scopes(request.job, frozenset(request.credential_scopes))
+        validate_credential_scopes(request.job, effective_scopes)
     except CredentialScopeError as exc:
         return (
             _refused(
                 request,
                 profile,
-                "capability_not_approved",
+                CAPABILITY_NOT_APPROVED,
                 f"The selected job does not approve the requested credential capabilities: {', '.join(sorted(exc.excess))}.",
+                missing_capabilities=sorted(required_scopes - effective_scopes),
+            ),
+            set(),
+        )
+    missing_scopes = sorted(required_scopes - effective_scopes) if requested_scopes else []
+    if missing_scopes:
+        return (
+            _refused(
+                request,
+                profile,
+                CAPABILITY_NOT_APPROVED,
+                f"The selected job requires credential capabilities: {', '.join(missing_scopes)}.",
+                missing_capabilities=missing_scopes,
             ),
             set(),
         )
     declared = {str(value).strip() for value in (profile.capabilities_json or []) if str(value).strip()}
     available = declared | set(execution_environment_capabilities_for_provider_type(provider))
-    required = {str(value).strip() for value in request.required_capabilities if str(value).strip()}
+    required = {str(value).strip() for value in request.required_capabilities if str(value).strip()} | set(required_capabilities_for(request.job))
     missing = sorted(required - available)
     if missing:
         return (
             _refused(
                 request,
                 profile,
-                "capability_not_approved",
+                CAPABILITY_NOT_APPROVED,
                 f"The selected runner does not approve required capabilities: {', '.join(missing)}.",
                 capabilities=available,
+                missing_capabilities=missing,
             ),
             available,
         )
@@ -268,7 +324,7 @@ async def build_runner_preflight(
         runner=profile.name,
         workspace=workspace,
         capabilities=sorted(available),
-        source={"ref": request.source_ref, "sha": request.source_sha},
+        source=_source_summary(request),
         model=model,
     )
 

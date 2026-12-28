@@ -102,9 +102,6 @@ export function useFirstRun(options: FirstRunOptions = {}) {
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let pollAttempts = 0
   let disposed = false
-  // Stable per-attempt key so a retry or double submit of the onboarding run
-  // converges to one run and one snapshot. Cleared once a run reaches a
-  // terminal state (a deliberate re-run is a new run).
   let runIdempotencyKey: string | null = null
   let runIdempotencyPayload: string | null = null
 

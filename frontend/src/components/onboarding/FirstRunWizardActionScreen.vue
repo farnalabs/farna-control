@@ -265,9 +265,6 @@ async function checkRepository(): Promise<components['schemas']['RepositoryProbe
 
 const runnerStepReady = ref(false)
 function handleRunnerStepReady(value: boolean): void {
-  // The runner preflight is displayed and observed now, but the in-process
-  // first-run remains completable until the future source/job flow supplies a
-  // selected runner. It is therefore a safe seam rather than a hidden gate.
   runnerStepReady.value = value
 }
 

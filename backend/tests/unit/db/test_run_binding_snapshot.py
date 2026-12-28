@@ -360,7 +360,8 @@ async def test_run_creation_captures_the_immutable_onboarding_run_snapshot(sessi
     rows = await _snapshot_rows(session, run.id)
     execution_row = next(row for row in rows if row.slot == "execution_environment")
     stored = execution_row.binding_config["onboarding_run_snapshot"]
-    assert stored["source"]["state"] == "resolved"
+    assert stored["source"]["state"] == "supplied"
+    assert stored["source"]["verified"] is False
     assert stored["source"]["commit_sha"] == "abc123"
     assert stored["environment"]["profile"]["state"] == "resolved"
     assert stored["environment"]["runtime"]["state"] == "resolved"

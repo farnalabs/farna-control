@@ -1,6 +1,7 @@
 """POST /api/v1/runs — manual pipeline trigger and run lifecycle endpoints."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -11,7 +12,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal, NoReturn, TypeVar
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Select, select, text
@@ -57,7 +58,7 @@ from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot import CapabilityDeltaRecord
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
-from farna.core.audit_coverage import audited
+from farna.core.audit_coverage import audited, bind_audit_reason
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest.provenance import ProvenanceRecord
@@ -114,6 +115,7 @@ from farna.db.crud.node_observation import observe_node
 from farna.db.crud.observability import get_otel_config
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
+    ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD,
     WorkItemRefsRequiredError,
     acquire_onboarding_idempotency_lock,
     count_active_runs_for_org,
@@ -152,7 +154,7 @@ from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
-from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES
+from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES, STATUS_FAILED
 from farna.otel_bridge import trace_id_for_thread
 from farna.settings import Settings, get_settings
 
@@ -225,7 +227,6 @@ def _extract_legacy_agent_verdict(outputs_json: dict[str, Any] | None) -> str | 
     ``agent_status`` or ``agent_outcome`` (the legacy agent-return shape);
     it is not restricted to runs recorded before Phase 1. Each node output is
     scanned directly and through its nested ``output`` object, and the first
-    # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
     ``"failed"`` self-reported value is returned (otherwise ``None``).
 
     This is a read-only projection: it reports the agent's own claim and never
@@ -239,6 +240,7 @@ def _extract_legacy_agent_verdict(outputs_json: dict[str, Any] | None) -> str | 
         if not isinstance(node_output, dict):
             continue
         candidates = [node_output]
+        # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
         inner = node_output.get("output")
         if isinstance(inner, dict):
             candidates.append(inner)
@@ -246,8 +248,8 @@ def _extract_legacy_agent_verdict(outputs_json: dict[str, Any] | None) -> str | 
             # Only explicitly self-reported fields are verdict evidence. The
             # generic ``status`` field belongs to the engine/node envelope and
             # can be ``failed`` without the agent reporting a verdict.
-            if any(candidate.get(key) == "failed" for key in ("agent_status", "agent_outcome")):
-                return "failed"
+            if any(candidate.get(key) == STATUS_FAILED for key in ("agent_status", "agent_outcome")):
+                return STATUS_FAILED
     return None
 
 
@@ -1315,7 +1317,6 @@ class TriggerRunRequest(BaseModel):
     # ``source`` value is ignored, and each entry is shape-validated +
     # canonicalised server-side (malformed entries are dropped, not rejected).
     work_item_refs: list[dict[str, Any]] | None = None
-    # Optional source selection contract captured into the immutable run snapshot.
     source: RunSourceSelection | None = None
 
     model_config = ConfigDict(extra="forbid")
@@ -1957,6 +1958,7 @@ def _raise_snapshot_lock_unavailable(exc: SnapshotLockNotAvailableError) -> NoRe
 )
 async def trigger_run(
     req: TriggerRunRequest,
+    request: Request,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", min_length=1, max_length=128),
     session: AsyncSession = Depends(get_db_session),
     _engine: AsyncEngine = Depends(_get_engine),
@@ -1982,6 +1984,20 @@ async def trigger_run(
             await set_rls_org(session, org_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             run_response, run_id, replayed = await _create_or_replay_manual_run(session, principal, req, normalised_key)
+    except _OnboardingIdempotencyConflictError:
+        bind_audit_reason(request, _IDEMPOTENCY_CONFLICT_CODE)
+        await append_audit_event_isolated(
+            session,
+            principal,
+            resource_type="run",
+            event_type="onboarding_run_dispatch_refused",
+            payload={"error_code": _IDEMPOTENCY_CONFLICT_CODE},
+            log_key="runs.onboarding_run_dispatch_refused_audit_failed",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={_ERROR_KEY: _IDEMPOTENCY_CONFLICT_CODE, _DETAIL_KEY: _IDEMPOTENCY_CONFLICT_DETAIL},
+        ) from None
     except IntegrityError:
         _log.exception(_CODE_RUNS_TRIGGER_RUN)
         raise HTTPException(
@@ -3015,6 +3031,7 @@ async def get_run_workspace_events(
     return [
         {
             "event": evt.event_type.replace("workspace_", ""),
+            # nosemgrep: python-duplicate-string-literal -- pre-existing duplicate literal; baseline span shifted by this change
             "detail": sanitize_error_text((evt.payload_json or {}).get("detail", "")),
             "timestamp": evt.created_at.isoformat(),
         }
@@ -5266,11 +5283,15 @@ _RUN_ID_KEY = "run_id"
 
 
 _IDEMPOTENCY_CONFLICT_CODE = "idempotency_key_conflict"
-_IDEMPOTENCY_CONFLICT_DETAIL = "Idempotency-Key was already used to create a run for a different pipeline"
+_IDEMPOTENCY_CONFLICT_DETAIL = "Idempotency-Key was already used to create a run for a different request"
 
 
 _ERROR_KEY = "error"
 _DETAIL_KEY = "detail"
+
+
+class _OnboardingIdempotencyConflictError(Exception):
+    """Raised when a reused Idempotency-Key does not match the original request."""
 
 
 def _normalised_idempotency_key(idempotency_key: str | None) -> str | None:
@@ -5282,6 +5303,29 @@ def _normalised_idempotency_key(idempotency_key: str | None) -> str | None:
     return key
 
 
+def _idempotency_request_fingerprint(req: TriggerRunRequest) -> str:
+    """Return a stable fingerprint over the pipeline, canonical payload and source contract."""
+    manual_payload = {key: value for key, value in req.input_payload.items() if key != ONBOARDING_SOURCE_KEY}
+    source = req.source.model_dump(exclude_none=True) if req.source is not None else None
+    material = {
+        "pipeline_id": str(req.pipeline_id),
+        "input_payload": manual_payload,
+        "source": source,
+        "work_item_refs": req.work_item_refs,
+    }
+    canonical = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _stored_idempotency_fingerprint(run: Any) -> str | None:
+    snapshot = getattr(run, "snapshot", None)
+    config = getattr(snapshot, "config_json", None)
+    if not isinstance(config, dict):
+        return None
+    value = config.get(ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD)
+    return value if isinstance(value, str) else None
+
+
 async def _create_or_replay_manual_run(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -5289,21 +5333,21 @@ async def _create_or_replay_manual_run(
     normalised_key: str | None,
 ) -> tuple[RunResponse, uuid.UUID, bool]:
     org_id = principal.organisation_id
+    fingerprint = _idempotency_request_fingerprint(req)
     existing = None
     if normalised_key is not None:
         await acquire_onboarding_idempotency_lock(session, org_id=org_id, account_id=principal.account_id, idempotency_key=normalised_key)
         existing = await find_run_by_onboarding_idempotency_key(session, org_id=org_id, account_id=principal.account_id, idempotency_key=normalised_key)
     if existing is not None:
-        if existing.pipeline_id != req.pipeline_id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={_ERROR_KEY: _IDEMPOTENCY_CONFLICT_CODE, _DETAIL_KEY: _IDEMPOTENCY_CONFLICT_DETAIL},
-            )
+        if existing.pipeline_id != req.pipeline_id or _stored_idempotency_fingerprint(existing) != fingerprint:
+            raise _OnboardingIdempotencyConflictError
         return _build_run_response(existing, gate_fired=await _run_gate_fired(session, existing)), existing.id, True
     manual_payload = {key: value for key, value in req.input_payload.items() if key != ONBOARDING_SOURCE_KEY}
-    session.info.pop(ONBOARDING_SOURCE_KEY, None)
-    if req.source is not None:
-        session.info[ONBOARDING_SOURCE_KEY] = req.source.model_dump(exclude_none=True)
+    info = session.info if isinstance(session.info, dict) else None
+    if info is not None:
+        info.pop(ONBOARDING_SOURCE_KEY, None)
+        if req.source is not None:
+            info[ONBOARDING_SOURCE_KEY] = req.source.model_dump(exclude_none=True)
     try:
         run = await create_manual_run(
             session,
@@ -5311,9 +5355,10 @@ async def _create_or_replay_manual_run(
             ManualRunCommand(pipeline_id=req.pipeline_id, input_payload=manual_payload, work_item_refs=req.work_item_refs),
         )
     finally:
-        session.info.pop(ONBOARDING_SOURCE_KEY, None)
+        if info is not None:
+            info.pop(ONBOARDING_SOURCE_KEY, None)
     if normalised_key is not None:
-        await stamp_onboarding_idempotency_key(session, run, normalised_key)
+        await stamp_onboarding_idempotency_key(session, run, normalised_key, fingerprint)
     return _build_run_response(run, gate_fired=await _run_gate_fired(session, run)), run.id, False
 
 

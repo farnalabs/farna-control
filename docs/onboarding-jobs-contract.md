@@ -17,6 +17,13 @@ Over-scoped credentials raise `CredentialScopeError`. The granted set is never
 downgraded. `FORBIDDEN_DELIVERY_SCOPES` names the merge, tag, release, workflow,
 Actions, settings, member and secret capabilities that delivery rejects.
 
+`required_credential_scopes_for(job)` names the minimal scopes each job requires
+(`repository.read` for find-and-fix and deliver-a-ticket, `pr.review` for
+review-a-pr). `required_capabilities_for(job)` names the runner capability
+tokens each job requires (`harness:opencodev1`). The runner preflight applies
+both contracts server-side, so a caller cannot make a profile pass by omitting
+the job's required capabilities or credential scopes.
+
 ## Branch safety
 
 `generate_branch_name` derives a collision-resistant `onboarding/<job>/<hash>`

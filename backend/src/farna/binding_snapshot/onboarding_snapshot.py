@@ -1,9 +1,10 @@
 """Immutable run contract snapshot captured at binding-snapshot mint.
 
-Records the resolved source ref/SHA (when a caller supplied a source contract),
-the environment profile and runtime adapter digests, model backend identities,
-the workflow snapshot version and the connector references frozen for the run.
-Every value is either observed/resolved or explicitly marked ``unresolved``; no
+Records the caller-supplied source ref/SHA (labelled supplied and shape-checked,
+never verified against the repository), the environment profile and runtime
+adapter digests, model backend identities, the workflow snapshot version and
+the connector references frozen for the run. Every value is either
+observed/resolved, caller-supplied, or explicitly marked ``unresolved``; no
 value is invented and no credential value is stored.
 """
 
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -22,6 +24,10 @@ STATE_KEY = "state"
 REASON_KEY = "reason"
 STATE_RESOLVED = "resolved"
 STATE_UNRESOLVED = "unresolved"
+STATE_SUPPLIED = "supplied"
+VERIFIED_KEY = "verified"
+SOURCE_REF_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
+SOURCE_SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{4,64}$")
 PROVIDER_KEY = "provider"
 REF_KEY = "ref"
 COMMIT_SHA_KEY = "commit_sha"
@@ -55,10 +61,19 @@ def _clean_text(value: Any) -> str | None:
     return None
 
 
+def _valid_source_ref(value: str) -> bool:
+    return bool(SOURCE_REF_PATTERN.fullmatch(value)) and ".." not in value and not value.endswith(("/", "."))
+
+
+def _valid_source_sha(value: str) -> bool:
+    return bool(SOURCE_SHA_PATTERN.fullmatch(value))
+
+
 def _source_block(source: Any) -> dict[str, Any]:
     if not isinstance(source, Mapping):
         return {
             STATE_KEY: STATE_UNRESOLVED,
+            VERIFIED_KEY: False,
             REASON_KEY: "no source selection was supplied at run creation",
         }
     fields: dict[str, str] = {}
@@ -66,11 +81,26 @@ def _source_block(source: Any) -> dict[str, Any]:
         cleaned = _clean_text(source.get(key))
         if cleaned is not None:
             fields[key] = cleaned
+    if REF_KEY in fields and not _valid_source_ref(fields[REF_KEY]):
+        return {
+            STATE_KEY: STATE_UNRESOLVED,
+            VERIFIED_KEY: False,
+            REASON_KEY: "source ref is not a valid repository ref name",
+            **fields,
+        }
+    if COMMIT_SHA_KEY in fields and not _valid_source_sha(fields[COMMIT_SHA_KEY]):
+        return {
+            STATE_KEY: STATE_UNRESOLVED,
+            VERIFIED_KEY: False,
+            REASON_KEY: "source commit_sha is not a hexadecimal commit SHA",
+            **fields,
+        }
     if REF_KEY in fields and COMMIT_SHA_KEY in fields:
-        return {STATE_KEY: STATE_RESOLVED, **fields}
+        return {STATE_KEY: STATE_SUPPLIED, VERIFIED_KEY: False, **fields}
     missing = [key for key in (REF_KEY, COMMIT_SHA_KEY) if key not in fields]
     return {
         STATE_KEY: STATE_UNRESOLVED,
+        VERIFIED_KEY: False,
         REASON_KEY: f"source selection is missing {', '.join(missing)}",
         **fields,
     }
@@ -226,7 +256,9 @@ __all__ = [
     "SNAPSHOT_VERSION_KEY",
     "STATE_KEY",
     "STATE_RESOLVED",
+    "STATE_SUPPLIED",
     "STATE_UNRESOLVED",
+    "VERIFIED_KEY",
     "build_onboarding_run_snapshot",
     "canonical_json",
     "read_onboarding_run_snapshot",

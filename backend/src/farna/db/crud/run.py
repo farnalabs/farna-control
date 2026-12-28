@@ -5885,6 +5885,7 @@ async def cancel_run(
 
 
 ONBOARDING_IDEMPOTENCY_KEY_FIELD = "_onboarding_idempotency_key"
+ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD = "_onboarding_idempotency_fingerprint"
 _MANUAL_TRIGGER_TYPE = "manual"
 
 
@@ -5952,13 +5953,15 @@ async def stamp_onboarding_idempotency_key(
     session: AsyncSession,
     run: Run,
     idempotency_key: str,
+    fingerprint: str,
 ) -> None:
-    """Stamp the engine-managed idempotency key onto the run's frozen snapshot config."""
+    """Stamp the engine-managed idempotency key and request fingerprint onto the frozen snapshot config."""
     snapshot = (await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == run.snapshot_id))).scalar_one_or_none()
     if snapshot is None:
         raise RuntimeError(f"cannot stamp idempotency key: run snapshot {run.snapshot_id} was not found")
     config = dict(snapshot.config_json) if isinstance(snapshot.config_json, Mapping) else {}
     config[ONBOARDING_IDEMPOTENCY_KEY_FIELD] = idempotency_key
+    config[ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD] = fingerprint
     snapshot.config_json = config
     await session.flush()
 

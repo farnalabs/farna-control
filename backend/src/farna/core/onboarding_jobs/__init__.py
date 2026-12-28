@@ -22,6 +22,8 @@ from farna.core.onboarding_jobs.contracts import (
     CredentialScopeError,
     JobKind,
     allowed_scopes_for,
+    required_capabilities_for,
+    required_credential_scopes_for,
     validate_credential_scopes,
 )
 from farna.core.onboarding_jobs.idempotency import (
@@ -87,5 +89,7 @@ __all__ = [
     "parse_onboarding_job_policy",
     "redact_secrets",
     "reject_duplicate",
+    "required_capabilities_for",
+    "required_credential_scopes_for",
     "validate_credential_scopes",
 ]

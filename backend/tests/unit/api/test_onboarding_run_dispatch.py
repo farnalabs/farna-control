@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator, Generator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,8 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.dependencies import _get_engine, _get_session_factory, get_db_session, get_plan_context
 from farna.api.main import app
+from farna.api.routes.runs import TriggerRunRequest, _idempotency_request_fingerprint
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.db.crud.run import ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -36,7 +39,12 @@ def _make_settings() -> Settings:
     )
 
 
-def _make_run(pipeline_id: uuid.UUID = _PIPELINE_ID) -> MagicMock:
+def _fingerprint(pipeline_id: uuid.UUID = _PIPELINE_ID, input_payload: dict[str, object] | None = None, source: dict[str, str] | None = None) -> str:
+    request = TriggerRunRequest(pipeline_id=pipeline_id, input_payload=input_payload or {}, source=source)
+    return _idempotency_request_fingerprint(request)
+
+
+def _make_run(pipeline_id: uuid.UUID = _PIPELINE_ID, fingerprint: str | None = None) -> MagicMock:
     run = MagicMock()
     run.id = _RUN_ID
     run.pipeline_id = pipeline_id
@@ -59,9 +67,11 @@ def _make_run(pipeline_id: uuid.UUID = _PIPELINE_ID) -> MagicMock:
     run.work_item_refs = None
     run.parent_run_id = None
     run.execution_origin = None
-    run.snapshot_id = None
+    run.snapshot_id = uuid.uuid4()
     run.input_payload = None
     run.seam_coverage_json = None
+    config = {ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD: fingerprint} if fingerprint is not None else {}
+    run.snapshot = SimpleNamespace(config_json=config)
     return run
 
 
@@ -119,7 +129,8 @@ def client() -> Generator[TestClient, None, None]:
 
 
 def test_retry_with_same_idempotency_key_reuses_one_run_and_never_creates_another(client: TestClient) -> None:
-    run = _make_run()
+    fingerprint = _fingerprint(input_payload={"spec": "do it"})
+    run = _make_run(fingerprint=fingerprint)
     create_manual_run = AsyncMock(return_value=run)
     find = AsyncMock(side_effect=[None, run])
     audit = AsyncMock()
@@ -150,6 +161,7 @@ def test_retry_with_same_idempotency_key_reuses_one_run_and_never_creates_anothe
     assert second.json()["run_id"] == str(_RUN_ID)
     assert create_manual_run.await_count == 1
     assert stamp.await_count == 1
+    assert stamp.await_args.args[3] == fingerprint
     assert lock.await_count == 2
     assert dispatch.await_count == 1
     dispatched_events = [call.kwargs for call in audit.await_args_list if call.kwargs.get("event_type") == "onboarding_run_dispatched"]
@@ -157,13 +169,15 @@ def test_retry_with_same_idempotency_key_reuses_one_run_and_never_creates_anothe
 
 
 def test_idempotency_key_reused_for_a_different_pipeline_is_refused(client: TestClient) -> None:
-    existing = _make_run(pipeline_id=_OTHER_PIPELINE_ID)
+    existing = _make_run(pipeline_id=_OTHER_PIPELINE_ID, fingerprint=_fingerprint(pipeline_id=_OTHER_PIPELINE_ID))
+    audit = AsyncMock()
     with (
         patch("farna.api.routes.runs.set_rls_org"),
         patch("farna.api.routes.runs.acquire_onboarding_idempotency_lock", AsyncMock()),
         patch("farna.api.routes.runs.find_run_by_onboarding_idempotency_key", AsyncMock(return_value=existing)),
         patch("farna.api.routes.runs.create_manual_run", AsyncMock()) as create_manual_run,
         patch("farna.api.routes.runs.dispatch_run", AsyncMock()),
+        patch("farna.api.routes.runs.append_audit_event_isolated", audit),
     ):
         response = client.post(
             "/api/v1/runs",
@@ -173,6 +187,80 @@ def test_idempotency_key_reused_for_a_different_pipeline_is_refused(client: Test
 
     assert response.status_code == 409
     assert response.json()["code"] == "idempotency_key_conflict"
+    create_manual_run.assert_not_awaited()
+    refusal_events = [call.kwargs for call in audit.await_args_list if call.kwargs.get("event_type") == "onboarding_run_dispatch_refused"]
+    assert len(refusal_events) == 1
+    assert refusal_events[0]["resource_type"] == "run"
+    assert refusal_events[0]["payload"] == {"error_code": "idempotency_key_conflict"}
+    assert refusal_events[0]["log_key"] == "runs.onboarding_run_dispatch_refused_audit_failed"
+    assert "/" not in str(refusal_events[0]["payload"])
+
+
+def test_idempotency_key_reused_with_a_different_payload_is_refused(client: TestClient) -> None:
+    existing = _make_run(fingerprint=_fingerprint(input_payload={"spec": "first"}))
+    create_manual_run = AsyncMock()
+    with (
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.acquire_onboarding_idempotency_lock", AsyncMock()),
+        patch("farna.api.routes.runs.find_run_by_onboarding_idempotency_key", AsyncMock(return_value=existing)),
+        patch("farna.api.routes.runs.create_manual_run", create_manual_run),
+        patch("farna.api.routes.runs.dispatch_run", AsyncMock()),
+        patch("farna.api.routes.runs.append_audit_event_isolated", AsyncMock()),
+    ):
+        response = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"spec": "second"}},
+            headers={"Idempotency-Key": "onboarding-attempt-1"},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "idempotency_key_conflict"
+    create_manual_run.assert_not_awaited()
+
+
+def test_idempotency_key_reused_with_a_different_source_is_refused(client: TestClient) -> None:
+    existing = _make_run(fingerprint=_fingerprint(source={"provider": "github", "repository": "org/repo", "ref": "main", "commit_sha": "abc123"}))
+    create_manual_run = AsyncMock()
+    with (
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.acquire_onboarding_idempotency_lock", AsyncMock()),
+        patch("farna.api.routes.runs.find_run_by_onboarding_idempotency_key", AsyncMock(return_value=existing)),
+        patch("farna.api.routes.runs.create_manual_run", create_manual_run),
+        patch("farna.api.routes.runs.dispatch_run", AsyncMock()),
+        patch("farna.api.routes.runs.append_audit_event_isolated", AsyncMock()),
+    ):
+        response = client.post(
+            "/api/v1/runs",
+            json={
+                "pipeline_id": str(_PIPELINE_ID),
+                "input_payload": {},
+                "source": {"provider": "github", "repository": "org/repo", "ref": "develop", "commit_sha": "abc123"},
+            },
+            headers={"Idempotency-Key": "onboarding-attempt-1"},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "idempotency_key_conflict"
+    create_manual_run.assert_not_awaited()
+
+
+def test_idempotency_replay_without_a_stored_fingerprint_is_refused(client: TestClient) -> None:
+    existing = _make_run()
+    with (
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.acquire_onboarding_idempotency_lock", AsyncMock()),
+        patch("farna.api.routes.runs.find_run_by_onboarding_idempotency_key", AsyncMock(return_value=existing)),
+        patch("farna.api.routes.runs.create_manual_run", AsyncMock()) as create_manual_run,
+        patch("farna.api.routes.runs.dispatch_run", AsyncMock()),
+        patch("farna.api.routes.runs.append_audit_event_isolated", AsyncMock()),
+    ):
+        response = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {}},
+            headers={"Idempotency-Key": "onboarding-attempt-1"},
+        )
+
+    assert response.status_code == 409
     create_manual_run.assert_not_awaited()
 
 
@@ -191,7 +279,7 @@ def test_source_contract_is_passed_into_the_run_creation_payload(client: TestCli
     captured: dict[str, object] = {}
 
     async def fake_create(session: object, principal: object, command: object) -> object:
-        captured["source"] = session.info.get("_onboarding_source")  # type: ignore[attr-defined]
+        captured["source"] = session.info.get("_onboarding_source")  # type: ignore[attr-defined] -- test session double
         return run
 
     create_manual_run = AsyncMock(side_effect=fake_create)

@@ -51,7 +51,7 @@ _PROFILE_CONFIG = {
 }
 
 
-def test_snapshot_resolves_every_observed_field() -> None:
+def test_snapshot_records_supplied_source_and_resolves_observed_fields() -> None:
     snapshot = build_onboarding_run_snapshot(
         execution_snapshot=_EXECUTION_SNAPSHOT,
         model_snapshot=_MODEL_SNAPSHOT,
@@ -68,7 +68,8 @@ def test_snapshot_resolves_every_observed_field() -> None:
         },
     )
 
-    assert snapshot["source"]["state"] == "resolved"
+    assert snapshot["source"]["state"] == "supplied"
+    assert snapshot["source"]["verified"] is False
     assert snapshot["source"]["commit_sha"] == "abc123"
     assert snapshot["environment"]["profile"]["state"] == "resolved"
     assert snapshot["environment"]["runtime"]["state"] == "resolved"
@@ -95,6 +96,7 @@ def test_snapshot_marks_unresolvable_fields_honestly() -> None:
     )
 
     assert snapshot["source"]["state"] == "unresolved"
+    assert snapshot["source"]["verified"] is False
     assert "commit_sha" in snapshot["source"]["reason"]
     assert snapshot["source"]["ref"] == "main"
     assert snapshot["environment"]["profile"] == {
@@ -104,6 +106,27 @@ def test_snapshot_marks_unresolvable_fields_honestly() -> None:
     assert snapshot["model"]["state"] == "unresolved"
     assert snapshot["workflow"]["state"] == "unresolved"
     assert not snapshot["connector_references"]
+
+
+def test_snapshot_marks_malformed_source_shape_unresolved() -> None:
+    bad_sha = build_onboarding_run_snapshot(
+        execution_snapshot=_EXECUTION_SNAPSHOT,
+        model_snapshot=_MODEL_SNAPSHOT,
+        frozen_profile_config=_PROFILE_CONFIG,
+        context={"source": {"ref": "main", "commit_sha": "not-a-sha"}},
+    )
+    assert bad_sha["source"]["state"] == "unresolved"
+    assert bad_sha["source"]["verified"] is False
+    assert "hexadecimal" in bad_sha["source"]["reason"]
+
+    bad_ref = build_onboarding_run_snapshot(
+        execution_snapshot=_EXECUTION_SNAPSHOT,
+        model_snapshot=_MODEL_SNAPSHOT,
+        frozen_profile_config=_PROFILE_CONFIG,
+        context={"source": {"ref": "bad ref", "commit_sha": "abc123"}},
+    )
+    assert bad_ref["source"]["state"] == "unresolved"
+    assert "repository ref" in bad_ref["source"]["reason"]
 
 
 def test_snapshot_digest_changes_when_a_field_changes() -> None:
@@ -184,7 +207,7 @@ def test_binding_snapshot_content_verifies_the_onboarding_snapshot_digest() -> N
 def test_snapshot_row_update_is_refused() -> None:
     row = SimpleNamespace(id=uuid.uuid4())
     with pytest.raises(RunBindingSnapshotImmutableError):
-        _block_run_binding_snapshot_update(None, None, row)  # type: ignore[arg-type]
+        _block_run_binding_snapshot_update(None, None, row)  # type: ignore[arg-type] -- test passes a bare row double
 
     assert isinstance(RunBindingSnapshot, type)
 

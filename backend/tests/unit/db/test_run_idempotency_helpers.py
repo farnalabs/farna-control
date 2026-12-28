@@ -106,9 +106,13 @@ async def test_stamp_onboarding_idempotency_key_writes_snapshot_config() -> None
     session.execute = AsyncMock(return_value=_result(scalar_one_or_none=snapshot))
     run = SimpleNamespace(snapshot_id=snapshot.id)
 
-    await run_crud.stamp_onboarding_idempotency_key(session, run, "key-1")
+    await run_crud.stamp_onboarding_idempotency_key(session, run, "key-1", "fingerprint-1")
 
-    assert snapshot.config_json == {"pipeline": "value", run_crud.ONBOARDING_IDEMPOTENCY_KEY_FIELD: "key-1"}
+    assert snapshot.config_json == {
+        "pipeline": "value",
+        run_crud.ONBOARDING_IDEMPOTENCY_KEY_FIELD: "key-1",
+        run_crud.ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD: "fingerprint-1",
+    }
     session.flush.assert_awaited_once()
 
 
@@ -118,9 +122,12 @@ async def test_stamp_onboarding_idempotency_key_handles_non_mapping_config() -> 
     session.execute = AsyncMock(return_value=_result(scalar_one_or_none=snapshot))
     run = SimpleNamespace(snapshot_id=snapshot.id)
 
-    await run_crud.stamp_onboarding_idempotency_key(session, run, "key-2")
+    await run_crud.stamp_onboarding_idempotency_key(session, run, "key-2", "fingerprint-2")
 
-    assert snapshot.config_json == {run_crud.ONBOARDING_IDEMPOTENCY_KEY_FIELD: "key-2"}
+    assert snapshot.config_json == {
+        run_crud.ONBOARDING_IDEMPOTENCY_KEY_FIELD: "key-2",
+        run_crud.ONBOARDING_IDEMPOTENCY_FINGERPRINT_FIELD: "fingerprint-2",
+    }
 
 
 async def test_stamp_onboarding_idempotency_key_refuses_missing_snapshot() -> None:
@@ -129,7 +136,7 @@ async def test_stamp_onboarding_idempotency_key_refuses_missing_snapshot() -> No
     run = SimpleNamespace(snapshot_id=uuid.uuid4())
 
     with pytest.raises(RuntimeError, match="run snapshot"):
-        await run_crud.stamp_onboarding_idempotency_key(session, run, "key-3")
+        await run_crud.stamp_onboarding_idempotency_key(session, run, "key-3", "fingerprint-3")
 
 
 async def test_snapshot_version_reads_integer_version_and_rejects_other_shapes() -> None:

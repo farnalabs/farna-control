@@ -488,4 +488,48 @@ describe('RunnerSelectionStep defensive branches', () => {
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-runner-profiles-error"]').exists()).toBe(false)
   })
+
+  it('re-runs the preflight when any prop sent in the preflight body changes', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    postMock.mockResolvedValue({ data: readyPreflight(), error: undefined })
+    const wrapper = mountStep({ requiredCapabilities: [], credentialScopes: [], sourceRef: null, sourceSha: null, readOnly: false })
+    await settle()
+    expect(postMock).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({
+      requiredCapabilities: ['workspace.exec'],
+      credentialScopes: ['repository.read'],
+      sourceRef: 'main',
+      sourceSha: 'abc123',
+      readOnly: true,
+    })
+    await settle()
+
+    expect(postMock).toHaveBeenCalledTimes(2)
+    const body = postMock.mock.calls[1][1].body
+    expect(body.required_capabilities).toEqual(['workspace.exec'])
+    expect(body.credential_scopes).toEqual(['repository.read'])
+    expect(body.source_ref).toBe('main')
+    expect(body.source_sha).toBe('abc123')
+    expect(body.read_only).toBe(true)
+  })
+
+  it('cancels an in-flight preflight when choosing another profile', async () => {
+    getMock.mockResolvedValue({ data: { items: [profile()], total: 1 }, error: undefined })
+    const firstPreflight = deferred<unknown>()
+    postMock.mockImplementationOnce(() => firstPreflight.promise)
+    const wrapper = mountStep()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-preflight-loading"]').exists()).toBe(true)
+
+    await wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', '')
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-preflight-loading"]').exists()).toBe(false)
+
+    firstPreflight.resolve({ data: readyPreflight({ state: 'refused', error_code: 'runner_unavailable' }), error: undefined })
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-runner-refused"]').exists()).toBe(false)
+  })
 })

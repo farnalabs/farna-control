@@ -198,6 +198,15 @@ const profileOptions = computed(() =>
 )
 const ready = computed(() => preflight.value?.state === 'ready')
 const refused = computed(() => preflight.value?.state === 'refused')
+const preflightRequestSignature = computed(() => JSON.stringify({
+  modelBackendId: props.modelBackendId ?? null,
+  job: props.job,
+  requiredCapabilities: [...props.requiredCapabilities],
+  credentialScopes: [...props.credentialScopes],
+  sourceRef: props.sourceRef ?? null,
+  sourceSha: props.sourceSha ?? null,
+  readOnly: props.readOnly,
+}))
 
 watch(ready, value => emit('update:ready', value), { immediate: true })
 
@@ -255,17 +264,22 @@ const workspaceSummary = computed(() => {
   return `${name} · ${mode}`
 })
 
-function chooseProfile(value: unknown): void {
-  selectedProfileId.value = value == null ? '' : String(value)
+function resetPreflight(): void {
+  preflightRequestToken += 1
+  preflightLoading.value = false
   preflight.value = null
   preflightError.value = null
-  void runPreflight()
+}
+
+function chooseProfile(value: unknown): void {
+  selectedProfileId.value = value == null ? '' : String(value)
+  resetPreflight()
+  if (selectedProfileId.value) void runPreflight()
 }
 
 function changeProfile(): void {
   selectedProfileId.value = ''
-  preflight.value = null
-  preflightError.value = null
+  resetPreflight()
 }
 
 async function runPreflight(): Promise<void> {
@@ -327,12 +341,9 @@ async function loadProfiles(): Promise<void> {
   }
 }
 
-watch(
-  () => [props.modelBackendId, props.job] as const,
-  () => {
-    if (selectedProfileId.value) void runPreflight()
-  },
-)
+watch(preflightRequestSignature, () => {
+  if (selectedProfileId.value) void runPreflight()
+})
 
 void loadProfiles()
 

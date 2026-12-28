@@ -119,7 +119,10 @@ It reads the organisation's active org-visible environment profiles
 (`GET /api/v1/environment-profiles`), reuses the first active profile or lets the
 operator select another, and calls `POST /api/v1/onboarding/runner-preflight`
 with the selected profile, the step's job, optional required capabilities, the
-selected model backend id and optional source ref/SHA.
+selected model backend id and optional source ref/SHA. The job's required runner
+capability tokens and credential scopes are derived server-side from its
+`JobKind` contract, so the selected job is enforced even when the caller sends no
+required capabilities or credential scopes.
 
 The preflight is implemented in `backend/src/farna/core/onboarding_jobs/preflight.py`
 and reuses the existing workspace/runner contracts (`workspace_selection`,
@@ -134,23 +137,28 @@ dispatch-time Docker host-mapping and runner-user access checks):
 `workspace_read_only_unsupported`, `workspace_folder_not_accessible_to_runner`,
 `workspace_allowlist_unavailable`, `model_unavailable`. Refusals are audited as
 `onboarding_runner_preflight_refused` carrying only the job and error code (no
-secrets, no host paths). A ready answer renders the "Ready to run" summary with
-observed source ref/SHA (or "Not selected yet"), model identity/status, runner
-and workspace name/mode, and the side-effect warning: a run creates a branch and
-can open a pull request, and never merges. The step does not block the existing
-in-process first run.
+secrets, no host paths). Refusals that carry missing required capabilities or
+credential scopes populate `missing_capabilities`. A ready answer renders the
+"Ready to run" summary with the caller-supplied source ref/SHA (shape-checked,
+marked `supplied_unverified` rather than observed, or "Not selected yet"),
+model identity/status, runner and workspace name/mode, and the side-effect
+warning: a run creates a branch and can open a pull request, and never merges.
+The step does not block the existing in-process first run.
 
 `POST /api/v1/runs` accepts an optional `Idempotency-Key` header and optional
-`source` contract (`provider`, `repository`, `ref`, `commit_sha`). A retry or
-double submit with the same key converges to the same run and the same pipeline
-snapshot: the route takes a transaction-scoped advisory lock scoped to the
-organisation and calling account, returns the existing run when the key already
-created one for the same caller and pipeline, and refuses a different pipeline
-with 409 `idempotency_key_conflict` (the run-triggered audit event records the error
-outcome). The key is stored on the run's frozen
-pipeline snapshot `config_json` (never in `input_payload` or the agent input
-context); the source contract travels engine-side on the request session and is
-never read from caller-controlled `input_payload`. Creation and replay emit
+`source` contract (`provider`, `repository`, `ref`, `commit_sha`). The key is
+stored on the run's frozen pipeline snapshot `config_json` together with a
+request fingerprint over the pipeline id, canonical `input_payload`, source
+contract and work-item refs (never in `input_payload` or the agent input
+context). A retry or double submit with the same key and the same fingerprint
+converges to the same run and the same pipeline snapshot: the route takes a
+transaction-scoped advisory lock scoped to the organisation and calling account
+and returns the existing run. Reusing the key for a different pipeline,
+`input_payload`, source contract or work-item refs is refused with 409
+`idempotency_key_conflict`, audited as `onboarding_run_dispatch_refused` with
+only the error code and bound to the run-triggered audit reason. The source
+contract travels engine-side on the request session and is never read from
+caller-controlled `input_payload`. Creation and replay emit
 `onboarding_run_dispatched` with only run id, pipeline id and the replayed flag;
 a replay does not dispatch the run again.
 The frontend `useFirstRun` keeps one key per attempt and clears it after a
@@ -159,12 +167,14 @@ terminal run so a deliberate re-run is a new run.
 At run mint the immutable run contract snapshot is captured inside the existing
 run binding snapshot's `execution_environment` slot
 (`binding_config.onboarding_run_snapshot`) by
-`backend/src/farna/binding_snapshot/onboarding_snapshot.py`: source ref/SHA
-(unresolved when not supplied), environment profile and runtime adapter digests,
-model backend identities with identity digests, workflow snapshot
-version/pipeline/snapshot ids and connector references. Unresolvable values are
-marked `state: "unresolved"` with a reason; a `snapshot_digest` seals the content
-and the row inherits the run binding snapshot's update-blocking immutability.
+`backend/src/farna/binding_snapshot/onboarding_snapshot.py`: caller-supplied
+source ref/SHA (shape-checked, marked `state: "supplied"` with `verified: false`
+and never verified against the repository; unresolved when absent or malformed),
+environment profile and runtime adapter digests, model backend identities with
+identity digests, workflow snapshot version/pipeline/snapshot ids and connector
+references. Unresolvable values are marked `state: "unresolved"` with a reason;
+a `snapshot_digest` seals the content and the row inherits the run binding
+snapshot's update-blocking immutability.
 
 ## Onboarding model step
 
