@@ -80,8 +80,9 @@ class ModelResponseObserver:
     def _feed_events(self, chunk: bytes) -> None:
         *complete, tail = chunk.split(b"\n")
         for part in complete:
-            if not self._skipping:
-                self._read_event_line(bytes(self._buffer + part))
+            line = bytes(self._buffer + part)
+            if not self._skipping and len(line) <= _MAX_EVENT_LINE_BYTES:
+                self._read_event_line(line)
             self._buffer.clear()
             self._skipping = False
         if self._skipping:

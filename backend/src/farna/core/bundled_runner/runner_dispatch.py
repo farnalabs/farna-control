@@ -2753,14 +2753,14 @@ async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch co
 
         effective_command = rendered_agent_command
         if loop_intercept is not None and loop_intercept.enabled and provision.mediated_egress is not None:
-            # The callback server listens on this host, which a mediated job
-            # network cannot reach. Say so rather than hand the job an endpoint
-            # that silently never answers.
-            _log.warning(
-                "sandbox_agent.runner.loop_intercept_unavailable_mediated",
-                extra={"node_id": node_id, "run_id": run_id},
-            )
-        elif loop_intercept is not None and loop_intercept.enabled:
+            # The callback bridge listens on this host, which the internal
+            # mediated job network cannot reach. A configured guardrail must
+            # not silently disappear on the default Docker path, so refuse
+            # dispatch rather than run the agent unguarded.
+            from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
+
+            raise SandboxTierRefusedError(f"Node '{node_id}' has loop_intercept enabled, which the egress mediator cannot expose on a mediated Docker job; use an unmediated tier or disable loop_intercept.")
+        if loop_intercept is not None and loop_intercept.enabled:
             effective_command = (
                 await _maybe_start_loop_bridge(
                     state,

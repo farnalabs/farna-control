@@ -42,8 +42,9 @@ deployment-run egress mediator (`python -m farna.core.egress_mediator`, port
 and optionally `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`). The mediator
 authenticates the job's per-run general-egress token, enforces the sealed
 destination policy, resolves and pins public addresses, and refuses private,
-loopback, link-local and metadata addresses (except the configured model-broker
-origin). The control plane probes `/health` before container create and before
+loopback, link-local and metadata addresses (except the model-broker origin
+the job calls, which the mediator resolves from `FARNA_CONTROL_EGRESS_BROKER_URL`
+or the `FARNA_CONTROL_PUBLIC_URL` fallback). The control plane probes `/health` before container create and before
 minting an egress token, and fails closed with `egress.mediator_unavailable`
 when the mediator is missing or unhealthy. Setting
 `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` is the explicit opt-out that restores

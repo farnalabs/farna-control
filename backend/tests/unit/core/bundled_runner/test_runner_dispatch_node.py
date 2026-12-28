@@ -2333,8 +2333,9 @@ async def test_resolve_sandbox_envs_mediated_fails_closed_before_minting(patch_n
     mint.assert_not_called()
 
 
-async def test_run_bundled_runner_node_mediated_skips_loop_intercept_and_warns(patch_node_runner, monkeypatch, caplog) -> None:
+async def test_run_bundled_runner_node_mediated_refuses_loop_intercept(patch_node_runner, monkeypatch) -> None:
     from farna.core.egress_broker import reset_default_egress_broker
+    from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
 
     reset_default_egress_broker()
     monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
@@ -2348,12 +2349,12 @@ async def test_run_bundled_runner_node_mediated_skips_loop_intercept_and_warns(p
         loop_intercept_config=SimpleNamespace(enabled=True),
     )
 
-    with caplog.at_level(logging.WARNING, logger="farna.core.bundled_runner.runner_dispatch"):
-        out = await runner_dispatch.run_bundled_runner_node(_state(), config, _route(provider))
+    with pytest.raises(SandboxTierRefusedError) as exc_info:
+        await runner_dispatch.run_bundled_runner_node(_state(), config, _route(provider))
 
-    assert out["envelope"] is True
+    assert exc_info.value.error_code == "sandbox.tier_refused"
+    assert "loop_intercept" in str(exc_info.value)
     assert provider.created[0].egress_broker_enabled is True
     probe.assert_awaited_once()
     bridge.assert_not_awaited()
-    assert any("loop_intercept_unavailable_mediated" in r.getMessage() for r in caplog.records)
     reset_default_egress_broker()

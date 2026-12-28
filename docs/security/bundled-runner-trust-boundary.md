@@ -29,7 +29,7 @@ agent runs).
 
 | Tier | Shape | Status |
 | -- | -- | -- |
-| **T1** Bundled Runner (self-hosted Docker) – this document | simplest, self-contained; **deliberately permissive networking** – bounded egress is the customer's cluster's job, not a bespoke module of ours | shipped + hardened |
+| **T1** Bundled Runner (self-hosted Docker) – this document | simplest, self-contained; mediated egress through the deployment's egress mediator by default, with an explicit unmediated opt-out (not a bounded-egress configuration) | shipped + hardened |
 | **T2a** Managed sandbox (E2B, and the adapter pattern for Daytona et al.) | zero-setup external compute | E2B shipped |
 | **T2b** Bundled Runner on rented compute (Hetzner/Ubicloud/any Docker host) | *not a new tier* – T1 on rented metal, works via `FARNA_CONTROL_DOCKER_HOST`; needs validation + docs, not an adapter | doc/validation |
 | **T3** Farna Control runner on Kubernetes | **most recommended shape** – inherits the customer's RBAC (role-based access control), admission policy, NetworkPolicy and workload identity; bounded by *their* controls | shipped (FAR-1051); kind conformance gate green (FAR-1053) – see the evidence note below |
@@ -46,15 +46,18 @@ allows only the node's allowlist, and private, loopback, link-local and metadata
 addresses are refused in every mode except the configured model-broker origin.
 The host probes the mediator before creating a container and again before
 minting an egress token; a missing or unhealthy mediator fails closed with
-`egress.mediator_unavailable`. T3 is the Kubernetes answer that uses the
+`egress.mediator_unavailable`. A node with `loop_intercept` enabled is refused
+at dispatch (`sandbox.tier_refused`) because its host callback bridge cannot be
+reached from the internal mediated network; it is never run unguarded. T3 is the Kubernetes answer that uses the
 customer's own NetworkPolicy, RBAC and admission policy: the kind conformance
 gate is green (FAR-1053) but does NOT exercise workload identity or
 NetworkPolicy enforcement, and the scheduled managed-cluster leg has not
 executed yet (its kubeconfig secrets are pending) –
 `docs/deployment/k8s-conformance-parity.md` records exactly what each leg
-proves. The managed-sandbox tier (T2a / E2B) is a separate case: it enforces
-egress allowlists via the node-level `egress_policy: selected` +
-`egress_allowlist` – a real, fail-closed allowlist applied inside the sandbox.
+proves. The managed-sandbox tier (T2a / E2B) is a separate case: the node-level
+`egress_policy: selected` + `egress_allowlist` is accepted, but on E2B
+`selected` currently sets `allow_internet_access=False` and therefore denies
+all egress; the allowlist is metadata-only there, not an enforced allowlist.
 
 ## Workspace egress surface (what an agent can reach)
 
@@ -94,24 +97,30 @@ opt-out.** The mediator is a self-hosted deployment process that holds no
 provider credentials and does not need database or Docker access. A deployment
 must run it and make it reachable at `FARNA_CONTROL_EGRESS_MEDIATOR_URL`
 (default `http://egress-mediator:3128`, health at `/health`) with the same
-token-signing key and `FARNA_CONTROL_EGRESS_BROKER_URL` as the control plane;
-when it is absent or unhealthy, broker-enabled Docker dispatch fails closed with
-`egress.mediator_unavailable` until the operator starts it or explicitly sets
-`FARNA_CONTROL_EGRESS_MEDIATION=unmediated`. Setting the mode to `unmediated`
-restores the previous unrestricted workspaces network route and is not a
-bounded-egress configuration. The Kubernetes tier (T3) remains the alternative
-where the customer's own NetworkPolicy, RBAC and admission policy enforce the
-bound (`docs/deployment/k8s-conformance-parity.md`).
+token-signing key as the control plane. The mediator resolves the job-facing
+broker origin the same way the Docker job side does: `FARNA_CONTROL_EGRESS_BROKER_URL`
+when set, otherwise `FARNA_CONTROL_PUBLIC_URL` with a loopback URL rewritten
+to `host.docker.internal:<port>` for Docker. The mediator must therefore be
+able to reach that job-facing origin (for a local loopback deployment, attach
+it with a `host.docker.internal` host-gateway mapping or set an explicit URL
+reachable from both); the origin is the one private destination the mediator
+permits. When the mediator is absent or unhealthy, broker-enabled Docker
+dispatch fails closed with `egress.mediator_unavailable` until the operator
+starts it or explicitly sets `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`.
+Setting the mode to `unmediated` restores the previous unrestricted workspaces
+network route and is not a bounded-egress configuration. The Kubernetes tier
+(T3) remains the alternative where the customer's own NetworkPolicy, RBAC and
+admission policy enforce the bound (`docs/deployment/k8s-conformance-parity.md`).
 
-The managed-sandbox tier (T2a / E2B) is a separate case: it enforces egress
-allowlists via the node-level `egress_policy: selected` plus `egress_allowlist`
-(the environment-profile model carries no allowlist field), and the sandbox
-applies it as an enforced, fail-closed allowlist inside the sandbox
-(`build_egress_selected_script` in `pipeline_engine/sandbox_policy.py`). On
-E2B `selected` denies all egress; on Docker mediation the mediator applies the
-allowlist. The tier capability matrix in `pipeline_engine/egress.py` marks
-`selected: True` for `e2b` and refuses it on Kubernetes and the local runner
-unless a mediated Docker dispatch supplies the mediator.
+The managed-sandbox tier (T2a / E2B) is a separate case: the node-level
+`egress_policy: selected` plus `egress_allowlist` is accepted (the
+environment-profile model carries no allowlist field), but on E2B `selected`
+sets `allow_internet_access=False` and therefore denies all egress. The
+allowlist is metadata-only there; the E2B isolation path does not open the
+listed hosts. Mediated Docker is the path where the mediator applies a
+`selected` allowlist. The tier capability matrix in `pipeline_engine/egress.py`
+marks `selected: True` for mediated Docker and refuses it on Kubernetes and the
+local runner.
 
 **workspace_network validation (FAR-1020).** The `workspace_network` value in
 an environment profile's `config_json` is validated at three layers:
@@ -380,9 +389,9 @@ mechanically guarded here:
   egress path (default `required`; see "Mediation is the Docker bounded-egress
   path" above). A deployment that sets `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`
   or does not run the mediator is not bounded and cannot use `selected`. The
-  `none` opt-in IS enforced at provision; the managed-sandbox tier (T2a / E2B)
-  enforces node-level allowlists today; Kubernetes and local runners refuse
-  `selected`.
+  `none` opt-in IS enforced at provision; on E2B node-level `selected` currently
+  denies all egress and the allowlist is metadata-only; Kubernetes and local
+  runners refuse `selected`.
 
 ### Enforced
 

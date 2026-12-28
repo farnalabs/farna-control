@@ -173,10 +173,19 @@ def test_non_event_stream_json_skips_oversized_body(monkeypatch: pytest.MonkeyPa
 
 
 def test_sse_skips_oversized_event_line_and_resumes_on_next_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(model_call_capture, "_MAX_EVENT_LINE_BYTES", 16)
+    monkeypatch.setattr(model_call_capture, "_MAX_EVENT_LINE_BYTES", 32)
     observer = ModelResponseObserver("text/event-stream")
     observer.feed(b'data: {"model":"' + b"a" * 50)
     observer.feed(b"\n")
+    observer.feed(b'data: {"model":"after"}\n')
+    observer.finish()
+    assert observer.served_model_id == "after"
+
+
+def test_sse_skips_oversized_complete_event_line_in_one_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_call_capture, "_MAX_EVENT_LINE_BYTES", 32)
+    observer = ModelResponseObserver("text/event-stream")
+    observer.feed(b'data: {"model":"too-long-for-the-line-bound"}\n')
     observer.feed(b'data: {"model":"after"}\n')
     observer.finish()
     assert observer.served_model_id == "after"

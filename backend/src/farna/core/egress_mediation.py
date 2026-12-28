@@ -138,10 +138,10 @@ def _mediator_base_url(env_name: str, default: str) -> str:
     value = (os.environ.get(env_name) or default).strip().rstrip("/")
     try:
         parsed = urlsplit(value)
-        usable = parsed.scheme == "http" and bool(parsed.hostname) and parsed.port is not None
+        usable = value.startswith("http://") and parsed.scheme == "http" and bool(parsed.hostname) and parsed.port is not None
     except ValueError:
         usable = False
-    if not usable or parsed.username is not None or parsed.path or parsed.query:
+    if not usable or parsed.username is not None or parsed.path or parsed.query or parsed.fragment:
         raise EgressMediationMisconfiguredError(f"{env_name} must look like http://host:port")
     return value
 
@@ -228,8 +228,11 @@ async def _probe_allow_networks(url: str) -> tuple[str, ...]:
         literal = ip_address(host)
     except ValueError:
         try:
-            infos = await asyncio.to_thread(socket.getaddrinfo, host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        except OSError:
+            infos = await asyncio.wait_for(
+                asyncio.to_thread(socket.getaddrinfo, host, port, socket.AF_UNSPEC, socket.SOCK_STREAM),
+                timeout=_PROBE_TIMEOUT_SECONDS,
+            )
+        except (OSError, TimeoutError):
             return ()
         raw_addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
     else:
@@ -318,7 +321,7 @@ def build_mediated_proxy_env(
         node_id=node_id,
         egress_policy=mediated.policy,
     )
-    authority = mediated.mediator_url.removeprefix("http://")
+    authority = urlsplit(mediated.mediator_url).netloc
     proxy_url = f"http://{quote(issued.run_id, safe='')}:{quote(issued.token, safe='')}@{authority}"
     env = dict.fromkeys(_PROXY_URL_ENV_NAMES, proxy_url)
     env.update(dict.fromkeys(_NO_PROXY_ENV_NAMES, _NO_PROXY))

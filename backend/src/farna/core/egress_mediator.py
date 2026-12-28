@@ -44,6 +44,7 @@ from farna.core.egress_broker import (
     EgressTokenClaims,
     EgressTokenDeniedError,
     default_egress_broker,
+    resolve_egress_broker_base_url,
 )
 from farna.core.egress_mediation import MEDIATOR_HEALTH_PATH, MEDIATOR_SERVICE_NAME, destination_key
 from farna.core.ssrf import resolve_pinned_ip
@@ -79,6 +80,8 @@ class MediatorLimits:
     connect_seconds: float = 15.0
     idle_seconds: float = 900.0
     connections: int = 1024
+    overflow_connections: int = 8
+    overflow_head_seconds: float = 1.0
 
 
 class MediatorRefusal(Exception):  # noqa: N818 - a refusal is an expected answer, not a fault
@@ -259,23 +262,32 @@ class EgressMediator:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Serve one client connection and always close it."""
+        total_cap = self._limits.connections + self._limits.overflow_connections
+        if self._active >= total_cap:
+            writer.write(_response(HTTPStatus.SERVICE_UNAVAILABLE, {"error_code": ERROR_CODE_OVERLOADED, "message": "The egress mediator has too many open connections."}))
+            with contextlib.suppress(OSError):
+                await writer.drain()
+            await _close(writer)
+            return
+        overflow = self._active >= self._limits.connections
         self._active += 1
         try:
-            await self._serve_client(reader, writer)
+            await self._serve_client(reader, writer, overflow=overflow)
         except (OSError, asyncio.IncompleteReadError):
             _log.info("egress_mediator.client_disconnected")
         finally:
             self._active -= 1
             await _close(writer)
 
-    async def _serve_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _serve_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, overflow: bool) -> None:
         try:
-            request = await self._read_request(reader)
+            timeout_seconds = self._limits.overflow_head_seconds if overflow else self._limits.head_seconds
+            request = await self._read_request(reader, timeout_seconds=timeout_seconds)
             if request.method == "GET" and request.target == MEDIATOR_HEALTH_PATH:
                 writer.write(_response(*self.health()))
                 await writer.drain()
                 return
-            if self._active > self._limits.connections:
+            if overflow:
                 raise MediatorRefusal(HTTPStatus.SERVICE_UNAVAILABLE, ERROR_CODE_OVERLOADED, "The egress mediator has too many open connections.")
             await self._mediate(request, reader, writer)
         except MediatorRefusal as refusal:
@@ -283,9 +295,9 @@ class EgressMediator:
             writer.write(_response(refusal.status, body))
             await writer.drain()
 
-    async def _read_request(self, reader: asyncio.StreamReader) -> _Request:
+    async def _read_request(self, reader: asyncio.StreamReader, *, timeout_seconds: float) -> _Request:
         try:
-            raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=self._limits.head_seconds)
+            raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=timeout_seconds)
         except asyncio.LimitOverrunError:
             raise MediatorRefusal(HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, ERROR_CODE_BAD_REQUEST, "The request headers are too large.") from None
         except TimeoutError:
@@ -339,11 +351,12 @@ class EgressMediator:
         try:
             pinned = await resolve_pinned_ip(f"https://{destination.key}")
         except ValueError as exc:
-            if "DNS resolution" in str(exc):
+            message = str(exc)
+            if "DNS resolution" in message or "resolved to no addresses" in message:
                 raise MediatorRefusal(HTTPStatus.BAD_GATEWAY, ERROR_CODE_DESTINATION_UNREACHABLE, "The destination name could not be resolved.") from None
             raise _denied(REASON_NOT_PUBLIC) from None
         if not pinned.ips:
-            raise _denied(REASON_NOT_PUBLIC)
+            raise MediatorRefusal(HTTPStatus.BAD_GATEWAY, ERROR_CODE_DESTINATION_UNREACHABLE, "The destination name could not be resolved.")
         for address in pinned.ips:
             if not is_public_address(address):
                 raise _denied(REASON_NOT_PUBLIC)
@@ -392,9 +405,22 @@ async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, touc
     writer.write_eof()
 
 
+def _configured_broker_origin() -> str:
+    """Return the job-facing broker origin, using the shared resolver fallback.
+
+    ``FARNA_CONTROL_EGRESS_BROKER_URL`` wins when set. Otherwise resolve the
+    same way the Docker job side does (public URL, loopback rewritten to the
+    Docker host gateway) so the mediator exempts the origin jobs actually call.
+    """
+    explicit = os.environ.get(EGRESS_BROKER_URL_ENV, "").strip()
+    if explicit:
+        return explicit
+    return resolve_egress_broker_base_url("docker")
+
+
 async def run_mediator() -> None:
     """Serve until cancelled, using this process's environment."""
-    mediator = EgressMediator(broker_origin=os.environ.get(EGRESS_BROKER_URL_ENV, ""))
+    mediator = EgressMediator(broker_origin=_configured_broker_origin())
     server = await mediator.serve(os.environ.get(EGRESS_MEDIATOR_LISTEN_HOST_ENV) or DEFAULT_LISTEN_HOST, LISTEN_PORT)
     status, body = mediator.health()
     _log.info("egress_mediator.started", extra={"health": status.value, "reason": body.get("reason", "")})

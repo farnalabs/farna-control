@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import socket
+import threading
 from typing import Any, Self
 from urllib.parse import unquote, urlsplit
 
@@ -176,8 +178,21 @@ def test_mediated_network_name_defaults_validates_and_refuses(monkeypatch: pytes
         "http://mediator:3128/path",
         "http://user@mediator:3128",
         "http://mediator:3128?x=1",
+        "http://mediator:3128#fragment",
+        "HTTP://mediator:3128",
         "http://mediator:notaport",
         "http://[broken",
+    ],
+    ids=[
+        "wrong-scheme",
+        "missing-port",
+        "path",
+        "userinfo",
+        "query",
+        "fragment",
+        "uppercase-scheme",
+        "non-numeric-port",
+        "malformed-ipv6",
     ],
 )
 def test_mediator_base_url_refuses_malformed_values(monkeypatch: pytest.MonkeyPatch, bad_value: str) -> None:
@@ -456,6 +471,22 @@ async def test_probe_allow_networks_returns_empty_when_resolution_fails(
 
 async def test_probe_allow_networks_returns_empty_without_host() -> None:
     assert not await egress_mediation._probe_allow_networks("http://:3128/health")
+
+
+async def test_probe_allow_networks_bounds_hung_dns_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+
+    def _slow(*args: object, **kwargs: object) -> list[object]:
+        release.wait()
+        return []
+
+    monkeypatch.setattr(egress_mediation, "_PROBE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(egress_mediation.socket, "getaddrinfo", _slow)
+    try:
+        result = await asyncio.wait_for(egress_mediation._probe_allow_networks("http://mediator:3128/health"), timeout=2)
+    finally:
+        release.set()
+    assert not result
 
 
 async def test_probe_once_reports_each_unusable_answer(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -290,15 +290,27 @@ image reference in another repository survives and is not reported as drift.
   refused). A broker-enabled job fails closed with `egress.mediator_unavailable`
   when the mediator is missing or unhealthy; a custom profile
   `workspace_network` is refused with `egress.workspace_network_unmediated`.
+  A node with `loop_intercept` enabled is refused at dispatch
+  (`sandbox.tier_refused`) on a mediated Docker job because its host callback
+  bridge is unreachable through the mediator; disable `loop_intercept` or use
+  an unmediated tier.
 - **Running the mediator.** The runner overlay does not start the mediator or
   create its internal network; your deployment must. Run
   `python -m farna.core.egress_mediator` (listens on `:3128`, override the
   listen address with `FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST`) with the same
-  `FERNET_KEY` signing key as the control plane and `FARNA_CONTROL_EGRESS_BROKER_URL`
-  set, attach it to the internal job network, and make it reachable by the
-  backend at `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL` and by jobs at
+  `FERNET_KEY` signing key as the control plane, attach it to the internal job
+  network, and make it reachable by the backend at
+  `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL` and by jobs at
   `FARNA_CONTROL_EGRESS_MEDIATOR_URL` (default `http://egress-mediator:3128`).
-  Its health endpoint is `/health`. Until you do, either start it or set
+  The mediator resolves the broker origin the job calls: it uses
+  `FARNA_CONTROL_EGRESS_BROKER_URL` when set, otherwise the shared
+  `FARNA_CONTROL_PUBLIC_URL` fallback, with a Docker loopback URL rewritten to
+  `host.docker.internal:<port>`. Make sure the mediator can reach that exact
+  job-facing origin (attach a `host.docker.internal` host-gateway mapping for a
+  local loopback deployment, or set an explicit URL reachable from both the
+  Docker job network's mediator and the control plane). That origin is the only
+  private destination the mediator exempts. Its health endpoint is `/health`.
+  Until you start it, either start it or set
   `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` explicitly to keep the previous
   unrestricted Docker network behaviour (not a bounded-egress configuration).
 - Per-profile opt-out on any tier: `network_policy: none` →
@@ -308,9 +320,9 @@ image reference in another repository survives and is not reported as drift.
   (FAR-1053) but does not exercise workload identity or NetworkPolicy
   enforcement, and the scheduled managed-cluster leg has not run yet
   (`docs/deployment/k8s-conformance-parity.md`). The managed-sandbox tier
-  (T2a / E2B) supports node-level `egress_policy: selected` +
-  `egress_allowlist` (an enforced, fail-closed allowlist inside the sandbox;
-  on E2B `selected` denies all egress).
+  (T2a / E2B) accepts node-level `egress_policy: selected` + `egress_allowlist`,
+  but on E2B `selected` sets `allow_internet_access=False` and denies all
+  egress; the allowlist is metadata-only there, not an enforced allowlist.
 - Host-published ports (DB/Redis in the default compose) are reachable from
   egress-permitted workspaces – see the trust-boundary doc for the
   hardening criterion and operator mitigations.
@@ -332,8 +344,9 @@ compute lives; T4 swaps in the customer's agent image.
 
 T1's bounded path is the mediated egress mediator (default required). For
 bounded egress enforced by your own cluster controls choose T3 (the provider
-ships on main, FAR-1051); the managed-sandbox tier (T2a / E2B) supports
-node-level egress allowlists today.
+ships on main, FAR-1051); on the managed-sandbox tier (T2a / E2B) node-level
+`egress_policy: selected` currently denies all egress and carries the allowlist
+as metadata only.
 
 ## 6. Reconciler (leak repair)
 

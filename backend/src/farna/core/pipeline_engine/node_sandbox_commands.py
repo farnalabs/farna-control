@@ -1048,8 +1048,10 @@ def _build_sandbox_envs(
 ) -> dict[str, str]:
     """Compose the sandbox envs dict with a per-run broker token and no provider key.
 
-    System env vars are set first and ``env_vars_extra`` merges last. Script
-    mode does not auto-inject the host GitHub PAT. Runner bindings are
+    System env vars are set first and ``env_vars_extra`` merges after them;
+    the broker token and mediated proxy variables are set last so node
+    ``env_vars`` cannot override them. Script mode does not auto-inject the
+    host GitHub PAT. Runner bindings are
     provider credentials: they stay host-side on the egress broker keyed by the
     minted per-run token, and the container receives only the broker token and
     audience. Any provider credential found in the environment fails closed.

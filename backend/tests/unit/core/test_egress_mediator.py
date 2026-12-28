@@ -493,6 +493,34 @@ async def test_socket_health_still_answers_when_connection_cap_exhausted() -> No
         await _stop_server(server)
 
 
+async def test_socket_connection_cap_bounds_headerless_connections() -> None:
+    limits = MediatorLimits(connections=1, overflow_connections=1, head_seconds=5.0, overflow_head_seconds=5.0)
+    mediator, server, port = await _start_mediator(_broker(), limits=limits)
+    holders: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
+    try:
+        for _ in range(2):
+            holders.append(await asyncio.open_connection("127.0.0.1", port))
+            for _ in range(100):
+                if mediator._active == len(holders):
+                    break
+                await asyncio.sleep(0)
+        assert mediator._active == 2
+
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        holders.append((reader, writer))
+        raw = await asyncio.wait_for(reader.read(), timeout=2)
+        status_code, headers, body = _decode_response(raw)
+        assert status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert headers["x-farna-error-code"] == ERROR_CODE_OVERLOADED
+        assert body["error_code"] == ERROR_CODE_OVERLOADED
+    finally:
+        for _reader, writer in holders:
+            writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+        await _stop_server(server)
+
+
 async def test_socket_malformed_request_gets_named_bad_request_code() -> None:
     _mediator, server, port = await _start_mediator(_broker())
     try:
@@ -662,6 +690,28 @@ async def test_socket_unresolvable_destination_returns_502_destination_unreachab
         raw = await _exchange(
             port,
             b"CONNECT missing.test:443 HTTP/1.1\r\n" + f"Proxy-Authorization: {_basic_header(_RUN_ID, token)}\r\n\r\n".encode(),
+        )
+        status_code, headers, body = _decode_response(raw)
+        assert status_code == HTTPStatus.BAD_GATEWAY
+        assert headers["x-farna-error-code"] == ERROR_CODE_DESTINATION_UNREACHABLE
+        assert body["error_code"] == ERROR_CODE_DESTINATION_UNREACHABLE
+    finally:
+        await _stop_server(server)
+
+
+async def test_socket_destination_resolved_to_no_addresses_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = _broker()
+    token = _mint(broker, policy=_selected("empty.test:443"))
+
+    async def _resolve(_url: str) -> SimpleNamespace:
+        return SimpleNamespace(ips=())
+
+    monkeypatch.setattr(egress_mediator, "resolve_pinned_ip", _resolve)
+    _mediator, server, port = await _start_mediator(broker)
+    try:
+        raw = await _exchange(
+            port,
+            b"CONNECT empty.test:443 HTTP/1.1\r\n" + f"Proxy-Authorization: {_basic_header(_RUN_ID, token)}\r\n\r\n".encode(),
         )
         status_code, headers, body = _decode_response(raw)
         assert status_code == HTTPStatus.BAD_GATEWAY
@@ -890,7 +940,7 @@ async def test_approved_addresses_denies_private_resolution(monkeypatch: pytest.
     assert exc_info.value.reason == REASON_NOT_PUBLIC
 
 
-async def test_approved_addresses_denies_empty_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_approved_addresses_reports_empty_resolution_as_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     broker = _broker()
     token = _mint(broker, policy=_selected("empty.test:443"))
     claims = broker.verify_token(token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_GENERAL)
@@ -901,7 +951,8 @@ async def test_approved_addresses_denies_empty_resolution(monkeypatch: pytest.Mo
     monkeypatch.setattr(egress_mediator, "resolve_pinned_ip", _resolve)
     with pytest.raises(MediatorRefusal) as exc_info:
         await EgressMediator._approved_addresses(_connect_destination("empty.test:443"), claims)
-    assert exc_info.value.reason == REASON_NOT_PUBLIC
+    assert exc_info.value.status == HTTPStatus.BAD_GATEWAY
+    assert exc_info.value.code == ERROR_CODE_DESTINATION_UNREACHABLE
 
 
 async def test_relay_closes_idle_tunnel_pair(caplog: pytest.LogCaptureFixture) -> None:
@@ -950,6 +1001,19 @@ async def test_run_mediator_serves_configured_host_and_port(monkeypatch: pytest.
         await run_mediator()
     assert captured == {"broker_origin": _BROKER_ORIGIN, "host": "127.0.0.1", "port": LISTEN_PORT}
     assert "egress_mediator.started" in caplog.text
+
+    resolved_providers: list[str] = []
+
+    def _resolve(provider: str) -> str:
+        resolved_providers.append(provider)
+        return "http://resolved-broker:8000"
+
+    monkeypatch.delenv(EGRESS_BROKER_URL_ENV, raising=False)
+    monkeypatch.setattr(egress_mediator, "resolve_egress_broker_base_url", _resolve)
+    with pytest.raises(asyncio.CancelledError):
+        await run_mediator()
+    assert captured["broker_origin"] == "http://resolved-broker:8000"
+    assert resolved_providers == ["docker"]
 
 
 def test_main_configures_logging_and_suppresses_keyboard_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:

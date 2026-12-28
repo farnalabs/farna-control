@@ -436,13 +436,12 @@ def _validate_sandbox_egress_config(node_def: dict[str, Any]) -> None:
     GraphValidator, MCP) and run-time (node runner) agree on what an egress
     policy means.
 
-    IMPORTANT (FAR-296 Phase 3b-3 limitation): ``selected`` currently DENIES
-    ALL egress at runtime (``allow_internet_access=False``) and only carries
-    the host:port allowlist as sandbox metadata — the allowlist is NOT yet
-    honored by any enforcement point (the e2b SDK has no native allowlist
-    control; a template-side mechanism does not exist yet). Until that point
-    lands, ``selected`` is functionally equivalent to ``deny_all`` and must
-    not be advertised as opening specific hosts.
+    IMPORTANT: on mediated Docker dispatch the egress mediator enforces
+    ``selected`` by sealing the host:port allowlist into the job's egress token.
+    On E2B ``selected`` is accepted but currently sets
+    ``allow_internet_access=False`` (denying all egress) and carries the
+    allowlist as metadata only — it must not be advertised as opening specific
+    hosts there. Kubernetes and the local runner refuse ``selected``.
     """
     node_id = node_def.get("id")
     egress_policy = node_def.get("egress_policy")

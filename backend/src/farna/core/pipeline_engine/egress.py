@@ -57,7 +57,8 @@ class EgressPosture(StrEnum):
       *and the provider proves it on the ADR 040 refusal-contract path*
       (``apply_isolation`` / provisioning raise on a failed enforcement
       step). Only a tier that raises on failure — E2B in-sandbox steps,
-      Docker host network mode — may report this.
+      mediated Docker's mediator probe and post-create internal-network
+      verification, Docker host network mode — may report this.
     - ``DECLARED`` — Modulo authors the posture as a manifest that a
       customer-owned substrate is expected to enforce, and Modulo does
       **not** itself observe the enforcement (the Kubernetes NetworkPolicy
