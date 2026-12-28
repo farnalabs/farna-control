@@ -528,8 +528,6 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
             relative = path.relative_to(root).as_posix()
             if path.is_symlink() or _sensitive_context_file(relative):
                 continue
-            if not path.is_file():
-                continue
             if path.stat().st_size > _MAX_CONTEXT_FILE_BYTES:
                 continue
             raw = path.read_bytes()

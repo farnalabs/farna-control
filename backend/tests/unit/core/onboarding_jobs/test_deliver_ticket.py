@@ -315,6 +315,8 @@ def test_execute_normalises_provider_pull_request_response_shapes() -> None:
     assert fallback["source_branch"] == "fallback"
     assert fallback["target_branch"] == "fallback-base"
     assert fallback["url"] is None
+    blank_first = _pr_payload({"id": "   ", "number": 5}, branch="fallback", target_ref="fallback-base")
+    assert blank_first["id"] == "5"
 
 
 @pytest.mark.parametrize(
@@ -1311,6 +1313,40 @@ async def test_execute_pr_body_uses_fallback_summary() -> None:
     assert "src/app.py" in body
     assert not outcome.agent_claims["summary"]
     assert outcome.observed["changed_files"] == ["src/app.py"]
+
+
+async def test_execute_local_and_forge_preservation_failure_paths(tmp_path: Any) -> None:
+    workspace_path = tmp_path / "workspace"
+    workspace_path.mkdir()
+    workspace = _selected_workspace(workspace_path)
+    local_adapter = FakeDeliverAdapter(provider=CodeSourceProvider.LOCAL)
+    local_outcome = await execute_deliver_job(
+        local_adapter,
+        FakeDeliverSandbox(
+            preparation=DeliverWorkspacePreparation(clean=True, worktree_path=str(workspace_path)),
+            checks=DeliverChecks(passed=False, checks=(), duration_seconds=1.0, cost_usd=0.0),
+        ),
+        connector_type="filesystem",
+        run_id="run-local-fail",
+        payload=_local_payload(str(workspace_path)),
+        credential_scopes=LOCAL_SCOPES,
+        selected_workspace=workspace,
+    )
+    assert local_outcome.status == DELIVER_STATUS_CHECKS_FAILED
+    assert local_outcome.observed["preserved"] is True
+
+    forge_adapter = FakeDeliverAdapter(push_error=CodeSourceProviderError("push failed"))
+    forge_outcome = await execute_deliver_job(
+        forge_adapter,
+        FakeDeliverSandbox(checks=DeliverChecks(passed=False, checks=(), duration_seconds=1.0, cost_usd=0.0)),
+        connector_type="github",
+        run_id="run-forge-fail",
+        payload=_github_payload(),
+        credential_scopes=FULL_SCOPES,
+    )
+    assert forge_outcome.status == DELIVER_STATUS_CHECKS_FAILED
+    assert forge_outcome.observed["preserved"] is False
+    assert "branch preservation failed" in forge_outcome.message
 
 
 async def test_execute_refuses_empty_change_set() -> None:

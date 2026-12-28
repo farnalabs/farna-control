@@ -214,8 +214,9 @@ def test_apply_policy_payload_and_scope_validation() -> None:
     closed = _policy(open_pr=False, scopes=frozenset({"repository.read", "contents.write", "branch.create", "commit.create"}))
     closed_payload = _apply_policy_payload({"task": "Fix", "provider": "github"}, closed)
     assert closed_payload["open_pr"] is False
-    preserved = _apply_policy_payload({"task": "Fix", "provider": "github", "open_pr": False}, _policy())
+    preserved = _apply_policy_payload({"task": "Fix", "provider": "github", "open_pr": False, "ref": "release/1.0"}, _policy())
     assert preserved["open_pr"] is False
+    assert preserved["ref"] == "release/1.0"
     with pytest.raises(DeliverInputError, match="open_pr is not permitted"):
         _apply_policy_payload({"task": "Fix", "provider": "github", "open_pr": True}, closed)
 
@@ -492,6 +493,21 @@ async def test_resolve_deliver_agent_invokes_backend_and_resolves_active_fallbac
         )
     assert ambiguous.value.error_code == "deliver_model_backend_ambiguous"
 
+    with (
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.Agent", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.ModelBackend", MagicMock()),
+        patch("farna.core.onboarding_jobs.deliver_ticket_runtime.select", MagicMock(return_value=MagicMock())),
+    ):
+        invoke = await resolve_deliver_agent(
+            org_id=VALID_ORG_ID,
+            session_factory=_scripted_factory([_result(one=agent), _result(one=_backend_row(backend_id, tier="in_dev")), _result(rows=[_backend_row(active_id)])]),
+            model_backend_hub=fallback_hub,
+            graph_json={"nodes": ["bad", {"id": "n", "agent_id": str(agent_id)}, {"agent_id": 42}]},
+        )
+    assert cast("Any", invoke) is not None
+    fallback_hub.get.assert_awaited_with(active_id)
+
 
 def test_repo_relative_safe_target_and_unified_diff(tmp_path: Path) -> None:
     root = tmp_path.resolve()
@@ -746,6 +762,10 @@ async def test_local_sandbox_lifecycle_and_check_outcomes(tmp_path: Path, monkey
     await unavailable_sandbox.implement(_request(root, provider="github"))
     with pytest.raises(SandboxExecutorUnavailableError, match="missing executor"):
         await unavailable_sandbox.run_checks(_request(root, provider="github"))
+
+    fresh_sandbox = _WorkspaceDeliverSandbox(root, local=False, invoke=_unavailable_invoke, sandbox=_FakeProcessSandbox())
+    fresh_checks = await fresh_sandbox.run_checks(_request(root, provider="github"))
+    assert fresh_checks.passed is False
 
 
 def _run_git_output(root: Path, *args: str) -> str:
@@ -1439,6 +1459,26 @@ async def test_resolve_tracker_ticket_and_audit_events(monkeypatch: pytest.Monke
     ):
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub)
     assert unavailable.value.error_code == "deliver_tracker_unavailable"
+    factory.session.execute = _rows  # type: ignore[method-assign]
+
+    nonexistent_hub = SimpleNamespace(get=MagicMock(side_effect=ConnectorNotFoundError(uuid.uuid4())))
+    with (
+        patch("farna.db.background.apply_background_grant", AsyncMock()),
+        pytest.raises(DeliverJobError) as missing_tracker,
+    ):
+        await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=nonexistent_hub)
+    assert missing_tracker.value.error_code == "deliver_tracker_unavailable"
+
+    non_text_body = SimpleNamespace(resolve=AsyncMock(return_value={"identifier": "FAR-1"}), get_issue_body=AsyncMock(return_value=None))
+    with patch("farna.db.background.apply_background_grant", AsyncMock()):
+        ticket = await resolve_tracker_ticket(
+            deliver_input,
+            org_id=VALID_ORG_ID,
+            session_factory=factory,
+            connector_hub=SimpleNamespace(get=MagicMock(return_value=non_text_body)),
+        )
+    assert ticket is not None
+    assert "description" not in ticket
 
     private_row = SimpleNamespace(id=uuid.uuid4(), visibility="team", owner_team_id=uuid.uuid4())
 
