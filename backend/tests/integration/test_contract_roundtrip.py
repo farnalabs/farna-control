@@ -916,6 +916,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_schema_enforcement_flip_guard_api_v1_runs_schema_enforcement_flip_guard_get",
     },
     {
+        "path": "/api/v1/triggers",
+        "method": "get",
+        "operation_id": "list_triggers_api_v1_triggers_get",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}",
+        "method": "put",
+        "operation_id": "update_trigger_api_v1_triggers__trigger_id__put",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/adapt",
         "method": "post",
         "operation_id": "copy_to_adapt_endpoint_api_v1_libraries__primitive_id__adapt_post",
@@ -3141,6 +3151,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "verdict": "hold",
         "enforced_count": 0,
         "violation_count": 0,
+    },
+    "/api/v1/triggers": {"items": [], "total": 0, "page": 1, "page_size": 20},
+    "/api/v1/triggers/{trigger_id}": {
+        "id": "00000000-0000-0000-0000-000000000010",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "name": "contract-trigger",
+        "trigger_type": "manual",
+        "active": True,
     },
     # The changed upload handler returns the analysis of the extracted bundle.
     # ``pipeline_name`` and ``bundle_json`` are the required wire keys the
