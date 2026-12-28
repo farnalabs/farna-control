@@ -241,16 +241,17 @@ def _restricted_mounts(
     job_snapshot: Mapping[str, Any] | None,
     sidecar_snapshot: Mapping[str, Any] | None,
     job_probe: ContainerProbe | None,
+    sidecar_probe: ContainerProbe | None,
 ) -> bool:
     job_mounts = _mounts(job_snapshot)
     sidecar_mounts = _mounts(sidecar_snapshot)
-    if job_mounts is None or sidecar_mounts is None or job_probe is None:
+    if job_mounts is None or sidecar_mounts is None or job_probe is None or sidecar_probe is None:
         return False
     if any(_mount_violates_floor(mount, allow_host_workspace=True) for mount in job_mounts):
         return False
     if any(_mount_violates_floor(mount, allow_host_workspace=False) for mount in sidecar_mounts):
         return False
-    return "docker.sock" not in job_probe.mountinfo
+    return "docker.sock" not in job_probe.mountinfo and "docker.sock" not in sidecar_probe.mountinfo
 
 
 def _container_non_root(snapshot: Mapping[str, Any] | None, probe: ContainerProbe | None) -> bool:
@@ -355,7 +356,7 @@ def inspect_enforcement_floor(
     )
 
     mediated_egress = all((snapshots_present, _mediated_egress(job_snapshot, sidecar_snapshot)))
-    restricted_mounts = all((snapshots_present, _restricted_mounts(job_snapshot, sidecar_snapshot, job_probe)))
+    restricted_mounts = all((snapshots_present, _restricted_mounts(job_snapshot, sidecar_snapshot, job_probe, sidecar_probe)))
 
     values: dict[str, bool] = {
         "immutable_image": immutable_image,

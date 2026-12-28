@@ -420,13 +420,35 @@ def test_sidecar_network_mode_not_sharing_job_namespace_flips_only_mediated_egre
 def test_job_host_network_mode_flips_only_mediated_egress() -> None:
     job = _job_snapshot()
     job["HostConfig"]["NetworkMode"] = "host"
+    job["NetworkSettings"]["Networks"] = {"host": {}}
     _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
 
 
 def test_job_container_network_mode_flips_only_mediated_egress() -> None:
     job = _job_snapshot()
     job["HostConfig"]["NetworkMode"] = "container:other"
-    job["NetworkSettings"]["Networks"] = {}
+    job["NetworkSettings"]["Networks"] = {"container:other": {}}
+    _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
+
+
+def test_job_bridge_network_mode_flips_only_mediated_egress() -> None:
+    job = _job_snapshot()
+    job["HostConfig"]["NetworkMode"] = "bridge"
+    job["NetworkSettings"]["Networks"] = {"bridge": {}}
+    _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
+
+
+def test_job_default_network_mode_flips_only_mediated_egress() -> None:
+    job = _job_snapshot()
+    job["HostConfig"]["NetworkMode"] = "default"
+    job["NetworkSettings"]["Networks"] = {"default": {}}
+    _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
+
+
+def test_job_padded_network_mode_flips_only_mediated_egress() -> None:
+    job = _job_snapshot()
+    job["HostConfig"]["NetworkMode"] = " modulo-runner-workspace "
+    job["NetworkSettings"]["Networks"] = {" modulo-runner-workspace ": {}}
     _assert_only_missing(_inspect(job_snapshot=job), "mediated_egress")
 
 
@@ -519,6 +541,20 @@ def test_non_mapping_mount_flips_only_restricted_mounts() -> None:
 def test_probe_mountinfo_docker_sock_flips_only_restricted_mounts() -> None:
     report = _inspect(job_probe=_job_probe(mountinfo="/var/run/docker.sock /var/run/docker.sock rw"))
     _assert_only_missing(report, "restricted_mounts")
+
+
+def test_sidecar_probe_mountinfo_docker_sock_flips_only_restricted_mounts() -> None:
+    report = _inspect(sidecar_probe=_sidecar_probe(mountinfo="/var/run/docker.sock /var/run/docker.sock rw"))
+    _assert_only_missing(report, "restricted_mounts")
+
+
+def test_missing_sidecar_probe_leaves_sidecar_properties_missing() -> None:
+    report = _inspect(sidecar_probe=None)
+    assert report.missing() == (
+        "non_root_execution",
+        "no_ambient_provider_credentials",
+        "restricted_mounts",
+    )
 
 
 def test_missing_job_snapshot_marks_presence_false_and_all_properties_missing() -> None:
@@ -756,9 +792,13 @@ async def test_create_workspace_sidecar_cancellation_swallows_job_removal_failur
 async def test_destroy_workspace_removes_enforcement_sidecar_and_job() -> None:
     provider, _client, job, sidecar = _provider_fixture()
     ref = await provider.create_workspace(_sidecar_spec())
+    delete_order: list[str] = []
+    sidecar.delete = AsyncMock(side_effect=lambda *args, **kwargs: delete_order.append("sidecar"))
+    job.delete = AsyncMock(side_effect=lambda *args, **kwargs: delete_order.append("job"))
 
     await provider.destroy_workspace(ref)
 
+    assert delete_order == ["sidecar", "job"]
     sidecar.stop.assert_awaited_once()
     sidecar.delete.assert_awaited_once_with(force=True)
     job.stop.assert_awaited_once()

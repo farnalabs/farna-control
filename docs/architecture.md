@@ -1902,7 +1902,11 @@ provider (`runner_docker`) sets `WorkspaceSpec.enforcement_sidecar`;
 the provider refuses a non-digest-pinned image ref before creating any container
 (`ImageDigestPinRequiredError`), starts the sidecar after the job container,
 removes the job container if the sidecar cannot start and removes the sidecar on
-`destroy_workspace`. The live base-cell test
+`destroy_workspace`. The sidecar container runs the same digest-pinned runner
+image as the job container; a separately packaged enforcement-sidecar image and
+its version-manifest entry remain follow-on PKG work, so
+`backend/src/farna/version_manifest/manifest.yaml` still marks the
+`enforcement_sidecar` component `pending`. The live base-cell test
 `backend/tests/integration/test_enforcement_sidecar_base_cell.py` inspects the
 running pair and asserts the six-name closed enforcement floor through
 `inspect_enforcement_floor`: `immutable_image` (both containers reference the
