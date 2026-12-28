@@ -127,6 +127,21 @@ async def test_org_admin_cannot_set_a_system_admin_password_by_adoption() -> Non
     create_membership.assert_not_awaited()
 
 
+async def test_org_admin_still_adopts_a_passwordless_account() -> None:
+    account = _system_admin()
+    account.is_system_admin = False
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+    with (
+        patch(f"{_MODULE}.set_rls_org"),
+        patch(f"{_MODULE}.create_membership", new=AsyncMock()) as create_membership,
+        patch(f"{_MODULE}.append_audit_event", new=AsyncMock()),
+    ):
+        adopted, _membership = await admin_routes._create_or_adopt_account(session, MagicMock(), account, "new-hash", _principal(is_system_admin=False))
+
+    assert adopted.password_hash == "new-hash"
+    create_membership.assert_awaited_once()
+
+
 async def test_invite_never_sets_a_system_admin_password() -> None:
     account = _system_admin()
     account.auth_provider = "local"
