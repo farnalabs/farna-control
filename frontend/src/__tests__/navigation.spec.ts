@@ -1,6 +1,36 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const mockManifest = vi.hoisted(() => ({
+interface MockSidebarGroup {
+  label: string
+  order: number
+  default_expanded: boolean
+  labelKey: string
+  system_admin_only?: boolean
+}
+
+interface MockManifestRoute {
+  name: string
+  breadcrumb?: string
+  parent?: string
+  sidebar_group: string | null
+  sidebar_order: number | null
+  type: 'page' | 'list_page' | 'detail_page' | 'form_page'
+  exact?: boolean
+  visibility?: 'public' | 'public_preview' | 'unreleased'
+  required_entitlement: string | null
+  required_roles: string[] | null
+  required_permissions: string[] | null
+  feature_flag?: string
+  system_admin_only?: boolean
+  product_map?: string[]
+}
+
+interface MockManifest {
+  sidebar_groups: Record<string, MockSidebarGroup>
+  routes: Record<string, MockManifestRoute>
+}
+
+const mockManifest = vi.hoisted((): MockManifest => ({
   sidebar_groups: {
     core: { label: 'PIPELINES', order: 1, default_expanded: true, labelKey: 'components.SidebarNav.group_pipelines' },
     monitor: { label: 'RUNS', order: 2, default_expanded: true, labelKey: 'components.SidebarNav.group_runs' },
@@ -142,7 +172,7 @@ describe('navigation.ts', () => {
   })
 
   it('tolerates orphaned parents and empty breadcrumb and name in manifest candidates', () => {
-    const routes = mockManifest.routes as Record<string, unknown>
+    const routes = mockManifest.routes
     routes['/orphan-child'] = {
       name: 'orphan-child',
       breadcrumb: 'Orphan',
@@ -177,11 +207,12 @@ describe('navigation.ts', () => {
 
   it('returns no palette candidates when the manifest fails its shape check', () => {
     const originalRoutes = mockManifest.routes
-    ;(mockManifest as unknown as { routes: unknown }).routes = null
+    const brokenManifest: { routes: unknown } = mockManifest
+    brokenManifest.routes = null
     try {
       expect(getManifestRouteCandidates()).toEqual([])
     } finally {
-      ;(mockManifest as unknown as { routes: unknown }).routes = originalRoutes
+      brokenManifest.routes = originalRoutes
     }
   })
 
@@ -428,17 +459,18 @@ describe('navigation.ts', () => {
 
   it('warns and skips a route whose sidebar group is missing', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const manifestModule = await import('@/manifest.yaml')
-    const manifest = manifestModule.default as { routes: Record<string, Record<string, unknown>> }
-    const original = manifest.routes['/risk-assessment']
-    manifest.routes['/risk-assessment'] = { ...original, sidebar_group: 'missing' }
+    const original = mockManifest.routes['/risk-assessment']
+    mockManifest.routes['/risk-assessment'] = { ...original, sidebar_group: 'missing' }
 
-    vi.resetModules()
-    const { getNavGroups: getFreshNavGroups } = await import('../config/navigation')
-    expect(getFreshNavGroups().flatMap((group) => group.items).some((item) => item.to === '/risk-assessment')).toBe(false)
-    expect(warn).toHaveBeenCalled()
-    manifest.routes['/risk-assessment'] = original
-    warn.mockRestore()
+    try {
+      vi.resetModules()
+      const { getNavGroups: getFreshNavGroups } = await import('../config/navigation')
+      expect(getFreshNavGroups().flatMap((group) => group.items).some((item) => item.to === '/risk-assessment')).toBe(false)
+      expect(warn).toHaveBeenCalled()
+    } finally {
+      mockManifest.routes['/risk-assessment'] = original
+      warn.mockRestore()
+    }
   })
 
   it('maps the all-checks list nav entry with the shared Checks label (FAR-2597)', () => {
@@ -552,12 +584,12 @@ describe('navigation.ts', () => {
 
   it('getVisibleNavGroups excludes system group for non-system-admin', () => {
     const groups = getVisibleNavGroups(visibilityContext({ isSystemAdmin: false }))
-    expect(groups.find((g: any) => g.id === 'system')).toBeUndefined()
+    expect(groups.find((g) => g.id === 'system')).toBeUndefined()
   })
 
   it('getVisibleNavGroups includes system group for system-admin', () => {
     const groups = getVisibleNavGroups(visibilityContext({ isSystemAdmin: true }))
-    expect(groups.find((g: any) => g.id === 'system')).toBeDefined()
+    expect(groups.find((g) => g.id === 'system')).toBeDefined()
   })
 
   it('hides a route-entry system_admin_only item from non-system-admins in a visible group (FAR-1796)', () => {
