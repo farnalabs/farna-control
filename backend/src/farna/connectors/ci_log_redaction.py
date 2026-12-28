@@ -1,30 +1,7 @@
 """Per-connector CI log/status redaction at retrieval (ADR 042 open item 1).
 
-ADR 042's open item 1 requires a connector-specific redaction table for the
-CI-runner connectors: their returned logs and status payloads are free text
-owned by an external CI system, and that text can echo the connector's own
-credential, provider tokens, tokenised URLs, JWTs or environment dumps.
-
-This module is the single redaction point applied AT RETRIEVAL, before a CI
-result enters run state or persistence. It is not render-time redaction:
-
-* :data:`CI_REDACTION_RULES` is the per-connector table. Every shipped CI
-  runner (the seven ADR 042 connectors plus the later-shipped Woodpecker)
-  carries a row describing its log/status payloads, the status fields that can
-  carry secrets, and its provider-specific redaction rule.
-* :func:`redact_ci_text` applies the provider patterns, shared structural
-  credential-assignment scrubbing, tokenised-URL scrubbing, the canonical
-  secret-value patterns from :mod:`farna.credential_redaction`, and finally
-  exact replacement of the connector's own credential values (including
-  Basic-auth wire forms supplied by the adapter's ``_credential_values``).
-* :func:`redact_ci_run` / :func:`redact_ci_log` return copied dataclasses with
-  redacted text fields; the run ``id`` is deliberately preserved because it is
-  the polling key the run-id contract depends on.
-
-Unknown / missing profiles fail CLOSED to the generic rule: the canonical
-patterns, structural assignments, tokenised URLs and exact connector
-credential values still apply, so a future CI adapter cannot silently ship an
-unredacted profile. The per-connector unit tests pin every table row.
+Applies the per-connector redaction table and shared secret patterns at the
+retrieval boundary, before CI output can enter run state or persistence.
 """
 
 from __future__ import annotations
@@ -53,11 +30,6 @@ class CIRedactionRule:
     log_patterns: tuple[re.Pattern[str], ...] = ()
 
 
-# Provider-specific secret shapes and credential carriers that a CI log can
-# echo. Shared canonical shapes (GitHub/GitLab/OpenAI keys, JWTs, private keys,
-# connection-string userinfo, Bearer/Basic auth) come from
-# ``farna.credential_redaction.mask_secret_values_in_text`` and are applied in
-# addition to these connector-specific rules.
 _X_ACCESS_TOKEN = re.compile(r"(?i)\bx-access-token:[^\s'\"@]+")
 _GITLAB_TOKEN = re.compile(r"\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|sec)-[A-Za-z0-9_-]{8,}")
 _CIRCLECI_TOKEN = re.compile(r"\bCCIPAT_[A-Za-z0-9_-]{8,}")
@@ -69,10 +41,6 @@ _TEAMCITY_PROPERTY = re.compile(
 _AZURE_ACCESS_TOKEN = re.compile(r"(?i)\bSYSTEM_ACCESSTOKEN\b\s*[:=]\s*[^\s'\"<>]+")
 _AZURE_PAT = re.compile(r"(?i)\b(?:AZURE|AZDO|AZURE_DEVOPS)[A-Z0-9_]*PAT\b\s*[:=]\s*[^\s'\"<>]+")
 
-# Shared status fields whose free text can carry a secret (URLs with query
-# tokens / userinfo, actor names, branch names, timestamps echoed verbatim).
-# ``id`` is excluded: it is the run-id contract key used for polling and must
-# round-trip unchanged.
 CI_RUN_TEXT_FIELDS: tuple[str, ...] = (
     "pipeline_id",
     "url",
@@ -157,16 +125,21 @@ _GENERIC_RULE = CIRedactionRule(
     label="generic CI runner",
     log_payload="Unmapped CI log/status text; fail-closed generic redaction applies.",
     status_fields=_STATUS_FIELDS,
-    redaction_rule=("Redact tokenised URL query/userinfo, canonical secret patterns, credential-named assignments and the connector's exact credential values."),
+    redaction_rule=("Redact every known CI provider token shape, tokenised URL query/userinfo, canonical secret patterns, credential-named assignments and the connector's exact credential values."),
+    log_patterns=(
+        _X_ACCESS_TOKEN,
+        _GITLAB_TOKEN,
+        _CIRCLECI_TOKEN,
+        _BUILDKITE_TOKEN,
+        _JENKINS_CRUMB,
+        _TEAMCITY_PROPERTY,
+        _AZURE_ACCESS_TOKEN,
+        _AZURE_PAT,
+    ),
 )
 
-#: Fallback profile id used when a CI adapter has no explicit table row.
 GENERIC_CI_PROFILE = "generic"
 
-# ``KEY=value`` / ``KEY: value`` assignment whose name is credential-shaped.
-# Deliberately excludes bare ``key`` and metadata suffixes (TOKEN_COUNT etc.):
-# the match requires the credential word to END the key immediately before the
-# separator.
 _CREDENTIAL_ASSIGNMENT = re.compile(
     r"""(?ix)
     (?<![A-Za-z0-9_.-])
@@ -177,9 +150,6 @@ _CREDENTIAL_ASSIGNMENT = re.compile(
     """
 )
 
-# Tokenised URL query parameters and URL userinfo (a PAT used as the username
-# often has no ``user:pass@`` colon, so the canonical connection-string pattern
-# alone does not catch it).
 _URL_SECRET_QUERY = re.compile(
     r"(?i)([?&](?:token|access_token|private_token|api_token|api_key|apikey|pat|auth|secret|key|password|passwd)=)([^&\s'\"<>]+)",
 )

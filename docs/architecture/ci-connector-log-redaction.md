@@ -27,9 +27,10 @@ run state or persistence. Redaction is not deferred to render time:
 - The run `id` is deliberately not redacted: it is the run-id contract key that
   `get_run_status` / `get_run_logs` consume for polling.
 - An unknown or missing `ci_redaction_profile` fails closed to the generic rule
-  (canonical secret patterns, structural credential assignments, tokenised URLs and the
-  connector's exact credential values still apply). Each adapter declares its profile
-  row explicitly, and the table test pins every shipped row.
+  (every known provider token shape, canonical secret patterns, structural credential
+  assignments, tokenised URLs and the connector's exact credential values still apply).
+  Each adapter declares its profile row explicitly, and the table test pins every shipped
+  row.
 - No separate feature flag or connector block is introduced: the retrieval boundary is
   the gate, and `backend/tests/unit/connectors/test_ci_log_redaction.py` proves per
   connector that a seeded secret in the retrieved log or status payload is absent from

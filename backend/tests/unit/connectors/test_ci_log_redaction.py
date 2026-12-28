@@ -1,18 +1,4 @@
-"""FAR-1147: per-connector CI log/status redaction at retrieval before persistence.
-
-ADR 042 open item 1 requires a connector-specific log-redaction table for the
-seven governed CI-runner connectors. Each connector test seeds secrets into the
-provider's retrieved log and status payloads and proves:
-
-* the connector returns already-redacted text from ``get_run_logs`` /
-  ``get_run_status`` (the retrieval boundary, not render time);
-* an arbitrary seeded secret that the generic persistence scrubber cannot
-  recognise never reaches the persisted node-output payload.
-
-The seven connectors are GitHub Actions, GitLab CI, CircleCI, Buildkite,
-Jenkins, TeamCity and Azure Pipelines; Woodpecker (the eighth shipped
-CI-runner) is covered by the same table and test.
-"""
+"""FAR-1147: per-connector CI log/status redaction at retrieval before persistence."""
 
 from __future__ import annotations
 
@@ -49,9 +35,6 @@ from farna.core.connector_hub import _TracedConnector
 from farna.core.pipeline_engine.node_connector_seam import _run_connector_dispatch
 from farna.db.crud.run_node_outputs import _sanitise_and_scrub_jsonb
 
-#: Secrets the generic persistence scrubber cannot recognise (no canonical
-#: provider prefix, no credential-named mapping key). Retrieval redaction is the
-#: only layer that can strip these.
 _CONNECTOR_TOKEN = "ci-seed-connector-token-7f3a9c2e1b8d4a60"
 _ASSIGNMENT_SECRET = "ci-seed-assignment-secret-9d8c7b6a5f4e3d2c"
 _URL_SECRET = "ci-seed-url-password-1122334455667788"
@@ -411,10 +394,6 @@ async def test_seeded_secret_in_retrieved_log_does_not_reach_persistence(case: _
     retrieved_text = "\n".join(logs.lines)
     _assert_secrets_absent(retrieved_text, case)
 
-    # Trace the retrieval through the real dispatch seam into the real
-    # persistence scrubber and assert the secret is still absent from the
-    # persisted node-output payload. The persistence scrubber alone cannot
-    # recognise the arbitrary seeded values, so this proves retrieval redaction.
     dispatch_state = await _run_connector_dispatch(
         case.connector,
         resource="logs",
@@ -507,9 +486,10 @@ def test_unknown_or_missing_profile_fails_closed_to_generic_rule() -> None:
     assert ci_redaction_rule(None).connector_id == GENERIC_CI_PROFILE
     assert ci_redaction_rule("unmapped-future-ci") is ci_redaction_rule(None)
     secret = "generic-arbitrary-secret-5566778899"
-    text = f"MY_API_KEY={secret} https://user:{secret}@host.example/p?token={secret}"
+    text = f"MY_API_KEY={secret} https://user:{secret}@host.example/p?token={secret} CCIPAT_unmapped-provider-shape-1234"
     redacted = redact_ci_text("unmapped-future-ci", text)
     assert secret not in redacted
+    assert "CCIPAT_unmapped-provider-shape-1234" not in redacted
 
 
 def test_doc_table_lists_every_connector_rule() -> None:
@@ -522,7 +502,6 @@ def test_doc_table_lists_every_connector_rule() -> None:
 
 def test_redact_ci_text_handles_empty_input_and_short_credentials() -> None:
     assert not redact_ci_text("github_actions_ci", "")
-    # CredentialRedactor ignores values under 4 characters to avoid mangling prose.
     assert redact_ci_text("github_actions_ci", "ab", ("ab",)) == "ab"
 
 

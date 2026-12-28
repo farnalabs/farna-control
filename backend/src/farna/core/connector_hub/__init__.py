@@ -1032,13 +1032,6 @@ class _TracedConnector(ConnectorBase):
         )
 
     def _redact_traced_ci_run(self, run: CIRun) -> CIRun:
-        """FAR-1147: defence-in-depth retrieval redaction at the hub boundary.
-
-        The shipped adapters already redact before returning; the traced proxy
-        re-applies the inner connector's redaction helper so a future or
-        third-party CI adapter that forgets to call it still cannot pass raw
-        secrets into dispatch state.
-        """
         return self._inner._redact_retrieved_run(run)
 
     def _redact_traced_ci_log(self, log: CIRunLog) -> CIRunLog:

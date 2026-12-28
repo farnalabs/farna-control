@@ -1119,11 +1119,6 @@ class CIRunLog:
 class ConnectorBase(ABC):
     """Abstract base for all external tool connectors."""
 
-    #: FAR-1147 / ADR 042 open item 1: the per-connector CI redaction-table
-    #: profile this connector's retrieved logs/status payloads must pass
-    #: through. Set on every shipped CI-runner adapter; ``None`` falls back to
-    #: the fail-closed generic rule when a non-CI or future adapter calls the
-    #: retrieval redaction helpers.
     ci_redaction_profile: str | None = None
 
     # FAR-1650: the TLS context for this connector's egress clients, built at
@@ -1166,15 +1161,12 @@ class ConnectorBase(ABC):
         return CredentialRedactor(self._credential_values()).redact(text)
 
     def _redact_retrieved_run(self, run: CIRun) -> CIRun:
-        """Redact secrets from a CIRun returned at retrieval time."""
         return redact_ci_run(self.ci_redaction_profile, run, self._credential_values())
 
     def _redact_retrieved_runs(self, runs: Sequence[CIRun]) -> list[CIRun]:
-        """Redact secrets from a CIRun list returned at retrieval time."""
         return redact_ci_runs(self.ci_redaction_profile, runs, self._credential_values())
 
     def _redact_retrieved_log(self, log: CIRunLog) -> CIRunLog:
-        """Redact secrets from a CIRunLog returned at retrieval time."""
         return redact_ci_log(self.ci_redaction_profile, log, self._credential_values())
 
     @abstractmethod
