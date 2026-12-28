@@ -284,6 +284,9 @@ def test_input_schema_required_fields_match_the_parser() -> None:
     assert not validator.is_valid({key: value for key, value in valid.items() if key != "workspace"})
     with pytest.raises(FindFixInputError):
         parse_find_fix_input({key: value for key, value in valid.items() if key != "workspace"})
+    assert not validator.is_valid({**valid, "workspace": "   "})
+    with pytest.raises(FindFixInputError):
+        parse_find_fix_input({**valid, "workspace": "   "})
     assert not validator.is_valid({**valid, "max_seconds": 30})
     assert not validator.is_valid({**valid, "open_pr": False, "credential_scopes": scopes})
 

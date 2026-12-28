@@ -136,7 +136,7 @@ _ALLOWED_GIT_READ_FLAGS = frozenset(
     }
 )
 _ALLOWED_GIT_BRANCH_FLAGS = frozenset({"-a", "-r", "--list", "--show-current"})
-_ALLOWED_GIT_CHECKOUT_FLAGS = frozenset({"-b", "-B", "--quiet", "-q"})
+_ALLOWED_GIT_CHECKOUT_FLAGS = frozenset({"--quiet", "-q"})
 _ALLOWED_RUFF_SUBCOMMANDS = frozenset({"check", "format"})
 _ALLOWED_PACKAGE_SUBCOMMANDS = frozenset({"test", "run"})
 _ALLOWED_GO_SUBCOMMANDS = frozenset({"test", "vet", "build", "version"})
@@ -579,7 +579,7 @@ def _validate_cost(raw: Any) -> float:
     return value
 
 
-def _parse_source(payload: Mapping[str, Any]) -> CodeSource:
+def _parse_source(payload: Mapping[str, Any], *, default_ref: str = "main") -> CodeSource:
     provider = _normalise_provider(payload.get("provider"))
     if provider is CodeSourceProvider.LOCAL and ("owner" in payload or "repository" in payload):
         raise FindFixInputError("local code sources cannot use owner/repository")
@@ -588,7 +588,7 @@ def _parse_source(payload: Mapping[str, Any]) -> CodeSource:
     workspace = _optional_text(payload, "workspace")
     if not isinstance(workspace, str) or not workspace.strip():
         raise FindFixInputError("workspace is required for the find-and-fix job")
-    ref_raw = payload.get("ref", "main")
+    ref_raw = payload.get("ref", default_ref)
     if not isinstance(ref_raw, str) or not ref_raw.strip():
         raise FindFixInputError("ref must be a non-empty string")
     subfolder = _optional_text(payload, "subfolder")
@@ -639,7 +639,8 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
     run_id = payload.get("run_id")
     if not isinstance(run_id, str) or not run_id.strip():
         raise FindFixInputError("run_id is required")
-    source = _parse_source(payload)
+    default_branch = _parse_default_branch(payload)
+    source = _parse_source(payload, default_ref=default_branch)
     open_pr = payload.get("open_pr", True)
     if not isinstance(open_pr, bool):
         raise FindFixInputError("open_pr must be a boolean")
@@ -656,7 +657,7 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
         allowed_paths=allowed_paths,
         max_seconds=max_seconds,
         max_cost_usd=max_cost_usd,
-        default_branch=_parse_default_branch(payload),
+        default_branch=default_branch,
     )
 
 
@@ -771,11 +772,23 @@ def _validate_ruff_command(args: Sequence[str], command: str, label: str) -> Non
     _validate_tool_args("ruff", args[1:], command, label)
 
 
-def _validate_git_ref_args(args: Sequence[str], allowed_flags: frozenset[str], command: str, label: str) -> None:
+def _validate_git_ref_args(
+    args: Sequence[str],
+    allowed_flags: frozenset[str],
+    command: str,
+    label: str,
+    *,
+    default_branch: str | None = None,
+) -> None:
+    blocked = set(_DEFAULT_BRANCH_NAMES)
+    configured = (default_branch or "").strip().lower()
+    if configured:
+        blocked.add(configured)
+    blocked_refs = blocked | {f"origin/{name}" for name in blocked}
     for arg in args:
         if arg in allowed_flags:
             continue
-        if arg.startswith("-") or not _is_safe_positional(arg) or arg.lower() in _DEFAULT_BRANCH_NAMES:
+        if arg.startswith("-") or not _is_safe_positional(arg) or arg.lower() in blocked_refs:
             _reject_forbidden_command(command, label)
         try:
             assert_valid_ref_name(arg)
@@ -783,7 +796,7 @@ def _validate_git_ref_args(args: Sequence[str], allowed_flags: frozenset[str], c
             raise FindFixValidationError(f"{label} requests an invalid git ref: {arg!r}") from exc
 
 
-def _validate_git_command(args: Sequence[str], command: str, label: str) -> None:
+def _validate_git_command(args: Sequence[str], command: str, label: str, *, default_branch: str | None = None) -> None:
     if not args:
         _reject_forbidden_command(command, label)
     subcommand = args[0].lower()
@@ -795,10 +808,10 @@ def _validate_git_command(args: Sequence[str], command: str, label: str) -> None
         _reject_forbidden_command(command, label)
     rest = args[1:]
     if subcommand == "branch":
-        _validate_git_ref_args(rest, _ALLOWED_GIT_BRANCH_FLAGS, command, label)
+        _validate_git_ref_args(rest, _ALLOWED_GIT_BRANCH_FLAGS, command, label, default_branch=default_branch)
         return
     if subcommand in {"checkout", "switch"}:
-        _validate_git_ref_args(rest, _ALLOWED_GIT_CHECKOUT_FLAGS, command, label)
+        _validate_git_ref_args(rest, _ALLOWED_GIT_CHECKOUT_FLAGS, command, label, default_branch=default_branch)
         return
     _validate_tool_args("git", rest, command, label)
 
@@ -829,9 +842,9 @@ def _validate_subcommand_tool(name: str, subcommands: frozenset[str], args: Sequ
     _validate_tool_args(name, args[1:], command, label)
 
 
-def _validate_allowed_command(executable: str, args: Sequence[str], command: str, label: str) -> None:
+def _validate_allowed_command(executable: str, args: Sequence[str], command: str, label: str, *, default_branch: str | None = None) -> None:
     if executable == "git":
-        _validate_git_command(args, command, label)
+        _validate_git_command(args, command, label, default_branch=default_branch)
     elif executable in {"python", "python3"}:
         _validate_python_command(args, command, label)
     elif executable == "ruff":
@@ -848,7 +861,7 @@ def _validate_allowed_command(executable: str, args: Sequence[str], command: str
         _validate_tool_args(executable, args, command, label)
 
 
-def _validate_command(value: Any, label: str) -> str:
+def _validate_command(value: Any, label: str, *, default_branch: str | None = None) -> str:
     if not isinstance(value, str) or not value.strip():
         raise FindFixValidationError(f"{label} must be a non-empty command string")
     command = value.strip()
@@ -860,7 +873,7 @@ def _validate_command(value: Any, label: str) -> str:
     executable = _executable_name(tokens[0].strip(), command, label)
     if executable not in _ALLOWED_TEST_EXECUTABLES:
         _reject_forbidden_command(command, label)
-    _validate_allowed_command(executable, tokens[1:], command, label)
+    _validate_allowed_command(executable, tokens[1:], command, label, default_branch=default_branch)
     return command
 
 
@@ -960,19 +973,19 @@ def _validate_no_defect_proposal_fields(payload: Mapping[str, Any]) -> None:
         _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS)
 
 
-def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> FindFixProposal:
+def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str, *, default_branch: str | None = None) -> FindFixProposal:
     if "defect" not in payload:
         raise FindFixValidationError("a defect proposal requires a defect")
     defect = _parse_defect(payload["defect"])
     if "test_command" not in payload:
         raise FindFixValidationError("a defect proposal requires a test command")
-    test_command = _validate_command(payload["test_command"], "test_command")
+    test_command = _validate_command(payload["test_command"], "test_command", default_branch=default_branch)
     if "test_files" not in payload:
         raise FindFixValidationError("a defect proposal requires at least one test file")
     raw_test_files = _parse_string_list(payload["test_files"], "test_files", max_items=MAX_CHANGED_FILES, min_items=1)
     test_files = tuple(_validate_repo_path(path, "test_files") for path in raw_test_files)
     raw_checks = _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS) if "checks" in payload else ()
-    checks = tuple(_validate_command(command, "checks") for command in raw_checks)
+    checks = tuple(_validate_command(command, "checks", default_branch=default_branch) for command in raw_checks)
     changes = _parse_changes(payload.get("changes"))
     change_paths = {change.path for change in changes}
     missing_tests = [path for path in test_files if path not in change_paths]
@@ -990,10 +1003,10 @@ def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> F
     )
 
 
-def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any]) -> FindFixProposal:
+def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any], *, default_branch: str | None = None) -> FindFixProposal:
     """Validate an agent proposal as untrusted structured data."""
     if isinstance(payload, FindFixProposal):
-        return validate_find_fix_proposal(_proposal_to_dict(payload))
+        return validate_find_fix_proposal(_proposal_to_dict(payload), default_branch=default_branch)
     if not isinstance(payload, Mapping):
         raise FindFixValidationError("agent proposal must be an object")
     unknown = set(payload) - _PROPOSAL_FIELDS
@@ -1015,7 +1028,7 @@ def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any]) -> 
             changes=(),
             agent_reported=_parse_optional_agent_reported(payload),
         )
-    return _parse_defect_proposal_fields(payload, summary)
+    return _parse_defect_proposal_fields(payload, summary, default_branch=default_branch)
 
 
 def _parse_agent_reported(raw: Any) -> dict[str, str]:
@@ -2196,7 +2209,7 @@ async def execute_find_and_fix_job(
     observed["model_usage"] = budget.agent_usage_snapshot()
     if budget.exceeded():
         return _budget_failure(context.input_sha256)
-    proposal = validate_find_fix_proposal(raw_proposal)
+    proposal = validate_find_fix_proposal(raw_proposal, default_branch=request.default_branch)
     agent_reported = _agent_report(proposal)
     if not proposal.found:
         _audit_workspace(trail, "no_defect_found")

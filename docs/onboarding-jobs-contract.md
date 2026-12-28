@@ -69,9 +69,16 @@ on time and cost, `allowed_paths`, `default_branch` and credential scopes
 core scopes and never accepts a merge scope). `workspace` is required for every
 provider because the job runs tests and commits in a local checkout; local
 sources must not carry `owner`/`repository` and forge sources require
-`repository` (and `owner` except GitLab), matching the input schema. The runtime
-policy applies the policy `default_branch` (a payload that names a different
-branch is rejected) and resolves the effective `open_pr` before defaulting
+`repository` (and `owner` except GitLab), matching the input schema. When `ref`
+is omitted it defaults to the resolved `default_branch`. The published
+`FIND_FIX_INPUT_SCHEMA` intentionally omits `additionalProperties: false`
+because a run's raw input may carry pipeline-level fields that
+`build_find_fix_input` filters to the declared properties, while direct
+`parse_find_fix_input` rejects unknown fields; the parser also enforces the
+repository-relative `allowed_paths` path shape that the schema leaves to its
+description. The runtime policy applies the policy `default_branch` (a payload
+that names a different branch is rejected) and resolves the effective `open_pr`
+before defaulting
 `credential_scopes`, narrowing the defaulted scopes to
 `allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=effective_open_pr)` so a
 branch-only request is accepted with core scopes only. Context collection reads
@@ -87,7 +94,12 @@ Test and check commands are validated against an explicit executable and
 argument allowlist (`pytest`, `python -m pytest`, `ruff`, `mypy`, `npm`/`pnpm`
 test and run scripts, `git` read/checkout/branch commands, etc.); shell
 wrappers, arbitrary binaries, path escapes, absolute paths, environment
-assignments and unsafe flags are refused. The local sandbox runner executes
+assignments and unsafe flags are refused. Git command validation blocks both
+the built-in default branch names and the configured policy `default_branch`
+(including its `origin/` form), rejects `-b`/`-B` branch creation/switching
+flags, and `_LocalGitSandbox.commit` verifies the workspace `HEAD` is still on
+the prepared dedicated branch before staging or committing. The local sandbox
+runner executes
 commands with an argv list (no shell) in the workspace using a scrubbed
 environment: only a small allowlist of non-secret variables (`PATH`, locale,
 temporary-directory and Python/venv settings) plus a controlled `HOME` is

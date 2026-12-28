@@ -127,9 +127,10 @@ class _LocalCodeSourceAdapter:
 
 
 class _LocalGitSandbox:
-    def __init__(self, root: Path, *, timeout_seconds: int) -> None:
+    def __init__(self, root: Path, *, timeout_seconds: int, default_branch: str = "main") -> None:
         self._root = root
         self._timeout = max(1, timeout_seconds)
+        self._default_branch = default_branch
         self._branch = ""
 
     @property
@@ -187,7 +188,7 @@ class _LocalGitSandbox:
         target.write_text(content, encoding="utf-8")
 
     async def run_command(self, command: str, *, timeout_seconds: float | None = None) -> CommandObservation:
-        _validate_command(command, "sandbox command")
+        _validate_command(command, "sandbox command", default_branch=self._default_branch)
         tokens = shlex.split(command)
         timeout = float(self._timeout)
         if timeout_seconds is not None:
@@ -235,6 +236,9 @@ class _LocalGitSandbox:
         return paths
 
     async def commit(self, message: str) -> CommitObservation:
+        code, stdout, stderr = await self._git("rev-parse", "--abbrev-ref", "HEAD")
+        if code != 0 or stdout.strip() != self._branch:
+            raise FindFixError("workspace HEAD is not on the prepared dedicated branch", error_code="find_fix_wrong_branch")
         changed = list(await self.changed_files())
         if not changed:
             raise FindFixError("no changed files to commit", error_code="find_fix_nothing_to_commit")
@@ -293,11 +297,11 @@ def _apply_policy_open_pr(payload: dict[str, Any], policy: OnboardingJobPolicy) 
 
 
 def _apply_policy_paths(payload: dict[str, Any], policy: OnboardingJobPolicy) -> None:
-    raw_allowed = payload.get("allowed_paths")
-    if raw_allowed is None:
+    if "allowed_paths" not in payload:
         if policy.changed_path_scope:
             payload["allowed_paths"] = list(policy.changed_path_scope)
         return
+    raw_allowed = payload["allowed_paths"]
     if not policy.changed_path_scope or not isinstance(raw_allowed, Sequence) or isinstance(raw_allowed, str):
         return
     prefixes = tuple(prefix.rstrip("/") for prefix in policy.changed_path_scope)
@@ -382,7 +386,7 @@ async def resolve_code_source_adapter(
 
 async def resolve_find_fix_sandbox(request: FindFixInput, *, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> _LocalGitSandbox:
     root = await _resolve_workspace_root(request, org_id=org_id, session_factory=session_factory)
-    return _LocalGitSandbox(root, timeout_seconds=request.max_seconds)
+    return _LocalGitSandbox(root, timeout_seconds=request.max_seconds, default_branch=request.default_branch)
 
 
 def _response_text(message: Any) -> str:

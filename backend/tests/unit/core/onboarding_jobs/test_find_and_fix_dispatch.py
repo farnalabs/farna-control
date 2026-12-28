@@ -932,14 +932,17 @@ async def test_local_git_sandbox_git_failures(monkeypatch: pytest.MonkeyPatch, t
     assert list(await sandbox.changed_files()) == ["new.py", "quoted file.py"]
 
     async def _add_fail(*args: str, **kwargs: Any) -> tuple[int, str, str]:
+        if args[:2] == ("rev-parse", "--abbrev-ref"):
+            return 0, "onboarding/x", ""
         return 1, "", "stage failed"
 
+    sandbox._branch = "onboarding/x"
     monkeypatch.setattr(sandbox, "changed_files", AsyncMock(return_value=["a.py"]))
     monkeypatch.setattr(sandbox, "_git", _add_fail)
     with pytest.raises(FindFixError, match="could not stage changed files"):
         await sandbox.commit("message")
 
-    awaitables: list[tuple[int, str, str]] = [(0, "", ""), (1, "", "commit failed")]
+    awaitables: list[tuple[int, str, str]] = [(0, "onboarding/x", ""), (0, "", ""), (1, "", "commit failed")]
 
     async def _commit_fail(*args: str, **kwargs: Any) -> tuple[int, str, str]:
         return awaitables.pop(0)
@@ -949,7 +952,7 @@ async def test_local_git_sandbox_git_failures(monkeypatch: pytest.MonkeyPatch, t
     with pytest.raises(FindFixError, match="could not commit changed files"):
         await sandbox.commit("message")
 
-    awaitables.extend([(0, "", ""), (0, "", ""), (0, " ", "")])
+    awaitables = [(0, "onboarding/x", ""), (0, "", ""), (0, "", ""), (0, " ", "")]
 
     async def _rev_parse_fail(*args: str, **kwargs: Any) -> tuple[int, str, str]:
         return awaitables.pop(0)
@@ -957,6 +960,29 @@ async def test_local_git_sandbox_git_failures(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setattr(sandbox, "_git", _rev_parse_fail)
     with pytest.raises(FindFixError, match="could not read the commit SHA"):
         await sandbox.commit("message")
+
+
+async def test_local_git_sandbox_commit_requires_prepared_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    sandbox._branch = "onboarding/x"
+
+    async def _wrong_head(*args: str, **kwargs: Any) -> tuple[int, str, str]:
+        del args, kwargs
+        return 0, "other\n", ""
+
+    monkeypatch.setattr(sandbox, "_git", _wrong_head)
+    with pytest.raises(FindFixError, match="dedicated branch"):
+        await sandbox.commit("message")
+
+
+async def test_local_git_sandbox_uses_configured_default_branch(tmp_path: Path) -> None:
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, default_branch="release/1.0")
+    with pytest.raises(FindFixValidationError):
+        await sandbox.run_command("git checkout release/1.0")
+    with pytest.raises(FindFixValidationError):
+        await sandbox.run_command("git checkout origin/release/1.0")
+    with pytest.raises(FindFixValidationError):
+        await sandbox.run_command("git checkout -b feature")
 
 
 async def test_executor_records_failed_outcome_and_handles_empty_graph() -> None:
@@ -1007,12 +1033,29 @@ def test_build_find_fix_input_enforces_policy_default_branch() -> None:
         )
     defaulted = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": "/workspace"}, policy=policy)
     assert defaulted.default_branch == "trunk"
+    assert defaulted.source.ref == "trunk"
     matched = build_find_fix_input(
         run_id="run-1",
         input_payload={"provider": "local", "workspace": "/workspace", "default_branch": "trunk"},
         policy=policy,
     )
     assert matched.default_branch == "trunk"
+    explicit_ref = build_find_fix_input(
+        run_id="run-1",
+        input_payload={"provider": "local", "workspace": "/workspace", "default_branch": "trunk", "ref": "feature"},
+        policy=policy,
+    )
+    assert explicit_ref.source.ref == "feature"
+
+
+def test_build_find_fix_input_rejects_null_policy_paths_without_rewriting() -> None:
+    policy = _policy(changed_path_scope=("src",))
+    with pytest.raises(FindFixInputError):
+        build_find_fix_input(
+            run_id="run-1",
+            input_payload={"provider": "local", "workspace": "/workspace", "allowed_paths": None},
+            policy=policy,
+        )
 
 
 def test_build_find_fix_input_branch_only_request_succeeds_with_policy_open_pr() -> None:
@@ -1424,4 +1467,34 @@ async def test_executor_maps_unexpected_onboarding_error_via_taxonomy(caplog: py
     assert kwargs["error_code"] == "harness.executor_failed"
     assert "ghp_" not in kwargs["error_detail"]
     assert "<redacted>" in kwargs["error_detail"]
-    assert any(record.getMessage() == "pipeline.onboarding_job_failed" for record in caplog.records)
+    records = [record for record in caplog.records if record.getMessage() == "pipeline.onboarding_job_failed"]
+    assert records
+    assert "ghp_" not in caplog.text
+    for record in records:
+        assert record.exc_info is None
+        assert "ghp_" not in str(record.__dict__)
+        assert "<redacted>" in getattr(record, "error_detail", "")
+
+
+async def test_executor_malformed_snapshot_policy_fails_with_teardown() -> None:
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    result = await executor._execute_onboarding_job_run(
+        run_id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        graph_json={"nodes": []},
+        snapshot=SimpleNamespace(config_json={"onboarding_job": "not-an-object"}),
+        input_payload={},
+        node_type_map={},
+        model_backend_hub=None,
+        connector_hub=None,
+    )
+    assert result is not None
+    assert executor._run_post_stream_and_teardown.await_count == 1
+    kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    assert kwargs["final_status"] == "failed"
+    assert kwargs["error_code"] == "harness.executor_failed"
+    assert "onboarding_job must be an object" in kwargs["error_detail"]

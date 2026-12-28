@@ -1336,15 +1336,16 @@ class RunExecuteMixin(_ExecutorHost):
         raw_config = getattr(snapshot, "config_json", None)
         if not isinstance(raw_config, dict):
             return None
-        policy = parse_onboarding_job_policy(raw_config)
-        if policy is None or policy.job is not JobKind.FIND_AND_FIX:
-            return None
         node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
+        node_id = next(iter(sorted(node_ids)), None)
         completed_node_outputs: dict[str, Any] = {}
         final_status = "complete"
         error_code: str | None = None
         error_detail: str | None = None
         try:
+            policy = parse_onboarding_job_policy(raw_config)
+            if policy is None or policy.job is not JobKind.FIND_AND_FIX:
+                return None
             outcome = await run_find_and_fix_onboarding_job(
                 run_id=str(run_id),
                 org_id=org_id,
@@ -1355,7 +1356,6 @@ class RunExecuteMixin(_ExecutorHost):
                 model_backend_hub=model_backend_hub,
                 graph_json=graph_json,
             )
-            node_id = next(iter(node_ids), None)
             if node_id is not None:
                 completed_node_outputs[node_id] = outcome.to_dict()
             if outcome.status == STATUS_FAILED:
@@ -1363,23 +1363,29 @@ class RunExecuteMixin(_ExecutorHost):
                 error_code = outcome.failure_code or "onboarding_job_failed"
                 error_detail = outcome.summary
         except FindFixError as exc:
-            _log.warning(
+            detail = sanitize_error_text(str(exc))
+            _log.error(
                 "pipeline.onboarding_job_failed",
-                extra={"run_id": str(run_id), "error_code": exc.error_code},
-                exc_info=True,
+                extra={"run_id": str(run_id), "error_code": exc.error_code, "error_detail": detail},
             )
             final_status = "failed"
             error_code = exc.error_code
-            error_detail = sanitize_error_text(str(exc))
+            error_detail = detail
         except Exception as exc:
-            _log.exception(
+            detail = sanitize_error_text(str(exc))
+            code = exception_error_code(exc)
+            _log.error(
                 "pipeline.onboarding_job_failed",
-                extra={"run_id": str(run_id)},
-                exc_info=True,
+                extra={
+                    "run_id": str(run_id),
+                    "error_code": code,
+                    "error_detail": detail,
+                    "exception_type": type(exc).__name__,
+                },
             )
             final_status = "failed"
-            error_code = exception_error_code(exc)
-            error_detail = sanitize_error_text(str(exc))
+            error_code = code
+            error_detail = detail
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,

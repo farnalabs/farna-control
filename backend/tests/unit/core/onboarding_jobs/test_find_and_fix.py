@@ -1590,6 +1590,7 @@ def test_input_schema_and_parser_reject_same_boundary_payloads() -> None:
         {**valid, "subfolder": None},
         {**valid, "owner": None},
         {**valid, "ref": None},
+        {**valid, "workspace": "   "},
     ]
     for payload in invalid:
         assert not validator.is_valid(payload), payload
@@ -1693,6 +1694,8 @@ def test_command_allowlist_covers_allowed_tools_and_refuses_invalid_shapes() -> 
         "git --version extra",
         "git branch refs/heads/x",
         "git checkout refs/heads/x",
+        "git checkout -b feature",
+        "git checkout -B feature",
         "ruff",
         "ruff --version extra",
         "ruff lint src/calc.py",
@@ -1719,6 +1722,15 @@ def test_command_allowlist_covers_allowed_tools_and_refuses_invalid_shapes() -> 
     for command in rejected_commands:
         with pytest.raises(FindFixValidationError):
             validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
+    with pytest.raises(FindFixValidationError):
+        validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": "git checkout release/1.0"}, default_branch="release/1.0")
+    with pytest.raises(FindFixValidationError):
+        validate_find_fix_proposal({**VALID_PROPOSAL, "checks": ["git switch origin/release/1.0"]}, default_branch="release/1.0")
+    custom_default_accepted = validate_find_fix_proposal(
+        {**VALID_PROPOSAL, "test_command": "git checkout feature"},
+        default_branch="release/1.0",
+    )
+    assert custom_default_accepted.test_command == "git checkout feature"
 
 
 def test_parse_source_wraps_code_source_validation_errors() -> None:
@@ -1747,6 +1759,17 @@ def test_parse_input_requires_valid_run_id() -> None:
     ):
         with pytest.raises(FindFixInputError, match="run_id"):
             parse_find_fix_input(payload)
+
+
+async def test_execute_job_enforces_request_default_branch_on_proposal_commands() -> None:
+    proposal = {**VALID_PROPOSAL, "checks": ["git switch release/1.0"]}
+    with pytest.raises(FindFixValidationError):
+        await execute_find_and_fix_job(
+            FakeAdapter(),
+            FakeSandbox(script=_valid_script()),
+            request=_input(default_branch="release/1.0"),
+            run_agent=_proposal_callback(proposal),
+        )
 
 
 def test_proposal_validation_requires_required_fields_and_converts_checks() -> None:

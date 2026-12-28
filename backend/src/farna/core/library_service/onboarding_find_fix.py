@@ -66,7 +66,7 @@ FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
         },
         "owner": {"type": "string", "description": "Repository owner, workspace or project where applicable."},
         "repository": {"type": "string", "description": "Repository or project name."},
-        "workspace": {"type": "string", "minLength": 1, "description": "Selected local host workspace checkout for the code source; required for every provider because the job runs tests and commits in a local checkout."},
+        "workspace": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Selected local host workspace checkout for the code source; required for every provider because the job runs tests and commits in a local checkout."},
         "ref": {"type": "string", "pattern": "\\S", "description": "The branch or commit to inspect."},
         "subfolder": {"type": "string", "description": "Optional repository-relative subfolder to inspect."},
         "bug_focus": {"type": "string", "maxLength": 2000, "description": "Optional description of the bug or area to inspect; never required."},
