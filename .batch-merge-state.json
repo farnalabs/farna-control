@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "7359738fdaa32144614c2434931926e0738a8de2",
-  "batch_head_sha": "ab8a303241d0dbb481bb46d3deadbd796b665644",
+  "batch_head_sha": "28cb442f027124162181aaed8730ff80f371cedd",
   "batch_id": "1798461025-16e4a46e",
   "branch": "batch/1798461025-16e4a46e",
-  "checkpointed_at": "2026-12-28T12:31:12Z",
+  "checkpointed_at": "2026-12-28T12:31:15Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -62,6 +62,13 @@
       "included_count": 8,
       "pending_count": 4,
       "pr_number": 4877
+    },
+    {
+      "checkpointed_at": "2026-12-28T12:31:15Z",
+      "head_sha": "28cb442f027124162181aaed8730ff80f371cedd",
+      "included_count": 9,
+      "pending_count": 3,
+      "pr_number": 4878
     }
   ],
   "created_at": "2026-12-28T12:30:26Z",
@@ -199,13 +206,7 @@
       ],
       "number": 4877,
       "title": "test(FAR-366) [partial]: coverage - cover useAssistantTabsStore branches"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/deploy-1798450422",
       "head_sha": "6c63031f0af5c9dcd05ec9926f7d4dad58f3b59f",
@@ -217,7 +218,13 @@
       ],
       "number": 4878,
       "title": "fix(deploy): skip backup acknowledgement gate in migration rehearsal"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "test/far-3239-okta-group-recordings",
       "head_sha": "58b253e7d28c696d245728b097377dd13b89c80a",
@@ -259,6 +266,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T12:31:12Z",
+  "updated_at": "2026-12-28T12:31:15Z",
   "version": 1
 }
