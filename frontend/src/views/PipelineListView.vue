@@ -111,7 +111,8 @@
           <Checkbox
             :model-value="showArchived"
             :label="$t('views.PipelineListView.show_archived')"
-            class="flex items-center gap-2 text-sm"
+            wrapper-class="flex items-center gap-2 text-sm cursor-pointer"
+            control-class="h-4 w-4 rounded border-input"
             data-testid="pipeline-list-show-archived"
             @update:model-value="onToggleShowArchived"
           />
@@ -200,14 +201,19 @@
                badges are derived from those loaded rows, so when the
                archived-inclusive response reports more rows than the page
                returned say so rather than presenting the counts as complete.
-               Only surfaced in archived mode so the default list is unchanged. -->
-          <p
-            v-if="archivedListTruncated"
-            class="mb-2 text-xs text-muted-foreground"
-            data-testid="pipeline-list-truncated-note"
-          >
-            {{ $t('views.PipelineListView.showing_first_loaded_of_total', { loaded: allPipelines.length, total: pipelinesResp.total }) }}
-          </p>
+               Only surfaced in archived mode so the default list is unchanged.
+               The aria-live container stays mounted so a screen reader
+               announces the note when the Show archived toggle makes it
+               appear or change (aria-live only, no role="status"). -->
+          <div aria-live="polite" aria-atomic="true">
+            <p
+              v-if="archivedListTruncated"
+              class="mb-2 text-xs text-muted-foreground"
+              data-testid="pipeline-list-truncated-note"
+            >
+              {{ $t('views.PipelineListView.showing_first_loaded_of_total', { loaded: allPipelines.length, total: pipelinesResp.total }) }}
+            </p>
+          </div>
           <!-- Table / Tree view -->
           <DataCard padding="none" class="rounded-lg border border-border overflow-hidden">
             <p id="pipeline-list-table-scroll-instructions" class="sr-only">
@@ -275,7 +281,7 @@
                     :data-testid="`pipeline-tree-row-${(row.data as PipelineItem).id}`"
                     :draggable="!isArchived(row.data as PipelineItem)"
                     @dragstart="onPipelineDragStart(row.data as PipelineItem, $event)"
-                    @dragover.prevent
+                    @dragover="onPipelineDragOver(row.data as PipelineItem, $event)"
                     @drop="onPipelineDrop(row.data as PipelineItem, $event)"
                   >
                     <td class="table-cell" :style="{ paddingLeft: `${12 + row.depth * 16}px` }">
@@ -763,7 +769,16 @@ function onTableFolderDrop(folderId: string, event: DragEvent) {
   }
 }
 
+// FAR-3647: an archived row is not a drop target — drag-move is off for
+// archived rows, so dragging an active pipeline onto one does nothing.
+// dragover only prevents default (permits the drop) on an active row.
+function onPipelineDragOver(targetPipeline: PipelineItem, event: DragEvent) {
+  if (isArchived(targetPipeline)) return
+  event.preventDefault()
+}
+
 function onPipelineDrop(targetPipeline: PipelineItem, event: DragEvent) {
+  if (isArchived(targetPipeline)) return
   const pipelineId = event.dataTransfer?.getData('text/plain')
   if (pipelineId && pipelineId !== targetPipeline.id) {
     void onMovePipeline({ pipelineId, folderId: targetPipeline.folder_id ?? null })

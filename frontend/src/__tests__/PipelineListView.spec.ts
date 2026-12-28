@@ -2388,8 +2388,10 @@ describe('PipelineListView archived pipelines (FAR-3647)', () => {
   })
 
   it('sends include_archived=true and badges archived rows when Show archived is checked', async () => {
+    // Archived row in a different folder, so an unguarded drop would PATCH a move.
+    const archivedInFolder = { ...archivedRow, folder_id: 'f9' }
     mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
-    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = { items: [activeRow, archivedRow], total: 2, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = { items: [activeRow, archivedInFolder], total: 2, page: 1, page_size: 100 }
     mockResponses['/api/v1/pipelines?page_size=1&include_archived=true'] = { items: [], total: 2, page: 1, page_size: 1 }
     await router.push('/pipelines')
     await router.isReady()
@@ -2416,11 +2418,78 @@ describe('PipelineListView archived pipelines (FAR-3647)', () => {
     expect(archivedRowEl.classes()).toContain('bg-muted/10')
     expect(archivedRowEl.attributes('draggable')).toBe('false')
 
-    // The active row stays unbadged and draggable.
+    // An archived row is not a drop target: dragging the active row onto it
+    // is not accepted (dragover default not prevented) and the drop is a no-op.
+    const dataTransfer = {
+      getData: () => 'p1',
+      setData: () => {},
+      effectAllowed: 'move',
+    }
+    const archivedDragOver = new Event('dragover', { cancelable: true }) as unknown as DragEvent
+    ;(archivedDragOver as unknown as { dataTransfer: unknown }).dataTransfer = dataTransfer
+    archivedRowEl.element.dispatchEvent(archivedDragOver)
+    expect(archivedDragOver.defaultPrevented).toBe(false)
+    const archivedDrop = new Event('drop', { cancelable: true }) as unknown as DragEvent
+    ;(archivedDrop as unknown as { dataTransfer: unknown }).dataTransfer = dataTransfer
+    archivedRowEl.element.dispatchEvent(archivedDrop)
+    await flushPromises()
+    expect(patchMock).not.toHaveBeenCalled()
+
+    // The active row stays unbadged, draggable, and accepts the dragover.
     const activeRowEl = wrapper.find('[data-testid="pipeline-tree-row-p1"]')
     expect(activeRowEl.find('[data-testid="pipeline-list-archived-badge"]').exists()).toBe(false)
     expect(activeRowEl.attributes('draggable')).toBe('true')
+    const activeDragOver = new Event('dragover', { cancelable: true }) as unknown as DragEvent
+    ;(activeDragOver as unknown as { dataTransfer: unknown }).dataTransfer = dataTransfer
+    activeRowEl.element.dispatchEvent(activeDragOver)
+    expect(activeDragOver.defaultPrevented).toBe(true)
     wrapper.unmount()
+  })
+
+  it('restores the active-only scope when Show archived is toggled on then off', async () => {
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [activeRow], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=100&include_archived=true'] = { items: [activeRow, archivedRow], total: 2, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=1'] = { items: [], total: 1, page: 1, page_size: 1 }
+    mockResponses['/api/v1/pipelines?page_size=1&include_archived=true'] = { items: [], total: 2, page: 1, page_size: 1 }
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { ErrorAlert: true, FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+
+      const toggle = wrapper.find('[data-testid="pipeline-list-show-archived"]')
+      await toggle.setValue(true)
+      await flushPromises()
+      await nextTick()
+      expect(wrapper.find('[data-testid="pipeline-tree-row-a1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="pipeline-list-archived-badge"]').exists()).toBe(true)
+
+      await toggle.setValue(false)
+      await flushPromises()
+      await nextTick()
+
+      // The latest list and total requests both omit include_archived again.
+      const queries = pipelineListCalls()
+      const listRequests = queries.filter(q => q.page_size === 100)
+      const countRequests = queries.filter(q => q.page_size === 1)
+      expect(listRequests.length).toBeGreaterThan(0)
+      expect(countRequests.length).toBeGreaterThan(0)
+      expect(listRequests[listRequests.length - 1]).toEqual({ page_size: 100 })
+      expect(countRequests[countRequests.length - 1]).toEqual({ page_size: 1 })
+      expect(Object.keys(listRequests[listRequests.length - 1])).not.toContain('include_archived')
+      expect(Object.keys(countRequests[countRequests.length - 1])).not.toContain('include_archived')
+
+      // Archived rows and their badge are gone again; the active row remains.
+      expect(wrapper.find('[data-testid="pipeline-tree-row-a1"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="pipeline-list-archived-badge"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
+      wrapper.unmount()
+    } finally {
+      delete mockResponses['/api/v1/pipelines?page_size=1']
+    }
   })
 
   it('offers only Open in Editor and Unarchive on an archived row menu', async () => {
@@ -2568,6 +2637,10 @@ describe('PipelineListView archived pipelines (FAR-3647)', () => {
     await flushPromises()
     await nextTick()
     expect(wrapper.find('[data-testid="pipeline-list-truncated-note"]').exists()).toBe(false)
+    // The live region that will announce the note is mounted but silent.
+    const liveRegion = wrapper.find('[aria-live="polite"][aria-atomic="true"]')
+    expect(liveRegion.exists()).toBe(true)
+    expect(liveRegion.text()).toBe('')
     wrapper.unmount()
   })
 })
