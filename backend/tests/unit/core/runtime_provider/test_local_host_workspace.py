@@ -1233,6 +1233,41 @@ async def test_map_agent_text_and_workspace_input_dest_on_ephemeral_workspace(pr
         await provider.destroy_workspace(ref)
 
 
+@pytest.mark.parametrize("host_backed", [False, True], ids=["ephemeral", "host-backed"])
+async def test_map_sandbox_env_normalises_backslash_logical_paths(
+    provider: LocalRuntimeProvider,
+    tmp_path: Path,
+    host_backed: bool,
+) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    overrides: dict[str, object] = {"host_workspace_path": str(folder)} if host_backed else {}
+    ref = await provider.create_workspace(_spec(**overrides))
+    try:
+        forward = provider.map_sandbox_env(
+            ref,
+            {"HOME": "/home/user/prompt.md", "WORKSPACE": "/workspace/src", "LOOKALIKE": "/home/userish/x"},
+        )
+        backslash = provider.map_sandbox_env(
+            ref,
+            {"HOME": "/home/user\\prompt.md", "WORKSPACE": "/workspace\\src", "LOOKALIKE": "/home/userish/x"},
+        )
+        assert backslash["HOME"] == forward["HOME"]
+        assert forward["LOOKALIKE"] == "/home/userish/x"
+        assert backslash["LOOKALIKE"] == "/home/userish/x"
+        if host_backed:
+            assert backslash == forward
+            assert forward["HOME"] == str(Path(provider._control_dirs[ref]) / "prompt.md")
+            assert forward["WORKSPACE"] == str(folder.resolve() / "src")
+        else:
+            workspace_dir = await asyncio.to_thread(lambda: Path(provider._workspaces[ref]).resolve())
+            assert forward["HOME"] == str(workspace_dir / "prompt.md")
+            assert forward["WORKSPACE"] == "/workspace/src"
+            assert backslash["WORKSPACE"] == "/workspace\\src"
+    finally:
+        await provider.destroy_workspace(ref)
+
+
 def test_harvest_workspace_output_moves_relative_output_to_control_dir(tmp_path: Path) -> None:
     from farna.core.runtime_provider.local import _harvest_workspace_output
 

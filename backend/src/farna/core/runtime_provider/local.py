@@ -996,12 +996,13 @@ class LocalRuntimeProvider(RuntimeProvider):
         input_roots = dict(self._registered_input_roots(provider_ref)) if control_dir is not None else {}
         mapped: dict[str, str] = {}
         for key, value in env.items():
-            if isinstance(value, str) and _is_logical_path_value(value, host_backed=control_dir is not None):
+            if isinstance(value, str):
                 normalized_value = _normalise_logical_path(value)
-                input_mapped = _map_registered_input_value(normalized_value, workspace_dir, input_roots)
-                mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, normalized_value, control_dir=control_dir)
-            else:
-                mapped[key] = value
+                if _is_logical_path_value(normalized_value, host_backed=control_dir is not None):
+                    input_mapped = _map_registered_input_value(normalized_value, workspace_dir, input_roots)
+                    mapped[key] = input_mapped if input_mapped is not None else _resolve_workspace_path(workspace_dir, normalized_value, control_dir=control_dir)
+                    continue
+            mapped[key] = value
         if control_dir is not None:
             mapped.setdefault(WORKSPACE_DIR_ENV, str(Path(workspace_dir).resolve()))
         return mapped
