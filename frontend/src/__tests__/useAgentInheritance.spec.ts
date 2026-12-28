@@ -90,6 +90,16 @@ describe('agent resource validation helpers', () => {
     expect(uniqueTargetKey('', new Set())).toBe('snippet')
     expect(uniqueTargetKey('Review Role', new Set())).toBe('review-role')
   })
+
+  it('collapses leading and trailing punctuation in unique target keys', () => {
+    expect(uniqueTargetKey('---Review Role---', new Set())).toBe('review-role')
+    expect(uniqueTargetKey('Review -- Role', new Set())).toBe('review-role')
+    expect(uniqueTargetKey('---', new Set())).toBe('snippet')
+    expect(uniqueTargetKey('!!!', new Set())).toBe('snippet')
+    expect(uniqueTargetKey('  -  ', new Set())).toBe('snippet')
+    expect(uniqueTargetKey('review-role-', new Set(['review-role']))).toBe('review-role-2')
+    expect(uniqueTargetKey('-review-role-', new Set(['review-role', 'review-role-2']))).toBe('review-role-3')
+  })
 })
 
 describe('agent inheritance helpers', () => {
