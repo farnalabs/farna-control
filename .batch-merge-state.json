@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "6791ca6bb2b8b3a8364ddb63f1be4dd34b470462",
-  "batch_head_sha": "6791ca6bb2b8b3a8364ddb63f1be4dd34b470462",
+  "batch_head_sha": "c3013b83a8a9b9c85f7254c7f82ca0c817e1063f",
   "batch_id": "1798468228-1741fed9",
   "branch": "batch/1798468228-1741fed9",
-  "checkpointed_at": "2026-12-28T14:30:40Z",
+  "checkpointed_at": "2026-12-28T14:30:45Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-28T14:30:45Z",
+      "head_sha": "c3013b83a8a9b9c85f7254c7f82ca0c817e1063f",
+      "included_count": 1,
+      "pending_count": 1,
+      "pr_number": 4886
+    }
+  ],
   "created_at": "2026-12-28T14:30:28Z",
   "dispatched_at": null,
   "excluded": [
@@ -65,12 +73,7 @@
       "title": "feat(FAR-3656) [partial]: show admins which SCIM changes were rejected"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3674-helm-runner-cost",
       "head_sha": "652555556c1629070d6d7c30d978ac25d26df0fa",
@@ -84,7 +87,13 @@
       ],
       "number": 4886,
       "title": "ci(FAR-3674): narrow Helm runner replicas workflow triggers"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/scim-privileged-account-guard",
       "head_sha": "86d9ec5dee4466e64fa4d90330c38f1e4656a5cf",
@@ -100,6 +109,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T14:30:40Z",
+  "updated_at": "2026-12-28T14:30:45Z",
   "version": 1
 }
