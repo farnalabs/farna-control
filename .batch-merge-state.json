@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "7364631463ab9714429bd49cf11eaab72a8d1c0f",
-  "batch_head_sha": "8aab80ed89f885e8ee5b74d35c90de9a4e43c76a",
+  "batch_head_sha": "10bc989abdecc887f8eb057ed2c0d85b3cabac64",
   "batch_id": "1798446628-be0de2a8",
   "branch": "batch/1798446628-be0de2a8",
-  "checkpointed_at": "2026-12-28T08:30:54Z",
+  "checkpointed_at": "2026-12-28T08:30:58Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -27,6 +27,13 @@
       "included_count": 3,
       "pending_count": 5,
       "pr_number": 4861
+    },
+    {
+      "checkpointed_at": "2026-12-28T08:30:58Z",
+      "head_sha": "10bc989abdecc887f8eb057ed2c0d85b3cabac64",
+      "included_count": 4,
+      "pending_count": 4,
+      "pr_number": 4863
     }
   ],
   "created_at": "2026-12-28T08:30:28Z",
@@ -117,13 +124,7 @@
       ],
       "number": 4861,
       "title": "feat(FAR-3632): add Python and TypeScript/Vue agent specializations"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3639-legacy-workspace-path",
       "head_sha": "bd59433ec4b05d39678ae6e56557f35b2efa9786",
@@ -134,7 +135,13 @@
       ],
       "number": 4863,
       "title": "fix(FAR-3639): drop legacy workspace_path when saving environment profile form"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3640-workspace-selection-issue",
       "head_sha": "045691868ea5f6af685ae795f41a9a9194c417b0",
@@ -184,6 +191,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T08:30:54Z",
+  "updated_at": "2026-12-28T08:30:58Z",
   "version": 1
 }
