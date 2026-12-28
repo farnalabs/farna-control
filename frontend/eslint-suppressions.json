@@ -149,11 +149,6 @@
       "count": 7
     }
   },
-  "src/__tests__/PipelineListView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/PortDefinitionPanel.coverage.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 5

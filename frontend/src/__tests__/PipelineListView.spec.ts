@@ -17,10 +17,15 @@ const mockResponses: Record<string, unknown> = {
   default: { items: [], total: 0, page: 1, page_size: 100 },
 }
 
-const { patchMock, useApiGetMock } = vi.hoisted(() => ({
+type MockGetOptions = { params?: { query?: { page_size?: number; include_archived?: boolean } } }
+type MockGetResult = { data: unknown; error: unknown }
+type MockGetHandler = (url: string, options?: MockGetOptions) => Promise<MockGetResult>
+
+const { patchMock, useApiGetMock, apiGetMock } = vi.hoisted(() => ({
   patchMock: vi.fn(),
   // Shared so a test can count folder-endpoint fetch calls (retry re-fetches).
   useApiGetMock: vi.fn(),
+  apiGetMock: vi.fn<MockGetHandler>(),
 }))
 
 // FAR-3292: the create action emits the onboarding `pipeline_created` event.
@@ -33,7 +38,7 @@ vi.mock('../composables/useProductAnalytics', () => ({
 }))
 
 vi.mock('../lib/api/client', () => {
-  const mockGet = vi.fn((url: string, options?: { params?: { query?: { page_size?: number; include_archived?: boolean } } }) => {
+  apiGetMock.mockImplementation((url: string, options?: MockGetOptions) => {
     if (url === '/api/v1/pipeline-folders') {
       return Promise.resolve({ data: mockResponses['/api/v1/pipeline-folders'] ?? [], error: undefined })
     }
@@ -56,7 +61,7 @@ vi.mock('../lib/api/client', () => {
   })
   return {
     api: {
-      GET: mockGet,
+      GET: apiGetMock,
       PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
       POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
       PATCH: vi.fn().mockResolvedValue({ data: null, error: undefined }),
@@ -144,12 +149,10 @@ describe('PipelineListView failure and retry', () => {
   it('announces a list-load failure and retries the same request to recover the table', async () => {
     const pipeline = { id: 'p1', organisation_id: 'org1', name: 'Retry Me', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }
     mockResponses['/api/v1/pipelines?page_size=100'] = { items: [pipeline], total: 1, page: 1, page_size: 100 }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the mocked
-    // client is a plain vi.fn here; its stored implementation is re-used verbatim.
-    const getMock: any = api.GET
+    const getMock = apiGetMock
     const original = getMock.getMockImplementation()
     let fail = true
-    getMock.mockImplementation((url: string, options?: unknown) => {
+    getMock.mockImplementation((url: string, options?: MockGetOptions) => {
       if (url === '/api/v1/pipelines' && fail) return Promise.reject(new Error('pipelines down'))
       return original ? original(url, options) : Promise.resolve({ data: mockResponses.default, error: undefined })
     })
@@ -182,7 +185,7 @@ describe('PipelineListView failure and retry', () => {
       expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
       wrapper.unmount()
     } finally {
-      getMock.mockImplementation(original)
+      if (original) getMock.mockImplementation(original)
     }
   })
 
