@@ -44,6 +44,7 @@ from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
+from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE
 from farna.db.models.variant_group import VariantGroup
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -130,6 +131,7 @@ async def _create(session: AsyncSession, trigger_type: str = "webhook") -> Run:
         snapshot_id=_SNAPSHOT,
         trigger_type=trigger_type,
         input_payload={"event": "opened"},
+        alert_provider="sentry" if trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE else None,
     )
 
 
