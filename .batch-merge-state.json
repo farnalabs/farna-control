@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "594f2b8b37b583496446307957d648759fcbc74b",
-  "batch_head_sha": "7ea3d667091b9a0fc7ada0391bf4e657cf5670f2",
+  "batch_head_sha": "4b1dcde9a65477cee07780752eead52c0edbb594",
   "batch_id": "1798430665-3366d657",
   "branch": "batch/1798430665-3366d657",
-  "checkpointed_at": "2026-12-28T04:04:41Z",
+  "checkpointed_at": "2026-12-28T04:04:45Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 1,
       "pr_number": 4791
+    },
+    {
+      "checkpointed_at": "2026-12-28T04:04:45Z",
+      "head_sha": "4b1dcde9a65477cee07780752eead52c0edbb594",
+      "included_count": 2,
+      "pending_count": 0,
+      "pr_number": 4846
     }
   ],
   "created_at": "2026-12-28T04:04:25Z",
@@ -53,13 +60,7 @@
       ],
       "number": 4791,
       "title": "feat(FAR-59): add Sentry and Datadog observability alert trigger"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-1706-governance-posture",
       "head_sha": "93f982690bc236d984a80e095d39c72100b44cff",
@@ -74,8 +75,13 @@
       "title": "fix(FAR-1706): land post-merge governance posture follow-ups"
     }
   ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-28T04:04:41Z",
+  "updated_at": "2026-12-28T04:04:45Z",
   "version": 1
 }
