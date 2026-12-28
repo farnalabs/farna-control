@@ -15,8 +15,8 @@
  *   takes `modelValue`, `providerType`, the capability state and emits
  *   `update:modelValue` (a folder id or null to clear) and `retry`.
  * - `workspaceSelectionIssue()` is the save-time guard that mirrors the backend
- *   fail-closed validation (stale allowlist entry, missing on disk, read-only
- *   capability, unavailable capability).
+ *   fail-closed validation (unsupported provider, stale allowlist entry,
+ *   missing on disk, read-only capability, unavailable capability).
  */
 import { ref } from 'vue'
 import { api } from '../lib/api/client'
@@ -62,6 +62,7 @@ export interface WorkspaceCapabilityState {
 }
 
 export type WorkspaceSelectionIssue =
+  | 'unsupported_provider'
   | 'stale'
   | 'missing_on_disk'
   | 'read_only_unsupported'
@@ -71,10 +72,11 @@ export type WorkspaceSelectionIssue =
 /**
  * Resolve the blocking issue for a selected folder, or null when it is usable.
  *
- * Mirrors the backend save-time validation: a selection must name a folder in
- * the capability allowlist, exist on disk, and (when read-only) be supported by
- * the chosen provider. It also refuses to treat an unloaded/failed capability
- * read as valid when a selection is present.
+ * Mirrors the backend save-time validation: a selection must be on a provider
+ * that supports host workspace folders (`workspace_selection_unsupported`
+ * otherwise), name a folder in the capability allowlist, exist on disk, and
+ * (when read-only) be supported by the chosen provider. It also refuses to
+ * treat an unloaded/failed capability read as valid when a selection is present.
  */
 export function workspaceSelectionIssue(
   providerType: string | null | undefined,
@@ -83,7 +85,7 @@ export function workspaceSelectionIssue(
 ): WorkspaceSelectionIssue | null {
   const selected = (selectedId ?? '').trim()
   if (!selected) return null
-  if (!supportsWorkspaceSelection(providerType)) return null
+  if (!supportsWorkspaceSelection(providerType)) return 'unsupported_provider'
   if (!state.loaded) {
     return state.loading ? 'loading' : 'unverified'
   }
