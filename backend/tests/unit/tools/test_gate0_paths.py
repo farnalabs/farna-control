@@ -55,6 +55,15 @@ def test_gate0_covers_bundled_boot_critical_modules() -> None:
         "backend/src/farna/settings.py",
         "backend/src/farna/api/main.py",
         "backend/src/farna/launcher/service.py",
+        # Imported at runtime by the launcher boot/upgrade path (entry, doctor,
+        # upgrade, config_source, api.main). Narrowing db/** must not drop them.
+        "backend/src/farna/db/alignment.py",
+        "backend/src/farna/db/bootstrap.py",
+        "backend/src/farna/db/bootstrap_role.py",
+        "backend/src/farna/db/health_checks.py",
+        "backend/src/farna/db/plain_dump.py",
+        "backend/src/farna/db/rls.py",
+        "backend/src/farna/db/models/model_backend.py",
     ]
     uncovered = [path for path in critical if not _covered(patterns, path)]
     assert not uncovered, f"Gate 0 always-run filter no longer covers critical launcher-boot modules: {uncovered}. Restore the pattern in {_PATHS_FILE} or update this test with an explicit, reviewed justification."

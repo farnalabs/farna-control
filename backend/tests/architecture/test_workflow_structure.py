@@ -3119,3 +3119,110 @@ def test_summary_reports_coverage_from_the_job_result_and_never_empties_failed_j
         if COVERAGE_ADVISORY_VAR in env_blob or COVERAGE_ADVISORY_VAR in run:
             violations.append("  the summary still consults the advisory variable - advisory belongs in the coverage job, not the summary")
     assert not violations, "merge-validate.yml summary can empty failed_jobs or hide a coverage failure (FAR-3314):\n" + "\n".join(violations)
+
+
+# --- FAR-3675: trigger-trim job conditions are pinned ------------------------
+#
+# The workflow trigger trims added job-level `if:` conditions that skip a
+# runner on events whose payload cannot change the job's verdict. Those arms
+# are load-bearing in both directions: dropping a needed arm turns a gate
+# green because it never ran, while adding a broad arm silently re-spends the
+# runner minutes the trim removed. Pin each expression exactly so neither can
+# drift without a deliberate test edit.
+
+PROVE_THE_FIX_YML = WORKFLOWS / "prove-the-fix.yml"
+DUPLICATE_DELIVERY_GUARD_YML = WORKFLOWS / "duplicate-delivery-guard.yml"
+CHANGELOG_CLASSIFY_YML = WORKFLOWS / "changelog-classify.yml"
+WINDOWS_IMPORT_SMOKE_YML = WORKFLOWS / "windows-import-smoke.yml"
+
+
+def _normalized_job_if(job: dict) -> str:
+    condition = job.get("if")
+    assert isinstance(condition, str), "job has no scalar `if:` condition"
+    assert condition.strip(), "job `if:` condition is blank"
+    return _one_line(condition)
+
+
+def test_prove_the_fix_runs_on_body_and_base_edits_but_skips_title_only_edits() -> None:
+    """Body edits and base retargets re-run the gate; a title-only edit does not.
+
+    The ``Proves:`` marker is read from the PR body and the diff base is the PR
+    base branch, so a title-only ``edited`` event cannot change the verdict and
+    must stay skipped. Dropping either the body or base arm would stop the gate
+    from re-running on the exact fix it exists to check.
+    """
+    job = _job_named(_load_yaml(PROVE_THE_FIX_YML), "Prove the fix marker")
+    condition = _normalized_job_if(job)
+    expected = "github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null"
+    assert condition == expected, f"prove-the-fix.yml job `if:` drifted:\n  expected: {expected}\n  actual:   {condition}"
+    assert "changes.title" not in condition, "a title-only edit must stay skipped by the prove-the-fix job gate"
+
+
+def test_duplicate_delivery_guard_runs_on_title_and_base_edits_but_skips_body_only_edits() -> None:
+    """The guard compares PR titles and base branches, so only those edits run.
+
+    A body-only ``edited`` event (adding the ``Proves:`` line, ticking a
+    checklist) cannot change the ticket claim or the base, so it must not start
+    a runner. A title edit or base retarget must still re-run the guard.
+    """
+    job = _job_named(_load_yaml(DUPLICATE_DELIVERY_GUARD_YML), "duplicate-delivery-guard")
+    condition = _normalized_job_if(job)
+    expected = "github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null"
+    assert condition == expected, f"duplicate-delivery-guard.yml job `if:` drifted:\n  expected: {expected}\n  actual:   {condition}"
+    assert "changes.body" not in condition, "a body-only edit must stay skipped by the duplicate-delivery guard"
+
+
+def test_changelog_classify_only_runs_for_labels_it_consumes() -> None:
+    """Only ``changelog:*`` and ``fast-lane:test-infra`` label events start a runner.
+
+    Opened/synchronize/reopened always run. The six path-derived managed labels
+    (``db: migrations``, ``risk: high``, ``area: *``) are human-facing only and
+    this workflow's own label sync adds and removes them, so they must NOT be
+    in the allowlist - including them re-entered the workflow for a redundant
+    run on every label write. Other labels (e.g. ``agent-generated``) are also
+    no-ops.
+    """
+    job = _job_named(_load_yaml(CHANGELOG_CLASSIFY_YML), "Changelog classification")
+    condition = _normalized_job_if(job)
+    expected = "github.event_name == 'pull_request' && (github.event.action != 'labeled' && github.event.action != 'unlabeled' || startsWith(github.event.label.name || '', 'changelog:') || github.event.label.name == 'fast-lane:test-infra')"
+    assert condition == expected, f"changelog-classify.yml job `if:` drifted:\n  expected: {expected}\n  actual:   {condition}"
+    for managed in ("db: migrations", "risk: high", "area: backend", "area: frontend", "area: ci", "area: docs"):
+        assert managed not in condition, f"path-derived managed label {managed!r} must not start a changelog-classify runner"
+
+
+WINDOWS_IMPORT_SMOKE_PR_PATHS = [
+    "backend/src/**",
+    "backend/pyproject.toml",
+    "backend/uv.lock",
+    "backend/tests/__init__.py",
+    "backend/tests/_transport_strict.py",
+    "backend/tests/conftest.py",
+    "backend/tests/quarantine_plugin.py",
+    "backend/tests/helpers/**",
+    "backend/tests/unit/__init__.py",
+    "backend/tests/unit/_e2b_sandbox_bridge.py",
+    "backend/tests/unit/conftest.py",
+    "backend/tests/unit/launcher/__init__.py",
+    "backend/tests/unit/launcher/conftest.py",
+    "backend/tests/unit/launcher/test_launcher_shared.py",
+    "backend/tests/unit/launcher/test_supervisor_windows_supervision.py",
+    ".github/workflows/windows-import-smoke.yml",
+]
+
+
+def test_windows_import_smoke_pr_paths_pin_the_narrowed_surface() -> None:
+    """Pin the narrowed pull_request path surface of windows-import-smoke.yml.
+
+    FAR-3675 narrowed this from ``backend/**`` to the actual import/test
+    surface (backend/src, locked dependency files, the supervision test and its
+    shared fixtures, and this workflow). A regression back to a broad
+    ``backend/**`` filter would re-spend Windows runner minutes on test-only
+    and docs-only PRs; dropping a real surface path would leave the Windows
+    smoke un-run.
+    """
+    workflow = _load_yaml(WINDOWS_IMPORT_SMOKE_YML)
+    pull_request = _on_block(workflow).get("pull_request")
+    assert isinstance(pull_request, dict), "windows-import-smoke.yml must trigger on pull_request"
+    paths = pull_request.get("paths")
+    assert paths == WINDOWS_IMPORT_SMOKE_PR_PATHS, f"windows-import-smoke.yml pull_request paths drifted:\n  expected: {WINDOWS_IMPORT_SMOKE_PR_PATHS}\n  actual:   {paths}"
+    assert "backend/**" not in paths, "windows-import-smoke.yml must not regress to the broad backend/** filter"

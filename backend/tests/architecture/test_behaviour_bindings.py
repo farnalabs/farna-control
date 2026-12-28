@@ -752,6 +752,11 @@ def test_prove_the_fix_workflow_reruns_on_a_body_edit_without_a_path_filter():
     assert "edited" in types, f"prove-the-fix.yml must re-run when the PR body is edited, got types={types!r}"
     assert "paths" not in pull_request, "prove-the-fix.yml must not carry a paths: filter - the gate applies to every PR"
     assert "paths-ignore" not in pull_request, "prove-the-fix.yml must not carry a paths-ignore: filter - it would skip product PRs"
+    job = _job_named(workflow, "Prove the fix marker")
+    condition = " ".join(str(job.get("if") or "").split())
+    assert "github.event.changes.body != null" in condition, "the prove-the-fix job gate must run on a body edit - the Proves: fix is a body change"
+    assert "github.event.changes.base != null" in condition, "the prove-the-fix job gate must run on a base retarget - the diff base moved"
+    assert "github.event.changes.title" not in condition, "a title-only edit cannot change the Proves: verdict and must stay skipped"
 
 
 def test_prove_the_fix_job_actually_invokes_the_checker():

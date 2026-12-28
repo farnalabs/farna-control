@@ -10,16 +10,12 @@
 # path; backend/tests/unit/tools/test_gate0_paths.py asserts the critical
 # modules stay covered, so removing one of the patterns below without a
 # matching test update fails the unit suite.
-# FAR-3675: narrowed from `backend/src/farna/db/**` to the database modules the
-# launcher boot/upgrade path actually imports, and docs paths were dropped (a
-# docs-only edit cannot change the offline boot proof). The critical modules
-# and directories asserted by backend/tests/unit/tools/test_gate0_paths.py
-# remain covered.
-backend/src/farna/db/__init__.py
-backend/src/farna/db/alignment.py
-backend/src/farna/db/migrations/**
-backend/src/farna/db/settings_resolver.py
-backend/src/farna/db/url_utils.py
+# FAR-3675: docs paths were dropped (a docs-only edit cannot change the offline
+# boot proof). The database tree stays a whole-directory pattern: the launcher
+# boot/upgrade path imports modules across it at runtime (bootstrap,
+# bootstrap_role, health_checks, plain_dump, models/**, rls), so narrowing it
+# to a subset would miss a boot-critical regression.
+backend/src/farna/db/**
 backend/src/farna/settings.py
 backend/src/farna/api/main.py
 backend/src/farna/launcher/service.py
