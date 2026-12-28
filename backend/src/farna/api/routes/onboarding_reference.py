@@ -1,28 +1,11 @@
-"""First-run wizard over the Beta reference stack (WIZ-01, WIZ-02).
-
-Two routes on the onboarding prefix:
-
-* ``GET /api/v1/onboarding/reference-stack`` returns the five guided setup
-  steps (Connections, Model routing, Workspace rules, Execution environment,
-  Components) with buyer-facing labels, honest states, named remedies and
-  per-field provenance. It reads the organisation's connector rows, active
-  model backends, workspace-rules view, runner readiness contract and pinned
-  version manifest; it accepts a browser JWT or an organisation API key under
-  ``pipeline.list``, the same credential basis as the first-run readiness read.
-* ``POST /api/v1/onboarding/reference-stack/run`` executes (or replays) the one
-  governed ticket-to-PR run on the named Beta stack tuple and returns its
-  provenance-labelled receipt. It requires the operator-level
-  ``pipeline.create`` permission, fails closed with a named error and remedy
-  when a required connection or environment is missing, and reuses the
-  ticket-to-PR delivery record as the idempotency backstop so a repeated
-  request never creates a second run or pull request.
-"""
+"""First-run wizard preflight and governed run routes over the Beta reference stack."""
 
 from __future__ import annotations
 
 import asyncio
 import uuid
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -160,21 +143,15 @@ def _build_source_host_port(row: ConnectorInstance, connector: Any) -> Any:
     return assemble_source_host_adapter(kind, connector, row)
 
 
+@asynccontextmanager
 async def resolve_ticket_to_pr_ports(
     *,
     engine: AsyncEngine,
     organisation_id: uuid.UUID,
     tracker_connector_id: uuid.UUID,
     source_host_connector_id: uuid.UUID,
-) -> tuple[Any, Any]:
-    """Resolve the live tracker and source-host adapters for the chosen connectors.
-
-    The connector rows are read fresh inside a tenant-scoped background session
-    and initialised through the connector hub, which decrypts the stored
-    credentials once at run start. A missing, inactive, team-private or
-    unopenable connection fails closed with a named error and remedy rather
-    than falling back to an ungoverned path.
-    """
+) -> AsyncIterator[tuple[Any, Any]]:
+    """Resolve the live tracker and source-host clients for the chosen connectors."""
     rows = await load_active_connector_rows(
         organisation_id=organisation_id,
         connector_ids=[tracker_connector_id, source_host_connector_id],
@@ -217,7 +194,7 @@ async def resolve_ticket_to_pr_ports(
                 )
         tracker_port = _build_tracker_port(tracker_row, hub.get(tracker_row.id))
         source_host_port = _build_source_host_port(source_host_row, hub.get(source_host_row.id))
-        return tracker_port, source_host_port
+        yield tracker_port, source_host_port
 
 
 @router.post(
@@ -254,28 +231,28 @@ async def run_reference_stack_endpoint(
             tracker_connector_id = tracker_choice.instance_id
             source_host_connector_id = source_host_choice.instance_id
             tracker_author = tracker_choice.connector_type_id
-        tracker_port, source_host_port = await resolve_ticket_to_pr_ports(
+        async with resolve_ticket_to_pr_ports(
             engine=engine,
             organisation_id=principal.organisation_id,
             tracker_connector_id=tracker_connector_id,
             source_host_connector_id=source_host_connector_id,
-        )
-        session_factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
-        return await execute_reference_stack_run(
-            session_factory,
-            organisation_id=principal.organisation_id,
-            account_id=principal.account_id,
-            ticket_ref=request.ticket_ref,
-            ticket_kind=tracker_choice.connector_type_id,
-            repository=request.repository,
-            base_branch=request.base_branch,
-            tracker=tracker_port,
-            source_host=source_host_port,
-            tracker_author=tracker_author,
-            environment_profile_id=environment_profile_id,
-            tracker_binding=tracker_binding,
-            source_host_binding=source_host_binding,
-        )
+        ) as (tracker_port, source_host_port):
+            session_factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+            return await execute_reference_stack_run(
+                session_factory,
+                organisation_id=principal.organisation_id,
+                account_id=principal.account_id,
+                ticket_ref=request.ticket_ref,
+                ticket_kind=tracker_choice.connector_type_id,
+                repository=request.repository,
+                base_branch=request.base_branch,
+                tracker=tracker_port,
+                source_host=source_host_port,
+                tracker_author=tracker_author,
+                environment_profile_id=environment_profile_id,
+                tracker_binding=tracker_binding,
+                source_host_binding=source_host_binding,
+            )
     except ReferenceStackRunRefusedError as exc:
         raise _refused_http_error(exc) from exc
 

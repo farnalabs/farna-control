@@ -6710,7 +6710,7 @@ export default {
       },
       "ReferenceStackWizard": {
         "title": "Start with the governed ticket-to-PR run",
-        "subtitle": "Five setup steps for the Beta reference stack, then one governed run from a ticket to a pull request.",
+        "subtitle": "Check the five setup steps for the Beta reference stack, then start one governed ticket-to-PR run.",
         "stack_summary": "Reference stack {tuple} - {status} - {shape}",
         "stack_status_supported": "supported",
         "stack_status_not_yet_supported": "not yet supported",
@@ -6723,7 +6723,8 @@ export default {
         "provenance_label": "Evidence and provenance",
         "loading": "Checking the reference stack setup steps...",
         "empty_data_error": "The setup steps could not be loaded. Try again.",
-        "retry": "Try again",
+        "empty_run_error": "The governed run did not return a receipt. Try again.",
+        "run_retry": "Try again",
         "ticket_ref_label": "Ticket reference",
         "ticket_ref_placeholder": "FAR-123",
         "repository_label": "Repository",

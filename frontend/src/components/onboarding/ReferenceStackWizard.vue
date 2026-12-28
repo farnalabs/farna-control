@@ -12,9 +12,11 @@
 
     <p class="sr-only" role="status" aria-live="polite" data-testid="reference-stack-announcement">{{ announcement }}</p>
 
-    <p v-if="loading" class="text-sm text-muted-foreground" data-testid="reference-stack-wizard-loading">
-      {{ $t('components.onboarding.ReferenceStackWizard.loading') }}
-    </p>
+    <div v-if="loading" class="space-y-2" data-testid="reference-stack-wizard-loading">
+      <SkeletonBlock height-class="h-10 w-full" />
+      <SkeletonBlock v-for="n in 3" :key="`reference-stack-skeleton-${n}`" height-class="h-12 w-full" />
+      <span class="sr-only">{{ $t('components.onboarding.ReferenceStackWizard.loading') }}</span>
+    </div>
 
     <ErrorAlert
       v-if="loadError"
@@ -115,10 +117,17 @@
         v-if="runError"
         class="space-y-2"
         data-testid="reference-stack-run-error"
-        :message="runError"
-        :on-retry="handleRun"
-        retry-test-id="reference-stack-run-retry"
-      />
+      >
+        <p class="text-sm">{{ runError }}</p>
+        <button
+          type="button"
+          class="ml-2 underline"
+          data-testid="reference-stack-run-retry"
+          @click="handleRun"
+        >
+          {{ $t('components.onboarding.ReferenceStackWizard.run_retry') }}
+        </button>
+      </ErrorAlert>
     </div>
 
     <div v-if="receipt" class="space-y-3 rounded-lg border bg-muted/20 p-3" data-testid="reference-stack-receipt">
@@ -179,6 +188,7 @@ import Button from '../ui/Button.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Input from '../ui/Input.vue'
 import RunFieldProvenance from '../runs/RunFieldProvenance.vue'
+import SkeletonBlock from '../shared/SkeletonBlock.vue'
 import { useReferenceStackWizard } from '../../composables/useReferenceStackWizard'
 
 const { t } = useI18n()

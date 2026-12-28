@@ -1,15 +1,9 @@
-"""Architecture check: first-run wizard buyer copy carries no excluded terms.
-
-The first-run wizard's locale block, Vue template and composable, manifest
-feature entry and backend response copy are buyer-facing. Excluded internal
-terms never appear in them, and the negative control proves the scanner catches
-an injected term on the locale, template, preflight, refusal and provenance
-surfaces.
-"""
+"""Architecture check: first-run wizard buyer copy carries no excluded terms."""
 
 from __future__ import annotations
 
 import ast
+import re
 import uuid
 from pathlib import Path
 
@@ -33,17 +27,50 @@ from farna.core.first_run.reference_stack_wizard import (
     build_reference_stack_preflight,
     check_reference_stack_run_requirements,
 )
-from tests.architecture.test_agents_catalogue_copy import EXCLUDED_BUYER_TERMS, find_excluded_terms
+from tests.architecture.test_agents_catalogue_copy import EXCLUDED_BUYER_TERMS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LOCALE_PATH = REPO_ROOT / "frontend" / "src" / "locales" / "en-US.js"
 LOCALE_BLOCK_NAME = "ReferenceStackWizard"
 VUE_PATH = REPO_ROOT / "frontend" / "src" / "components" / "onboarding" / "ReferenceStackWizard.vue"
 COMPOSABLE_PATH = REPO_ROOT / "frontend" / "src" / "composables" / "useReferenceStackWizard.ts"
+SCHEMA_PATH = REPO_ROOT / "frontend" / "src" / "lib" / "api" / "schema.ts"
 MANIFEST_PATH = REPO_ROOT / "frontend" / "src" / "manifest.yaml"
 MANIFEST_FEATURE_MARKER = "    feat-core-first-run-wizard:\n"
 ROUTE_MODULE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "api" / "routes" / "onboarding_reference.py"
 WIZARD_MODULE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "core" / "first_run" / "reference_stack_wizard.py"
+SCHEMA_MODEL_NAMES = (
+    "ReferenceStackStep",
+    "ReferenceStackPreflight",
+    "ReferenceStackSnapshotIdentity",
+    "ReferenceStackPolicyDecision",
+    "ReferenceStackReceipt",
+    "ReferenceStackRunRequest",
+)
+SCHEMA_ROUTE_PATHS = (
+    "/api/v1/onboarding/reference-stack",
+    "/api/v1/onboarding/reference-stack/run",
+)
+
+
+def _term_forms(term: str) -> tuple[str, ...]:
+    lower = term.lower()
+    if lower.endswith("y"):
+        return (lower, lower[:-1] + "ies")
+    if lower.endswith("s"):
+        return (lower, lower)
+    return (lower, lower + "s")
+
+
+def _find_excluded_terms(text: str) -> list[str]:
+    normalised = re.sub(r"\s+", " ", re.sub(r"[_-]+", " ", text.lower()))
+    found: list[str] = []
+    for term in EXCLUDED_BUYER_TERMS:
+        pattern = re.compile(r"\b(?:" + "|".join(re.escape(form) for form in _term_forms(term)) + r")\b")
+        if pattern.search(normalised):
+            found.append(term)
+    return found
+
 
 REFUSAL_CODES = (
     "first_run.reference_stack.tracker_connection_missing",
@@ -109,17 +136,31 @@ def _manifest_feature_copy() -> str:
     return text[start:] if end == -1 else text[start:end]
 
 
-def _module_string_literals(path: Path) -> str:
-    """Every non-docstring string literal in a Python module (buyer copy included)."""
+def _module_strings(path: Path) -> str:
+    """Every string constant in a Python module, docstrings included."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    docstring_ids: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            body = getattr(node, "body", [])
-            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
-                docstring_ids.add(id(body[0].value))
-    values = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_ids]
+    excluded: set[int] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets):
+            for child in ast.walk(node.value):
+                if isinstance(child, ast.Constant):
+                    excluded.add(id(child))
+    values = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in excluded]
     return "\n".join(values)
+
+
+def _schema_reference_stack_copy() -> str:
+    text = SCHEMA_PATH.read_text(encoding="utf-8")
+    blocks: list[str] = []
+    for name in SCHEMA_MODEL_NAMES:
+        match = re.search(rf"(?ms)^        {re.escape(name)}: \{{.*?^        \}};", text)
+        assert match is not None, f"schema.ts is missing the {name} block"
+        blocks.append(match.group(0))
+    for route in SCHEMA_ROUTE_PATHS:
+        match = re.search(rf'(?ms)^    "{re.escape(route)}": \{{.*?^    \}};', text)
+        assert match is not None, f"schema.ts is missing the {route} route block"
+        blocks.append(match.group(0))
+    return "\n".join(blocks)
 
 
 def _preflight_copy(variant: str) -> str:
@@ -326,8 +367,9 @@ def _copy_surfaces() -> dict[str, str]:
         "frontend:ReferenceStackWizard.vue": VUE_PATH.read_text(encoding="utf-8"),
         "frontend:useReferenceStackWizard.ts": COMPOSABLE_PATH.read_text(encoding="utf-8"),
         "manifest:feat-core-first-run-wizard": _manifest_feature_copy(),
-        "backend:routes/onboarding_reference.py strings": _module_string_literals(ROUTE_MODULE_PATH),
-        "backend:core/first_run/reference_stack_wizard.py strings": _module_string_literals(WIZARD_MODULE_PATH),
+        "backend:routes/onboarding_reference.py strings": _module_strings(ROUTE_MODULE_PATH),
+        "backend:core/first_run/reference_stack_wizard.py strings": _module_strings(WIZARD_MODULE_PATH),
+        "frontend:lib/api/schema.ts reference-stack descriptions": _schema_reference_stack_copy(),
         "backend:preflight ready copy": _preflight_copy("ready"),
         "backend:preflight empty copy": _preflight_copy("empty"),
         "backend:preflight incomplete copy": _preflight_copy("incomplete"),
@@ -341,25 +383,27 @@ def _copy_surfaces() -> dict[str, str]:
 def test_first_run_wizard_copy_carries_no_excluded_buyer_term() -> None:
     offenders: list[str] = []
     for name, text in _copy_surfaces().items():
-        terms = find_excluded_terms(text)
+        terms = _find_excluded_terms(text)
         if terms:
             offenders.append(f"  {name}: excluded buyer term {', '.join(terms)}")
     assert not offenders, "the first-run wizard copy surface uses excluded terms:\n" + "\n".join(offenders)
 
 
 def test_first_run_wizard_copy_scans_every_refusal_code_and_error_string() -> None:
-    backend_copy = _module_string_literals(ROUTE_MODULE_PATH) + "\n" + _module_string_literals(WIZARD_MODULE_PATH)
+    backend_copy = _module_strings(ROUTE_MODULE_PATH) + "\n" + _module_strings(WIZARD_MODULE_PATH)
     for code in REFUSAL_CODES:
         assert code in backend_copy, f"refusal code {code} is missing from the scanned backend copy"
     assert "The setup steps could not be loaded." in _locale_block()
 
 
 def test_first_run_wizard_copy_detector_flags_injected_excluded_terms() -> None:
-    assert find_excluded_terms(_locale_block() + '\n"Injected": "The adapter binds this port."')
-    assert find_excluded_terms(_vue_template() + "<p>The control plane runs a policy decision point.</p>")
-    assert find_excluded_terms(_preflight_copy("ready") + " The conformance kit ships with a software factory.")
-    assert find_excluded_terms(_refusal_copy() + " Reconnect the adapter through the control plane.")
-    assert find_excluded_terms(_receipt_provenance_copy() + " Carries a binding on this port.")
+    assert _find_excluded_terms(_locale_block() + '\n"Injected": "The adapter binds this port."')
+    assert _find_excluded_terms(_vue_template() + "<p>The control plane runs a policy decision point.</p>")
+    assert _find_excluded_terms(_preflight_copy("ready") + " The conformance kit ships with a software factory.")
+    assert _find_excluded_terms(_refusal_copy() + " Reconnect the adapter through the control plane.")
+    assert _find_excluded_terms(_receipt_provenance_copy() + " Carries a binding on this port.")
+    assert _find_excluded_terms("method: binding_snapshot.canonical_digest")
+    assert _find_excluded_terms("One persisted control-plane policy decision read for the receipt.")
     assert len(EXCLUDED_BUYER_TERMS) >= 10
 
 

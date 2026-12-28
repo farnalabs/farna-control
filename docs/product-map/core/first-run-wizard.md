@@ -43,9 +43,13 @@ organisation's real connected state together with each step's honest state
 per-field provenance whose observed, derived, reported and unavailable classes
 stay distinct. Connections require an organisation-visible tracker and source
 host whose capability probe satisfies the required capabilities; a
-team-private row never reads as ready. Execution environment readiness agrees
-with `ready_to_run` (a not-ready or unverified runner never reads ready and
-never sets `ready_to_run`). The Beta reference stack tuple is
+team-private row never reads as ready. Model routing counts only
+organisation-visible active model backends, matching the organisation-owned
+wizard pipeline. Execution environment readiness agrees with `ready_to_run`:
+the step state and profile name come from the same preferred organisation-visible
+profile the governed run uses, falling through to a ready profile when a
+preferred one is unusable, and a not-ready or unverified profile never reads
+ready and never sets `ready_to_run`. The Beta reference stack tuple is
 `python-uv-pytest`; the manifest marks it `not_yet_supported`, so the preflight
 reports that status and its packaging shape (`Linux amd64, Docker Engine,
 Compose v2, one host, one runner`) rather than claiming support.
@@ -56,12 +60,18 @@ input is refused with HTTP 422 and creates no pipeline, snapshot or run) and
 starts one governed ticket-to-PR run against the real tracker and source-host
 connections. A missing connection or environment profile, a team-private
 connector or environment profile (the wizard pipeline is organisation-owned),
-an inactive model backend or a not-ready runner environment is refused with
-HTTP 409 carrying a typed error code and remedy. Identical requests serialise
-on a Postgres advisory lock so concurrent duplicates create one run, and a
-repeat submission returns the existing run and receipt without starting another
-run. The receipt carries the run's snapshot identity, its policy decisions and
-the per-field provenance of the recorded facts, labelling the outcome with the
+an inactive or team-private model backend or a not-ready runner environment is
+refused with HTTP 409 carrying a typed error code and remedy. Identical
+requests serialise on a Postgres advisory lock so concurrent duplicates create
+one run, while pipeline and snapshot allocation serialise per organisation so
+concurrent different-ticket requests share one pipeline with distinct snapshot
+versions. The connector hub stays open for the duration of the governed run.
+After the loop completes the wizard run is terminalized (`complete` on success,
+`failed` with the error code on failure) so the run record agrees with the
+receipt and never matches the pending-run sweeps. A pending delivery left by an
+earlier failed attempt is resumed and reconciled on retry instead of refused.
+The receipt carries the run's snapshot identity, its policy decisions and the
+per-field provenance of the recorded facts, labelling the outcome with the
 method that actually produced it.
 
 ## Behaviors
@@ -89,3 +99,10 @@ method that actually produced it.
   validated and trimmed run inputs before any write, serialised duplicate runs
   on a Postgres advisory lock and widened the copy check to every backend,
   component, composable and refusal surface.
+- 2026-12-28: Terminalized the wizard run after the governed loop, resumed
+  pending deliveries on retry, derived execution-environment readiness from the
+  same preferred profile the run uses, applied model-backend team visibility,
+  kept the connector hub open through execution, serialised per-organisation
+  pipeline and snapshot allocation, hardened the buyer-copy check for
+  separator-variant terms and generated schema descriptions, and added the
+  ReferenceStackWizard view to the product-map consistency guard.

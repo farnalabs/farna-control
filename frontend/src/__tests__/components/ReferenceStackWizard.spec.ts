@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import ReferenceStackWizard from '../../components/onboarding/ReferenceStackWizard.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 
@@ -117,6 +118,21 @@ beforeEach(() => {
 })
 
 describe('ReferenceStackWizard', () => {
+  it('shows a pulsing loading skeleton while the preflight loads', async () => {
+    const deferred: { resolve: ((value: unknown) => void) | null } = { resolve: null }
+    apiMocks.get.mockImplementationOnce(() => new Promise((resolve) => { deferred.resolve = resolve }))
+    const wrapper = mount(ReferenceStackWizard)
+    await nextTick()
+
+    const loading = wrapper.get('[data-testid="reference-stack-wizard-loading"]')
+    expect(loading.findAll('.animate-pulse').length).toBeGreaterThan(0)
+    expect(loading.text()).toContain('Checking the reference stack setup steps')
+
+    deferred.resolve?.(ok(preflight))
+    await settle()
+    expect(wrapper.find('[data-testid="reference-stack-wizard-loading"]').exists()).toBe(false)
+  })
+
   it('renders the five buyer-facing setup steps with their state and provenance', async () => {
     const wrapper = mount(ReferenceStackWizard)
     await settle()

@@ -1,30 +1,9 @@
-"""First-run wizard over the Beta reference stack (WIZ-01, WIZ-02).
-
-The wizard guides one operator through the five buyer-facing setup steps —
-Connections, Model routing, Workspace rules, Execution environment and
-Components — and ends at one governed ticket-to-PR run with a provenance
-labelled receipt. Every copy string is buyer-facing: excluded internal terms
-never appear in labels, summaries, remedies or provenance fields.
-
-Preflight reads the organisation's configured connector rows, active model
-backends, workspace-rules view, runner readiness contract and the pinned
-version manifest. Each step carries one honest state — ``ready``,
-``needs_setup`` or ``unavailable`` — a one-sentence summary, a named remedy or
-null, and per-field provenance records that never collapse a class (observed,
-derived with method, reported with author, unavailable with reason).
-
-The governed run reuses the existing ticket-to-PR loop
-(``execute_governed_ticket_to_pr`` with ``TicketToPrPolicyGate``) so the policy
-decisions and evidence are the same persisted records the run record shows.
-The run's binding snapshot is minted through ``create_run``'s mint seam, and
-the receipt identity comes from ``binding_snapshot_identity``. A repeated run
-request returns the same run and receipt: the ticket-to-PR delivery record is
-the idempotency backstop and no second run or pull request is created.
-"""
+"""First-run wizard preflight and governed run over the Beta reference stack."""
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -37,15 +16,19 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
-from farna.binding_snapshot_identity import SNAPSHOT_DIGEST_METHOD
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest import ProvenanceRecord
 from farna.core.capability_manifest.provenance import ProvenanceClass
 from farna.core.first_run.readiness import RunnerReadiness, resolve_runner_readiness
 from farna.core.runtime_provider import configured_runner_providers
-from farna.core.team_visibility import connector_team_mismatch, environment_profile_team_mismatch
+from farna.core.team_visibility import (
+    connector_team_mismatch,
+    environment_profile_team_mismatch,
+    model_backend_team_mismatch,
+)
 from farna.core.ticket_to_pr.evidence import (
     DEDUPE_OUTCOME_EVIDENCE_KEY,
+    DEDUPE_OUTCOME_PENDING,
     METHOD_BRANCH_NAME,
     METHOD_DEDUPE_LOOKUP,
 )
@@ -57,9 +40,8 @@ from farna.core.ticket_to_pr.service import (
     read_ticket_to_pr_evidence,
 )
 from farna.db.background import background_session
-from farna.db.bundled_runner_template import SEEDED_RUNNER_PROVIDER_TYPES
 from farna.db.crud.pipeline import create_pipeline
-from farna.db.crud.run import create_run
+from farna.db.crud.run import create_run, update_run_status
 from farna.db.crud.runner_probe import list_runner_probe_cache
 from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.models.connector_instance import ConnectorInstance
@@ -68,6 +50,7 @@ from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_decision import PolicyDecisionRecord
+from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.models.ticket_to_pr import DELIVERY_STATUS_COMPLETED, TicketToPrDelivery
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.ports.source_host import SourceHostPort
@@ -80,6 +63,8 @@ from farna.tracker_source_host_bindings import (
 from farna.version_manifest import VersionManifest, load_manifest
 
 StepState = Literal["ready", "needs_setup", "unavailable"]
+
+_log = logging.getLogger(__name__)
 
 WorkspaceRulesViewBuilder = Callable[..., Mapping[str, Any]]
 
@@ -99,6 +84,8 @@ STEP_LABELS: dict[str, str] = {
 
 WIZARD_PIPELINE_NAME = "First-run governed ticket to PR"
 METHOD_DELIVERY_STATUS = "ticket_to_pr.delivery_status"
+METHOD_SNAPSHOT_DIGEST = "snapshot.canonical_digest"
+_WIZARD_RUN_FAILED_ERROR_CODE = "harness.executor_failed"
 
 ConnectorBindingBuilder = Callable[[str, Mapping[str, Any] | None], object | None]
 
@@ -193,7 +180,7 @@ class ReferenceStackSnapshotIdentity(BaseModel):
 
 
 class ReferenceStackPolicyDecision(BaseModel):
-    """One persisted control-plane policy decision read for the receipt."""
+    """One persisted governance policy decision read for the receipt."""
 
     decision_id: str
     action: str
@@ -520,6 +507,18 @@ def _profile_usable_by_wizard(profile: EnvironmentProfile) -> bool:
     )
 
 
+def _model_backend_usable_by_wizard(row: ModelBackend) -> bool:
+    return not model_backend_team_mismatch(
+        str(getattr(row, "visibility", "org") or "org"),
+        getattr(row, "owner_team_id", None),
+        None,
+    )
+
+
+def _usable_model_backend_rows(rows: Sequence[ModelBackend]) -> list[ModelBackend]:
+    return [row for row in rows if _model_backend_usable_by_wizard(row)]
+
+
 def _wizard_usable_profiles(profiles: Sequence[EnvironmentProfile]) -> list[EnvironmentProfile]:
     return [profile for profile in profiles if _profile_usable_by_wizard(profile)]
 
@@ -607,10 +606,94 @@ async def _workspace_rules_facts(
     )
 
 
-def _preferred_profile(profiles: Sequence[EnvironmentProfile]) -> EnvironmentProfile | None:
+def _profile_readiness(
+    profile: EnvironmentProfile,
+    *,
+    engine_configured: bool,
+    probe_rows: Sequence[RunnerProbeCache],
+    now: datetime,
+    configured_providers: Sequence[str],
+) -> RunnerReadiness:
+    provider_type = (profile.provider_type or "").strip().lower()
+    configured = {name.strip().lower() for name in configured_providers}
+    if provider_type in {"runner_docker", "local_docker"}:
+        docker_configured = engine_configured and "runner_docker" in configured
+        if provider_type == "runner_docker":
+            readiness_profiles: Any = [profile]
+        else:
+            from types import SimpleNamespace
+
+            readiness_profiles = [SimpleNamespace(provider_type="runner_docker", name=profile.name)]
+        return resolve_runner_readiness(
+            engine_configured=docker_configured,
+            runner_profiles=readiness_profiles,
+            probe_rows=probe_rows,
+            now=now,
+            configured_providers=(),
+        )
+    if provider_type == "e2b":
+        selected_providers: tuple[str, ...] = ("e2b",) if "e2b" in configured else ()
+        return resolve_runner_readiness(
+            engine_configured=False,
+            runner_profiles=[profile],
+            probe_rows=probe_rows,
+            now=now,
+            configured_providers=selected_providers,
+        )
+    if provider_type == "kubernetes":
+        selected_providers = ("kubernetes",) if "kubernetes" in configured else ()
+        return resolve_runner_readiness(
+            engine_configured=False,
+            runner_profiles=[profile],
+            probe_rows=probe_rows,
+            now=now,
+            configured_providers=selected_providers,
+        )
+    return resolve_runner_readiness(
+        engine_configured=False,
+        runner_profiles=[profile],
+        probe_rows=probe_rows,
+        now=now,
+        configured_providers=(),
+    )
+
+
+def _select_execution_environment(
+    profiles: Sequence[EnvironmentProfile],
+    *,
+    engine_configured: bool,
+    probe_rows: Sequence[RunnerProbeCache],
+    now: datetime,
+    configured_providers: Sequence[str],
+) -> tuple[EnvironmentProfile | None, RunnerReadiness]:
+    if not profiles:
+        readiness = resolve_runner_readiness(
+            engine_configured=engine_configured,
+            runner_profiles=[],
+            probe_rows=probe_rows,
+            now=now,
+            configured_providers=configured_providers,
+        )
+        return None, readiness
     preference = {provider: index for index, provider in enumerate(_PROFILE_PROVIDER_PREFERENCE)}
     ordered = sorted(profiles, key=lambda profile: (preference.get(profile.provider_type, len(preference)), profile.name or "", str(profile.id)))
-    return ordered[0] if ordered else None
+    candidates = [
+        (
+            profile,
+            _profile_readiness(
+                profile,
+                engine_configured=engine_configured,
+                probe_rows=probe_rows,
+                now=now,
+                configured_providers=configured_providers,
+            ),
+        )
+        for profile in ordered
+    ]
+    for profile, readiness in candidates:
+        if readiness.state == "ready":
+            return profile, readiness
+    return candidates[0]
 
 
 async def load_reference_stack_preflight(
@@ -628,17 +711,17 @@ async def load_reference_stack_preflight(
     connector_rows = await _connector_rows(session, organisation_id)
     model_rows = await _model_backend_rows(session, organisation_id)
     profiles = _wizard_usable_profiles(await _active_environment_profiles(session, organisation_id))
-    runner_profiles = [profile for profile in profiles if profile.provider_type in SEEDED_RUNNER_PROVIDER_TYPES]
-    readiness = resolve_runner_readiness(
+    probe_rows = await list_runner_probe_cache(session, org_id=organisation_id)
+    preferred_profile, readiness = _select_execution_environment(
+        profiles,
         engine_configured=engine_configured,
-        runner_profiles=runner_profiles,
-        probe_rows=await list_runner_probe_cache(session, org_id=organisation_id),
+        probe_rows=probe_rows,
         now=observed_at,
         configured_providers=configured_runner_providers(),
     )
-    preferred_profile = _preferred_profile(profiles)
-    active_backend_names = tuple(row.name for row in model_rows if row.status == "active")
-    inactive_backend_names = tuple(row.name for row in model_rows if row.status != "active")
+    usable_model_rows = _usable_model_backend_rows(model_rows)
+    active_backend_names = tuple(row.name for row in usable_model_rows if row.status == "active")
+    inactive_backend_names = tuple(row.name for row in usable_model_rows if row.status != "active")
     return build_reference_stack_preflight(
         connections=ConnectionsFacts(
             tracker_connectors=_connector_types(
@@ -701,12 +784,11 @@ async def resolve_reference_stack_run_requirements(
     profiles = await _active_environment_profiles(session, organisation_id)
     model_rows = await _model_backend_rows(session, organisation_id)
     usable_profiles = _wizard_usable_profiles(profiles)
-    preferred_profile = _preferred_profile(usable_profiles)
-    runner_profiles = [profile for profile in usable_profiles if profile.provider_type in SEEDED_RUNNER_PROVIDER_TYPES]
-    readiness = resolve_runner_readiness(
+    probe_rows = await list_runner_probe_cache(session, org_id=organisation_id)
+    preferred_profile, readiness = _select_execution_environment(
+        usable_profiles,
         engine_configured=engine_configured,
-        runner_profiles=runner_profiles,
-        probe_rows=await list_runner_probe_cache(session, org_id=organisation_id),
+        probe_rows=probe_rows,
         now=observed_at,
         configured_providers=providers,
     )
@@ -723,7 +805,7 @@ async def resolve_reference_stack_run_requirements(
     tracker_team_private = tracker is None and any(_connector_type_of(row) in TRACKER_BINDING_IDENTIFIERS and not _connector_usable_by_wizard(row) for row in rows)
     source_host_team_private = source_host is None and any(_connector_type_of(row) in SOURCE_HOST_BINDING_IDENTIFIERS and not _connector_usable_by_wizard(row) for row in rows)
     environment_profile_team_private = preferred_profile is None and any(not _profile_usable_by_wizard(profile) for profile in profiles)
-    active_backends = tuple(row.name for row in model_rows if row.status == "active")
+    active_backends = tuple(row.name for row in _usable_model_backend_rows(model_rows) if row.status == "active")
     return ReferenceStackRunRequirements(
         tracker=tracker,
         source_host=source_host,
@@ -741,14 +823,7 @@ async def resolve_reference_stack_run_requirements(
 def check_reference_stack_run_requirements(
     requirements: ReferenceStackRunRequirements,
 ) -> tuple[ResolvedConnector, ResolvedConnector, uuid.UUID]:
-    """Fail closed with a named error and remedy when a required input is missing.
-
-    Enforces the same requirement set the preflight's ``ready_to_run`` derives:
-    a usable tracker and source host, an active model backend and a ready
-    runner environment profile. Returns the resolved tracker, source host and
-    environment profile id so the caller can name the tracker actor and ticket
-    kind without re-reading the requirements.
-    """
+    """Fail closed with a named error and remedy when a required input is missing."""
     tracker = requirements.tracker
     if tracker is None:
         if requirements.tracker_team_private:
@@ -837,7 +912,7 @@ def build_receipt_provenance(
         _derived_record("outcome", outcome, method=outcome_method),
         _observed_record("snapshot_identity.run_id", snapshot_identity.run_id) if snapshot_identity.run_id else _unavailable_record("snapshot_identity.run_id", reason="The run snapshot record carries no owning run id."),
         _observed_record("snapshot_identity.minted_at", snapshot_identity.minted_at) if snapshot_identity.minted_at else _unavailable_record("snapshot_identity.minted_at", reason="The run snapshot record carries no mint timestamp."),
-        _derived_record("snapshot_identity.snapshot_digest", snapshot_identity.snapshot_digest, method=SNAPSHOT_DIGEST_METHOD),
+        _derived_record("snapshot_identity.snapshot_digest", snapshot_identity.snapshot_digest, method=METHOD_SNAPSHOT_DIGEST),
         _observed_record(
             "policy_decisions",
             ", ".join(f"{decision.action}:{decision.outcome}" for decision in policy_decisions),
@@ -988,6 +1063,8 @@ async def _get_or_create_wizard_pipeline(
         select(Pipeline).where(
             Pipeline.organisation_id == organisation_id,
             Pipeline.name == WIZARD_PIPELINE_NAME,
+            Pipeline.visibility == "org",
+            Pipeline.owner_team_id.is_(None),
             Pipeline.deleted_at.is_(None),
         )
     )
@@ -999,6 +1076,7 @@ async def _get_or_create_wizard_pipeline(
         org_id=organisation_id,
         name=WIZARD_PIPELINE_NAME,
         account_id=account_id,
+        visibility="org",
         description="Pipeline that records the first-run wizard's governed ticket-to-PR run.",
     )
 
@@ -1054,7 +1132,7 @@ async def _create_wizard_run(
     def _resolver(_connectors: tuple[dict[str, Any], ...]) -> tuple[Any, Any]:
         return tracker_binding, source_host_binding
 
-    async with background_session(organisation_id, session_factory=session_factory) as session:
+    async with _serialise_wizard_setup(session_factory, organisation_id=organisation_id), background_session(organisation_id, session_factory=session_factory) as session:
         pipeline = await _get_or_create_wizard_pipeline(session, organisation_id=organisation_id, account_id=account_id)
         snapshot = await _create_wizard_snapshot(
             session,
@@ -1081,6 +1159,7 @@ async def _create_wizard_run(
                 message="The configured execution environment cannot accept this run.",
                 remedy="Open Runners and configure a usable execution environment, then run the wizard again.",
             ) from exc
+        await update_run_status(session, run.id, "running")
         return run.id
 
 
@@ -1130,6 +1209,14 @@ def _reference_stack_lock_keys(*, organisation_id: uuid.UUID, ticket_ref: str, r
     return int.from_bytes(digest[:4], "big", signed=True), int.from_bytes(digest[4:8], "big", signed=True)
 
 
+def _wizard_setup_lock_keys(*, organisation_id: uuid.UUID) -> tuple[int, int]:
+    digest = hashlib.md5(
+        f"{organisation_id}:first_run_wizard_setup".encode(),
+        usedforsecurity=False,
+    ).digest()
+    return int.from_bytes(digest[:4], "big", signed=True), int.from_bytes(digest[4:8], "big", signed=True)
+
+
 def _postgres_lock_bind(session_factory: async_sessionmaker[AsyncSession]) -> Any | None:
     kw = getattr(session_factory, "kw", None)
     if not isinstance(kw, Mapping):
@@ -1141,29 +1228,16 @@ def _postgres_lock_bind(session_factory: async_sessionmaker[AsyncSession]) -> An
 
 
 @asynccontextmanager
-async def _serialise_reference_stack_run(
+async def _advisory_lock(
     session_factory: async_sessionmaker[AsyncSession],
     *,
-    organisation_id: uuid.UUID,
-    ticket_ref: str,
-    repository: str,
+    key1: int,
+    key2: int,
 ) -> AsyncIterator[None]:
-    """Serialise identical wizard runs on one transaction-safe advisory lock.
-
-    Postgres takes a session-scoped advisory lock on a dedicated connection so
-    concurrent identical requests queue behind the first run and the loser then
-    reads the winner's completed delivery and receipt. Non-Postgres backends
-    (the SQLite unit-test path) skip the lock.
-    """
     bind = _postgres_lock_bind(session_factory)
     if bind is None:
         yield
         return
-    key1, key2 = _reference_stack_lock_keys(
-        organisation_id=organisation_id,
-        ticket_ref=ticket_ref,
-        repository=repository,
-    )
     async with bind.connect() as lock_conn:
         await lock_conn.execute(
             text("SELECT pg_advisory_lock(:key1, :key2)"),
@@ -1178,6 +1252,62 @@ async def _serialise_reference_stack_run(
                 {"key1": key1, "key2": key2},
             )
             await lock_conn.commit()
+
+
+@asynccontextmanager
+async def _serialise_reference_stack_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    ticket_ref: str,
+    repository: str,
+) -> AsyncIterator[None]:
+    """Serialise identical wizard runs on a Postgres advisory lock."""
+    key1, key2 = _reference_stack_lock_keys(
+        organisation_id=organisation_id,
+        ticket_ref=ticket_ref,
+        repository=repository,
+    )
+    async with _advisory_lock(session_factory, key1=key1, key2=key2):
+        yield
+
+
+@asynccontextmanager
+async def _serialise_wizard_setup(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+) -> AsyncIterator[None]:
+    """Serialise wizard pipeline and snapshot allocation per organisation."""
+    key1, key2 = _wizard_setup_lock_keys(organisation_id=organisation_id)
+    async with _advisory_lock(session_factory, key1=key1, key2=key2):
+        yield
+
+
+async def _terminalise_reference_stack_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    run_id: uuid.UUID,
+    status: str,
+    error_code: str | None = None,
+    error_detail: str | None = None,
+) -> None:
+    from farna.core.cost_controller.finalize import finalize_cost
+
+    async with background_session(organisation_id, session_factory=session_factory) as session:
+        await finalize_cost(
+            session,
+            run_id=run_id,
+            org_id=organisation_id,
+            status=status,
+            segment_node_token_usage=None,
+            segment_completed_node_outputs=None,
+            node_type_map={},
+            error_code=error_code,
+            error_detail=error_detail,
+            is_terminal=True,
+        )
 
 
 async def execute_reference_stack_run(
@@ -1210,7 +1340,8 @@ async def execute_reference_stack_run(
         ticket_ref=normalised_ticket,
         repository=normalised_repository,
     ):
-        existing_run_id: uuid.UUID | None = None
+        existing_status: str | None = None
+        existing_first_run_id: uuid.UUID | None = None
         async with background_session(organisation_id, session_factory=session_factory) as session:
             existing = await _load_delivery(
                 session,
@@ -1219,15 +1350,17 @@ async def execute_reference_stack_run(
                 repository=normalised_repository,
             )
             if existing is not None:
-                if existing.status != DELIVERY_STATUS_COMPLETED or existing.first_run_id is None:
-                    raise ReferenceStackRunRefusedError(
-                        code="first_run.reference_stack.delivery_pending",
-                        message="A governed run for this ticket and repository is already in progress.",
-                        remedy="Wait for the run in progress to finish, then check the receipt again.",
-                    )
-                existing_run_id = existing.first_run_id
-        if existing_run_id is None:
-            created_run_id = await _create_wizard_run(
+                existing_status = existing.status
+                existing_first_run_id = existing.first_run_id
+        created_new_run = False
+        if existing_first_run_id is None:
+            if existing_status is not None:
+                raise ReferenceStackRunRefusedError(
+                    code="first_run.reference_stack.receipt_unavailable",
+                    message="The recorded delivery has no linked governed run.",
+                    remedy="Ask an administrator to check the wizard delivery record, then run the wizard again.",
+                )
+            resolved_run_id = await _create_wizard_run(
                 session_factory,
                 organisation_id=organisation_id,
                 account_id=account_id,
@@ -1238,21 +1371,61 @@ async def execute_reference_stack_run(
                 tracker_binding=tracker_binding,
                 source_host_binding=source_host_binding,
             )
-            await execute_governed_ticket_to_pr(
+            created_new_run = True
+        else:
+            resolved_run_id = existing_first_run_id
+        needs_execution = existing_status != DELIVERY_STATUS_COMPLETED
+        if needs_execution:
+            try:
+                outcome = await execute_governed_ticket_to_pr(
+                    session_factory,
+                    organisation_id=organisation_id,
+                    run_id=resolved_run_id,
+                    tracker=tracker,
+                    source_host=source_host,
+                    repository=normalised_repository,
+                    base_branch=normalised_base,
+                    policy_gate=TicketToPrPolicyGate.default(),
+                )
+            except Exception as exc:
+                error_code = str(getattr(exc, "error_code", _WIZARD_RUN_FAILED_ERROR_CODE) or _WIZARD_RUN_FAILED_ERROR_CODE)
+                try:
+                    await _terminalise_reference_stack_run(
+                        session_factory,
+                        organisation_id=organisation_id,
+                        run_id=resolved_run_id,
+                        status="failed",
+                        error_code=error_code,
+                        error_detail=str(exc),
+                    )
+                except Exception:
+                    _log.warning("first_run.reference_stack.run_terminalise_failed run=%s", resolved_run_id, exc_info=True)
+                raise
+            if outcome.dedupe_outcome == DEDUPE_OUTCOME_PENDING:
+                if created_new_run:
+                    await _terminalise_reference_stack_run(
+                        session_factory,
+                        organisation_id=organisation_id,
+                        run_id=resolved_run_id,
+                        status="failed",
+                        error_code="first_run.reference_stack.delivery_pending",
+                        error_detail="Another execution is completing the delivery for this ticket and repository.",
+                    )
+                raise ReferenceStackRunRefusedError(
+                    code="first_run.reference_stack.delivery_pending",
+                    message="The governed run for this ticket and repository is still being completed by another request.",
+                    remedy="Wait for it to finish, then run the wizard again to read the receipt.",
+                )
+            await _terminalise_reference_stack_run(
                 session_factory,
                 organisation_id=organisation_id,
-                run_id=created_run_id,
-                tracker=tracker,
-                source_host=source_host,
-                repository=normalised_repository,
-                base_branch=normalised_base,
-                policy_gate=TicketToPrPolicyGate.default(),
+                run_id=resolved_run_id,
+                status="complete",
             )
-            existing_run_id = created_run_id
         async with background_session(organisation_id, session_factory=session_factory) as session:
             return await _load_receipt(
                 session,
-                run_id=existing_run_id,
+                run_id=resolved_run_id,
                 organisation_id=organisation_id,
                 tracker_author=tracker_author,
                 manifest=resolved_manifest,

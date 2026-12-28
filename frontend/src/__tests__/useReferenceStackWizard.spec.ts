@@ -225,7 +225,7 @@ describe('useReferenceStackWizard edge paths', () => {
     const wizard = useReferenceStackWizard()
     const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
     expect(result).toBeNull()
-    expect(wizard.runError.value).toContain('could not be loaded')
+    expect(wizard.runError.value).toContain('did not return a receipt')
     expect(wizard.receipt.value).toBeNull()
   })
 

@@ -1849,10 +1849,13 @@ ticket-to-PR run over the Beta reference stack tuple `python-uv-pytest`.
 organisation's real connected state (`backend/src/farna/core/first_run/reference_stack_wizard.py`):
 each step carries an honest state (`ready`, `needs_setup` or `unavailable`), a
 remedy when setup is needed, and per-field provenance whose observed, derived,
-reported and unavailable classes stay distinct. The manifest marks
-`python-uv-pytest` `not_yet_supported`, so the preflight reports that status
-and the packaging shape (`Linux amd64, Docker Engine, Compose v2, one host, one
-runner`) rather than claiming support.
+reported and unavailable classes stay distinct. The execution-environment step
+and `ready_to_run` use the same preferred organisation-visible profile the
+governed run uses (falling through to a ready profile when a preferred one is
+unusable), and model routing counts only organisation-visible active model
+backends. The manifest marks `python-uv-pytest` `not_yet_supported`, so the
+preflight reports that status and the packaging shape (`Linux amd64, Docker
+Engine, Compose v2, one host, one runner`) rather than claiming support.
 
 `POST /api/v1/onboarding/reference-stack/run` validates and trims its ticket
 reference, repository and base branch at the request boundary (HTTP 422 on
@@ -1863,15 +1866,23 @@ the run's snapshot identity, its recorded policy decisions and per-field
 provenance. A missing connection or environment profile, a team-private
 connection or environment profile (the wizard pipeline is organisation-owned,
 so the shared team-visibility predicates refuse a team-private resource), an
-inactive model backend or a not-ready runner environment is refused with HTTP
-409 carrying a typed error code and remedy. The preflight's `ready_to_run`
-gates on the same connection, model-routing and execution-environment step
-states, and concurrent duplicate submissions serialise on a Postgres advisory
-lock so a repeat or racing submission returns the single existing run and
-receipt without starting another run. The copy check
+inactive or team-private model backend or a not-ready runner environment is
+refused with HTTP 409 carrying a typed error code and remedy. The preflight's
+`ready_to_run` gates on the same connection, model-routing and
+execution-environment step states, and concurrent duplicate submissions
+serialise on a Postgres advisory lock per ticket and repository so a repeat or
+racing submission returns the single existing run and receipt without starting
+another run; pipeline and snapshot allocation serialise on a per-organisation
+lock so different-ticket requests share one pipeline with distinct snapshot
+versions. After the governed loop the wizard run is terminalized (`complete` on
+success, `failed` with the error code on failure) so the run record agrees
+with the receipt, and a pending delivery left by an earlier failed attempt is
+resumed and reconciled on retry. The copy check
 (`backend/tests/architecture/test_first_run_wizard_copy.py`) scans the
-buyer-facing locale, component, composable, manifest and backend refusal and
-provenance copy, and fails when any carries an excluded buyer term.
+buyer-facing locale, component, composable, manifest, generated schema
+descriptions and backend strings including docstrings, normalises
+underscore/hyphen separators when matching excluded buyer terms, and fails
+when any carries one.
 
 ### Boundary exceptions
 

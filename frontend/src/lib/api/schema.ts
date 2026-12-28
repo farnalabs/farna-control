@@ -23968,7 +23968,7 @@ export interface components {
         };
         /**
          * ReferenceStackPolicyDecision
-         * @description One persisted control-plane policy decision read for the receipt.
+         * @description One persisted governance policy decision read for the receipt.
          */
         ReferenceStackPolicyDecision: {
             /** Decision Id */

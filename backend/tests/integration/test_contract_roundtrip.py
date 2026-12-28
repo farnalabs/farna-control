@@ -2347,7 +2347,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "field": "snapshot_identity.snapshot_digest",
                 "provenance_class": "derived",
                 "value": "sha256:" + "a" * 64,
-                "method": "binding_snapshot.canonical_digest",
+                "method": "snapshot.canonical_digest",
             },
             {
                 "field": "policy_decisions",

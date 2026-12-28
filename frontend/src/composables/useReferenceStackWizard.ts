@@ -11,19 +11,16 @@ export type ReferenceStackStep = components['schemas']['ReferenceStackStep']
 const PREFLIGHT_URL = '/api/v1/onboarding/reference-stack'
 const RUN_URL = '/api/v1/onboarding/reference-stack/run'
 const EMPTY_DATA_ERROR_KEY = 'components.onboarding.ReferenceStackWizard.empty_data_error'
+const EMPTY_RUN_ERROR_KEY = 'components.onboarding.ReferenceStackWizard.empty_run_error'
 
 function emptyDataError(): string {
   return i18n.global.t(EMPTY_DATA_ERROR_KEY)
 }
 
-/**
- * First-run wizard over the Beta reference stack (WIZ-01, WIZ-02).
- *
- * Reads the five guided setup steps and triggers the one governed
- * ticket-to-PR run. Every failed request surfaces its error message; an
- * unmount (``dispose``) aborts any in-flight request and leaves the state
- * unchanged rather than surfacing an aborted request as a failure.
- */
+function emptyRunError(): string {
+  return i18n.global.t(EMPTY_RUN_ERROR_KEY)
+}
+
 export function useReferenceStackWizard() {
   const preflight = ref<ReferenceStackPreflight | null>(null)
   const loading = ref(false)
@@ -92,7 +89,7 @@ export function useReferenceStackWizard() {
         return null
       }
       if (!res.data) {
-        runError.value = emptyDataError()
+        runError.value = emptyRunError()
         return null
       }
       receipt.value = res.data
