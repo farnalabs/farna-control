@@ -121,6 +121,42 @@ async def test_team_blind_org_scope_widens_only_the_execution_context_for_a_matc
     assert restore_call.args[1] == {"oid": str(_ORG_ID), "exec_ctx": ""}, "the caller's GUCs must be restored"
 
 
+def _restore_failing_session(guc_prev: tuple[object, object]) -> AsyncMock:
+    session = _pg_session(guc_prev)
+    guc_result = session.execute.return_value
+    call_count = 0
+
+    async def _execute(_stmt: object, *_args: object, **_kwargs: object) -> MagicMock:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 3:
+            raise RuntimeError("restore failed")
+        return guc_result
+
+    session.execute = AsyncMock(side_effect=_execute)
+    return session
+
+
+async def test_team_blind_org_scope_preserves_body_error_when_restore_fails(caplog: pytest.LogCaptureFixture) -> None:
+    """A propagating body exception survives a failing restore, with a warning."""
+    session = _restore_failing_session((str(_ORG_ID), ""))
+
+    with pytest.raises(ValueError, match="original body error"):
+        async with team_blind_org_scope(session, _ORG_ID):
+            raise ValueError("original body error")
+
+    assert any("team_blind_org_scope.restore_failed_after_error" in record.getMessage() for record in caplog.records)
+
+
+async def test_team_blind_org_scope_raises_restore_failure_on_the_clean_path() -> None:
+    """Without a body error, a failing restore is still surfaced."""
+    session = _restore_failing_session((str(_ORG_ID), ""))
+
+    with pytest.raises(RuntimeError, match="restore failed"):
+        async with team_blind_org_scope(session, _ORG_ID):
+            pass
+
+
 def test_account_team_scope_clause_missing_account_is_fail_closed() -> None:
     """An absent viewer account renders an always-false predicate, never an unscoped read."""
     clause = account_team_scope_clause(Pipeline.owner_team_id, None)
