@@ -84,7 +84,12 @@ before defaulting
 branch-only request is accepted with core scopes only. Context collection reads
 a bounded number of repository files, redacts secrets and wraps source metadata,
 bug focus and file text in `data_boundary`, then hands the agent a single prompt
-input whose hash is recorded. The proposal is validated strictly against the
+input whose hash is recorded. The runtime calls the model backend with that
+prompt and parses one JSON object from the chat reply (it does not read
+`/home/user/output.json`, and does not pass `output_schema` because native
+structured-output serialization drops the provider usage metadata needed for
+cost accounting); the prompt therefore asks for the JSON reply. The proposal is
+validated strictly against the
 same shape as the proposal schema: unknown fields, unsafe paths, duplicate
 paths, out-of-scope test files, non-array or non-empty `changes` on a
 no-defect proposal, wrong-typed ignored fields and commands outside the
@@ -98,7 +103,10 @@ assignments and unsafe flags are refused. Git command validation blocks both
 the built-in default branch names and the configured policy `default_branch`
 (including its `origin/` form), rejects `-b`/`-B` branch creation/switching
 flags, and `_LocalGitSandbox.commit` verifies the workspace `HEAD` is still on
-the prepared dedicated branch before staging or committing. The local sandbox
+the prepared dedicated branch before staging or committing. `prepare` reuses
+an existing dedicated branch (so a retry preserves a previously committed
+change) instead of force-resetting it. An empty `allowed_paths` list is refused
+when the policy declares a `changed_path_scope`. The local sandbox
 runner executes
 commands with an argv list (no shell) in the workspace using a scrubbed
 environment: only a small allowlist of non-secret variables (`PATH`, locale,

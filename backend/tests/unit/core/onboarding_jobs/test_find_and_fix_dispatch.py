@@ -370,6 +370,8 @@ async def test_resolve_agent_invokes_backend_and_parses_json() -> None:
         result = await callback(SimpleNamespace(prompt_input="DATA"))
     assert result == ({"found": False, "summary": "none"}, 0.0, None)
     backend.invoke.assert_awaited_once()
+    invoked_message = backend.invoke.await_args.args[0][0]
+    assert "Return one JSON object in your reply" in invoked_message.content
 
 
 async def test_resolve_agent_requires_hub_and_active_backend() -> None:
@@ -927,6 +929,14 @@ async def test_local_git_sandbox_git_failures(monkeypatch: pytest.MonkeyPatch, t
     with pytest.raises(FindFixError, match="could not prepare branch"):
         await sandbox.prepare(branch="onboarding/x", base_ref="main")
 
+    async def _show_ref_fail(*args: str, **kwargs: Any) -> tuple[int, str, str]:
+        del args, kwargs
+        return 2, "", "show-ref failed"
+
+    monkeypatch.setattr(sandbox, "_git", _show_ref_fail)
+    with pytest.raises(FindFixError, match="show-ref failed"):
+        await sandbox.prepare(branch="onboarding/x", base_ref="main")
+
     async def _changed_ok(*args: str, **kwargs: Any) -> tuple[int, str, str]:
         return 0, 'R  old.py -> new.py\n\n?? "quoted file.py"\n?? ../bad\n?? new.py\n?? \n?? .pytest_cache/v/cache/nodeids\n?? __pycache__/mod.cpython-312.pyc\n?? .coverage\n', ""
 
@@ -975,6 +985,28 @@ async def test_local_git_sandbox_commit_requires_prepared_head(tmp_path: Path, m
     monkeypatch.setattr(sandbox, "_git", _wrong_head)
     with pytest.raises(FindFixError, match="dedicated branch"):
         await sandbox.commit("message")
+
+
+async def test_local_git_sandbox_prepare_reuses_existing_branch_commit(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "calc.py").write_text("initial\n", encoding="utf-8")
+    _run_git(tmp_path, "add", ".")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    await sandbox.prepare(branch="onboarding/test", base_ref="main")
+    await sandbox.write_file("src/calc.py", "fixed\n")
+    first_commit = await sandbox.commit("first fix")
+    await sandbox.prepare(branch="onboarding/test", base_ref="main")
+    assert await sandbox.is_clean()
+    code, stdout, _stderr = await sandbox._git("rev-parse", "HEAD")
+    assert code == 0
+    assert stdout.strip() == first_commit.commit_sha
+    assert (tmp_path / "src" / "calc.py").read_text(encoding="utf-8") == "fixed\n"
 
 
 async def test_local_git_sandbox_uses_configured_default_branch(tmp_path: Path) -> None:
@@ -1058,6 +1090,18 @@ def test_build_find_fix_input_rejects_null_policy_paths_without_rewriting() -> N
             input_payload={"provider": "local", "workspace": "/workspace", "allowed_paths": None},
             policy=policy,
         )
+    with pytest.raises(FindFixInputError, match="changed_path_scope"):
+        build_find_fix_input(
+            run_id="run-1",
+            input_payload={"provider": "local", "workspace": "/workspace", "allowed_paths": []},
+            policy=policy,
+        )
+    unrestricted = build_find_fix_input(
+        run_id="run-1",
+        input_payload={"provider": "local", "workspace": "/workspace", "allowed_paths": []},
+        policy=_policy(),
+    )
+    assert not unrestricted.allowed_paths
 
 
 def test_build_find_fix_input_branch_only_request_succeeds_with_policy_open_pr() -> None:

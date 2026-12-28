@@ -593,6 +593,11 @@ def _parse_source(payload: Mapping[str, Any], *, default_ref: str = "main") -> C
     ref_raw = payload.get("ref", default_ref)
     if not isinstance(ref_raw, str) or not ref_raw.strip():
         raise FindFixInputError("ref must be a non-empty string")
+    ref_value = ref_raw.strip()
+    try:
+        assert_valid_ref_name(ref_value)
+    except BranchSafetyError as exc:
+        raise FindFixInputError(str(exc)) from exc
     subfolder = _optional_text(payload, "subfolder")
     try:
         return CodeSource(
@@ -600,7 +605,7 @@ def _parse_source(payload: Mapping[str, Any], *, default_ref: str = "main") -> C
             repository=repository,
             owner=owner,
             workspace=workspace,
-            ref=ref_raw.strip(),
+            ref=ref_value,
             subfolder=subfolder,
         )
     except ValueError as exc:

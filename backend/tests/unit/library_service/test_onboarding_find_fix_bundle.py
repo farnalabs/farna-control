@@ -173,7 +173,8 @@ def test_prompt_states_guards_untrusted_data_and_no_defect_outcome() -> None:
     assert "force-push" in prompt
     assert "delete branches or worktrees" in prompt
     assert "pull request" in prompt
-    assert "/home/user/output.json" in prompt
+    assert "return one json object in your reply" in prompt
+    assert "/home/user/output.json" not in prompt
 
 
 def test_bundle_build_carries_onboarding_job_config_and_sandbox_node() -> None:

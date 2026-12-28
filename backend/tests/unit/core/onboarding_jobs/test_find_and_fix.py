@@ -843,6 +843,8 @@ def test_parse_input_covers_edge_validation_errors() -> None:
         {**base, "owner": 42},
         {**base, "ref": ""},
         {**base, "ref": 7},
+        {**base, "ref": "refs/heads/main"},
+        {**base, "ref": "../bad"},
         {**base, "credential_scopes": ["repository.read", ""]},
         {**base, "default_branch": 5},
         {**base, "default_branch": "  "},

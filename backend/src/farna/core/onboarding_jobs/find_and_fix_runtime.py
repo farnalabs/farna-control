@@ -109,15 +109,19 @@ class _LocalCodeSourceAdapter:
     def _list_files_sync(self, subfolder: str | None, limit: int) -> CodeSourceList:
         base = validate_path_within_root(self._root / subfolder, self._root) if subfolder else self._root
         items: list[dict[str, Any]] = []
-        for path in sorted(base.rglob("*")):
-            if len(items) >= limit:
-                break
-            if path.is_symlink() or not path.is_file():
-                continue
-            relative = path.relative_to(self._root).as_posix()
-            if ".git" in relative.split("/"):
-                continue
-            items.append({"path": relative})
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            current = Path(dirpath)
+            dirnames[:] = [name for name in sorted(dirnames) if name != ".git" and not (current / name).is_symlink()]
+            for filename in sorted(filenames):
+                path = current / filename
+                if path.is_symlink() or not path.is_file():
+                    continue
+                relative = path.relative_to(self._root).as_posix()
+                if ".git" in relative.split("/"):
+                    continue
+                items.append({"path": relative})
+                if len(items) >= limit:
+                    return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
         return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
 
     async def read_file(
@@ -178,7 +182,13 @@ class _LocalGitSandbox:
             assert_valid_ref_name(base_ref)
         except BranchSafetyError as exc:
             raise FindFixError(str(exc), error_code="find_fix_invalid_branch") from exc
-        code, _stdout, stderr = await self._git("checkout", "--quiet", "-B", branch, base_ref)
+        exists_code, _exists_out, exists_err = await self._git("show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
+        if exists_code == 0:
+            code, _stdout, stderr = await self._git("checkout", "--quiet", branch)
+        elif exists_code == 1:
+            code, _stdout, stderr = await self._git("checkout", "--quiet", "-b", branch, base_ref)
+        else:
+            raise FindFixError(f"could not prepare branch: {exists_err.strip()}", error_code="find_fix_prepare_failed")
         if code != 0:
             raise FindFixError(f"could not prepare branch: {stderr.strip()}", error_code="find_fix_prepare_failed")
         self._branch = branch
@@ -193,6 +203,9 @@ class _LocalGitSandbox:
         return target
 
     async def write_file(self, path: str, content: str) -> None:
+        await asyncio.to_thread(self._write_file_sync, path, content)
+
+    def _write_file_sync(self, path: str, content: str) -> None:
         target = self._safe_target(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
@@ -314,6 +327,8 @@ def _apply_policy_paths(payload: dict[str, Any], policy: OnboardingJobPolicy) ->
     raw_allowed = payload["allowed_paths"]
     if not policy.changed_path_scope or not isinstance(raw_allowed, Sequence) or isinstance(raw_allowed, str):
         return
+    if len(raw_allowed) == 0:
+        raise FindFixInputError("allowed_paths cannot be empty when the onboarding policy sets a changed_path_scope")
     prefixes = tuple(prefix.rstrip("/") for prefix in policy.changed_path_scope)
     for item in raw_allowed:
         normalized = str(item).strip().replace("\\", "/").rstrip("/") if isinstance(item, str) else ""

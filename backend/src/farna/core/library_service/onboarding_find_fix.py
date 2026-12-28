@@ -314,9 +314,9 @@ FIND_FIX_PROMPT = (
     "Use a dedicated branch and leave the change reviewable. Opening a pull request is allowed only when the selected code source is a forge "
     "whose declared capabilities and granted write credentials permit it; otherwise leave the local branch and worktree and report their path. "
     "The platform enforces branch safety, capability and credential policy around your work.\n\n"
-    "Write one JSON object to /home/user/output.json with: found (boolean), summary, defect (summary, file, line, evidence), "
+    "Return one JSON object in your reply with: found (boolean), summary, defect (summary, file, line, evidence), "
     "test_command, test_files, checks, changes (each with path and full content), and agent_reported. "
-    "Never write failure markers into the output contract; report observed failures plainly.\n\n"
+    "Return only that JSON object; report observed failures plainly.\n\n"
     "Run input:\n{{ input }}"
 )
 
