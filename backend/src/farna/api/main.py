@@ -1793,6 +1793,7 @@ _SERVE_SPA_ENV = SERVE_SPA_ENV
 _FRONTEND_DIST_ENV = FRONTEND_DIST_ENV
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _ASSETS_PREFIX = "/assets/"
+_CACHE_CONTROL_HEADER = "Cache-Control"
 # Matches farna.api.routes.library._MAX_UPLOAD_SIZE (50 MB) — the native
 # single-port path must never accept MORE than the Docker path accepts.
 _UPLOAD_LIMIT_BYTES = 50 * 1024 * 1024
@@ -1804,9 +1805,9 @@ class _SpaCacheHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         response = await call_next(request)
         if request.url.path.startswith(_ASSETS_PREFIX):
-            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            response.headers[_CACHE_CONTROL_HEADER] = "public, max-age=31536000, immutable"
         elif response.headers.get("content-type", "").startswith("text/html"):
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            response.headers[_CACHE_CONTROL_HEADER] = "no-cache, must-revalidate"
         return response
 
 
@@ -1928,7 +1929,7 @@ def _init_once_mount_spa(app: FastAPI, env: Mapping[str, str] | None = None) -> 
         return Response(
             content=render_runtime_config_js(payload),
             media_type="application/javascript",
-            headers={"Cache-Control": "no-cache, must-revalidate"},
+            headers={_CACHE_CONTROL_HEADER: "no-cache, must-revalidate"},
         )
 
     if assets_dir.is_dir():
