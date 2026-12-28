@@ -647,7 +647,7 @@ def require_target_org_role(
                     # read; ``_verify_identity`` binds the same setting before
                     # its identical query.
                     await set_rls_org(session, org_id)
-                    await set_rls_user_context(session, current_user.account_id, current_user.org_role)
+                    await set_rls_user_context(session, current_user.account_id, current_user.org_role or "")
                     await apply_principal_credential_scope(session, current_user)
                     role = await _resolve_live_org_role(session, current_user.account_id, org_id)
                     enforce = await resolve_authz_enforce(session, org_id)

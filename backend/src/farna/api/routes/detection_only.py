@@ -39,7 +39,10 @@ from farna.detection_only import (
 )
 from farna.provenance_classes import ProvenanceClass
 
-router = APIRouter(prefix="/api/v1", tags=["detection-only"])
+_DETECTION_ONLY_LABEL = "detection-only"
+DetectionOnlyLabel = Literal["detection-only"]
+
+router = APIRouter(prefix="/api/v1", tags=[_DETECTION_ONLY_LABEL])
 
 _CODE_DETECTION_ONLY_LIST = "runs.detection_only_outputs"
 
@@ -56,7 +59,7 @@ class DetectionOnlyOutputItem(BaseModel):
     author: str
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: DetectionOnlyLabel = _DETECTION_ONLY_LABEL
     recorded_at: datetime
 
 
@@ -65,7 +68,7 @@ class DetectionOnlyOutputsResponse(BaseModel):
 
     run_id: uuid.UUID
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: DetectionOnlyLabel = _DETECTION_ONLY_LABEL
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     disclosure: str = Field(default=DETECTION_ONLY_DISCLOSURE)
     outputs: list[DetectionOnlyOutputItem] = Field(default_factory=list)
