@@ -4,14 +4,18 @@ import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
 
 const { mockGet, mockPost } = vi.hoisted(() => ({ mockGet: vi.fn(), mockPost: vi.fn() }))
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => ({ get: mockGet, post: mockPost }),
+vi.mock('../lib/api/client', () => ({
+  api: { GET: mockGet, POST: mockPost },
 }))
 
 import ScimRejectedWritesPanel from '../components/ScimRejectedWritesPanel.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 
 const BASE_URL = '/api/v1/admin/scim/rejected-writes'
+
+function ok<T>(data: T) {
+  return { data, error: undefined }
+}
 
 function item(overrides: Record<string, unknown> = {}) {
   return {
@@ -56,17 +60,17 @@ describe('ScimRejectedWritesPanel', () => {
   })
 
   it('renders nothing when there are no rejected writes', async () => {
-    mockGet.mockResolvedValue(list([]))
+    mockGet.mockResolvedValue(ok(list([])))
 
     const wrapper = await mountPanel()
 
-    expect(mockGet).toHaveBeenCalledWith(BASE_URL)
+    expect(mockGet).toHaveBeenCalledWith(BASE_URL, { params: { query: {} } })
     expect(wrapper.find('[data-testid="scim-sync-panel"]').exists()).toBe(false)
   })
 
   it('names each affected user or group with what failed and how to check', async () => {
     mockGet.mockResolvedValue(
-      list(
+      ok(list(
         [
           item(),
           item({ id: 'w-2', resource_type: 'User', resource_name: null, user_name: 'sam@example.com', method: 'DELETE', status_code: 409 }),
@@ -76,7 +80,7 @@ describe('ScimRejectedWritesPanel', () => {
           item({ id: 'w-6', resource_name: null, resource_id: null }),
         ],
         9,
-      ),
+      )),
     )
 
     const wrapper = await mountPanel()
@@ -96,25 +100,28 @@ describe('ScimRejectedWritesPanel', () => {
   })
 
   it('acknowledges the revision that was shown and reloads', async () => {
-    mockGet.mockResolvedValueOnce(list([item()])).mockResolvedValue(list([]))
-    mockPost.mockResolvedValue({})
+    mockGet.mockResolvedValueOnce(ok(list([item()]))).mockResolvedValue(ok(list([])))
+    mockPost.mockResolvedValue(ok({}))
     const wrapper = await mountPanel()
 
     await wrapper.find('[data-testid="scim-sync-acknowledge"]').trigger('click')
     await flushPromises()
 
-    expect(mockPost).toHaveBeenCalledWith(`${BASE_URL}/w-1/acknowledge`, { revision: 2 })
+    expect(mockPost).toHaveBeenCalledWith(`${BASE_URL}/{write_id}/acknowledge`, {
+      params: { path: { write_id: 'w-1' } },
+      body: { revision: 2 },
+    })
     expect(wrapper.find('[data-testid="scim-sync-panel"]').exists()).toBe(false)
   })
 
   it('labels grouped rejections instead of showing an empty name', async () => {
     mockGet.mockResolvedValue(
-      list([
+      ok(list([
         item({ id: 'o', kind: 'overflow', resource_name: null, resource_id: null }),
         item({ id: 't', kind: 'throttled', resource_type: 'Directory', method: 'ANY', status_code: 429, resource_name: null }),
         item({ id: 'r', kind: 'refused', resource_type: 'Directory', method: 'ANY', status_code: 402, resource_name: null }),
         item({ id: 'u', kind: 'unidentified', resource_type: 'User', resource_name: null, resource_id: null }),
-      ]),
+      ])),
     )
 
     const wrapper = await mountPanel()
@@ -131,8 +138,8 @@ describe('ScimRejectedWritesPanel', () => {
   })
 
   it('names the user or group in each button and acknowledges all that are shown', async () => {
-    mockGet.mockResolvedValueOnce(list([item(), item({ id: 'w-2', resource_name: 'Ops', revision: 5 })])).mockResolvedValue(list([]))
-    mockPost.mockResolvedValue({})
+    mockGet.mockResolvedValueOnce(ok(list([item(), item({ id: 'w-2', resource_name: 'Ops', revision: 5 })]))).mockResolvedValue(ok(list([])))
+    mockPost.mockResolvedValue(ok({ acknowledged: 2, skipped: 0 }))
     const wrapper = await mountPanel()
 
     const labels = wrapper.findAll('[data-testid="scim-sync-acknowledge"]').map(button => button.attributes('aria-label'))
@@ -147,15 +154,17 @@ describe('ScimRejectedWritesPanel', () => {
     await flushPromises()
 
     expect(mockPost).toHaveBeenCalledWith(`${BASE_URL}/acknowledge`, {
-      items: [
-        { id: 'w-1', revision: 2 },
-        { id: 'w-2', revision: 5 },
-      ],
+      body: {
+        items: [
+          { id: 'w-1', revision: 2 },
+          { id: 'w-2', revision: 5 },
+        ],
+      },
     })
   })
 
   it('marks nothing when the confirmation is cancelled', async () => {
-    mockGet.mockResolvedValue(list([item(), item({ id: 'w-2' })]))
+    mockGet.mockResolvedValue(ok(list([item(), item({ id: 'w-2' })])))
     const wrapper = await mountPanel()
     const dialog = () => wrapper.findComponent(FormDialog)
 
@@ -169,8 +178,8 @@ describe('ScimRejectedWritesPanel', () => {
   })
 
   it('says how many warnings were skipped because they changed', async () => {
-    mockGet.mockResolvedValue(list([item(), item({ id: 'w-2' })]))
-    mockPost.mockResolvedValue({ acknowledged: 1, skipped: 1 })
+    mockGet.mockResolvedValue(ok(list([item(), item({ id: 'w-2' })])))
+    mockPost.mockResolvedValue(ok({ acknowledged: 1, skipped: 1 }))
     const wrapper = await mountPanel()
 
     wrapper.findComponent(FormDialog).vm.$emit('confirm')
@@ -181,14 +190,15 @@ describe('ScimRejectedWritesPanel', () => {
 
   it('shows and hides checked warnings, even when none are open', async () => {
     const checked = item({ acknowledged_at: '2026-12-27T12:00:00Z' })
-    mockGet.mockImplementation((url: string) => Promise.resolve(url === BASE_URL ? list([], 0, 1) : { ...list([checked], 0, 1), total: 1 }))
+    mockGet.mockImplementation((_url: string, init?: { params?: { query?: { include_acknowledged?: boolean } } }) =>
+      Promise.resolve(ok(init?.params?.query?.include_acknowledged ? { ...list([checked], 0, 1), total: 1 } : list([], 0, 1))))
     const wrapper = await mountPanel()
     const toggle = () => wrapper.find('[data-testid="scim-sync-history"]')
 
     await toggle().trigger('click')
     await flushPromises()
 
-    expect(mockGet).toHaveBeenLastCalledWith(`${BASE_URL}?include_acknowledged=true`)
+    expect(mockGet).toHaveBeenLastCalledWith(BASE_URL, { params: { query: { include_acknowledged: true } } })
     expect(wrapper.find('[data-testid="scim-sync-item"]').text()).toContain('Marked as checked on')
     expect(wrapper.find('[data-testid="scim-sync-acknowledge"]').exists()).toBe(false)
 
@@ -199,7 +209,7 @@ describe('ScimRejectedWritesPanel', () => {
   })
 
   it('keeps the warning and shows why when it changed since it was read', async () => {
-    mockGet.mockResolvedValue(list([item()]))
+    mockGet.mockResolvedValue(ok(list([item()])))
     mockPost.mockRejectedValue(new Error('This warning changed'))
     const wrapper = await mountPanel()
 
@@ -208,6 +218,18 @@ describe('ScimRejectedWritesPanel', () => {
 
     expect(wrapper.text()).toContain('This warning changed')
     expect(wrapper.findAll('[data-testid="scim-sync-item"]')).toHaveLength(1)
+  })
+
+  it('keeps the warnings and shows why when the bulk acknowledgement is refused', async () => {
+    mockGet.mockResolvedValue(ok(list([item(), item({ id: 'w-2' })])))
+    mockPost.mockRejectedValue(new Error('Bulk acknowledgment refused'))
+    const wrapper = await mountPanel()
+
+    wrapper.findComponent(FormDialog).vm.$emit('confirm')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Bulk acknowledgment refused')
+    expect(wrapper.findAll('[data-testid="scim-sync-item"]')).toHaveLength(2)
   })
 
   it('surfaces a failure to load instead of looking clean', async () => {

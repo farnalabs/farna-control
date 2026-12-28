@@ -7,12 +7,15 @@ import StateTabs from '../components/shared/StateTabs.vue'
 
 const DEFAULT_ACCESS_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbkBleGFtcGxlLmNvbSJ9.AAA'
 
-const { mockGetAccessToken } = vi.hoisted(() => ({
+const { mockGetAccessToken, mockApiGet, mockApiPost } = vi.hoisted(() => ({
   mockGetAccessToken: vi.fn().mockReturnValue('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbkBleGFtcGxlLmNvbSJ9.AAA'),
+  mockApiGet: vi.fn(),
+  mockApiPost: vi.fn(),
 }))
 
 vi.mock('../lib/api/client', () => ({
   getAccessToken: mockGetAccessToken,
+  api: { GET: mockApiGet, POST: mockApiPost },
 }))
 
 const { mockGet, mockPut, mockPost, mockDelete } = vi.hoisted(() => ({
@@ -127,9 +130,6 @@ function baseMocks() {
         page_size: 100,
       })
     }
-    if (path === '/api/v1/admin/scim/rejected-writes') {
-      return Promise.resolve({ items: [], total: 0, open_count: 0, acknowledged_count: 0 })
-    }
     throw new Error(`unexpected GET ${path}`)
   })
 }
@@ -138,6 +138,8 @@ describe('AdminUsersView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    mockApiGet.mockResolvedValue({ data: { items: [], total: 0, open_count: 0, acknowledged_count: 0 }, error: undefined })
+    mockApiPost.mockResolvedValue({ data: {}, error: undefined })
     baseMocks()
     Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
   })
@@ -886,6 +888,8 @@ describe('AdminUsersView — create mode guard', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    mockApiGet.mockResolvedValue({ data: { items: [], total: 0, open_count: 0, acknowledged_count: 0 }, error: undefined })
+    mockApiPost.mockResolvedValue({ data: {}, error: undefined })
     baseMocks()
   })
 
