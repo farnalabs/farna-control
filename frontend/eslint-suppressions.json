@@ -104,11 +104,6 @@
       "count": 14
     }
   },
-  "src/__tests__/PipelineEditorConnectorNode.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/PipelineEditorToolbar.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 16

@@ -24,7 +24,7 @@ vi.mock('../lib/api/client', async () =>
         match: '/api/v1/connectors',
         respond: () =>
           Promise.resolve({
-            data: { items: [{ id: 'conn-1', name: 'GitHub Org', connector_type_id: 'github' }] },
+            data: { items: [CONNECTOR] },
             error: undefined,
           }),
       },
@@ -33,7 +33,77 @@ vi.mock('../lib/api/client', async () =>
 )
 
 import { useApiFns } from './helpers/pipelineEditorViewApi'
+import {
+  makeEditorVmGuard,
+  requireEditorVm,
+  type ConnectorFixture,
+} from './helpers/pipelineEditorFixtures'
 import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
+import type { EditableConnectorBinding, EditorNode } from '../views/pipelineEditorTypes'
+
+const CONNECTOR: ConnectorFixture = { id: 'conn-1', name: 'GitHub Org', connector_type_id: 'github' }
+
+/** The view's setup bindings this spec drives, guarded before use. */
+interface ConnectorNodeEditorVm {
+  connectors: ConnectorFixture[]
+  nodeTypeOptions: Array<{ value: string; label: string }>
+  rawNodes: EditorNode[]
+  selectedNodeData: EditorNode | null
+  connectorNodeJsonError: string | null
+  isViewing: boolean
+  addNode: (nodeType?: 'agent' | 'router' | 'hitl' | 'connector') => void
+  buildNodePayload: (node: EditorNode) => Record<string, unknown>
+  ensureConnectorNodeBinding: () => EditableConnectorBinding | null
+  onConnectorNodeInstanceChange: (value: unknown) => void
+  onConnectorNodeOperationChange: (selected: unknown) => void
+  onConnectorNodeResourceInput: (event: Event) => void
+  onConnectorNodeJsonInput: (field: 'filters' | 'data', event: Event) => void
+}
+
+const isConnectorNodeEditorVm = makeEditorVmGuard<ConnectorNodeEditorVm>({
+  keys: [
+    'connectors',
+    'nodeTypeOptions',
+    'rawNodes',
+    'selectedNodeData',
+    'connectorNodeJsonError',
+    'isViewing',
+  ],
+  functions: [
+    'addNode',
+    'buildNodePayload',
+    'ensureConnectorNodeBinding',
+    'onConnectorNodeInstanceChange',
+    'onConnectorNodeOperationChange',
+    'onConnectorNodeResourceInput',
+    'onConnectorNodeJsonInput',
+  ],
+})
+
+function editorVm(wrapper: { vm: unknown }): ConnectorNodeEditorVm {
+  return requireEditorVm(wrapper, isConnectorNodeEditorVm)
+}
+
+/** The selected node's connector binding, failing the spec when either is absent. */
+function selectedBinding(vm: ConnectorNodeEditorVm): EditableConnectorBinding {
+  const binding = vm.selectedNodeData?.connector_binding
+  if (!binding) throw new Error('expected the selected node to carry a connector binding')
+  return binding
+}
+
+/** Write a node onto the selected-node binding for payloads EditorNode cannot express. */
+function assignSelectedNode(vm: ConnectorNodeEditorVm, node: unknown): void {
+  Reflect.set(vm, 'selectedNodeData', node)
+}
+
+/** A native input event whose target is a form control carrying `value`. */
+function fieldInputEvent(value: string, tag: 'input' | 'textarea' = 'input'): Event {
+  const target = tag === 'input' ? document.createElement('input') : document.createElement('textarea')
+  target.value = value
+  const event = new Event('input')
+  Object.defineProperty(event, 'target', { value: target })
+  return event
+}
 
 function mountEditor() {
   return mountPipelineEditor()
@@ -42,8 +112,8 @@ function mountEditor() {
 async function mountReady() {
   const wrapper = mountEditor()
   await flushPromises()
-  const vm = wrapper.vm as any
-  vm.connectors = [{ id: 'conn-1', name: 'GitHub Org', connector_type_id: 'github' }]
+  const vm = editorVm(wrapper)
+  vm.connectors = [CONNECTOR]
   return { wrapper, vm }
 }
 
@@ -56,7 +126,7 @@ beforeEach(() => {
     if (url.includes('/lifecycle-maps')) return Promise.resolve([])
     if (url.includes('/pipeline-folders')) return Promise.resolve([])
     if (url.includes('/api/v1/connectors')) {
-      return Promise.resolve({ items: [{ id: 'conn-1', name: 'GitHub Org', connector_type_id: 'github' }] })
+      return Promise.resolve({ items: [CONNECTOR] })
     }
     return Promise.resolve({ items: [] })
   })
@@ -71,7 +141,7 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
   it('offers the connector node type in the palette', async () => {
     const { vm } = await mountReady()
 
-    const values = (vm.nodeTypeOptions as Array<{ value: string }>).map((o) => o.value)
+    const values = vm.nodeTypeOptions.map((o) => o.value)
     expect(values).toContain('connector')
   })
 
@@ -92,8 +162,8 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
 
     vm.onConnectorNodeInstanceChange('conn-1')
 
-    expect(vm.selectedNodeData.connector_binding.instance_id).toBe('conn-1')
-    expect(vm.selectedNodeData.connector_binding.type).toBe('github')
+    expect(selectedBinding(vm).instance_id).toBe('conn-1')
+    expect(selectedBinding(vm).type).toBe('github')
   })
 
   it('the operation select only ever authors query or write', async () => {
@@ -102,11 +172,11 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
     vm.selectedNodeData = vm.rawNodes[0]
 
     vm.onConnectorNodeOperationChange('write')
-    expect(vm.selectedNodeData.connector_binding.operation).toBe('write')
+    expect(selectedBinding(vm).operation).toBe('write')
 
     // An out-of-vocabulary value can never be authored from the UI.
     vm.onConnectorNodeOperationChange('frobnicate')
-    expect(vm.selectedNodeData.connector_binding.operation).toBe('query')
+    expect(selectedBinding(vm).operation).toBe('query')
   })
 
   it('a resource is stored, and a blank resource clears it', async () => {
@@ -114,11 +184,11 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
     vm.addNode('connector')
     vm.selectedNodeData = vm.rawNodes[0]
 
-    vm.onConnectorNodeResourceInput({ target: { value: 'pr_files' } } as unknown as Event)
-    expect(vm.selectedNodeData.connector_binding.resource).toBe('pr_files')
+    vm.onConnectorNodeResourceInput(fieldInputEvent('pr_files'))
+    expect(selectedBinding(vm).resource).toBe('pr_files')
 
-    vm.onConnectorNodeResourceInput({ target: { value: '   ' } } as unknown as Event)
-    expect('resource' in vm.selectedNodeData.connector_binding).toBe(false)
+    vm.onConnectorNodeResourceInput(fieldInputEvent('   '))
+    expect('resource' in selectedBinding(vm)).toBe(false)
   })
 
   it('valid filters JSON is committed to the binding', async () => {
@@ -126,11 +196,12 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
     vm.addNode('connector')
     vm.selectedNodeData = vm.rawNodes[0]
 
-    vm.onConnectorNodeJsonInput('filters', {
-      target: { value: '{"owner_repo": "x/y", "pull_number": 7}' },
-    } as unknown as Event)
+    vm.onConnectorNodeJsonInput(
+      'filters',
+      fieldInputEvent('{"owner_repo": "x/y", "pull_number": 7}', 'textarea'),
+    )
 
-    expect(vm.selectedNodeData.connector_binding.filters).toEqual({ owner_repo: 'x/y', pull_number: 7 })
+    expect(selectedBinding(vm).filters).toEqual({ owner_repo: 'x/y', pull_number: 7 })
     expect(vm.connectorNodeJsonError).toBeNull()
   })
 
@@ -139,11 +210,11 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
     vm.addNode('connector')
     vm.selectedNodeData = vm.rawNodes[0]
 
-    vm.onConnectorNodeJsonInput('filters', { target: { value: '{"ok": true}' } } as unknown as Event)
-    vm.onConnectorNodeJsonInput('filters', { target: { value: '{not json' } } as unknown as Event)
+    vm.onConnectorNodeJsonInput('filters', fieldInputEvent('{"ok": true}', 'textarea'))
+    vm.onConnectorNodeJsonInput('filters', fieldInputEvent('{not json', 'textarea'))
 
     expect(vm.connectorNodeJsonError).toContain('filters')
-    expect(vm.selectedNodeData.connector_binding.filters).toEqual({ ok: true })
+    expect(selectedBinding(vm).filters).toEqual({ ok: true })
   })
 
   it('non-object JSON (an array) is refused too', async () => {
@@ -151,10 +222,10 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
     vm.addNode('connector')
     vm.selectedNodeData = vm.rawNodes[0]
 
-    vm.onConnectorNodeJsonInput('data', { target: { value: '[1, 2]' } } as unknown as Event)
+    vm.onConnectorNodeJsonInput('data', fieldInputEvent('[1, 2]', 'textarea'))
 
     expect(vm.connectorNodeJsonError).toContain('data')
-    expect('data' in vm.selectedNodeData.connector_binding).toBe(false)
+    expect('data' in selectedBinding(vm)).toBe(false)
   })
 
   it('buildNodePayload carries the authored binding into the graph save', async () => {
@@ -217,9 +288,9 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
 
     vm.selectedNodeData = { id: 'node-missing', node_type: 'connector' }
     expect(vm.ensureConnectorNodeBinding()).toEqual({ type: '', instance_id: '', operation: 'query' })
-    expect(vm.selectedNodeData.connector_binding).toEqual({ type: '', instance_id: '', operation: 'query' })
+    expect(selectedBinding(vm)).toEqual({ type: '', instance_id: '', operation: 'query' })
 
-    vm.selectedNodeData = { id: 'node-bad', node_type: 'connector', connector_binding: 'nonsense' }
+    assignSelectedNode(vm, { id: 'node-bad', node_type: 'connector', connector_binding: 'nonsense' })
     expect(vm.ensureConnectorNodeBinding()).toEqual({ type: '', instance_id: '', operation: 'query' })
   })
 
@@ -229,8 +300,8 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
 
     vm.onConnectorNodeInstanceChange('conn-1')
     vm.onConnectorNodeOperationChange('write')
-    vm.onConnectorNodeResourceInput({ target: { value: 'pr_files' } } as unknown as Event)
-    vm.onConnectorNodeJsonInput('filters', { target: { value: '{"a": 1}' } } as unknown as Event)
+    vm.onConnectorNodeResourceInput(fieldInputEvent('pr_files'))
+    vm.onConnectorNodeJsonInput('filters', fieldInputEvent('{"a": 1}', 'textarea'))
 
     expect(vm.selectedNodeData).toBeNull()
   })
@@ -240,16 +311,14 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
     vm.addNode('connector')
     vm.selectedNodeData = vm.rawNodes[0]
 
-    vm.onConnectorNodeJsonInput('data', { target: { value: '   ' } } as unknown as Event)
+    vm.onConnectorNodeJsonInput('data', fieldInputEvent('   ', 'textarea'))
 
-    expect(vm.selectedNodeData.connector_binding.data).toEqual({})
+    expect(selectedBinding(vm).data).toEqual({})
     expect(vm.connectorNodeJsonError).toBeNull()
   })
 
   it('the authoring handlers are inert while viewing a historic snapshot', async () => {
-    const { useRoute } = await import('vue-router')
-    const route = (useRoute as unknown as () => { query: Record<string, string> })()
-    route.query = { snapshot: 'snap-1' }
+    setPipelineEditorRoute({ query: { snapshot: 'snap-1' } })
 
     const { vm } = await mountReady()
     expect(vm.isViewing).toBe(true)
@@ -259,13 +328,13 @@ describe('PipelineEditorView — FAR-1395 connector query authoring', () => {
       node_type: 'connector',
       connector_binding: { type: 'github', instance_id: 'conn-0', operation: 'query' },
     }
-    const before = JSON.stringify(vm.selectedNodeData.connector_binding)
+    const before = JSON.stringify(selectedBinding(vm))
 
     vm.onConnectorNodeInstanceChange('conn-1')
     vm.onConnectorNodeOperationChange('write')
-    vm.onConnectorNodeResourceInput({ target: { value: 'pr_files' } } as unknown as Event)
-    vm.onConnectorNodeJsonInput('filters', { target: { value: '{"a": 1}' } } as unknown as Event)
+    vm.onConnectorNodeResourceInput(fieldInputEvent('pr_files'))
+    vm.onConnectorNodeJsonInput('filters', fieldInputEvent('{"a": 1}', 'textarea'))
 
-    expect(JSON.stringify(vm.selectedNodeData.connector_binding)).toBe(before)
+    expect(JSON.stringify(selectedBinding(vm))).toBe(before)
   })
 })
