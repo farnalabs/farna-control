@@ -441,18 +441,33 @@ def _extract_field_values(payload: dict[str, Any], path: str) -> list[Any]:
     return _project_field_values(payload, path.split("."))
 
 
+def _is_valid_exclude_rule(path: Any, excluded_values: Any) -> bool:
+    """Return True when one exclusion rule has a valid path and scalar exclude list."""
+    if not isinstance(path, str) or not all(path.split(".")):
+        return False
+    if not isinstance(excluded_values, (list, tuple, set)):
+        return False
+    return not any(isinstance(excluded, (dict, list, tuple, set)) for excluded in excluded_values)
+
+
+def _value_equals_any(value: Any, excluded_values: Any) -> bool:
+    """Return True when *value* equals any entry in *excluded_values* (hashability-safe)."""
+    return any(value == excluded for excluded in excluded_values)
+
+
+def _path_hits_exclude_values(raw_payload: dict[str, Any], path: str, excluded_values: Any) -> bool:
+    """Return True when any value resolved at *path* equals an excluded value."""
+    return any(_value_equals_any(value, excluded_values) for value in _extract_field_values(raw_payload, path))
+
+
 def _is_valid_event_exclude_filters(event_exclude_filters: Any) -> bool:
     """Return True when an exclusion-filter config has the expected shape."""
     if not isinstance(event_exclude_filters, dict):
         return False
-    for path, excluded_values in event_exclude_filters.items():
-        if not isinstance(path, str) or any(not segment for segment in path.split(".")):
-            return False
-        if not isinstance(excluded_values, (list, tuple, set)):
-            return False
-        if any(isinstance(excluded, (dict, list, tuple, set)) for excluded in excluded_values):
-            return False
-    return True
+    rules = event_exclude_filters.items()
+    if not rules:
+        return True
+    return all(_is_valid_exclude_rule(path, excluded_values) for path, excluded_values in rules)
 
 
 def _passes_event_exclude_filters(raw_payload: dict[str, Any], event_exclude_filters: Any) -> bool:
@@ -470,11 +485,10 @@ def _passes_event_exclude_filters(raw_payload: dict[str, Any], event_exclude_fil
     """
     if not _is_valid_event_exclude_filters(event_exclude_filters):
         return False
-    for path, excluded_values in event_exclude_filters.items():
-        for value in _extract_field_values(raw_payload, path):
-            if any(value == excluded for excluded in excluded_values):
-                return False
-    return True
+    rules = event_exclude_filters.items()
+    if not rules:
+        return True
+    return all(not _path_hits_exclude_values(raw_payload, path, excluded_values) for path, excluded_values in rules)
 
 
 def _apply_payload_mapping(raw_payload: dict[str, Any], mapping: dict[str, str]) -> dict[str, Any]:
