@@ -1869,6 +1869,146 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
+    {
+        "path": "/api/v1/admin/org/export",
+        "method": "get",
+        "operation_id": "export_org_data_api_v1_admin_org_export_get",
+    },
+    {
+        "path": "/api/v1/admin/housekeeping/checkpoints/purge",
+        "method": "post",
+        "operation_id": "purge_checkpoints_api_v1_admin_housekeeping_checkpoints_purge_post",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/triggers/pause",
+        "method": "put",
+        "operation_id": "admin_set_org_triggers_paused_api_v1_admin_orgs__org_id__triggers_pause_put",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/guardrails/kill-switch",
+        "method": "get",
+        "operation_id": "admin_get_org_guardrails_kill_switch_api_v1_admin_orgs__org_id__guardrails_kill_switch_get",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/guardrails/kill-switch",
+        "method": "put",
+        "operation_id": "admin_set_org_guardrails_kill_switch_api_v1_admin_orgs__org_id__guardrails_kill_switch_put",
+    },
+    {
+        "path": "/api/v1/admin/run-retention/export",
+        "method": "post",
+        "operation_id": "export_api_v1_admin_run_retention_export_post",
+    },
+    {
+        "path": "/api/v1/admin/run-retention/purge",
+        "method": "post",
+        "operation_id": "purge_api_v1_admin_run_retention_purge_post",
+    },
+    {
+        "path": "/api/v1/dashboard/daily-run-counts",
+        "method": "get",
+        "operation_id": "daily_run_counts_api_v1_dashboard_daily_run_counts_get",
+    },
+    {
+        "path": "/api/v1/errors/scheduler-starvation",
+        "method": "get",
+        "operation_id": "get_scheduler_starvation_api_v1_errors_scheduler_starvation_get",
+    },
+    {
+        "path": "/api/v1/evidence/risk-assessment",
+        "method": "get",
+        "operation_id": "risk_assessment_endpoint_api_v1_evidence_risk_assessment_get",
+    },
+    {
+        "path": "/api/v1/feedback",
+        "method": "get",
+        "operation_id": "list_feedback_api_v1_feedback_get",
+    },
+    {
+        "path": "/api/v1/feedback/inbox",
+        "method": "get",
+        "operation_id": "list_feedback_inbox_api_v1_feedback_inbox_get",
+    },
+    {
+        "path": "/api/v1/feedback/inbox/{record_id}",
+        "method": "get",
+        "operation_id": "get_inbox_item_api_v1_feedback_inbox__record_id__get",
+    },
+    {
+        "path": "/api/v1/feedback/inbox/{record_id}/review",
+        "method": "post",
+        "operation_id": "review_feedback_api_v1_feedback_inbox__record_id__review_post",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/hitl/{review_id}/claim",
+        "method": "post",
+        "operation_id": "claim_review_api_v1_runs__run_id__hitl__review_id__claim_post",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/hitl/pending",
+        "method": "get",
+        "operation_id": "list_run_pending_reviews_api_v1_runs__run_id__hitl_pending_get",
+    },
+    {
+        "path": "/api/v1/hitl/pending",
+        "method": "get",
+        "operation_id": "list_org_pending_reviews_api_v1_hitl_pending_get",
+    },
+    {
+        "path": "/api/v1/hitl/reviews",
+        "method": "get",
+        "operation_id": "list_org_reviews_api_v1_hitl_reviews_get",
+    },
+    {
+        "path": "/api/v1/notifications/in-app/dashboard",
+        "method": "get",
+        "operation_id": "get_dashboard_api_v1_notifications_in_app_dashboard_get",
+    },
+    {
+        "path": "/api/v1/notifications/in-app",
+        "method": "get",
+        "operation_id": "list_notifications_api_v1_notifications_in_app_get",
+    },
+    {
+        "path": "/api/v1/notifications/in-app/{notification_id}",
+        "method": "get",
+        "operation_id": "get_notification_detail_api_v1_notifications_in_app__notification_id__get",
+    },
+    {
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys",
+        "method": "get",
+        "operation_id": "list_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_get",
+    },
+    {
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/{kind}/{ref}",
+        "method": "get",
+        "operation_id": "get_journey_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys__kind___ref__get",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/restore",
+        "method": "post",
+        "operation_id": "restore_trigger_api_v1_triggers__trigger_id__restore_post",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/toggle",
+        "method": "post",
+        "operation_id": "toggle_trigger_api_v1_triggers__trigger_id__toggle_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/triggers",
+        "method": "get",
+        "operation_id": "list_pipeline_triggers_api_v1_pipelines__pipeline_id__triggers_get",
+    },
+    {
+        "path": "/api/v1/variant-batches",
+        "method": "get",
+        "operation_id": "list_batches_api_v1_variant_batches_get",
+    },
+    {
+        "path": "/api/v1/variant-batches/{batch_id}",
+        "method": "get",
+        "operation_id": "get_batch_api_v1_variant_batches__batch_id__get",
+    },
 )
 
 
@@ -4716,6 +4856,97 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "updated_at": "2026-01-02T03:04:05Z",
         }
     ],
+    "/api/v1/admin/org/export": {"exported_at": "2026-01-02T03:04:05Z", "organisation": {}},
+    "/api/v1/admin/housekeeping/checkpoints/purge": {"bytes_freed": 0, "checkpoints_purged": 0, "threads_purged": 0},
+    "/api/v1/admin/orgs/{org_id}/triggers/pause": {"paused": False, "paused_at": None},
+    "/api/v1/admin/orgs/{org_id}/guardrails/kill-switch": {"enabled": False, "enabled_at": None},
+    "/api/v1/admin/run-retention/export": {},
+    "/api/v1/admin/run-retention/purge": {"freed_estimated_bytes": 0, "purged_checkpoints": 0, "purged_runs": 0},
+    "/api/v1/dashboard/daily-run-counts": {},
+    "/api/v1/errors/scheduler-starvation": {"items": [{"oldest_age_minutes": 0, "oldest_created_at": "2026-01-02T03:04:05Z", "pending_count": 0, "pipeline_id": "00000000-0000-0000-0000-000000000001"}], "threshold_minutes": 0, "total": 0},
+    "/api/v1/evidence/risk-assessment": {
+        "rows": [
+            {
+                "created_at": "2026-01-02T03:04:05Z",
+                "id": "00000000-0000-0000-0000-000000000001",
+                "key": "contract",
+                "observed_at": "2026-01-02T03:04:05Z",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "producer_id": "00000000-0000-0000-0000-000000000001",
+                "producer_type": "contract",
+                "subject_id": "contract",
+                "subject_type": "contract",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "value": {},
+            }
+        ],
+        "summary": {"action_counts": {}, "total_rows": 0, "facet_degraded": False},
+    },
+    "/api/v1/feedback": {},
+    "/api/v1/feedback/inbox": {},
+    "/api/v1/feedback/inbox/{record_id}": {},
+    "/api/v1/feedback/inbox/{record_id}/review": {},
+    "/api/v1/runs/{run_id}/hitl/{review_id}/claim": {"claim_token": "contract", "expires_at": "2026-01-02T03:04:05Z", "review_id": "review-1", "run_id": "00000000-0000-0000-0000-000000000001"},
+    "/api/v1/runs/{run_id}/hitl/pending": {"reviews": [{"pipeline_id": "00000000-0000-0000-0000-000000000001", "review_id": "review-1", "run_id": "00000000-0000-0000-0000-000000000001", "claimed_by_me": False}]},
+    "/api/v1/hitl/pending": {"reviews": [{"pipeline_id": "00000000-0000-0000-0000-000000000001", "review_id": "review-1", "run_id": "00000000-0000-0000-0000-000000000001", "claimed_by_me": False}]},
+    "/api/v1/hitl/reviews": {"items": [{"pipeline_id": "00000000-0000-0000-0000-000000000001", "review_id": "review-1", "run_id": "00000000-0000-0000-0000-000000000001", "claimed_by_me": False}], "page": 1, "page_size": 20, "total": 1},
+    "/api/v1/notifications/in-app/dashboard": {
+        "notifications": [
+            {
+                "body": "contract",
+                "category": "contract",
+                "created_at": "2026-01-02T03:04:05Z",
+                "dismiss_strategy": "user_only",
+                "dismissible_at_scope": False,
+                "id": "00000000-0000-0000-0000-000000000001",
+                "level": "info",
+                "scope": "org",
+                "scope_label": "Org",
+                "run_terminal": False,
+                "title": "contract",
+            }
+        ],
+        "total_unread": 0,
+    },
+    "/api/v1/notifications/in-app": {
+        "items": [
+            {
+                "body": "contract",
+                "category": "contract",
+                "created_at": "2026-01-02T03:04:05Z",
+                "dismiss_strategy": "user_only",
+                "dismissible_at_scope": False,
+                "id": "00000000-0000-0000-0000-000000000001",
+                "level": "info",
+                "scope": "org",
+                "scope_label": "Org",
+                "run_terminal": False,
+                "title": "contract",
+            }
+        ],
+        "page": 1,
+        "page_size": 20,
+        "total": 1,
+    },
+    "/api/v1/notifications/in-app/{notification_id}": {
+        "body": "contract",
+        "category": "contract",
+        "created_at": "2026-01-02T03:04:05Z",
+        "dismiss_strategy": "user_only",
+        "dismissible_at_scope": False,
+        "id": "00000000-0000-0000-0000-000000000001",
+        "level": "info",
+        "scope": "org",
+        "scope_label": "Org",
+        "run_terminal": False,
+        "title": "contract",
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys": {"items": [{"canonical_work_item_id": "00000000-0000-0000-0000-000000000001", "kind": "contract", "ref": "contract", "run_count": 0, "unattributed": False, "updated_at": "2026-01-02T03:04:05Z"}]},
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/{kind}/{ref}": {"canonical_work_item_id": "00000000-0000-0000-0000-000000000001", "kind": "contract", "ref": "contract", "run_count": 0, "unattributed": False, "updated_at": "2026-01-02T03:04:05Z"},
+    "/api/v1/triggers/{trigger_id}/restore": {},
+    "/api/v1/triggers/{trigger_id}/toggle": {},
+    "/api/v1/variant-batches": {},
+    "/api/v1/variant-batches/{batch_id}": {},
 }
 
 
@@ -6981,6 +7212,14 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "tag",
     },
+    {
+        "path": "/api/v1/model-backends/{backend_id}",
+        "request_path": "/api/v1/model-backends/{backend_id}",
+        "method": "delete",
+        "operation_id": "delete_model_backend_endpoint_api_v1_model_backends__backend_id__delete",
+        "response_shape": "empty",
+        "seed": "model_backend",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -7512,6 +7751,8 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/node-categories -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{category_id}", seeded.json()["id"])
+    elif sample.get("seed") == "model_backend":
+        url = url.replace("{backend_id}", str(_write_org_backend_id(org_id)))
     elif sample.get("seed") == "environment_profile":
         seeded = await integration_client.post(
             "/api/v1/environment-profiles",

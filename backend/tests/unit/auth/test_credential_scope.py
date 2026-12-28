@@ -339,6 +339,13 @@ def test_no_api_module_imports_the_raw_credential_scope_setter() -> None:
     assert not offenders, f"api module imports the raw credential-scope setter: {offenders}"
 
 
+def test_any_credential_markers_remain_defined_in_the_dependency_modules() -> None:
+    """The marker vocabulary still names real any-credential dependencies."""
+    source = "\n".join((_SRC_DIR / relative).read_text(encoding="utf-8") for relative in ("auth/dependencies.py", "api/dependencies.py"))
+    missing = sorted(marker for marker in _ANY_CREDENTIAL_AUTH_MARKERS if f"def {marker}" not in source and f"{marker} =" not in source)
+    assert not missing, f"any-credential markers missing from dependencies: {missing}"
+
+
 def test_every_request_path_run_reader_binds_user_context_and_credential_scope() -> None:
     """Sweep every request-path reader of the four flipping run tables.
 
