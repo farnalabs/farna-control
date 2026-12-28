@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -70,6 +70,8 @@ class CollectedReleaseRecords:
     gaps: tuple[EvidenceGap, ...]
     matched_tickets: tuple[str, ...]
     unmatched_tickets: tuple[str, ...]
+    #: run id -> the exact ``run-record.json`` bytes each ``record_sha256`` names.
+    run_records: Mapping[str, bytes] = field(default_factory=dict)
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -272,6 +274,7 @@ async def collect_release_records(
     run_ids = [run.id for run, _refs in run_rows]
     snapshots_by_run = await load_run_binding_snapshots_in_session(session, org_id=org_id, run_ids=run_ids)
     run_references: list[RunReference] = []
+    run_records: dict[str, bytes] = {}
     for run, refs in run_rows:
         # The release manifest names the SHA-256 of the exact run-record.json
         # bytes the evidence pack signs. The pack includes the frozen binding
@@ -279,19 +282,19 @@ async def collect_release_records(
         # same helpers; mirror that here so the digest matches the signed bytes.
         snapshots = snapshots_by_run.get(run.id)
         binding_snapshot = render_binding_snapshot_payload(snapshots)
+        record = encode_run_record(
+            run,
+            agent_provenance=serialize_run_agent_provenance(snapshots_by_id.get(run.snapshot_id), run=run),
+            binding_snapshot=binding_snapshot,
+            agent_pins_malformed=agent_pins_malformed(snapshots_by_id.get(run.snapshot_id)),
+        )
+        run_records[str(run.id)] = record
         run_references.append(
             RunReference(
                 run_id=str(run.id),
                 run_number=run.run_number,
                 status=run.status,
-                record_sha256=sha256_hex(
-                    encode_run_record(
-                        run,
-                        agent_provenance=serialize_run_agent_provenance(snapshots_by_id.get(run.snapshot_id), run=run),
-                        binding_snapshot=binding_snapshot,
-                        agent_pins_malformed=agent_pins_malformed(snapshots_by_id.get(run.snapshot_id)),
-                    )
-                ),
+                record_sha256=sha256_hex(record),
                 matched_refs=refs,
             )
         )
@@ -311,4 +314,5 @@ async def collect_release_records(
         gaps=tuple(gaps),
         matched_tickets=tuple(sorted(matched)),
         unmatched_tickets=tuple(unmatched),
+        run_records=run_records,
     )

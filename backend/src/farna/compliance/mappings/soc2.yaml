@@ -133,6 +133,16 @@ rows:
     provenance: "observed"
     responsibility: "Farna Control evidences the configuration and its per-run freeze. Judging whether the change was the right change remains the reviewer's responsibility."
 
+  - id: "soc2-cc8.1d"
+    clause: "CC8.1"
+    clause_intent: "Changes are approved by someone independent of the person who made them, and the release is evidenced."
+    farna_control: "A release evidence pack is signed for an explicit commit range. The sign-off is refused when the signer authored a change in the range, or needs an independent second approver when the server is so configured, and each refusal is recorded and audit-logged. The pack carries the range's run records, evaluations, skipped checks and waivers and verifies offline with the published key."
+    artifact_type: "release_evidence"
+    customer_location: "GET /api/v1/compliance/release-evidence/{release_id}/pack (audit.manage and the audit_evidence entitlement), listed per release on GET /api/v1/compliance/evidence-index; built with farna-control release-evidence build."
+    coverage: "supported"
+    provenance: "observed"
+    responsibility: "The signer and second approver are operator-declared and matched to active members by email, not authenticated, and authorship is read from commit email addresses. The customer controls who can run the build, chooses the release range and enforces code review on the repository."
+
   - id: "soc2-cc8.1c"
     clause: "CC8.1"
     clause_intent: "Changes to the level of automation applied to a system are authorised rather than assumed."

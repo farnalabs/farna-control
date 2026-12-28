@@ -306,6 +306,7 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("snapshot_schema_pins", TenantScope.ORG_GLOBAL, justification="Schema pins recorded on a pipeline snapshot; they own no pipeline reference of their own and follow whatever scope pipeline_snapshots gets, which Phase 2 decides."),
     TableScope("snapshot_agent_pins", TenantScope.ORG_GLOBAL, justification="Agent version pins recorded on a pipeline snapshot; they own no team column and follow the org-scoped pipeline_snapshots family until ADR 070 Phase 2 narrows it."),
     TableScope("agent_bundle_grants", TenantScope.ORG_GLOBAL, justification="Per-attempt agent bundle-fetch grant credentials follow the org-scoped run and snapshot they are bound to; they carry no team column and expire or revoke with the run."),
+    TableScope("release_evidence_records", TenantScope.ORG_GLOBAL, justification="Release sign-off decisions and release packs describe the whole organisation's release range; they carry no team column and are read by org admins."),
     TableScope("pipeline_folders", TenantScope.ORG_GLOBAL, justification="Pipeline folders are org-level navigation for the pipeline list; account_id records the creator, and every team browses the same folder tree."),
     TableScope("nodes", TenantScope.ORG_GLOBAL, justification="Legacy pipeline-node table, deprecated outside composite templates; it carries owner_team_id from 0365 but is org-gated until the composite-template migration removes it."),
     # R1 expand-only compatibility (migration 0386): the legacy eval_* tables

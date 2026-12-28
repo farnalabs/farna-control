@@ -100,6 +100,7 @@ from farna.db.models.policy_gate_decision import PolicyGateDecision
 from farna.db.models.primitive_abuse_report import PrimitiveAbuseReport
 from farna.db.models.primitive_rating import PrimitiveRating
 from farna.db.models.publisher import Publisher
+from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.models.run import Run
 from farna.db.models.run_attempt import RunAttempt
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
@@ -238,6 +239,7 @@ __all__ = [
     "PrimitiveAbuseReport",
     "PrimitiveRating",
     "Publisher",
+    "ReleaseEvidenceRecord",
     "Run",
     "RunAttempt",
     "RunBindingSnapshot",

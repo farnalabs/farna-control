@@ -79,7 +79,7 @@ response. Coverage is reported per row and per framework.
 
 | Framework | Rows | satisfied | supported | customer-responsibility | gap |
 |---|---:|---:|---:|---:|---:|
-| SOC 2 TSC | 16 | 3 | 9 | 4 | 0 |
+| SOC 2 TSC | 17 | 3 | 10 | 4 | 0 |
 | ISO/IEC 42001 | 10 | 1 | 7 | 2 | 0 |
 | EU AI Act | 9 | 1 | 4 | 4 | 0 |
 
@@ -109,8 +109,12 @@ GET /api/v1/compliance/evidence-index
   level as `audit.manage`, not at the viewer-level `audit.list`.
 - The organization comes from the authenticated principal. There is no
   organization parameter and no cross-tenant read.
-- No UI ships with this ticket; the endpoint is the deliverable an auditor is
-  handed. A UI can follow in a later ticket.
+- The API response returns one `releases` row per release with its
+  `verification_status`, and downloads that release's signed pack at
+  `GET /api/v1/compliance/release-evidence/{release_id}/pack` (`audit.manage`
+  plus the `audit_evidence` entitlement). Displaying the index and a pack
+  download action in the operator UI is not part of this deliverable; the UI
+  surface is tracked separately.
 
 ### What it contains
 
@@ -124,6 +128,7 @@ response:
 | `hitl_decision` | decided `hitl_claims`, counting `human_only` gates separately | observed |
 | `check_result` | `check_results`, with pass/fail counts and definition count | observed |
 | `autonomy_change` | `pipeline.autonomy_promotion_decided` / `pipeline.autonomy_demoted` audit events | observed |
+| `release_evidence` | signed packs in `release_evidence_records`; see "Releases" below | observed |
 | `release_sbom` | release pipeline artifact (or `backend/scripts/generate-sbom.py`), retained by the operator | customer-supplied |
 | `build_identity` | `GET /api/v1/deployment` (product version, source revision, build timestamp) | observed |
 
@@ -176,6 +181,23 @@ verification and a single run's signed evidence pack need only `audit.manage`
 and are available on Community, and the pack is signed by the key the install
 mints on first boot, so no manual key is required. The index does not probe the
 entitlement condition.
+
+### Releases
+
+The response also carries `releases`: one row per release range that has a
+signed release evidence pack (the newest pack of each range), with its signer,
+tickets, run count, `pack_path` and `verification_status`:
+
+- `verified` - the stored pack was checked at read time against the instance's
+  published key and matches its record;
+- `invalid` - it was checked and failed;
+- `not_checked` - it was not checked (no signing key, a different signing key,
+  an oversize pack, or outside the newest releases verified inline). Download it
+  and verify offline.
+
+At most 50 releases are listed and the newest 10 are verified. Downloading a
+pack needs `audit.manage` and the `audit_evidence` entitlement. See
+[release evidence](../release-evidence.md).
 
 ### Missing artifacts are loud, never dropped
 

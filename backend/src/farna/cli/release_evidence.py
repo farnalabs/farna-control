@@ -1,27 +1,32 @@
-"""``farna-control release-evidence`` — build and verify release evidence (FAR-2936).
+"""``farna-control release-evidence`` — build and verify release evidence packs.
 
 Two commands:
 
-* ``release-evidence build`` — build a signed release-evidence manifest for an
-  explicit git range (``--from-ref``/``--to-ref``), reading the product's real
-  records (the runs that served the range's tickets, their check outcomes, their
-  seam-scoped guardrail coverage, and the licence-gate waivers), and sign it with
-  the instance's Ed25519 key. The export is the manifest envelope plus signature
-  and published key.
-* ``release-evidence verify <manifest.json> --public-key <key.pem>`` — verify the
-  manifest using ONLY the artefact and a pre-published Ed25519 public key: no
-  Farna Control service, no network, no login, no database. Exits 0 when valid,
-  1 otherwise.
+* ``release-evidence build`` — decide whether the named signer may sign off an
+  explicit git range (``--from-ref``/``--to-ref``), then assemble one release
+  pack (a zip) from the product's real records (the runs that served the range's
+  tickets and their signed run records, check outcomes, seam-scoped guardrail
+  coverage, licence-gate waivers and past sign-off decisions), sign it with the
+  instance's Ed25519 key, store it and write it out. A refused sign-off is
+  recorded and audit-logged, and nothing is signed.
+* ``release-evidence verify <pack.zip> --public-key <key.pem>`` — verify the pack
+  using ONLY the artefact and a pre-published Ed25519 public key: no Farna
+  Control service, no network, no login, no database. Exits 0 when valid, 1
+  otherwise. A bare signed manifest (``release-evidence.json``) verifies too.
+
+The signer and second approver are operator-declared: this command authenticates
+nobody. It checks the declared emails against active organisation members.
 
 Import hygiene: module scope is click + stdlib only; the core modules are
 imported lazily inside the commands so ``release-evidence verify`` never pulls a
-database driver or a Settings instance.
+database driver.
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 import click
 
 if TYPE_CHECKING:
-    from farna.core.release_evidence.collect import CollectedReleaseRecords
+    from farna.core.release_evidence.service import ReleaseBuildRequest, ReleaseBuildResult
 
 
 def _format_result(result: Any) -> str:
@@ -60,29 +65,41 @@ def _parse_run_ids(values: tuple[str, ...]) -> list[uuid.UUID]:
     return parsed
 
 
-async def _collect(db_url: str, org_id: uuid.UUID, tickets: list[str], run_ids: list[uuid.UUID]) -> CollectedReleaseRecords:
+async def _run_build(db_url: str, request: ReleaseBuildRequest, signing_key: Callable[[], str]) -> ReleaseBuildResult:
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from farna.core.release_evidence.collect import collect_release_records
+    from farna.core.release_evidence.service import build_and_record_release
     from farna.db.background import apply_background_grant
 
     engine = create_async_engine(db_url)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as session, session.begin():
-            await apply_background_grant(session, org_id)
-            return await collect_release_records(session, org_id=org_id, tickets=tickets, explicit_run_ids=run_ids)
+            await apply_background_grant(session, request.org_id)
+            return await build_and_record_release(session, request, signing_key=signing_key)
     finally:
         await engine.dispose()
 
 
+def _parse_tickets(values: tuple[str, ...]) -> tuple[str, ...]:
+    from farna.core.release_evidence.range import parse_far_ids
+
+    tickets: list[str] = []
+    for value in values:
+        found = parse_far_ids(value)
+        if len(found) != 1 or found[0].lower() != value.strip().lower():
+            raise click.ClickException(f"--ticket is not a ticket id: {value!r}")
+        tickets.extend(found)
+    return tuple(tickets)
+
+
 @click.group("release-evidence")
 def release_evidence() -> None:
-    """Build and verify a signed release-evidence manifest.
+    """Build and verify a signed release evidence pack.
 
-    Hand an auditor the exported manifest and the pre-published verification key;
-    they run ``release-evidence verify <manifest.json> --public-key <key.pem>``
-    with no Farna Control service and no network. Publish the key with
+    Hand an auditor the exported pack and the pre-published verification key;
+    they run ``release-evidence verify <pack.zip> --public-key <key.pem>`` with
+    no Farna Control service and no network. Publish the key with
     ``farna-control evidence public-key``.
     """
 
@@ -91,77 +108,104 @@ def release_evidence() -> None:
 @click.option("--repo", "repo_path", type=click.Path(path_type=Path), default=Path(), show_default=True, help="Git repository holding the release range.")
 @click.option("--from-ref", required=True, help="Range start (tag or commit, exclusive).")
 @click.option("--to-ref", required=True, help="Range end (tag or commit, inclusive).")
-@click.option("--organisation-id", required=True, help="Organisation whose records the manifest covers.")
+@click.option("--organisation-id", required=True, help="Organisation whose records the pack covers.")
 @click.option("--database-url", default=None, help="Database URL (default: the configured instance database).")
+@click.option("--ticket", "tickets", multiple=True, help="Extra ticket id the release covers beyond those named in commits (repeatable).")
 @click.option("--run-id", "run_ids", multiple=True, help="Explicit run id to include (repeatable); overrides ref-based selection and bypasses ticket-to-run linking (recorded as a run_id_override note).")
-@click.option("--signer", required=True, help="Identity of the person signing the release.")
-@click.option("--signer-email", "signer_emails", multiple=True, help="Signer email(s) used to record whether they authored a change in the window.")
+@click.option("--signer", required=True, help="Name of the person signing off the release.")
+@click.option("--signer-email", "signer_emails", multiple=True, help="Signer email(s): one must be an active member's account email. Without it the sign-off is refused.")
+@click.option("--second-approver", default=None, help="Name of a second, independent approver (needed for an author sign-off under the second_approver policy).")
+@click.option("--second-approver-email", "second_emails", multiple=True, help="Second approver email(s): one must be an active member's account email.")
 @click.option("--created-at", default=None, help="ISO-8601 creation timestamp (default: now).")
 @click.option("--exporter-identity", default=None, help="Identity stamped as the exporter (default: configured or 'farna-control').")
-@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=Path("release-evidence.json"), show_default=True, help="Where to write the signed manifest.")
+@click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=Path("release-evidence.zip"), show_default=True, help="Where to write the signed release pack.")
 def build(
     repo_path: Path,
     from_ref: str,
     to_ref: str,
     organisation_id: str,
     database_url: str | None,
+    tickets: tuple[str, ...],
     run_ids: tuple[str, ...],
     signer: str,
     signer_emails: tuple[str, ...],
+    second_approver: str | None,
+    second_emails: tuple[str, ...],
     created_at: str | None,
     exporter_identity: str | None,
     output: Path,
 ) -> None:
-    """Build and sign a release-evidence manifest for a git range."""
+    """Sign off a git range and build its release evidence pack."""
     from farna.core.evidence_pack.signing import EvidenceSigningError, resolve_signing_key_pem
-    from farna.core.release_evidence import (
-        EvidenceGap,
-        ReleaseRangeError,
-        build_release_evidence,
-        build_release_range,
-        build_signoff,
-        collect_git_range,
-        encode_release_evidence,
-    )
+    from farna.core.release_evidence.pack import ReleasePackError
+    from farna.core.release_evidence.range import ReleaseRangeError, build_release_range, collect_git_range
+    from farna.core.release_evidence.service import ReleaseBuildRequest
+    from farna.core.release_evidence.signoff import Approver
     from farna.settings import get_settings
 
     org_id = _parse_organisation_id(organisation_id)
     explicit_run_ids = _parse_run_ids(run_ids)
+    declared_tickets = _parse_tickets(tickets)
+    if not signer.strip():
+        raise click.ClickException("--signer must not be blank")
+    if second_approver is None and second_emails:
+        raise click.ClickException("--second-approver-email needs --second-approver")
+    if second_approver is not None and not second_approver.strip():
+        raise click.ClickException("--second-approver must not be blank")
     try:
         raw_commits = collect_git_range(repo_path, from_ref, to_ref)
         range_ = build_release_range(from_ref, to_ref, raw_commits)
     except ReleaseRangeError as exc:
         raise click.ClickException(str(exc)) from exc
 
-    resolved_created_at = created_at or datetime.now(UTC).isoformat()
-    signoff = build_signoff(signer_identity=signer, signer_emails=signer_emails, range_=range_, signed_at=resolved_created_at)
-    gaps: list[EvidenceGap] = [EvidenceGap("signer_authorship", "no signer email was supplied; authorship in the window could not be evaluated.")] if not signoff.signer_emails else []
-
-    db_url = database_url or get_settings().database_url
-    records = asyncio.run(_collect(db_url, org_id, list(range_.tickets()), explicit_run_ids))
-    gaps.extend(records.gaps)
-
     settings = get_settings()
-    resolved_exporter = exporter_identity or settings.evidence_exporter_identity or "farna-control"
-    try:
-        private_key_pem = resolve_signing_key_pem()
-    except EvidenceSigningError as exc:
-        raise click.ClickException(str(exc)) from exc
-    envelope = build_release_evidence(
-        organisation_id=str(org_id),
-        exporter_identity=resolved_exporter,
-        created_at=resolved_created_at,
+    request = ReleaseBuildRequest(
+        org_id=org_id,
         range_=range_,
-        runs=records.runs,
-        check_outcomes=records.check_outcomes,
-        skipped_checks=records.skipped_checks,
-        waivers=records.waivers,
-        gaps=gaps,
-        signoff=signoff,
-        private_key_pem=private_key_pem,
+        policy=settings.release_signoff_policy,
+        signer=Approver(identity=signer, emails=signer_emails),
+        second=Approver(identity=second_approver, emails=second_emails) if second_approver is not None else None,
+        created_at=created_at or datetime.now(UTC).isoformat(),
+        exporter_identity=exporter_identity or settings.evidence_exporter_identity or "farna-control",
+        declared_tickets=declared_tickets,
+        run_ids=tuple(explicit_run_ids),
     )
-    output.write_bytes(encode_release_evidence(envelope))
-    click.echo(f"wrote {output} ({len(range_.commits)} commits, {len(range_.tickets())} tickets, {len(records.runs)} runs, {len(records.skipped_checks)} skipped checks, {len(records.waivers)} waivers)")
+    try:
+        result = asyncio.run(_run_build(database_url or settings.database_url, request, resolve_signing_key_pem))
+    except (EvidenceSigningError, ReleasePackError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if result.pack is None:
+        raise click.ClickException(f"sign-off refused ({result.decision.reason_code}): {result.decision.detail}. The refusal was recorded as {result.record_id}.")
+    output.write_bytes(result.pack)
+    click.echo(f"wrote {output} (release {result.record_id}: {len(range_.commits)} commits, {result.ticket_count} tickets, {result.run_count} runs, {result.skipped_count} skipped checks, {result.waiver_count} waivers)")
+
+
+def _is_zip(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(2) == b"PK"
+    except OSError:
+        return False
+
+
+def _verify_pack(ctx: click.Context, pack_file: Path, public_key_path: Path, as_json: bool) -> None:
+    import json
+
+    from farna.core.release_evidence.pack import MAX_PACK_BYTES, ReleasePackVerification, verify_release_pack
+
+    try:
+        public_key_pem = public_key_path.read_text(encoding="utf-8")
+        with pack_file.open("rb") as handle:
+            data = handle.read(MAX_PACK_BYTES + 1)
+    except (OSError, UnicodeDecodeError) as exc:
+        result = ReleasePackVerification(valid=False, errors=(f"could not read the pack or the public key: {exc}",))
+    else:
+        result = verify_release_pack(data, public_key_pem=public_key_pem)
+    if as_json:
+        click.echo(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        click.echo("\n".join(["VALID" if result.valid else "INVALID", *(f"  error: {message}" for message in result.errors)]))
+    ctx.exit(0 if result.valid else 1)
 
 
 @release_evidence.command("verify")
@@ -170,13 +214,17 @@ def build(
 @click.option("--json", "as_json", is_flag=True, default=False, help="Emit the full result as JSON.")
 @click.pass_context
 def verify(ctx: click.Context, manifest_file: Path, public_key_path: Path, as_json: bool) -> None:
-    """Verify MANIFEST_FILE against the pre-published public key (artefact + key only).
+    """Verify a release pack (or a bare manifest) with the public key only.
 
     Exit codes: 0 verified, 1 did not verify. The release-evidence verifier
     exposes no finer outcome than valid/invalid, so it does not use the
     unchecked/unsigned/outcome-not-verified codes (2-4) the evidence-pack
     verifier reserves.
     """
+    if _is_zip(manifest_file):
+        _verify_pack(ctx, manifest_file, public_key_path, as_json)
+        return
+
     from farna.cli._verify_command import run_verify_command
     from farna.core.release_evidence.verify import verify_release_manifest
 

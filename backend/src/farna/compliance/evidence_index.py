@@ -7,8 +7,13 @@ what Modulo observed, where to find it, and what is missing.
 
 Design rules (each is a requirement, not a preference):
 
-* **Read existing data.** No new tables. Every artefact is read from data the
-  product already records.
+* **Read existing data.** Every artefact is read from data the product already
+  records.
+* **Release packs are verified, not trusted.** A release row's verification
+  status comes from checking the stored pack against the instance's published
+  key at read time, never from a stored flag. The work is bounded: only the
+  newest releases up to a count and size limit are checked, and the rest say
+  ``not_checked``.
 * **Never silently omit.** Every artefact type in
   :data:`~farna.compliance.artifacts.INDEXED_ARTIFACT_TYPES` appears in the
   index. A type with no records is reported ``absent`` with a reason;
@@ -43,13 +48,14 @@ Design rules (each is a requirement, not a preference):
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, cast
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,6 +65,7 @@ from farna.compliance.artifacts import (
     ARTIFACT_BUILD_IDENTITY,
     ARTIFACT_CHECK_RESULT,
     ARTIFACT_HITL_DECISION,
+    ARTIFACT_RELEASE_EVIDENCE,
     ARTIFACT_RELEASE_SBOM,
     ARTIFACT_RUN_SNAPSHOT,
     ARTIFACT_TYPES,
@@ -69,6 +76,9 @@ from farna.compliance.artifacts import (
 from farna.compliance.pack import MappingPack, load_mapping_pack
 from farna.core.audit_logger import get_chain_head
 from farna.core.audit_logger.continuity import GAP_STATUSES, evaluate_chain_continuity
+from farna.core.evidence_pack.signing import EvidenceSigningError, configured_public_key_pem
+from farna.core.release_evidence.pack import verify_release_pack
+from farna.core.release_evidence.records import OUTCOME_SIGNED
 from farna.db.crud.hitl_review_config import human_only_effective
 
 # The single UTC normaliser used for naive timestamps; imported by its private
@@ -79,6 +89,7 @@ from farna.db.models.audit_event import AuditEvent
 from farna.db.models.check_result import CheckResult
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.models.run import Run
 from farna.version import get_version
 
@@ -125,6 +136,36 @@ _HITL_SCAN_LIMIT: Final[int] = 10000
 #: ``approved`` would under-report human oversight. ``rejected`` is not an
 #: approval.
 APPROVAL_DECISIONS: Final[frozenset[str]] = frozenset({"approved", "deliver_manual"})
+
+
+#: Release rows returned, the newest of those whose stored pack is verified, and
+#: the largest pack verified inline. Beyond any bound a row says ``not_checked``.
+_RELEASE_ROW_LIMIT: Final[int] = 50
+_RELEASE_VERIFY_LIMIT: Final[int] = 10
+_RELEASE_VERIFY_MAX_BYTES: Final[int] = 16 * 1024 * 1024
+
+VERIFICATION_VERIFIED: Final[str] = "verified"
+VERIFICATION_INVALID: Final[str] = "invalid"
+VERIFICATION_NOT_CHECKED: Final[str] = "not_checked"
+
+
+class ReleaseRow(BaseModel):
+    """One release with stored evidence: the latest signed pack for its range."""
+
+    model_config = ConfigDict(frozen=True)
+
+    release_id: str
+    from_ref: str
+    to_ref: str
+    head_sha: str
+    created_at: str
+    signer_identity: str
+    second_approver_identity: str | None
+    tickets: tuple[str, ...]
+    run_count: int
+    verification_status: str
+    verification_detail: str | None
+    pack_path: str
 
 
 class EvidenceIndexIncompleteError(RuntimeError):
@@ -197,6 +238,7 @@ class EvidenceIndex(BaseModel):
     complete: bool
     missing_artifact_types: tuple[str, ...]
     artifacts: tuple[ArtifactEntry, ...]
+    releases: tuple[ReleaseRow, ...] = Field(default_factory=tuple)
 
 
 def _entries_for_rows(pack: MappingPack, artifact_type: str) -> tuple[str, ...]:
@@ -654,6 +696,115 @@ async def _collect_autonomy_changes(
     )
 
 
+async def _verify_stored_release(
+    session: AsyncSession,
+    organisation_id: uuid.UUID,
+    row: Any,
+    public_key_pem: str | None,
+) -> tuple[str, str | None]:
+    """Verify one stored pack against the instance key and its own index row."""
+    if public_key_pem is None:
+        return VERIFICATION_NOT_CHECKED, "this instance has no evidence signing key configured"
+    if row.pack_size is None or row.pack_size > _RELEASE_VERIFY_MAX_BYTES:
+        return VERIFICATION_NOT_CHECKED, "the pack is too large to verify inline; download it and verify offline"
+    blob_stmt = select(ReleaseEvidenceRecord.pack_zip).where(
+        ReleaseEvidenceRecord.organisation_id == organisation_id,
+        ReleaseEvidenceRecord.id == row.id,
+    )
+    # The signed outcome's check constraint guarantees pack_zip is present.
+    data = cast("bytes", (await session.execute(blob_stmt)).scalar_one())
+    result = await asyncio.to_thread(verify_release_pack, data, public_key_pem=public_key_pem)
+    if result.key_mismatch:
+        return VERIFICATION_NOT_CHECKED, "the pack was signed with a different key from the one this instance now publishes"
+    if not result.valid:
+        return VERIFICATION_INVALID, "; ".join(result.errors)[:500]
+    manifest = result.manifest or {}
+    release = manifest.get("release") or {}
+    stored = (str(organisation_id), row.from_ref, row.to_ref)
+    if (manifest.get("organisation_id"), release.get("from_ref"), release.get("to_ref")) != stored:
+        return VERIFICATION_INVALID, "the stored pack is for a different release from this record"
+    return VERIFICATION_VERIFIED, None
+
+
+async def _collect_release_evidence(
+    session: AsyncSession,
+    organisation_id: uuid.UUID,
+    pack: MappingPack,
+    *,
+    period_from: datetime | None = None,
+    period_to: datetime | None = None,
+) -> tuple[ArtifactEntry, tuple[ReleaseRow, ...]]:
+    location = "GET /api/v1/compliance/release-evidence/{release_id}/pack (audit.manage and the audit_evidence entitlement); built with farna-control release-evidence build"
+    record = ReleaseEvidenceRecord
+    stmt = select(
+        record.id,
+        record.from_ref,
+        record.to_ref,
+        record.head_sha,
+        record.created_at,
+        record.signer_identity,
+        record.second_approver_identity,
+        record.tickets,
+        record.run_count,
+        record.pack_size,
+    ).where(record.organisation_id == organisation_id, record.outcome == OUTCOME_SIGNED)
+    stmt = _apply_period(stmt, record.created_at, period_from, period_to)
+    # One row per release: the newest signed pack of each range.
+    ranked = stmt.add_columns(func.row_number().over(partition_by=(record.from_ref, record.to_ref), order_by=record.created_at.desc()).label("position")).subquery()
+    latest = select(ranked).where(ranked.c.position == 1)
+    total = int((await session.execute(select(func.count()).select_from(latest.subquery()))).scalar_one())
+    if total == 0:
+        absent = _absent(
+            pack=pack,
+            artifact_type=ARTIFACT_RELEASE_EVIDENCE,
+            location=location,
+            reason=("no release evidence pack has been signed in this instance" + _window_suffix(period_from, period_to)),
+        )
+        return absent, ()
+
+    rows = (await session.execute(latest.order_by(ranked.c.created_at.desc()).limit(_RELEASE_ROW_LIMIT))).all()
+    try:
+        public_key_pem: str | None = configured_public_key_pem()
+    except EvidenceSigningError:
+        public_key_pem = None
+
+    releases: list[ReleaseRow] = []
+    for position, row in enumerate(rows):
+        if position < _RELEASE_VERIFY_LIMIT:
+            status, detail = await _verify_stored_release(session, organisation_id, row, public_key_pem)
+        else:
+            status, detail = VERIFICATION_NOT_CHECKED, "only the newest releases are verified inline; download the pack and verify offline"
+        releases.append(
+            ReleaseRow(
+                release_id=str(row.id),
+                from_ref=row.from_ref,
+                to_ref=row.to_ref,
+                head_sha=row.head_sha,
+                created_at=_iso(row.created_at) or "",
+                signer_identity=row.signer_identity,
+                second_approver_identity=row.second_approver_identity,
+                tickets=tuple(row.tickets),
+                run_count=row.run_count,
+                verification_status=status,
+                verification_detail=detail,
+                pack_path=f"/api/v1/compliance/release-evidence/{row.id}/pack",
+            )
+        )
+    present = _present(
+        pack=pack,
+        artifact_type=ARTIFACT_RELEASE_EVIDENCE,
+        location=location,
+        identifiers=[f"release-evidence:{entry.release_id}" for entry in releases],
+        record_count=total,
+        detail={
+            "releases_listed": len(releases),
+            "releases_truncated": total > len(releases),
+            "releases_invalid": sum(1 for entry in releases if entry.verification_status == VERIFICATION_INVALID),
+        },
+    )
+    return present, tuple(releases)
+
+
 def _collect_build_identity(pack: MappingPack) -> ArtifactEntry:
     location = "GET /api/v1/deployment"
     version = get_version()
@@ -742,12 +893,14 @@ async def build_evidence_index(
     """
     period_from, period_to = normalise_audit_period(period_from, period_to)
     pack = load_mapping_pack()
+    release_entry, releases = await _collect_release_evidence(session, organisation_id, pack, period_from=period_from, period_to=period_to)
     artifacts = (
         await _collect_audit_chain(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_run_snapshots(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_hitl_decisions(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_check_results(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_autonomy_changes(session, organisation_id, pack, period_from=period_from, period_to=period_to),
+        release_entry,
         _collect_release_sbom(pack),
         _collect_build_identity(pack),
     )
@@ -782,4 +935,5 @@ async def build_evidence_index(
         complete=not missing,
         missing_artifact_types=missing,
         artifacts=artifacts,
+        releases=releases,
     )

@@ -4,6 +4,8 @@ Endpoints
 ---------
 GET /api/v1/compliance/evidence-index   the org's evidence artefacts, keyed to
                                         the mapping rows they satisfy
+GET /api/v1/compliance/release-evidence/{release_id}/pack
+                                        one release's signed evidence pack
 
 The endpoint optionally takes ``from`` / ``to`` (ISO datetimes) to scope every
 artefact aggregate to an audit period; the response records the period, and an
@@ -32,17 +34,24 @@ to the caller.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import text
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
-from farna.api.dependencies import get_db_session, require_permission
+from farna.api.dependencies import (
+    get_db_session,
+    get_plan_context_any_credential,
+    require_permission,
+    require_permission_any_credential,
+)
+from farna.api.models.problem import ProblemException, ProblemType
 from farna.auth.jwt import TenantPrincipal
 from farna.compliance.evidence_index import (
     EvidenceIndex,
@@ -54,6 +63,10 @@ from farna.compliance.evidence_index import (
 # transaction-local statement_timeout SQL fragment; the value has no shared
 # home yet and the duplicate-logic baseline is shrink-only (FAR-2055).
 from farna.core.analytics.guardrails import _SQL_SET_STATEMENT_TIMEOUT
+from farna.core.entitlements import entitlement_available, get_entitlement, plan_entitlements, validate_entitlement_key
+from farna.core.feature_flags import PlanContext
+from farna.core.release_evidence.records import OUTCOME_SIGNED
+from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.sqlstates import is_statement_timeout
 
@@ -75,6 +88,34 @@ _LOG_PREFIX = "compliance.evidence_index"
 #: Admin-only: the index aggregates org-wide audit evidence. See the
 #: registration comment in ``farna.auth.permissions``.
 _CODE_EVIDENCE_INDEX_READ = "compliance.evidence_index.read"
+
+#: The same permission the other evidence exports require.
+_CODE_RELEASE_PACK_EXPORT = "audit.manage"
+
+#: The entitlement the multi-run evidence estate is gated on (the same one the
+#: audit list/export/scan routes require).
+_ENTITLEMENT_AUDIT_EVIDENCE = "audit_evidence"
+
+
+async def _require_audit_evidence_entitlement(ctx: PlanContext = Depends(get_plan_context_any_credential)) -> None:
+    """Require the ``audit_evidence`` entitlement for a JWT OR ``mk_`` key caller.
+
+    The same decision as :func:`farna.api.dependencies.require_entitlement` but
+    resolved through ``get_plan_context_any_credential``: the JWT-only variant
+    would reject an ``mk_`` org API key with 401 before the route's
+    any-credential permission gate runs. The pack is a read download whose role
+    gate (``audit.manage``) stays admin, so widening the credential does not
+    widen who may export evidence.
+    """
+    validate_entitlement_key(_ENTITLEMENT_AUDIT_EVIDENCE)
+    entitlement = get_entitlement(_ENTITLEMENT_AUDIT_EVIDENCE)
+    if entitlement_available(ctx, _ENTITLEMENT_AUDIT_EVIDENCE):
+        return
+    if _ENTITLEMENT_AUDIT_EVIDENCE not in plan_entitlements(ctx):
+        detail = f"{entitlement.name} is not available on your plan \u2014 it requires a Team licence installed at system or organisation scope"
+    else:
+        detail = f"{entitlement.name} is not enabled for this organisation \u2014 every feature switch for this capability is turned off"
+    raise ProblemException(ProblemType.FEATURE_REQUIRED, detail=detail, instance=_ENTITLEMENT_AUDIT_EVIDENCE)
 
 
 async def _bound_statement_timeout(session: AsyncSession) -> None:
@@ -181,3 +222,42 @@ async def get_evidence_index_endpoint(
                 detail=_MSG_TIMEOUT,
             ) from None
         raise
+
+
+@router.get(
+    "/release-evidence/{release_id}/pack",
+    dependencies=[Depends(_require_audit_evidence_entitlement)],
+    response_class=Response,
+    responses={
+        200: {"description": "The signed release evidence pack.", "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}},
+        404: {"description": "No signed release evidence pack with this id exists in the caller's organisation."},
+    },
+)
+@handle_db_errors("compliance.release_evidence_pack")
+async def get_release_evidence_pack_endpoint(
+    release_id: uuid.UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission_any_credential(_CODE_RELEASE_PACK_EXPORT)],
+) -> Response:
+    """Download one release's signed evidence pack.
+
+    Verify it offline with ``farna-control release-evidence verify`` and the
+    published verification key. The organisation comes from the authenticated
+    principal, so another organisation's release id reads as not found.
+    """
+    async with session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        stmt = select(ReleaseEvidenceRecord.pack_zip).where(
+            ReleaseEvidenceRecord.organisation_id == principal.organisation_id,
+            ReleaseEvidenceRecord.id == release_id,
+            ReleaseEvidenceRecord.outcome == OUTCOME_SIGNED,
+        )
+        pack = (await session.execute(stmt)).scalar_one_or_none()
+    if pack is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release evidence pack not found.")
+    return Response(
+        content=pack,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="release-evidence-{release_id}.zip"'},
+    )

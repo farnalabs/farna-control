@@ -24,11 +24,17 @@ __all__ = [
     "ReleaseRangeError",
     "build_release_range",
     "collect_git_range",
+    "parse_co_author_emails",
     "parse_far_ids",
 ]
 
 #: Linear ticket ids as they appear in commit subjects/bodies (``FAR-123``).
 _FAR_ID_RE = re.compile(r"\bFAR-(\d+)\b", re.IGNORECASE)
+
+#: A ``Co-authored-by:`` commit trailer line, and the addresses inside it.
+_CO_AUTHOR_LINE_RE = re.compile(r"^[ \t]*co-authored-by:(.*)$", re.IGNORECASE | re.MULTILINE)
+_BRACKETED_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
+_BARE_EMAIL_RE = re.compile(r"[^<>\s,;]+@[^<>\s,;]+")
 
 #: Field/record separators for ``git log``. Chosen so a commit subject or body
 #: cannot collide with the framing.
@@ -48,12 +54,21 @@ class ReleaseCommit:
     subject: str
     author_email: str
     far_ids: tuple[str, ...]
+    committer_email: str = ""
+    co_author_emails: tuple[str, ...] = ()
+
+    def contributor_emails(self) -> frozenset[str]:
+        """Every lower-cased address that counts as authorship of this commit."""
+        addresses = (self.author_email, self.committer_email, *self.co_author_emails)
+        return frozenset(address.strip().lower() for address in addresses if address.strip())
 
     def to_json(self) -> dict[str, Any]:
         return {
             "sha": self.sha,
             "subject": self.subject,
             "author_email": self.author_email,
+            "committer_email": self.committer_email,
+            "co_author_emails": list(self.co_author_emails),
             "far_ids": list(self.far_ids),
         }
 
@@ -97,6 +112,15 @@ def parse_far_ids(text: str) -> tuple[str, ...]:
     return tuple(seen[number] for number in sorted(seen))
 
 
+def parse_co_author_emails(message: str) -> tuple[str, ...]:
+    """The addresses named by ``Co-authored-by`` trailers, lower-cased and sorted."""
+    found: set[str] = set()
+    for line in _CO_AUTHOR_LINE_RE.findall(message):
+        addresses = _BRACKETED_EMAIL_RE.findall(line) or _BARE_EMAIL_RE.findall(line)
+        found.update(address.lower() for address in addresses)
+    return tuple(sorted(found))
+
+
 def _commit_sha(raw: Mapping[str, Any]) -> str:
     sha = raw.get("sha")
     if not isinstance(sha, str) or not sha.strip():
@@ -108,7 +132,7 @@ def build_release_range(from_ref: str, to_ref: str, raw_commits: Sequence[Mappin
     """Build a :class:`ReleaseRange` from raw commit records.
 
     Each raw commit carries ``sha``, ``subject``, ``author_email`` and (optionally)
-    ``message``; ticket ids are extracted from the subject and the full message.
+    ``committer_email`` and ``message``; ticket ids are extracted from the subject and the full message.
     The parsing is kept separate from ``git`` so it can be unit-tested without a
     repository.
     """
@@ -124,6 +148,8 @@ def build_release_range(from_ref: str, to_ref: str, raw_commits: Sequence[Mappin
                 subject=subject,
                 author_email=author_email,
                 far_ids=parse_far_ids(f"{subject}\n{message}"),
+                committer_email=str(raw.get("committer_email") or "").strip(),
+                co_author_emails=parse_co_author_emails(message),
             )
         )
     if not commits:
@@ -142,12 +168,14 @@ def collect_git_range(repo_path: Path | str, from_ref: str, to_ref: str) -> list
     a git error or an unparseable record raises :class:`ReleaseRangeError` rather
     than silently producing a short range.
     """
+    if from_ref.startswith("-") or to_ref.startswith("-"):
+        raise ReleaseRangeError(f"a git ref must not start with '-': {from_ref}..{to_ref}")
     command = [
         "git",
         "-C",
         str(repo_path),
         "log",
-        f"--format=%H{_FIELD_SEP}%s{_FIELD_SEP}%ae{_FIELD_SEP}%B{_RECORD_SEP}",
+        f"--format=%H{_FIELD_SEP}%s{_FIELD_SEP}%ae{_FIELD_SEP}%ce{_FIELD_SEP}%B{_RECORD_SEP}",
         f"{from_ref}..{to_ref}",
     ]
     try:
@@ -163,8 +191,16 @@ def collect_git_range(repo_path: Path | str, from_ref: str, to_ref: str) -> list
         if not chunk.strip():
             continue
         fields = chunk.split(_FIELD_SEP)
-        if len(fields) != 4:
+        if len(fields) != 5:
             raise ReleaseRangeError(f"could not parse a git log record for range {from_ref}..{to_ref}")
-        sha, subject, author_email, message = fields
-        records.append({"sha": sha.strip(), "subject": subject, "author_email": author_email.strip(), "message": message})
+        sha, subject, author_email, committer_email, message = fields
+        records.append(
+            {
+                "sha": sha.strip(),
+                "subject": subject,
+                "author_email": author_email.strip(),
+                "committer_email": committer_email.strip(),
+                "message": message,
+            }
+        )
     return records

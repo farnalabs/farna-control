@@ -6,7 +6,7 @@ from collections.abc import Callable
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
@@ -435,6 +435,12 @@ class Settings(BaseSettings):
     # Human-readable identity stamped into the signed manifest as the exporter.
     # Empty (default) falls back to "modulo". Never a credential.
     evidence_exporter_identity: str = Field("", validation_alias="FARNA_CONTROL_EVIDENCE_EXPORTER_IDENTITY")
+
+    # Segregation of duties for release sign-off: what happens when the signer
+    # authored a change in the release window. ``refuse_author`` (default)
+    # refuses; ``second_approver`` requires an independent second approver.
+    # Server configuration on purpose: the person signing cannot choose it.
+    release_signoff_policy: Literal["refuse_author", "second_approver"] = Field("refuse_author", validation_alias="FARNA_CONTROL_RELEASE_SIGNOFF_POLICY")
 
     # Version-notification update check. DEFAULT OFF: when the egress ceiling
     # is false the instance constructs and calls NO HTTP client on any update
