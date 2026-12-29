@@ -21,6 +21,7 @@ from fastapi import FastAPI, Request, Response
 from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.core.rate_limiter import AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER, RateLimiterRegistry, RateLimitRule, TokenBucket
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
@@ -372,7 +373,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 return ProblemDetail.from_type(
                     ProblemType.RATE_LIMITED,
                     detail="Rate limit exceeded. Try again later.",
-                ).to_response(headers={"Retry-After": str(retry_after)})
+                ).to_response(headers={RETRY_AFTER_HEADER: str(retry_after)})
         response: Response = await call_next(request)
         return response
 
@@ -626,13 +627,13 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
             return ProblemDetail.from_type(
                 ProblemType.SERVICE_UNAVAILABLE,
                 detail="Authentication is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again.",
-            ).to_response(headers={"Retry-After": str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)})
+            ).to_response(headers={RETRY_AFTER_HEADER: str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)})
         if not allowed:
             _log.warning("auth_ratelimit.exceeded", extra={"ip": ip, "retry_after": retry_after})
             return ProblemDetail.from_type(
                 ProblemType.RATE_LIMITED,
                 detail="Too many login attempts. Try again later.",
-            ).to_response(headers={"Retry-After": str(retry_after)})
+            ).to_response(headers={RETRY_AFTER_HEADER: str(retry_after)})
 
         return await call_next(request)
 
@@ -1029,7 +1030,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             429,
             detail,
             scim_type=SCIM_TYPE_TOO_MANY,
-            headers={"Retry-After": str(max(1, retry_after))},
+            headers={RETRY_AFTER_HEADER: str(max(1, retry_after))},
         )
 
 
