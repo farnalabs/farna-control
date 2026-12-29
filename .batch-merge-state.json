@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "5347ef0a08da5c510a6debeb4da77894b2d138c4",
+  "batch_head_sha": "4e35e1583260a72309a84261297c3957f59de033",
   "batch_id": "1798542035-4ac3b843",
   "branch": "batch/1798542035-4ac3b843",
   "checkpointed_at": "2026-12-29T11:00:48Z",
@@ -122,13 +122,7 @@
       ],
       "number": 4915,
       "title": "feat(FAR-3613): reserve run budget at admission and reconcile at finalisation"
-    }
-  ],
-  "options": {
-    "batch_size": 14,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3707-mcp-digest",
       "head_sha": "55405f8819d830c67eebff3893931632cfeb2602",
@@ -166,7 +160,13 @@
       ],
       "number": 4925,
       "title": "feat(FAR-3352): enforce out-of-process sandbox floor properties"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 14,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
       "head_sha": "78bff0ab53856d40aee29f2512cb21f7bcddd2d2",
@@ -255,6 +255,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T12:19:50Z",
+  "updated_at": "2026-12-29T12:20:28Z",
   "version": 1
 }
