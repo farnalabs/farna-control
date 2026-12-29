@@ -27,6 +27,7 @@ from farna.connectors.datadog import DatadogConnector
 from farna.connectors.discord import DiscordConnector
 from farna.connectors.dropbox_paper import DropboxPaperConnector
 from farna.connectors.filesystem import FilesystemConnector
+from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
@@ -57,6 +58,7 @@ from farna.connectors.youtrack import YouTrackConnector
 BUILD_CASES: list[tuple[str, dict[str, Any], dict[str, Any], type[ConnectorBase], ConnectorType]] = [
     ("filesystem", {"base_path": "/tmp"}, {}, FilesystemConnector, ConnectorType.FILESYSTEM),
     ("gitea", {}, {"token": "gitea_token"}, GiteaConnector, ConnectorType.GITEA),
+    ("forgejo", {}, {"token": "forgejo_token"}, ForgejoConnector, ConnectorType.FORGEJO),
     (
         "azure_repos",
         {"organization": "acme"},

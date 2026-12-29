@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import _get_engine, get_db_session, require_permission, require_permission_any_credential
+from farna.api.routes.onboarding import _PIPELINE_CREATE_PERMISSION
 from farna.api.services.ticket_to_pr_delivery import (
     assemble_source_host_adapter,
     assemble_tracker_adapter,
@@ -46,7 +47,6 @@ from farna.tracker_source_host_bindings import (
 
 router = APIRouter(prefix="/api/v1/onboarding", tags=["onboarding"])
 
-_PIPELINE_CREATE_PERMISSION = "pipeline.create"
 _REFERENCE_STACK_READ_PERMISSION = "pipeline.list"
 
 

@@ -119,18 +119,20 @@
         data-testid="reference-stack-run-error"
       >
         <p class="text-sm">{{ runError }}</p>
-        <button
+        <Button
           type="button"
-          class="ml-2 underline"
+          variant="link"
+          size="sm"
+          class="ml-2"
           data-testid="reference-stack-run-retry"
           @click="handleRun"
         >
           {{ $t('components.onboarding.ReferenceStackWizard.run_retry') }}
-        </button>
+        </Button>
       </ErrorAlert>
     </div>
 
-    <div v-if="receipt" class="space-y-3 rounded-lg border bg-muted/20 p-3" data-testid="reference-stack-receipt">
+    <BaseCard v-if="receipt" variant="muted" padding="sm" class="space-y-3" data-testid="reference-stack-receipt">
       <h4 class="text-sm font-semibold">{{ $t('components.onboarding.ReferenceStackWizard.receipt_title') }}</h4>
       <p class="text-sm" data-testid="reference-stack-receipt-outcome" :data-outcome="receipt.outcome">
         <span class="text-muted-foreground">{{ $t('components.onboarding.ReferenceStackWizard.receipt_outcome_label') }}:</span>
@@ -177,13 +179,14 @@
         </h5>
         <RunFieldProvenance :records="receipt.per_field_provenance ?? []" />
       </div>
-    </div>
+    </BaseCard>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Input from '../ui/Input.vue'

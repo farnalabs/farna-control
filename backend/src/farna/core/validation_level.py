@@ -111,6 +111,7 @@ _CONNECTOR_BASELINE: dict[ConnectorType, ValidationLevel] = {
     ConnectorType.REST: ValidationLevel.UNIT_ONLY,
     ConnectorType.N8N: ValidationLevel.UNIT_ONLY,
     ConnectorType.GITEA: ValidationLevel.UNIT_ONLY,
+    ConnectorType.FORGEJO: ValidationLevel.UNIT_ONLY,
     ConnectorType.AZURE_REPOS: ValidationLevel.UNIT_ONLY,
     ConnectorType.TICKET_TRACKER: ValidationLevel.UNIT_ONLY,
     ConnectorType.CUSTOM: ValidationLevel.UNIT_ONLY,

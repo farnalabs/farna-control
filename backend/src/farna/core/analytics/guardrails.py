@@ -65,7 +65,13 @@ from farna.settings import Settings
 
 _log = logging.getLogger(__name__)
 
-__all__ = ["run_guardrail_scorecard"]
+__all__ = [
+    "evasion_drift_indicator",
+    "json_int_field",
+    "json_text_field",
+    "rate_ratio",
+    "run_guardrail_scorecard",
+]
 
 # Repeated SQL fragments and typed error messages (S1192).
 _SQL_SET_STATEMENT_TIMEOUT = "SELECT set_config('statement_timeout', :ms, true)"
@@ -126,6 +132,13 @@ def _json_text(column: Any, key: str, dialect: str) -> Any:
     if dialect == "postgresql":
         return column.op("->>")(key)
     return func.json_extract(column, f"$.{key}")
+
+
+# Public aliases so sibling analytics consumers (e.g. the ADR 062 S2 autonomy
+# signal evaluator) reuse the scorecard's dialect-portable JSON extraction
+# instead of re-implementing it.
+json_int_field = _json_int
+json_text_field = _json_text
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +287,8 @@ def _drift_indicator(
     unexpected_skips: int,
     current_rate: float | None,
     baseline_rate: float | None,
+    *,
+    margin: float = _DRIFT_ERR_RATE_MARGIN,
 ) -> tuple[bool, str]:
     """Advisory drift flag + indicator label.
 
@@ -281,12 +296,22 @@ def _drift_indicator(
     rate exceeds the baseline by the margin. Without a baseline the signal is
     ``no_baseline`` unless unexpected skips already flagged drift. Advisory
     only — the caller never gates on it.
+
+    ``margin`` defaults to the scorecard's fixed advisory margin; the ADR 062 S2
+    autonomy signal evaluator passes its policy-configured margin so both
+    consumers share one drift rule.
     """
     if unexpected_skips > 0:
         return True, "drift"
-    if current_rate is not None and baseline_rate is not None and current_rate > baseline_rate + _DRIFT_ERR_RATE_MARGIN:
+    if current_rate is not None and baseline_rate is not None and current_rate > baseline_rate + margin:
         return True, "drift"
     return False, ("in_band" if baseline_rate is not None else "no_baseline")
+
+
+# Public aliases (see the JSON helpers above): shared with the ADR 062 S2
+# autonomy signal evaluator so the rate and drift derivations cannot drift.
+rate_ratio = _rate
+evasion_drift_indicator = _drift_indicator
 
 
 def _assemble_scorecard(
