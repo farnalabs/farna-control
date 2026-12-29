@@ -913,7 +913,7 @@ async def test_validate_approved_revision_reraises_cancellation() -> None:
         )
 
 
-async def test_stale_approval_terminalises_as_hitl_approval_stale() -> None:
+def test_stale_approval_terminalises_as_hitl_approval_stale() -> None:
     """A resume after a governance change raises the stale error, and the
     executor maps it to the terminal ``hitl.approval_stale`` error code."""
     from farna.core.pipeline_engine.executor_parts.streaming import StreamingMixin
