@@ -28,6 +28,7 @@ from farna.composition_root.workspace_rules import build_workspace_rules_view
 from farna.core.audit_coverage import audited
 from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.first_run.reference_stack_wizard import (
+    ReferenceStackBindings,
     ReferenceStackPreflight,
     ReferenceStackReceipt,
     ReferenceStackRunRefusedError,
@@ -251,8 +252,7 @@ async def run_reference_stack_endpoint(
                 source_host=source_host_port,
                 tracker_author=tracker_author,
                 environment_profile_id=environment_profile_id,
-                tracker_binding=tracker_binding,
-                source_host_binding=source_host_binding,
+                bindings=ReferenceStackBindings(tracker=tracker_binding, source_host=source_host_binding),
             )
     except ReferenceStackRunRefusedError as exc:
         raise _refused_http_error(exc) from exc

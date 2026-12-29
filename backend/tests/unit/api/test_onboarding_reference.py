@@ -1858,8 +1858,7 @@ async def test_execute_reference_stack_run_canonicalises_ticket_ref_before_looku
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
         )
 
     assert result is receipt
@@ -1895,8 +1894,7 @@ async def test_execute_reference_stack_run_replays_a_completed_delivery() -> Non
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
             manifest=_loader_manifest(),
         )
 
@@ -1938,8 +1936,7 @@ async def test_execute_reference_stack_run_resumes_a_pending_delivery() -> None:
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
             manifest=_loader_manifest(),
         )
 
@@ -1972,8 +1969,7 @@ async def test_execute_reference_stack_run_refuses_a_completed_delivery_without_
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
             manifest=_loader_manifest(),
         )
     assert excinfo.value.code == "first_run.reference_stack.receipt_unavailable"
@@ -2004,8 +2000,7 @@ async def test_execute_reference_stack_run_reports_a_live_lease_pending_delivery
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
             manifest=_loader_manifest(),
         )
     assert excinfo.value.code == "first_run.reference_stack.delivery_pending"
@@ -2038,8 +2033,7 @@ async def test_execute_reference_stack_run_terminalises_a_new_run_when_delivery_
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
             manifest=_loader_manifest(),
         )
     assert excinfo.value.code == "first_run.reference_stack.delivery_pending"
@@ -2076,8 +2070,7 @@ async def test_execute_reference_stack_run_creates_and_executes_a_new_run() -> N
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
         )
 
     assert result is receipt
@@ -2121,8 +2114,7 @@ async def test_execute_reference_stack_run_terminalises_a_failed_delivery() -> N
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
         )
     assert terminalise.await_args.kwargs["run_id"] == created_run_id
     assert terminalise.await_args.kwargs["status"] == "failed"
@@ -2180,8 +2172,7 @@ async def test_execute_reference_stack_run_keeps_original_error_when_terminalise
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
             manifest=_loader_manifest(),
         )
     assert terminalise.await_count == 1
@@ -2218,8 +2209,7 @@ async def test_execute_reference_stack_run_refuses_invalid_input_before_any_writ
             source_host=MagicMock(),
             tracker_author="linear",
             environment_profile_id=uuid.uuid4(),
-            tracker_binding=object(),
-            source_host_binding=object(),
+            bindings=reference_stack.ReferenceStackBindings(tracker=object(), source_host=object()),
         )
     assert excinfo.value.code == "first_run.reference_stack.invalid_input"
     assert excinfo.value.remedy

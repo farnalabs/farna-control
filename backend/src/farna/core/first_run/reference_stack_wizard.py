@@ -1575,6 +1575,14 @@ async def _execute_and_terminalise_wizard_run(
     )
 
 
+@dataclass(frozen=True)
+class ReferenceStackBindings:
+    """Configured tracker and source-host bindings for a wizard run."""
+
+    tracker: Any
+    source_host: Any
+
+
 async def execute_reference_stack_run(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -1588,8 +1596,7 @@ async def execute_reference_stack_run(
     source_host: SourceHostPort,
     tracker_author: str,
     environment_profile_id: uuid.UUID,
-    tracker_binding: Any,
-    source_host_binding: Any,
+    bindings: ReferenceStackBindings,
     manifest: VersionManifest | None = None,
 ) -> ReferenceStackReceipt:
     """Execute or replay the one governed ticket-to-PR run for the wizard."""
@@ -1621,8 +1628,8 @@ async def execute_reference_stack_run(
             repository=normalised_repository,
             stack_tuple=resolved_manifest.reference_stack.stack_tuple,
             environment_profile_id=environment_profile_id,
-            tracker_binding=tracker_binding,
-            source_host_binding=source_host_binding,
+            tracker_binding=bindings.tracker,
+            source_host_binding=bindings.source_host,
             existing_status=existing_status,
             existing_first_run_id=existing_first_run_id,
         )
@@ -1657,6 +1664,7 @@ __all__ = [
     "ConnectionsFacts",
     "ExecutionEnvironmentFacts",
     "ModelRoutingFacts",
+    "ReferenceStackBindings",
     "ReferenceStackPolicyDecision",
     "ReferenceStackPreflight",
     "ReferenceStackReceipt",

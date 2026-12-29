@@ -10,7 +10,7 @@
       </p>
     </div>
 
-    <p class="sr-only" role="status" aria-live="polite" data-testid="reference-stack-announcement">{{ announcement }}</p>
+    <output class="sr-only" aria-live="polite" data-testid="reference-stack-announcement">{{ announcement }}</output>
 
     <div v-if="loading" class="space-y-2" data-testid="reference-stack-wizard-loading">
       <SkeletonBlock height-class="h-10 w-full" />
