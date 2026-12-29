@@ -147,3 +147,23 @@ def test_checked_features_cannot_leave_unchecked_items():
         if any(str(item).startswith(_UNCHECKED) for item in behaviours):
             contradictory.append(f"  {feat} -> status: covered but behaviour unchecked")
     assert not contradictory, "feature with unchecked behaviour items cannot claim 'status: covered':\n" + "\n".join(contradictory)
+
+
+def test_feat_pipelines_release_channel_claim_is_honest():
+    """``feat-pipelines`` must not claim a trigger can bind to a release channel.
+
+    No trigger fire path calls the release-channel resolver and the trigger
+    write gate rejects ``release_channel`` as an unrecognised ``config_json``
+    key, so the checklist line must state the channel is a snapshot tag with an
+    unwired resolver hook and that triggers pin a concrete ``snapshot_id``.
+    """
+    features = _load_features()
+    behaviours = [str(item) for item in features["feat-pipelines"].get("behaviours") or []]
+    joined = "\n".join(behaviours)
+    assert "release_channel support allows triggers to bind" not in joined
+    channel_items = [item for item in behaviours if "release_channel" in item]
+    assert channel_items, "feat-pipelines must document its release-channel surface"
+    for item in channel_items:
+        assert "no trigger fire path" in item
+        assert "rejects release_channel" in item
+        assert "snapshot_id" in item
