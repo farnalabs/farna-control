@@ -66,6 +66,8 @@ from farna.settings import Settings
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "EVENT_CORRECTION_ESCALATED",
+    "VERDICT_BUDGET_EXHAUSTED",
     "evasion_drift_indicator",
     "json_int_field",
     "json_text_field",
@@ -103,8 +105,8 @@ _AI_CORRECTION_HANDLER_TYPES = ("ai_correction", "ai_correction_with_human_revie
 # The correction-escalation audit event whose payload carries a ``verdict``
 # field. A verdict of ``budget_exhausted`` is the specific budget-exhausted
 # signal (mirrors correction.EVENT_CORRECTION_ESCALATED).
-_EVENT_CORRECTION_ESCALATED = "guardrail.correction_escalated"
-_VERDICT_BUDGET_EXHAUSTED = "budget_exhausted"
+EVENT_CORRECTION_ESCALATED = "guardrail.correction_escalated"
+VERDICT_BUDGET_EXHAUSTED = "budget_exhausted"
 
 # Fixed note strings — the advisory-only contract is surfaced on every rate so
 # no consumer can mistake a scorecard metric for a gate (S1192).
@@ -264,10 +266,10 @@ def _build_budget_exhausted_stmt(
     """
     return sa.select(sa.func.count()).where(
         AuditEvent.organisation_id == org_id,
-        AuditEvent.event_type == _EVENT_CORRECTION_ESCALATED,
+        AuditEvent.event_type == EVENT_CORRECTION_ESCALATED,
         AuditEvent.created_at >= date_from,
         AuditEvent.created_at <= date_to,
-        _json_text(AuditEvent.payload_json, "verdict", dialect) == _VERDICT_BUDGET_EXHAUSTED,
+        _json_text(AuditEvent.payload_json, "verdict", dialect) == VERDICT_BUDGET_EXHAUSTED,
     )
 
 
