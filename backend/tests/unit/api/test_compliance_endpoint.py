@@ -64,6 +64,7 @@ _NEEDED_TABLES = {
     "hitl_claims",
     "audit_events",
     "audit_chain_heads",
+    "release_evidence_records",
 }
 
 _ROUTE_PATH = "/api/v1/compliance/evidence-index"
