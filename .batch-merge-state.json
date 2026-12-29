@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "fe08bd0e0522f3b07355dd8f4c2ce99b60bf2e0f",
+  "batch_head_sha": "a5df236096f1dfaecf45722baff91d6d02d78460",
   "batch_id": "1798574008-26b50bbe",
   "branch": "batch/1798574008-26b50bbe",
   "checkpointed_at": "2026-12-29T19:53:42Z",
@@ -220,13 +220,7 @@
       ],
       "number": 4942,
       "title": "feat(FAR-2947): Add migration 0412 to deduplicate personal assistant context sources and enforce the partial unique inde"
-    }
-  ],
-  "options": {
-    "batch_size": 25,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-2085-action-descriptor",
       "head_sha": "123cc54f1709e481eae5be0d3077a515a471913a",
@@ -240,7 +234,13 @@
       ],
       "number": 4943,
       "title": "feat(FAR-2085): canonical action descriptor and runtime-adapter table for loop guardrails"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 25,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3175-hitl-review-card-spec",
       "head_sha": "03d0a00a4ebfde62d49164b0974743e7cde3ee86",
@@ -406,6 +406,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T20:30:26Z",
+  "updated_at": "2026-12-29T20:35:17Z",
   "version": 1
 }
