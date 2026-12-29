@@ -389,7 +389,7 @@ async def _analyze_preflight_bundle(
     primitive: LibraryPrimitive,
     bundle: dict[str, Any],
     *,
-    secret_use_allowed: bool | None,
+    secret_use_allowed: bool,
 ) -> tuple[list[PreflightIssue], list[SlugCollision], list[str], list[dict[str, Any]], ModelBackendRequirement | None]:
     issues: list[PreflightIssue] = []
     nodes = _graph_nodes(bundle)

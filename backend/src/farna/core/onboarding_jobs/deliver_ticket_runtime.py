@@ -341,7 +341,7 @@ async def _declared_backend_id(
     agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.id == agent_id))).scalar_one_or_none()
     if agent is None or agent.model_backend_id is None:
         return None
-    declared = (
+    declared: ModelBackend | None = (
         await session.execute(
             select(ModelBackend).where(
                 ModelBackend.organisation_id == org_id,
