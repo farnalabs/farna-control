@@ -303,6 +303,18 @@ async def create_provider(session: AsyncSession, **config: Unpack[CreateProvider
     return provider
 
 
+async def _revoke_on_trust_change(session: AsyncSession, provider: SsoProvider, trust_changed: bool) -> dict[str, list[str]]:
+    return await _revoke_privileged_links(session, provider) if trust_changed else {}
+
+
+def _identity_trust_changed(provider: SsoProvider, updates: dict[str, str | bool | list[str] | None]) -> bool:
+    """Whether *updates* changes a trust field of *provider*.
+
+    An edit form resends unchanged values; an empty string and NULL are the same.
+    """
+    return any(field in updates and (updates[field] or None) != (getattr(provider, field) or None) for field in _IDENTITY_TRUST_FIELDS)
+
+
 async def update_provider(
     session: AsyncSession,
     provider_id: uuid.UUID,
@@ -353,8 +365,7 @@ async def update_provider(
         provider.client_secret = encrypted_client_secret
 
     filtered = {k: v for k, v in updates.items() if k in _UPDATABLE_SSO_FIELDS}
-    # An edit form resends unchanged values; an empty string and NULL are the same.
-    trust_changed = any(field in filtered and (filtered[field] or None) != (getattr(provider, field) or None) for field in _IDENTITY_TRUST_FIELDS)
+    trust_changed = _identity_trust_changed(provider, filtered)
     apply_updates(provider, filtered)
 
     await session.flush()
@@ -364,7 +375,7 @@ async def update_provider(
     # (_provider_response) read a populated `updated_at` instead of raising a
     # pydantic ValidationError -> HTTP 422 "Data validation failed.".
     await session.refresh(provider)
-    revoked = await _revoke_privileged_links(session, provider) if trust_changed else {}
+    revoked = await _revoke_on_trust_change(session, provider, trust_changed)
 
     try:
         await append_audit_event(
