@@ -10,150 +10,14 @@
   "continuation_run_id": "74a2a9b9-53ca-4849-8ec8-d5469b273b3b",
   "created_at": "2026-12-29T16:09:33Z",
   "deterministic_repair": {
-    "at": "2026-12-29T18:43:08Z",
-    "attempt": 2,
-    "attempted_transforms": [
-      "ruff"
-    ],
+    "at": "2026-12-29T19:11:19Z",
+    "attempt": 3,
+    "attempted_transforms": [],
     "changed_paths": [],
-    "commands": [
-      {
-        "args": [
-          "ruff",
-          "--version"
-        ],
-        "detail": "ruff: not found",
-        "returncode": 127,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "python3",
-          "-m",
-          "ruff",
-          "--version"
-        ],
-        "detail": "/usr/local/bin/python3: No module named ruff",
-        "returncode": 1,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "uvx",
-          "--version"
-        ],
-        "detail": "uvx 0.12.21 (x86_64-unknown-linux-gnu)",
-        "returncode": 0,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "uvx",
-          "ruff@0.15.18",
-          "--version"
-        ],
-        "detail": "ruff 0.15.18\nDownloading ruff (11.0MiB)\n Downloaded ruff\nInstalled 1 package in 1ms",
-        "returncode": 0,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "uvx",
-          "ruff@0.15.18",
-          "check",
-          "--fix",
-          ".vulture_whitelist.py",
-          "backend/src/farna/api/db_error_handling.py",
-          "backend/src/farna/api/dependencies.py",
-          "backend/src/farna/api/main.py",
-          "backend/src/farna/api/mcp_server.py",
-          "backend/src/farna/api/mcp_tools/pipelines.py",
-          "backend/src/farna/api/mcp_tools/runs.py",
-          "backend/src/farna/api/middleware/csrf.py",
-          "backend/src/farna/api/middleware/rate_limiter.py",
-          "backend/src/farna/api/middleware/sensitive_mask.py",
-          "backend/src/farna/api/routes/activity_reports.py",
-          "backend/src/farna/api/routes/admin_scim_clients.py",
-          "backend/src/farna/api/routes/admin_scim_sync.py",
-          "backend/src/farna/api/routes/agents.py",
-          "backend/src/farna/api/routes/air_gap.py",
-          "backend/src/farna/api/routes/analytics.py",
-          "backend/src/farna/api/routes/compliance.py",
-          "backend/src/farna/api/routes/composite_templates.py",
-          "backend/src/farna/api/routes/connectors.py",
-          "backend/src/farna/api/routes/feedback.py",
-          "backend/src/farna/api/routes/onboarding.py",
-          "backend/src/farna/api/routes/pipelines.py",
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/api/routes/schemas.py",
-          "backend/src/farna/api/routes/scim_oauth.py",
-          "backend/src/farna/api/routes/slack.py",
-          "backend/src/farna/api/routes/triggers.py",
-          "backend/src/farna/api/routes/variant_batches.py",
-          "backend/src/farna/api/routes/variants.py",
-          "backend/src/farna/api/routes/webhooks.py",
-          "backend/src/farna/api/routes/workspace_rules.py",
-          "backend/src/farna/api/scim/rejected_writes.py",
-          "backend/src/farna/api/services/run_application.py",
-          "backend/src/farna/auth/dependencies.py",
-          "backend/src/farna/auth/permissions.py",
-          "backend/src/farna/auth/scim_auth.py"
-        ],
-        "detail": "All checks passed!\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-        "returncode": 0,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "uvx",
-          "ruff@0.15.18",
-          "format",
-          ".vulture_whitelist.py",
-          "backend/src/farna/api/db_error_handling.py",
-          "backend/src/farna/api/dependencies.py",
-          "backend/src/farna/api/main.py",
-          "backend/src/farna/api/mcp_server.py",
-          "backend/src/farna/api/mcp_tools/pipelines.py",
-          "backend/src/farna/api/mcp_tools/runs.py",
-          "backend/src/farna/api/middleware/csrf.py",
-          "backend/src/farna/api/middleware/rate_limiter.py",
-          "backend/src/farna/api/middleware/sensitive_mask.py",
-          "backend/src/farna/api/routes/activity_reports.py",
-          "backend/src/farna/api/routes/admin_scim_clients.py",
-          "backend/src/farna/api/routes/admin_scim_sync.py",
-          "backend/src/farna/api/routes/agents.py",
-          "backend/src/farna/api/routes/air_gap.py",
-          "backend/src/farna/api/routes/analytics.py",
-          "backend/src/farna/api/routes/compliance.py",
-          "backend/src/farna/api/routes/composite_templates.py",
-          "backend/src/farna/api/routes/connectors.py",
-          "backend/src/farna/api/routes/feedback.py",
-          "backend/src/farna/api/routes/onboarding.py",
-          "backend/src/farna/api/routes/pipelines.py",
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/api/routes/schemas.py",
-          "backend/src/farna/api/routes/scim_oauth.py",
-          "backend/src/farna/api/routes/slack.py",
-          "backend/src/farna/api/routes/triggers.py",
-          "backend/src/farna/api/routes/variant_batches.py",
-          "backend/src/farna/api/routes/variants.py",
-          "backend/src/farna/api/routes/webhooks.py",
-          "backend/src/farna/api/routes/workspace_rules.py",
-          "backend/src/farna/api/scim/rejected_writes.py",
-          "backend/src/farna/api/services/run_application.py",
-          "backend/src/farna/auth/dependencies.py",
-          "backend/src/farna/auth/permissions.py",
-          "backend/src/farna/auth/scim_auth.py",
-          "backend/src/farna/auth/scim_oauth.py"
-        ],
-        "detail": "247 files left unchanged\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-        "returncode": 0,
-        "timed_out": false
-      }
-    ],
-    "outcome": "unchanged",
-    "reason": "deterministic transforms produced no changes",
-    "run_id": 52587975291,
+    "commands": [],
+    "outcome": "inapplicable",
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: integration shard 1/4')",
+    "run_id": 52589309235,
     "status": "fallback",
     "transforms": []
   },
@@ -622,8 +486,26 @@
     }
   ],
   "repair_commit": "88cd4bee68538564e328c1ebc2f25ba9c0b6f419",
+  "repair_retries": {
+    "52589309235::job:Validation: backend non-unit suites": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "txt`:\\n\\n- `ADDED backend/src/farna/core/library_service/onboarding_deliver_ticket.py: not in the base baseline`\\n- `ADDED backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py: not in the base baseline`\\n\\nBoth files exist at the base revision and contain zero case-insensitive `modulo` occurrences in the working tree; the two stale count lines were added earlier by PR #4939 and became unnecessary after the prior repair replaced `\\\"modulo\\\"` with `BUILTIN_TRUST_SOURCE`. The ratchet compares baseline contents, so the only fix is removing those two lines from `brand_consistency_baseline.txt`, which is a forbidden baseline path (and would be rejected as `repair_failed_forbidden_paths`). No product-code or test change can satisfy this guard.\",\"time\":{\"start\":1798571895664,\"end\":1798571896717}}}\n{\"type\":\"step_finish\",\"timestamp\":1798571896799,\"sessionID\":\"ses_d3cc650c5ffe25jvBXoWX8PBoO\",\"part\":{\"id\":\"prt_2c33d2f93001QE1q1bAI02EtbQ\",\"reason\":\"stop\",\"messageID\":\"msg_2c33d1772001VvMr6QUf55kEQ7\",\"sessionID\":\"ses_d3cc650c5ffe25jvBXoWX8PBoO\",\"type\":\"step-finish\",\"tokens\":{\"total\":98140,\"input\":306,\"output\":239,\"reasoning\":315,\"cache\":{\"write\":0,\"read\":97280}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend non-unit suites",
+      "last_failure_at": "2026-12-29T19:18:16Z",
+      "last_reason": "repair_failed_empty_diff",
+      "run_id": 52589309235,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52589309235,
-  "updated_at": "2026-12-29T19:10:31Z",
+  "updated_at": "2026-12-29T19:18:16Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4962,
   "version": 1
