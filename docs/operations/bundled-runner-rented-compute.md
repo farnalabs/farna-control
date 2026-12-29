@@ -228,8 +228,8 @@ remote endpoint:
    (Docker)”** profile (llm mode with a stub model backend, or script
    mode). Watch on the VM:
    - the workspace container appears on the internal `farna-runner-mediated`
-     network (or `modulo-runner-workspace` only when mediation is explicitly
-     unmediated) with the hardening config (read-only rootfs, dropped caps,
+     network (or the unmediated workspace bridge only when mediation is
+     explicitly unmediated) with the hardening config (read-only rootfs, dropped caps,
      uid 1001), and reaches public destinations only through the mediator;
    - live output streams mid-exec;
    - `output.json` is collected;
@@ -371,7 +371,7 @@ mediation on that engine:
   that engine, with the broker origin reachable from the mediator. A missing or
   unhealthy mediator fails closed with `egress.mediator_unavailable`; the
   explicit `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` opt-out restores
-  unmediated `modulo-runner-workspace` bridging and is not bounded egress.
+  unmediated workspace bridging and is not bounded egress.
   The per-profile `network_policy: none` opt-in remains `--network=none`.
 - The **Kubernetes tier (T3 — provider shipped, FAR-1051)** remains the
   cluster-native bounded answer: run Farna Control's runner on your cluster and

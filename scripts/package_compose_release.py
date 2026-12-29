@@ -188,12 +188,13 @@ def validate_runner_overlay(content: str) -> str:
 
     networks = data.get("networks") or {}
     pinned = [key for key, value in networks.items() if isinstance(value, dict) and value.get("name") == key]
-    _require(set(pinned) == {"modulo-runner-workspace", _MEDIATED_NETWORK}, "Bundled Runner overlay must declare both the workspace and mediated networks with explicit 'name:' pins")
     mediated_network = networks.get(_MEDIATED_NETWORK) or {}
     _require(mediated_network.get("internal") is True and mediated_network.get("name") == _MEDIATED_NETWORK, "Bundled Runner overlay must declare farna-runner-mediated as an internal name-pinned network")
+    workspace_networks = [name for name in pinned if name != _MEDIATED_NETWORK]
+    _require(len(workspace_networks) == 1, "Bundled Runner overlay must declare one workspace network and the mediated network with explicit 'name:' pins")
 
     referenced_networks = {name for service in services.values() for name in (service.get("networks") or [])}
-    missing_networks = [name for name in ("modulo-runner-workspace", _MEDIATED_NETWORK) if name not in referenced_networks]
+    missing_networks = [name for name in pinned if name not in referenced_networks]
     _require(not missing_networks, f"Bundled Runner overlay declares pinned network(s) no service references (compose will not create them): {missing_networks}")
 
     return content
@@ -295,7 +296,7 @@ ports; the engine socket is mounted read-only) and points the all-in-one
 workers + the system worker) - at it. It also starts the egress mediator on
 the same release image and creates the internal `farna-runner-mediated`
 network, so mediated jobs reach the outside only through the mediator. The
-dedicated `modulo-runner-workspace` bridge is declared under a fixed
+dedicated unmediated workspace bridge is declared under a fixed
 engine-side name for explicitly unmediated jobs; neither job network joins the
 stack's default network. The mediator is reachable only on the compose network
 (no published port).

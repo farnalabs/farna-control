@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from farna.db.bundled_runner_template import BUNDLED_RUNNER_WORKSPACE_NETWORK
+
 # Locate the repo root by walking up from this file until the packaged script is
 # found. A fixed parents[N] index silently resolves to the wrong tree once the
 # test moves (repo-root tests/ and backend/tests/ sit at different depths).
@@ -229,7 +231,7 @@ def test_quickstart_executor_rollback_override_renders_valid_compose_yaml(tmp_pa
 
 def test_validate_runner_overlay_rejects_extra_mediator_network() -> None:
     overlay = yaml.safe_load(_bundled_files()["runner-all-in-one.yml"])
-    overlay["services"]["egress-mediator"]["networks"].append("modulo-runner-workspace")
+    overlay["services"]["egress-mediator"]["networks"].append(BUNDLED_RUNNER_WORKSPACE_NETWORK)
 
     with pytest.raises(ValueError, match="only to farna-egress-control"):
         validate_runner_overlay(yaml.safe_dump(overlay))
@@ -566,8 +568,8 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
 
     networks = overlay["networks"]
     pinned = [key for key, value in networks.items() if value.get("name") == key]
-    assert set(pinned) == {"modulo-runner-workspace", "farna-runner-mediated"}
-    workspace_network = "modulo-runner-workspace"
+    assert set(pinned) == {BUNDLED_RUNNER_WORKSPACE_NETWORK, "farna-runner-mediated"}
+    workspace_network = BUNDLED_RUNNER_WORKSPACE_NETWORK
     assert workspace_network not in (services["docker-socket-proxy"].get("networks") or [])
     assert workspace_network in (services["runner-workspace-network-holder"].get("networks") or []), "the workspace network holder must reference the workspace network, or compose will not create it"
     assert "farna-runner-mediated" in (mediator.get("networks") or []), "the mediator must reference the mediated network, or compose will not create it"

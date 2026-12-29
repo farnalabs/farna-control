@@ -240,7 +240,7 @@ DigitalOcean steps.
    `deploy/compose/runner.yml` in front of the engine, with the socket mounted
    read-only and no host-published ports facing the public interface. Create
    the internal `farna-runner-mediated` network (with `Internal: true`) and the
-   `modulo-runner-workspace` bridge exactly as in Step 3 of
+   unmediated workspace bridge exactly as in Step 3 of
    `docs/operations/bundled-runner-rented-compute.md`. That step also explains
    how to run the egress mediator on the Droplet attached to the internal
    network with the `egress-mediator` alias, reachable by the control plane at

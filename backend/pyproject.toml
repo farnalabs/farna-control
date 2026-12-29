@@ -576,6 +576,8 @@ testpaths = ["tests"]
 addopts = "-q -m 'not awaiting-implementation and not runtime_provider_conformance'"
 markers = [
     "integration: marks tests as integration tests (require Postgres)",
+    "transport_allow_live_http: allow a test to make real unmocked HTTP calls under the strict transport policy (FAR-2702)",
+    "transport_exempt_write_headers: exempt a test from the strict transport write-header requirement (FAR-2702)",
     "e2e: marks tests as end-to-end (require browser + running app)",
     "slow: marks tests as slow",
     "awaiting-implementation: marks scenarios that define desired behaviour not yet delivered",

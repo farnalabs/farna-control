@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from farna.core.provenance import PROVENANCE_OBSERVED
 from farna.db.background import background_session
 from farna.db.crud.observation_capture import capture_record
 
@@ -19,7 +20,6 @@ STATUS_SUCCEEDED = "succeeded"
 STATUS_FAILED = "failed"
 STATUS_INTERRUPTED = "interrupted"
 
-_PROVENANCE_OBSERVED = "observed"
 _FIRST_ERROR_STATUS = 400
 _MAX_JSON_BYTES = 2 * 1024 * 1024
 _MAX_EVENT_LINE_BYTES = 512 * 1024
@@ -155,7 +155,7 @@ class ModelCallRecorder:
             "started_at": self._started_at.isoformat(),
             "ended_at": datetime.now(UTC).isoformat(),
             "duration_ms": max(0, int((time.monotonic() - self._started) * 1000)),
-            "provenance": _PROVENANCE_OBSERVED,
+            "provenance": PROVENANCE_OBSERVED,
         }
         if self._node_id:
             payload["node_id"] = self._node_id
@@ -163,7 +163,7 @@ class ModelCallRecorder:
             payload.update(self._observer.tokens)
             if self._observer.served_model_id is not None:
                 payload["served_model_id"] = self._observer.served_model_id
-                payload["model_identity_provenance"] = _PROVENANCE_OBSERVED
+                payload["model_identity_provenance"] = PROVENANCE_OBSERVED
         return payload
 
 

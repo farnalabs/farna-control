@@ -2341,7 +2341,7 @@ async def test_run_bundled_runner_node_mediated_refuses_loop_intercept(patch_nod
     monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
     probe = AsyncMock()
     monkeypatch.setattr(runner_dispatch, "assert_mediator_available", probe)
-    bridge = AsyncMock(return_value="python3 /home/user/modulo_bridge.py")
+    bridge = AsyncMock(return_value="python3 /home/user/bridge.py")
     monkeypatch.setattr(runner_dispatch, "_maybe_start_loop_bridge", bridge)
     provider = _FakeProvider()
     config = _config(

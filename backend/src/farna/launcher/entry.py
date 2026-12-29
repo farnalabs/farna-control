@@ -1164,9 +1164,9 @@ def _add_egress_mediator_child(
             gateway,
         )
         return
-    broker_url = f"http://host.docker.internal:{api_port}"
+    broker_url = f"http://host.docker.internal:{api_port}"  # NOSONAR S5332 - loopback host gateway to the local broker inside the mediated egress path
     gateway_host = f"[{gateway}]" if ":" in gateway else gateway
-    mediator_url = f"http://{gateway_host}:{LISTEN_PORT}"
+    mediator_url = f"http://{gateway_host}:{LISTEN_PORT}"  # NOSONAR S5332 - plain HTTP mediator on the internal host-local Docker bridge gateway
     os.environ[EGRESS_BROKER_URL_DOCKER_ENV] = broker_url
     os.environ[EGRESS_MEDIATOR_URL_ENV] = mediator_url
     os.environ[EGRESS_MEDIATOR_PROBE_URL_ENV] = mediator_url

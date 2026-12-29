@@ -268,7 +268,7 @@ def build_mediated_proxy_env(
         egress_policy=mediated.policy,
     )
     authority = urlsplit(mediated.mediator_url).netloc
-    proxy_url = f"http://{quote(issued.run_id, safe='')}:{quote(issued.token, safe='')}@{authority}"
+    proxy_url = f"http://{quote(issued.run_id, safe='')}:{quote(issued.token, safe='')}@{authority}"  # NOSONAR S5332 - internal mediator proxy; the job reaches it only on the mediated network
     env = dict.fromkeys(_PROXY_URL_ENV_NAMES, proxy_url)
     env.update(dict.fromkeys(_NO_PROXY_ENV_NAMES, _NO_PROXY))
     return env

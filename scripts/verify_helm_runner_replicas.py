@@ -76,6 +76,12 @@ _VALUES_ENABLED_FALSE = "  enabled: false"
 _VALUES_IMAGE = "  image:"
 _VALUES_PULL_POLICY_NEVER = "    pullPolicy: Never"
 _VALUES_ENV = "  env:"
+
+# The Helm kind rehearsal proves runner replicas/capacity over a dedicated workspace
+# bridge without a cluster egress mediator, so the runner workloads explicitly opt
+# out of mediated Docker egress (the fail-closed default would otherwise refuse
+# the proof workspace network).
+_EGRESS_MEDIATION_ENV_LINE = '    FARNA_CONTROL_EGRESS_MEDIATION: "unmediated"'
 _ROLLOUT_TIMEOUT_240S = "--timeout=240s"
 _LOG_TAIL_100 = "--tail=100"
 _NODEPORT_SERVICE_TYPE = "  type: NodePort\n"
@@ -744,6 +750,7 @@ def render_chart_values(
             '    SAQ_AUTH_USERNAME: "proof"',
             f"    SAQ_AUTH_PASSWORD: {json.dumps(secrets.saq_password)}",
             *_common_env_block(docker_host, options.machine_id),
+            _EGRESS_MEDIATION_ENV_LINE,
         ]
     )
     for key, value in sorted((options.extra_backend_env or {}).items()):
@@ -774,6 +781,7 @@ def render_chart_values(
             _VALUES_PULL_POLICY_NEVER,
             _VALUES_ENV,
             *_common_env_block(docker_host, options.machine_id),
+            _EGRESS_MEDIATION_ENV_LINE,
             f"    SAQ_WORKER_CONCURRENCY: {json.dumps(options.worker_concurrency)}",
             "saqSystem:",
             _VALUES_REPLICA_COUNT_ONE,
@@ -783,6 +791,7 @@ def render_chart_values(
             _VALUES_PULL_POLICY_NEVER,
             _VALUES_ENV,
             *_common_env_block(docker_host, options.machine_id),
+            _EGRESS_MEDIATION_ENV_LINE,
             "frontend:",
             _VALUES_REPLICA_COUNT_ONE,
             _VALUES_IMAGE,

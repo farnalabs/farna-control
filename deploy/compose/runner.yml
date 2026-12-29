@@ -22,8 +22,8 @@
 #      and the private mediator/broker control network (FAR-3369). Mediated jobs
 #      attach only to farna-runner-mediated and reach the outside through
 #      egress-mediator; the mediator reaches the broker over
-#      farna-egress-control. The bridge network modulo-runner-workspace remains
-#      the explicit unmediated opt-out and is declared + referenced by the
+#      farna-egress-control. The unmediated workspace bridge remains
+#      the explicit opt-out and is declared + referenced by the
 #      holder service because `--profile` never creates unreferenced networks.
 #   4. egress-mediator — the forward proxy for mediated job egress, attached
 #      only to farna-runner-mediated and farna-egress-control.

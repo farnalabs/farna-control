@@ -375,39 +375,62 @@ class EgressMediator:
         upstream: tuple[asyncio.StreamReader, asyncio.StreamWriter],
     ) -> None:
         loop = asyncio.get_running_loop()
-        last_activity = loop.time()
+        activity = [loop.time()]
 
         def _touch() -> None:
-            nonlocal last_activity
-            last_activity = loop.time()
+            activity[0] = loop.time()
 
         upload = asyncio.create_task(_copy(client[0], upstream[1], _touch))
         download = asyncio.create_task(_copy(upstream[0], client[1], _touch))
         pending: set[asyncio.Task[None]] = {upload, download}
         reported: set[asyncio.Task[None]] = set()
         try:
-            while pending:
-                remaining = last_activity + self._limits.idle_seconds - loop.time()
-                if remaining <= 0:
-                    _log.info("egress_mediator.idle_closed")
-                    return
-                done, _ = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
-                if not done:
-                    _log.info("egress_mediator.idle_closed")
-                    return
-                for task in done:
-                    pending.discard(task)
-                    if task.cancelled():
-                        continue
-                    exc = task.exception()
-                    if exc is not None:
-                        reported.add(task)
-                        _log_relay_failure(task, upload, exc)
-                        return
-                    if task is download:
-                        return
+            await _relay_until_done(pending, download, upload, self._limits.idle_seconds, loop, activity, reported)
         finally:
             await _finish_relay(upload, download, reported)
+
+
+async def _relay_until_done(
+    pending: set[asyncio.Task[None]],
+    download: asyncio.Task[None],
+    upload: asyncio.Task[None],
+    idle_seconds: float,
+    loop: asyncio.AbstractEventLoop,
+    activity: list[float],
+    reported: set[asyncio.Task[None]],
+) -> None:
+    while pending:
+        remaining = activity[0] + idle_seconds - loop.time()
+        if remaining <= 0:
+            _log.info("egress_mediator.idle_closed")
+            return
+        done, _ = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            _log.info("egress_mediator.idle_closed")
+            return
+        if _relay_batch_is_terminal(done, pending, download, upload, reported):
+            return
+
+
+def _relay_batch_is_terminal(
+    done: set[asyncio.Task[None]],
+    pending: set[asyncio.Task[None]],
+    download: asyncio.Task[None],
+    upload: asyncio.Task[None],
+    reported: set[asyncio.Task[None]],
+) -> bool:
+    for task in done:
+        pending.discard(task)
+        if task.cancelled():
+            continue
+        exc = task.exception()
+        if exc is not None:
+            reported.add(task)
+            _log_relay_failure(task, upload, exc)
+            return True
+        if task is download:
+            return True
+    return False
 
 
 def _log_relay_failure(task: asyncio.Task[None], upload: asyncio.Task[None], exc: BaseException) -> None:

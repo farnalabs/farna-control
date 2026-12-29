@@ -211,6 +211,7 @@ async def test_mediation_model_call_traverses_broker_with_observed_metadata(
     reset_default_egress_broker()
 
 
+@pytest.mark.transport_allow_live_http
 async def test_model_call_traverses_real_mediator_into_broker_and_postgres(
     db_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
@@ -351,6 +352,7 @@ async def test_model_call_traverses_real_mediator_into_broker_and_postgres(
     assert _PROMPT_MARKER not in serialized
 
 
+@pytest.mark.transport_allow_live_http
 async def test_disallowed_destination_is_denied_by_real_mediator() -> None:
     broker = EgressTokenBroker(signing_key="integration-general-egress-key")
     mediator = EgressMediator(broker=broker, broker_origin="http://127.0.0.1:1")
@@ -402,6 +404,7 @@ def test_unmediated_workspace_path_is_refused_with_named_code() -> None:
     assert exc_info.value.error_code == ERROR_CODE_UNMEDIATED_PATH
 
 
+@pytest.mark.transport_allow_live_http
 async def test_missing_mediator_is_refused_with_named_code() -> None:
     probe_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     probe_socket.bind(("127.0.0.1", 0))

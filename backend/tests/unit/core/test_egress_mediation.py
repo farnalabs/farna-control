@@ -43,6 +43,7 @@ from farna.core.egress_mediation import (
     mediated_egress_for_workspace,
     mediated_network_name,
 )
+from farna.db.bundled_runner_template import BUNDLED_RUNNER_WORKSPACE_NETWORK
 
 _MEDIATION_ENV_VARS = (
     EGRESS_MEDIATION_ENV,
@@ -203,7 +204,7 @@ def test_mediator_base_url_refuses_malformed_values(monkeypatch: pytest.MonkeyPa
             egress_policy="outbound",
             allowlist_json=None,
             workspace_network=None,
-            default_workspace_network="modulo-runner-workspace",
+            default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
         )
     assert exc_info.value.error_code == "egress.mediation_misconfigured"
 
@@ -214,7 +215,7 @@ def test_mediator_base_url_default_trims_slash_and_probe_override(monkeypatch: p
         egress_policy="outbound",
         allowlist_json=None,
         workspace_network=None,
-        default_workspace_network="modulo-runner-workspace",
+        default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
     )
     assert default is not None
     assert default.mediator_url == DEFAULT_MEDIATOR_URL
@@ -227,7 +228,7 @@ def test_mediator_base_url_default_trims_slash_and_probe_override(monkeypatch: p
         egress_policy="outbound",
         allowlist_json=None,
         workspace_network=None,
-        default_workspace_network="modulo-runner-workspace",
+        default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
     )
     assert custom is not None
     assert custom.mediator_url == "http://mediator.internal:9999"
@@ -252,7 +253,7 @@ def _selected_workspace(allowlist_json: str | None, **kwargs: Any) -> Any:
         "egress_policy": "selected",
         "allowlist_json": allowlist_json,
         "workspace_network": None,
-        "default_workspace_network": "modulo-runner-workspace",
+        "default_workspace_network": BUNDLED_RUNNER_WORKSPACE_NETWORK,
     }
     defaults.update(kwargs)
     return mediated_egress_for_workspace(**defaults)
@@ -274,7 +275,7 @@ def test_outbound_policy_seals_without_allowlist() -> None:
         egress_policy="outbound",
         allowlist_json=None,
         workspace_network=None,
-        default_workspace_network="modulo-runner-workspace",
+        default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
     )
     assert mediated is not None
     assert mediated.policy == SealedEgressPolicy(mode=SEALED_EGRESS_OUTBOUND)
@@ -326,7 +327,7 @@ def test_policy_none_returns_unmediated() -> None:
             egress_policy="none",
             allowlist_json=None,
             workspace_network=None,
-            default_workspace_network="modulo-runner-workspace",
+            default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
         )
         is None
     )
@@ -339,7 +340,7 @@ def test_broker_disabled_returns_unmediated_for_outbound() -> None:
             egress_policy="outbound",
             allowlist_json=None,
             workspace_network=None,
-            default_workspace_network="modulo-runner-workspace",
+            default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
         )
         is None
     )
@@ -358,7 +359,7 @@ def test_unmediated_mode_returns_none_for_outbound_and_refuses_selected(monkeypa
             egress_policy="outbound",
             allowlist_json=None,
             workspace_network=None,
-            default_workspace_network="modulo-runner-workspace",
+            default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
         )
         is None
     )
@@ -368,7 +369,7 @@ def test_unmediated_mode_returns_none_for_outbound_and_refuses_selected(monkeypa
 
 @pytest.mark.parametrize(
     "workspace_network",
-    [None, "", "modulo-runner-workspace", DEFAULT_MEDIATED_NETWORK],
+    [None, "", BUNDLED_RUNNER_WORKSPACE_NETWORK, DEFAULT_MEDIATED_NETWORK],
     ids=["none", "blank", "tier-default", "mediated-network"],
 )
 def test_mediated_workspace_accepts_default_and_mediated_network_names(workspace_network: str | None) -> None:
@@ -377,7 +378,7 @@ def test_mediated_workspace_accepts_default_and_mediated_network_names(workspace
         egress_policy="outbound",
         allowlist_json=None,
         workspace_network=workspace_network,
-        default_workspace_network="modulo-runner-workspace",
+        default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
     )
     assert mediated is not None
     assert mediated.network == DEFAULT_MEDIATED_NETWORK
@@ -390,7 +391,7 @@ def test_mediated_workspace_refuses_custom_network(monkeypatch: pytest.MonkeyPat
         egress_policy="outbound",
         allowlist_json=None,
         workspace_network="custom-mediated",
-        default_workspace_network="modulo-runner-workspace",
+        default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
     )
     assert mediated is not None
     assert mediated.network == "custom-mediated"
@@ -400,7 +401,7 @@ def test_mediated_workspace_refuses_custom_network(monkeypatch: pytest.MonkeyPat
             egress_policy="outbound",
             allowlist_json=None,
             workspace_network="some-other-network",
-            default_workspace_network="modulo-runner-workspace",
+            default_workspace_network=BUNDLED_RUNNER_WORKSPACE_NETWORK,
         )
     assert exc_info.value.error_code == "egress.workspace_network_unmediated"
 

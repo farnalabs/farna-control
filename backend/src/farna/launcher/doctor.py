@@ -1191,46 +1191,63 @@ def _runner_mediated_network_probe() -> "WorkspaceNetworkReport":
     return inspect_mediated_network()
 
 
-def _runner_mediator_health_probe(gateway: str) -> bool:
-    import http.client
-    import json
-    import os
+def _mediator_probe_target(explicit: str, gateway: str) -> "tuple[str, bool, int, str] | None":
+    """Resolve the mediator health-probe host, scheme, port and path."""
     from ipaddress import ip_address
     from urllib.parse import urlsplit
 
-    from farna.core.egress_mediation import EGRESS_MEDIATOR_PROBE_URL_ENV, MEDIATOR_HEALTH_PATH, MEDIATOR_SERVICE_NAME
+    from farna.core.egress_mediation import MEDIATOR_HEALTH_PATH
     from farna.core.egress_mediator import LISTEN_PORT
 
-    explicit = os.environ.get(EGRESS_MEDIATOR_PROBE_URL_ENV, "").strip()
     if explicit:
         parsed = urlsplit(explicit)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return False
+            return None
         host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
         https = parsed.scheme == "https"
         port = parsed.port or (443 if https else 80)
         base_path = parsed.path.rstrip("/")
         path = f"{base_path}{MEDIATOR_HEALTH_PATH}" if base_path else MEDIATOR_HEALTH_PATH
-    else:
-        try:
-            address = ip_address(gateway)
-        except ValueError:
-            return False
-        host = f"[{address.compressed}]" if address.version == 6 else address.compressed
-        https = False
-        port = LISTEN_PORT
-        path = MEDIATOR_HEALTH_PATH
+        return host, https, port, path
+    try:
+        address = ip_address(gateway)
+    except ValueError:
+        return None
+    host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    return host, False, LISTEN_PORT, MEDIATOR_HEALTH_PATH
+
+
+def _read_mediator_health(host: str, https: bool, port: int, path: str) -> "tuple[int, object] | None":
+    """Perform one mediator health request; return (status, body) or None on error."""
+    import http.client
+    import json
+
     connection_cls = http.client.HTTPSConnection if https else http.client.HTTPConnection
     connection = connection_cls(host, port=port, timeout=3.0)
     try:
         connection.request("GET", path)
         response = connection.getresponse()
-        status = response.status
-        body = json.loads(response.read())
+        return response.status, json.loads(response.read())
     except (OSError, ValueError, http.client.HTTPException):
-        return False
+        return None
     finally:
         connection.close()
+
+
+def _runner_mediator_health_probe(gateway: str) -> bool:
+    import http.client
+    import os
+
+    from farna.core.egress_mediation import EGRESS_MEDIATOR_PROBE_URL_ENV, MEDIATOR_SERVICE_NAME
+
+    explicit = os.environ.get(EGRESS_MEDIATOR_PROBE_URL_ENV, "").strip()
+    target = _mediator_probe_target(explicit, gateway)
+    if target is None:
+        return False
+    health = _read_mediator_health(*target)
+    if health is None:
+        return False
+    status, body = health
     return status == http.client.OK and isinstance(body, dict) and body.get("service") == MEDIATOR_SERVICE_NAME and body.get("status") == "ok"
 
 
