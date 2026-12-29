@@ -6,11 +6,14 @@ seed data, the collection cards or the collection detail page.
 
 ## The shipped catalogue
 
-At the time of this pass the built-in set in
-`backend/src/farna/core/library_service/_seed_data.py` is:
+At the time of this pass the built-in set (seeded in
+`backend/src/farna/core/library_service/_seed_data.py`, with the Deliver a
+Ticket onboarding starter entries registered from
+`backend/src/farna/core/library_service/onboarding_deliver_ticket.py` through
+`backend/src/farna/core/library_service/__init__.py`) is:
 
-- **12 `library_collection` entries** (the Collections tab);
-- **67 built-in primitives in total** across every primitive type.
+- **13 `library_collection` entries** (the Collections tab);
+- **70 built-in primitives in total** across every primitive type.
 
 Simplest Workflow is a `workflow` primitive, not a collection. It is the
 tutorial, the one-credential on-ramp, and it is never counted as a catalogue
@@ -106,3 +109,26 @@ that shape:
 
 `backend/tests/unit/library_service/test_catalogue_naming.py` pins both
 statements so a future copy edit cannot drop them silently.
+
+## Onboarding starter entries
+
+**Deliver a Ticket** (`onboarding-deliver-ticket`) is the onboarding starter
+job for turning a freeform task description, PRD or ticket text into a code
+change. It requires the task text and a selected code source (GitHub, GitLab,
+Gitea, Bitbucket, Azure Repos or an allowlisted local host workspace), a model
+backend and a host with the local OS sandbox executor for check execution, and pins a result schema
+(`onboarding-deliver-ticket-result`) and a pipeline template
+(`onboarding-deliver-ticket-pipeline`). The task text is untrusted data; an
+optional tracker reference is accepted as untrusted text, and an optional
+supported tracker connector selection (`tracker_provider` with `tracker_issue`)
+lets the runtime read the referenced ticket as untrusted data without creating
+issues or changing tracker state. The job creates a dedicated branch, implements the change, runs
+checks and opens a pull request or merge request, pushes a branch without a
+pull request, or (for a local workspace) leaves a local branch and worktree
+path; it never merges, tags, releases, force-pushes, changes workflow/CI
+settings or `.git` paths, or accesses secrets. Failures preserve the branch and
+diff and report the last successful step; retries detect an existing pull
+request or reuse an existing branch. The bundle contract is covered by
+`backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
+and the job behaviour by
+`backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.

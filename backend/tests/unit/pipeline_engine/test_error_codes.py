@@ -284,8 +284,9 @@ def test_transient_infrastructure_harness_codes_capped_at_two_executions(code: s
 
 
 def test_attempt_cap_is_only_on_the_enumerated_transient_classes():
-    """FAR-3653: the cap set is narrow — the four harness infrastructure classes
-    plus FAR-2562's ``sandbox.no_output_json``, and nothing else."""
+    """FAR-3653: the cap set is narrow — the four harness infrastructure classes,
+    FAR-2562's ``sandbox.no_output_json`` and the stall watchdog kill class
+    ``agent.stall``, and nothing else."""
     capped = {code for code, spec in ERROR_CODE_REGISTRY.items() if spec.max_attempts is not None}
     assert capped == {
         "harness.worker_lost",
@@ -293,7 +294,16 @@ def test_attempt_cap_is_only_on_the_enumerated_transient_classes():
         "harness.dispatch_failed",
         "harness.heartbeat_stale",
         "sandbox.no_output_json",
+        "agent.stall",
     }
+
+
+def test_agent_stall_is_capped_without_becoming_retryable():
+    """The stall watchdog kill class carries a two-execution cap and stays
+    registry non-retryable."""
+    spec = ERROR_CODE_REGISTRY["agent.stall"]
+    assert spec.retryable is False
+    assert spec.max_attempts == 2
 
 
 def test_non_idempotent_suppression_is_dispatch_site_guard():

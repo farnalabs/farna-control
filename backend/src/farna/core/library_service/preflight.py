@@ -57,7 +57,7 @@ from farna.core.library_service.install import (
     _resolve_visible_primitive,
     connector_binding_type_id,
 )
-from farna.core.library_service.runnability import _graph_uses_model, _org_has_model_backend
+from farna.core.library_service.runnability import _graph_uses_model, _org_has_model_backend, _pipeline_config_uses_model
 from farna.core.team_visibility import install_visible_to_viewer
 from farna.core.workflow_import_export import (
     get_existing_agent_names,
@@ -383,6 +383,58 @@ def _declares_environment_profile_bindings(nodes: list[dict[str, Any]]) -> bool:
     return any(node.get("environment_profile_id") is not None or node.get("composite_ref") is not None or node.get("composite_template_id") is not None for node in nodes)
 
 
+async def _analyze_preflight_bundle(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    primitive: LibraryPrimitive,
+    bundle: dict[str, Any],
+    *,
+    secret_use_allowed: bool,
+) -> tuple[list[PreflightIssue], list[SlugCollision], list[str], list[dict[str, Any]], ModelBackendRequirement | None]:
+    issues: list[PreflightIssue] = []
+    nodes = _graph_nodes(bundle)
+    connector_gaps = await _connector_binding_gaps(session, org_id, nodes)
+    unresolvable_connector_types = connector_gaps.unresolvable_connector_types
+    issues.extend(
+        PreflightIssue(
+            code="connector_unresolved",
+            detail=f"Connector type '{connector_type_id}' has no active instance in this organisation",
+        )
+        for connector_type_id in unresolvable_connector_types
+    )
+    issues.extend(
+        PreflightIssue(
+            code="connector_binding_untyped",
+            detail=f"Node '{node_name}' declares a connector binding with no connector type; add a 'connector_type_id' (or 'type') naming the connector to bind",
+        )
+        for node_name in connector_gaps.untyped_node_names
+    )
+    pending_connector_requirements = _build_connector_checklist(bundle)
+    slug_collisions = await _slug_collisions(session, org_id, primitive, bundle)
+    issues.extend(
+        await _agent_definition_issues(
+            session,
+            org_id,
+            bundle,
+            secret_use_allowed=secret_use_allowed,
+        )
+    )
+    if _declares_environment_profile_bindings(nodes):
+        try:
+            await validate_node_environment_profile_bindings(session, nodes, org_id, primitive.owner_team_id)
+        except EnvironmentProfileBindingError as exc:
+            issues.append(PreflightIssue(code="environment_profile_unresolved", detail=str(exc)))
+    pipeline_info = bundle.get("pipeline")
+    pipeline_config = pipeline_info.get("config_json") if isinstance(pipeline_info, dict) else None
+    model_backend: ModelBackendRequirement | None = None
+    if _graph_uses_model(nodes) or _pipeline_config_uses_model(pipeline_config):
+        model_backend = ModelBackendRequirement(
+            needs_model_backend=True,
+            present=await _org_has_model_backend(session, org_id),
+        )
+    return issues, slug_collisions, unresolvable_connector_types, pending_connector_requirements, model_backend
+
+
 async def preflight_bundle(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -459,43 +511,20 @@ async def preflight_bundle(
     pending_connector_requirements: list[dict[str, Any]] = []
     model_backend: ModelBackendRequirement | None = None
     if bundle is not None:
-        nodes = _graph_nodes(bundle)
-        connector_gaps = await _connector_binding_gaps(session, org_id, nodes)
-        unresolvable_connector_types = connector_gaps.unresolvable_connector_types
-        issues.extend(
-            PreflightIssue(
-                code="connector_unresolved",
-                detail=f"Connector type '{connector_type_id}' has no active instance in this organisation",
-            )
-            for connector_type_id in unresolvable_connector_types
+        (
+            bundle_issues,
+            slug_collisions,
+            unresolvable_connector_types,
+            pending_connector_requirements,
+            model_backend,
+        ) = await _analyze_preflight_bundle(
+            session,
+            org_id,
+            primitive,
+            bundle,
+            secret_use_allowed=secret_use_allowed,
         )
-        issues.extend(
-            PreflightIssue(
-                code="connector_binding_untyped",
-                detail=f"Node '{node_name}' declares a connector binding with no connector type; add a 'connector_type_id' (or 'type') naming the connector to bind",
-            )
-            for node_name in connector_gaps.untyped_node_names
-        )
-        pending_connector_requirements = _build_connector_checklist(bundle)
-        slug_collisions = await _slug_collisions(session, org_id, primitive, bundle)
-        issues.extend(
-            await _agent_definition_issues(
-                session,
-                org_id,
-                bundle,
-                secret_use_allowed=secret_use_allowed,
-            )
-        )
-        if _declares_environment_profile_bindings(nodes):
-            try:
-                await validate_node_environment_profile_bindings(session, nodes, org_id, primitive.owner_team_id)
-            except EnvironmentProfileBindingError as exc:
-                issues.append(PreflightIssue(code="environment_profile_unresolved", detail=str(exc)))
-        if _graph_uses_model(nodes):
-            model_backend = ModelBackendRequirement(
-                needs_model_backend=True,
-                present=await _org_has_model_backend(session, org_id),
-            )
+        issues.extend(bundle_issues)
 
     already_installed = await _find_live_install_for_slug(session, org_id, primitive) is not None
 

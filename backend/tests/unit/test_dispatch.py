@@ -1614,6 +1614,8 @@ def _f6a_row(status: str, *, stale: bool = True) -> SimpleNamespace:
     heartbeat = datetime.now(UTC) - timedelta(minutes=30) if stale else datetime.now(UTC)
     return SimpleNamespace(
         id=uuid.uuid4(),
+        created_at=datetime.now(UTC),
+        reconcile_admitted=True,
         pipeline_id=uuid.uuid4(),
         status=status,
         dispatched_at=datetime.now(UTC),

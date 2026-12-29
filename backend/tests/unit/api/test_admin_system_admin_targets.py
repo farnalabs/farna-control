@@ -149,7 +149,23 @@ async def test_org_admin_cannot_set_a_system_admin_password_by_adoption() -> Non
     create_membership.assert_not_awaited()
 
 
-async def test_org_admin_still_adopts_a_passwordless_account() -> None:
+async def test_org_admin_cannot_adopt_another_orgs_passwordless_account() -> None:
+    account = _system_admin()
+    account.is_system_admin = False
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+    with (
+        patch(f"{_MODULE}.set_rls_org"),
+        patch(f"{_MODULE}.create_membership", new=AsyncMock()) as create_membership,
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await admin_routes._create_or_adopt_account(session, MagicMock(), account, "new-hash", _principal(is_system_admin=False))
+
+    assert exc_info.value.status_code == 409
+    assert account.password_hash is None
+    create_membership.assert_not_awaited()
+
+
+async def test_system_admin_adopts_a_passwordless_account() -> None:
     account = _system_admin()
     account.is_system_admin = False
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
@@ -158,20 +174,42 @@ async def test_org_admin_still_adopts_a_passwordless_account() -> None:
         patch(f"{_MODULE}.create_membership", new=AsyncMock()) as create_membership,
         patch(f"{_MODULE}.append_audit_event", new=AsyncMock()),
     ):
-        adopted, _membership = await admin_routes._create_or_adopt_account(session, MagicMock(), account, "new-hash", _principal(is_system_admin=False))
+        adopted, _membership = await admin_routes._create_or_adopt_account(session, MagicMock(), account, "new-hash", _principal(is_system_admin=True))
 
     assert adopted.password_hash == "new-hash"
     create_membership.assert_awaited_once()
 
 
+@pytest.mark.parametrize(("is_system_admin", "expected"), [(False, 403), (True, 200)], ids=["org-admin", "system-admin"])
+def test_reset_password_of_an_account_shared_with_another_org(client: TestClient, is_system_admin: bool, expected: int) -> None:
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="admin",
+        organisation_id=_ORG_ID,
+        account_id=_ACTOR_ID,
+        org_role="admin",
+        is_system_admin=is_system_admin,
+    )
+    account = _system_admin()
+    account.is_system_admin = False
+    with (
+        patch(f"{_MODULE}.set_rls_org"),
+        patch(f"{_MODULE}.has_membership_outside_org", new=AsyncMock(return_value=True)),
+        patch(f"{_MODULE}.get_account_by_id", new=AsyncMock(return_value=account)),
+        patch(f"{_MODULE}.get_membership_by_account_and_org", new=AsyncMock(return_value=MagicMock())),
+        patch(f"{_MODULE}.list_families_for_account", new=AsyncMock(return_value=[])),
+        patch(f"{_MODULE}.append_audit_event", new=AsyncMock()),
+    ):
+        response = client.post(f"{_URL}/reset-password")
+
+    assert response.status_code == expected
+    assert (account.password_hash is None) is (expected == 403)
+
+
 async def test_invite_never_sets_a_system_admin_password() -> None:
     account = _system_admin()
     account.auth_provider = "local"
-    with (
-        patch.object(auth_routes, "get_account_by_email", new=AsyncMock(return_value=account)),
-        pytest.raises(HTTPException) as exc_info,
-    ):
-        await auth_routes._resolve_invite_account(AsyncMock(), MagicMock(), "new-hash", None, "127.0.0.1")
+    with pytest.raises(HTTPException) as exc_info:
+        await auth_routes._resolve_invite_account(AsyncMock(), MagicMock(), account, "C0rr3ct-Horse-Battery", None, "127.0.0.1")
 
     assert exc_info.value.status_code == 400
     assert account.password_hash is None

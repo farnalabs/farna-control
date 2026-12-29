@@ -50,6 +50,7 @@ import logging
 import time
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -61,6 +62,14 @@ from tests.unit.api.mock_session import make_session_factory
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _budget_row() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        reconcile_admitted=True,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -790,7 +799,7 @@ async def _run_org(
         await ch._reconcile_org(
             factory=MagicMock(return_value=session),
             q=MagicMock(),
-            redis_client=MagicMock(),
+            redis_client=AsyncMock(),
             org_id=uuid.uuid4(),
             re_dispatch_predicate=ch.text("1 = 1"),
             tuning=_budget_tuning(),
@@ -813,7 +822,7 @@ class TestSingleOrgRowBudget:
     async def test_row_select_is_limited_to_the_budget(self) -> None:
         """The fetch itself is bounded — the two correlated NOT EXISTS legs
         are SELECT-list expressions evaluated once per FETCHED row."""
-        _summary, session, _one_row = await _run_org([object() for _ in range(10)], row_budget=3)
+        _summary, session, _one_row = await _run_org([_budget_row() for _ in range(10)], row_budget=3)
         assert len(session.statements) == 1
         assert "LIMIT" in str(session.statements[0])
 
@@ -821,7 +830,7 @@ class TestSingleOrgRowBudget:
     async def test_row_loop_never_exceeds_the_budget(self) -> None:
         """A single org processes at most ``row_budget`` rows even when the
         session hands back more, and reports the capped org as deferred."""
-        summary, _session, one_row = await _run_org([object() for _ in range(10)], row_budget=3)
+        summary, _session, one_row = await _run_org([_budget_row() for _ in range(10)], row_budget=3)
         assert one_row.await_count == 3
         assert summary["scanned"] == 3
         assert summary.get("rows_deferred", 0) == 1
@@ -829,7 +838,7 @@ class TestSingleOrgRowBudget:
     @pytest.mark.asyncio
     async def test_under_budget_processes_every_row_and_defers_nothing(self) -> None:
         """The budget bounds the scan; it does not truncate work that fits."""
-        summary, session, one_row = await _run_org([object() for _ in range(2)], row_budget=5)
+        summary, session, one_row = await _run_org([_budget_row() for _ in range(2)], row_budget=5)
         assert one_row.await_count == 2
         assert summary["scanned"] == 2
         assert summary.get("rows_deferred", 0) == 0
@@ -842,7 +851,7 @@ class TestSingleOrgRowBudget:
         reported as deferred (the fetch asks for ``row_budget + 1`` precisely
         so an exactly-full steady state is distinguishable from a capped one).
         """
-        summary, session, one_row = await _run_org([object() for _ in range(3)], row_budget=3)
+        summary, session, one_row = await _run_org([_budget_row() for _ in range(3)], row_budget=3)
         assert one_row.await_count == 3
         assert summary["scanned"] == 3
         assert summary.get("rows_deferred", 0) == 0
@@ -852,7 +861,7 @@ class TestSingleOrgRowBudget:
     async def test_direct_call_without_a_budget_stays_unbounded(self) -> None:
         """``row_budget=None`` is the pre-FAR-1425 contract for direct
         callers — no LIMIT, no defer accounting."""
-        summary, session, one_row = await _run_org([object() for _ in range(7)], row_budget=None)
+        summary, session, one_row = await _run_org([_budget_row() for _ in range(7)], row_budget=None)
         assert one_row.await_count == 7
         assert summary["scanned"] == 7
         assert summary.get("rows_deferred", 0) == 0
@@ -1136,7 +1145,7 @@ async def _drive_attempt_reconcile_org(
     ctx = ch._ReconcileContext(
         factory=MagicMock(return_value=session),
         q=MagicMock(),
-        redis_client=MagicMock(),
+        redis_client=AsyncMock(),
         re_dispatch_predicate=ch.text("1 = 1"),
         tuning=_budget_tuning(),
         terminalize_max=25,
@@ -1196,7 +1205,7 @@ class TestRowLoopTimeDeferral:
         counts every unprocessed row in the DISTINCT time-deferral counter
         (leaving the FAR-1425 ``rows_deferred`` cap marker untouched), and
         RETURNS CLEANLY (no raise — the caller's hard bound never fires)."""
-        rows = [object() for _ in range(5)]
+        rows = [_budget_row() for _ in range(5)]
         summary, _session, one_row = await _run_org(
             rows,
             row_budget=None,
@@ -1212,7 +1221,7 @@ class TestRowLoopTimeDeferral:
     async def test_far_future_deadline_processes_every_row(self) -> None:
         """Control: an ample deadline is not a tripwire — every row runs and
         the time-deferral contributes nothing to either deferral counter."""
-        rows = [object() for _ in range(4)]
+        rows = [_budget_row() for _ in range(4)]
         summary, _session, one_row = await _run_org(
             rows,
             row_budget=10,
@@ -1238,7 +1247,7 @@ class TestRowLoopTimeDeferral:
         (1006.0) is inside the 5s margin of the 1010.0 deadline and defers
         rows 2, 3 and 4.
         """
-        rows = [object() for _ in range(5)]
+        rows = [_budget_row() for _ in range(5)]
         clock = _SequenceClock(
             [
                 1000.0,  # row-loop start
@@ -1282,7 +1291,7 @@ class TestRowLoopTimeDeferral:
         ``org_timeouts == 1``). With the deadline-aware loop the same slice
         defers the rows and returns the carried counter normally."""
         summary = ch._dispatcher_summary()
-        rows = [object() for _ in range(5)]
+        rows = [_budget_row() for _ in range(5)]
 
         outcome, one_row = await _drive_attempt_reconcile_org(
             rows=rows,
@@ -1311,7 +1320,7 @@ class TestRowLoopTimeDeferral:
         a fast row actually runs instead of the org silently making no
         progress."""
         summary = ch._dispatcher_summary()
-        rows = [object() for _ in range(3)]
+        rows = [_budget_row() for _ in range(3)]
 
         async def fast_row(*_args: Any, **_kwargs: Any) -> int:
             return 0
@@ -1338,7 +1347,7 @@ class TestRowLoopTimeDeferral:
         adaptive margin — because the tick deliberately stays ``ok``: the
         distinct counter plus this line IS the visibility."""
         caplog.set_level(logging.WARNING, logger="farna.core.cron_helpers")
-        rows = [object() for _ in range(4)]
+        rows = [_budget_row() for _ in range(4)]
         clock = _SequenceClock(
             [
                 2000.0,  # row-loop start

@@ -85,6 +85,7 @@ def _make_snapshot(graph_json: dict[str, Any] | None = None) -> MagicMock:
         "edges": [],
     }
     snap.run_context_defaults = {"context_key": "context_val"}
+    snap.config_json = {}
     return snap
 
 

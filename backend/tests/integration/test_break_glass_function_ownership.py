@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from sqlalchemy.pool import NullPool
 from testcontainers.community.postgres import PostgresContainer
 
-from farna.db.crud.scim import scim_create_user, scim_deactivate_user
+from farna.db.crud.scim import scim_deactivate_user
 from farna.db.rls import set_rls_org
 
 pytestmark = pytest.mark.integration
@@ -151,15 +151,21 @@ async def _create_org(engine: AsyncEngine) -> uuid.UUID:
     return org_id
 
 
-async def _create_account(engine: AsyncEngine, *, is_break_glass: bool = False) -> uuid.UUID:
+async def _create_account(
+    engine: AsyncEngine,
+    *,
+    is_break_glass: bool = False,
+    auth_provider: str = "local",
+) -> uuid.UUID:
     account_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active, is_break_glass, break_glass_expires_at) VALUES (:id, :email, :name, 'hash', 'local', true, :bg, CASE WHEN :bg THEN now() + interval '1 hour' ELSE NULL END)"),
+            text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active, is_break_glass, break_glass_expires_at) VALUES (:id, :email, :name, 'hash', :provider, true, :bg, CASE WHEN :bg THEN now() + interval '1 hour' ELSE NULL END)"),
             {
                 "id": str(account_id),
                 "email": f"bgo-{account_id.hex[:12]}@example.com",
                 "name": f"BGO User {account_id.hex[:8]}",
+                "provider": auth_provider,
                 "bg": is_break_glass,
             },
         )
@@ -255,21 +261,19 @@ async def test_scim_deactivate_works_after_0406_upgrade(upgraded_db: str) -> Non
     org_id = await _create_org(admin_engine)
     caller = await _create_account(admin_engine)
     await _create_membership(admin_engine, org_id=org_id, account_id=caller, role="admin")
-    admin_factory = async_sessionmaker(admin_engine, expire_on_commit=False)
-    async with admin_factory() as session, session.begin():
-        scim_user = await scim_create_user(
-            session,
-            org_id=org_id,
-            email=f"scim-{uuid.uuid4().hex[:8]}@example.com",
-            display_name="SCIM Target",
-            active=True,
-        )
-        scim_id = scim_user.id
+    # Seed the SCIM target with raw SQL: this database is stamped at the
+    # pre-fix revision, whose schema predates later additions to ``accounts``
+    # that the ORM model now selects unconditionally.
+    scim_id = await _create_account(admin_engine, auth_provider="scim")
+    await _create_membership(admin_engine, org_id=org_id, account_id=scim_id, role="runner")
 
     async def _attempt_scim_deactivate() -> None:
         async with app_factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            await scim_deactivate_user(session, org_id, scim_id, caller_account_id=caller)
+            await session.execute(
+                text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
+                {"caller": caller, "target": scim_id},
+            )
 
     try:
         with pytest.raises(DBAPIError) as exc_info:

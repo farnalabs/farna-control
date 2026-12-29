@@ -19,6 +19,7 @@ from farna.db.crud.token_family import (
     advance_sequence,
     blacklist_family,
     create_family,
+    is_family_live,
     list_families_for_account,
 )
 from farna.db.models.base import Base
@@ -137,6 +138,20 @@ class TestCreateFamily:
         await session.refresh(family)
 
         assert family.organisation_id == SYSTEM_ORG_ID
+
+
+class TestIsFamilyLive:
+    async def test_live_until_blacklisted_and_only_for_its_account(self, session: AsyncSession) -> None:
+        family = await _seed_family(session, account_id=_ACCOUNT_A, org_id=_ORG_A)
+
+        assert await is_family_live(session, family.family_id, _ACCOUNT_A) is True
+        assert await is_family_live(session, family.family_id, _ACCOUNT_B) is False
+        await blacklist_family(session, family.family_id, _ACCOUNT_A)
+
+        assert await is_family_live(session, family.family_id, _ACCOUNT_A) is False
+
+    async def test_unknown_family_is_not_live(self, session: AsyncSession) -> None:
+        assert await is_family_live(session, uuid.uuid4(), _ACCOUNT_A) is False
 
 
 class TestAdvanceSequenceTheftDetection:

@@ -7,8 +7,7 @@
       data-testid="run-binding-snapshot-identity"
     >
       <p data-testid="run-binding-snapshot-digest">
-        <span class="text-muted-foreground">{{ $t('components.RunBindingSnapshot.snapshot_identity') }}:</span>
-        <span class="font-mono break-all">{{ snapshot.snapshot_identity.snapshot_digest }}</span>
+        <span class="text-muted-foreground">{{ $t('components.RunBindingSnapshot.snapshot_identity') }}:</span>{{ ' ' }}<span class="font-mono break-all">{{ snapshot.snapshot_identity.snapshot_digest }}</span>
       </p>
       <p v-if="snapshot.snapshot_identity.minted_at" data-testid="run-binding-snapshot-minted-at">
         <span class="text-muted-foreground">{{ $t('components.RunBindingSnapshot.minted_at') }}:</span>

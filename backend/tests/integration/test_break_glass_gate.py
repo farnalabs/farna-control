@@ -173,6 +173,7 @@ def test_allow_list_constant_is_the_eleven_writable_columns() -> None:
         "must_change_password",
         "password_hash",
         "preferences",
+        "sso_provider_key",
         "sso_subject",
         "updated_at",
     )

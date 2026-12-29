@@ -2160,6 +2160,222 @@ elements:
       - testid: first-run-wizard-usage
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-source-ask-admin
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-ask-admin-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-base-url
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-branch
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-branches-empty
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-branches-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-branches-loading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-branches-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connect
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connect-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connect-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connect-form
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connection-change
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connection-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connection-ok
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connection-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connection-testing
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connector-choice
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connectors-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connectors-loading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-connectors-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-forge
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-kind
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-load-repositories
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-local
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-local-meaning
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-local-required
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-local-selector
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-manual-owner
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-manual-pr
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-manual-ref
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-manual-repository
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-org-disclosure
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-organization
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-owner-context
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-provider
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-pull-request
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-pull-requests-empty
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-pull-requests-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-pull-requests-loading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-pull-requests-manual
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-pull-requests-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-ref-input
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-ref-manual-toggle
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-repo-mode-toggle
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-repositories-empty
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-repositories-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-repositories-loading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-repositories-manual
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-repositories-retry
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-source-repository
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-scope
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-scopes
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-step
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-target
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-target-heading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-token
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-source-token-scope
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-token-scopes
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-source-unsupported
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-selector
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-load-error
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspace-folder-stale-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-missing-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-readonly-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-readonly-note
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-options
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-selected
+        type: element
+        dynamic_testid: false
+      - testid: workspace-folder-unverified-warning
+        type: element
+        dynamic_testid: false
 
     /system-maps:
       - testid: system-maps-beta-preview
@@ -2610,6 +2826,9 @@ elements:
         dynamic_testid: false
       - testid: accept-invite-sign-in
         type: link
+        dynamic_testid: false
+      - testid: accept-invite-toggle-existing
+        type: button
         dynamic_testid: false
     /admin/air-gap:
       - testid: air-gap-mode-live
@@ -4210,6 +4429,30 @@ elements:
     /admin/users:
       - testid: page-header-right
         type: element
+        dynamic_testid: false
+      - testid: scim-sync-panel
+        type: element
+        dynamic_testid: false
+      - testid: scim-sync-item
+        type: element
+        dynamic_testid: false
+      - testid: scim-sync-acknowledge
+        type: button
+        dynamic_testid: false
+      - testid: scim-sync-acknowledge-all
+        type: button
+        dynamic_testid: false
+      - testid: scim-sync-history
+        type: button
+        dynamic_testid: false
+      - testid: scim-sync-skipped
+        type: element
+        dynamic_testid: false
+      - testid: scim-sync-confirm
+        type: button
+        dynamic_testid: false
+      - testid: scim-sync-cancel
+        type: button
         dynamic_testid: false
       - testid: admin-users-add-user
         type: button
@@ -10052,14 +10295,16 @@ features:
             - "[x] Pending-invitation listing and revocation are org-scoped — an admin only sees and can only revoke invitations owned by their own organisation"
 
             # Accept-invite (unauthenticated)
-            - "[x] accept-invite is unauthenticated by design — the invitation token IS the credential; IP-based rate limiting fails CLOSED, recording a failure on every denial path and clearing accumulated failures (record_success) once enrollment commits"
+            - "[x] accept-invite is unauthenticated by design for a new account — the invitation token is the credential; IP-based rate limiting fails CLOSED, recording a failure on every denial path and clearing accumulated failures (record_success) once enrollment commits"
             - "[x] Token lookup hashes the presented token (SHA-256), filters to still-live rows and row-locks; consumption is single-use compare-and-swap — a raced consumer matches zero rows and its whole transaction aborts, so an invitation can never enroll twice"
             - "[x] RLS context is set to the invitation's organisation before any membership write; the invitations table itself deliberately carries no RLS policy (pre-auth lookup)"
 
             # Account resolution
             - "[x] No existing account: a local account is created with the chosen password plus the invited membership"
             - "[x] Non-local (SSO/SCIM) account: rejected with 409 — a local password is never set for a federated account"
-            - "[x] Local account without a password: adopts the chosen password and gains the invited membership"
+            - "[x] An existing local account is enrolled only with proof it is the holder's — a signed-in session of it or its current password (guesses count towards the per-account login lockout); otherwise 403 and an invite_refused audit event"
+            - "[x] Local account without a password: only a signed-in session of that account can accept, which sets the chosen password and gains the invited membership"
+            - "[x] An org admin cannot reset the password of, or adopt through create-user, an account that another organisation also has; only a system admin can"
             - "[x] Local account with a password: the existing password is left untouched; a membership is added only when absent, and the response carries existing_account=true so the UI directs the user to sign in"
 
             # Audit
@@ -10434,6 +10679,8 @@ features:
             # FAR-1175: earned autonomy + manual promote/demote (ADR 043 slice S1)
             - "[x] Behind the default-off autonomy_gating flag, each HITL gate resolves its base level from the pipeline's runtime earned autonomy level (pipelines.earned_autonomy_level, stored outside the snapshot, NULL until set): a demotion is read LIVE and bites an in-flight run at its next gate, while a promotion never loosens an in-flight run because the gate resolves min(pinned-at-run-start, live earned); the ceiling always clamps the earned base, and with the flag off resolution is byte-identical to S0; when the flag or the live earned level cannot be read, the gate requires a human and records the reason (autonomy.py, test_autonomy_earned_reads.py, test_node_runner_hitl.py)"
             - "[x] Manual autonomy changes ship on REST and MCP: POST /api/v1/pipelines/{id}/autonomy/demote and .../promote (and the MCP demote_pipeline_autonomy / promote_pipeline_autonomy tools) are admin/owner gated (org admin, or a member of the pipeline's owner team), promote is capped at max_autonomy_level, and each writes a pipeline.autonomy_demoted / pipeline.autonomy_promotion_decided audit event carrying actor, previous/new level and reason (backend/tests/unit/api/test_pipeline_autonomy_endpoints.py)"
+            # FAR-1176 (ADR 062 slice S2): shadow-mode autonomy signal evaluation
+            - "[x] The shadow-mode autonomy signal evaluator (FAR-1176, ADR 062 S2) scores each pipeline behind the default-off autonomy_gating flag over a rolling window for the four defined signals (persistent guardrail violations via the corrected-pass budget_exhausted trail, evasion drift against the baseline window, escapes on bypassed gates joined to failure feedback / correction run / downstream block, and human rejection on fired gates) with no raw pass rate, treats a below-minimum sample as an explicit insufficient_evidence no-op, reads thresholds and sample minimums from the applied guardrail config-as-code autonomy_policy pin, emits pipeline.autonomy_demotion_shadowed / pipeline.autonomy_promotion_shadowed audit events with an evidence snapshot and never changes earned_autonomy_level, and runs after run terminalization plus an hourly sweep (core/run_context/autonomy_signals.py, test_autonomy_signals.py)"
             # FAR-1696 (ADR 043 slice S5): the frontend visibility surface over that state
             - "[x] The pipeline editor exposes the earned-autonomy state and the manual controls (FAR-1696, ADR 043 S5): ProgressiveAutonomyPanel.vue mounts next to the ceiling select on /pipelines/:id/editor behind the Autonomy toolbar toggle, rendering the pipeline's default level, ceiling (with an explicit 'inherits the default level' state when max_autonomy_level is null) and earned level plus its earned_autonomy_updated_at timestamp; a NULL earned level renders an explicit 'Not set - using the pipeline default' fallback rather than a blank, and the caption states the earned level applies at HITL gates when autonomy gating is enabled (ProgressiveAutonomyPanel.spec.ts)"
             - "[x] Demote and promote from that panel POST the selected target level plus an optional reason to /api/v1/pipelines/{id}/autonomy/demote and .../promote, take the new earned level straight from the response and ask the editor to refetch the pipeline on 200; direction is enforced client-side against the same manual_approval < notify_on_complete < fully_autonomous rank (demote must strictly lower, promote must strictly raise and may never exceed the ceiling — an above-ceiling target is a disabled option and never enables promote), while the server's 403 (not admin/owner) surfaces a specific not-permitted message and its 422 direction/ceiling detail is shown verbatim in an assertive region — never a silent stale UI (ProgressiveAutonomyPanel.spec.ts; testids progressive-autonomy-* and pipeline-editor-autonomy-panel-*)"
@@ -10447,7 +10694,7 @@ features:
             - "[x] A coalesced-supersede system rejection (a newer version of the work item replaced a still-waiting review) with no reject route ends `rejected` with error_code `hitl.superseded` (detected from the committed claim's system reason with no deciding account): silent (no failure alert), excluded from failure analytics and the human-reject count, never advances a lifecycle journey, and labelled 'Superseded by a newer version' on the run list and run detail - never 'Rejected by reviewer'"
         deferrals:
             - "The earned/ceiling/default history-with-reasons view (the audit half of ADR 043 slice S5) is not yet built - it needs a pipeline-scoped audit read that does not exist; the live-state and manual promote/demote half of S5 now ships as the progressive-autonomy panel on the pipeline editor (ProgressiveAutonomyPanel.vue), so only the per-change reason history is outstanding (REST and MCP surfaces stay live, and earned_autonomy_level / earned_autonomy_updated_at stay exposed on the pipeline response)."
-            - "Automatic demotion (S3) and promotion proposals as human_only HITL gates (S4) are not yet built; the earned level can only be moved manually today."
+            - "Automatic demotion (S3) and promotion proposals as human_only HITL gates (S4) are not yet built; the shadow signal evaluator (S2) evaluates and records evidence only, and the earned level can only be moved manually today."
     feat-router:
         description: Router decision nodes and branching in the execution graph (FAR-402 P1 / F2-A)
         status: covered
@@ -10461,7 +10708,7 @@ features:
         behaviours:
             - "[x] The library lists native primitives with search and type filtering"
             - "[x] Every shipped collection card and its detail page state that entry's own prerequisites, read from the primitive's `content_json.prerequisites` (a connector, model backend, sandbox runner, run input or trigger), so a buyer can judge the cost before installing; the catalogue is unordered and carries no install-order numbering, and the separate start-here path is the Simplest Workflow tutorial (FAR-2941; docs/library-catalogue-numbering.md; backend/tests/unit/library_service/test_catalogue_naming.py; frontend/src/__tests__/LibraryPrimitiveCard.spec.ts; frontend/src/__tests__/CollectionDetailView.spec.ts)"
-            - "[x] The shipped catalogue is twelve `library_collection` entries among sixty-seven built-in primitives, and Simplest Workflow is a `workflow` (the tutorial), never a collection; a unit test fails when either count drifts so a new entry updates the docs and the BDD total in the same change (FAR-2941; backend/tests/unit/library_service/test_catalogue_naming.py, backend/tests/bdd/features/library/browse.feature)"
+            - "[x] The shipped catalogue is thirteen `library_collection` entries among seventy built-in primitives, and Simplest Workflow is a `workflow` (the tutorial), never a collection; a unit test fails when either count drifts so a new entry updates the docs and the BDD total in the same change (FAR-2941; backend/tests/unit/library_service/test_catalogue_naming.py, backend/tests/bdd/features/library/browse.feature)"
             - "[x] Library items can be copied into the org with the CopyToAdaptWizard"
             - "[x] Create Pipeline wizard (FAR-3645): a workflow template whose content_json.nodes names agent steps offers a required Model backend select when the organisation has more than one usable model backend (active, credentialed, not in_dev, org-visible), loaded from GET /api/v1/model-backends, and sends the chosen id as model_backend_id; exactly one usable backend, zero usable backends or a template with no agent steps shows no select and keeps the automatic path; the success notice's View pipeline link opens /pipelines/:id/editor (frontend/src/__tests__/LibraryPipelineWizard.spec.ts)"
             - "[x] Library collections AUTHORING is gated by the default-off library_collection feature flag and CONSUMPTION is not: create, update, publish and version-create 404 when the flag is off, while install, uninstall, the install reads and the update preview/upgrade stay ungated, so a default organisation can install, update and remove a shipped collection; a collection is created as a draft, its manifest pins are updated while draft, and it is published — invalid/duplicate pins, an empty manifest and more than MAX_COLLECTION_PINS are rejected 422, a duplicate slug is 409 (docs/product-map/library/library.md, backend/tests/unit/api/test_library_collection.py)"
@@ -10490,13 +10737,13 @@ features:
             - "[x] Uninstall deletes unmodified entities (collection_install_id matches) and detaches provenance from modified entities (collection_install_id already cleared); the CollectionInstall record is soft-deleted (deleted_at stamped) and its collection_install_entity rows are retained as audit history and hidden from the normal read paths; a reinstall of the same collection is permitted afterwards (the uniqueness is a partial unique index on (organisation_id, collection_id) WHERE deleted_at IS NULL)"
             - "[x] Re-install of the same version is idempotent: missing entities are re-added via materialize_import without duplicating existing ones"
             # Runnability (FAR-762)
-            - "[x] compute_runnable is a pure read-time check: returns True when all connector_checklist entries are configured+bound and the org has at least one active model backend; returns False otherwise"
+            - "[x] compute_runnable is a pure read-time check: returns True when every ungrouped connector_checklist entry is configured+bound, each alternative connector group has at least one configured+bound member, and - when the pipeline graph or onboarding_job config uses a model - the org has at least one active model backend; returns False otherwise"
             # Registry trust gate (FAR-764 / ADR 032 D2)
             - "[x] An install whose entry ships the risk-tiered review content can be completed IN PLACE (FAR-2973): readiness reports every review tier with no model backend bound (one tier_backend.unmapped requirement per unbound tier, each naming the tier), and PATCH /api/v1/libraries/collections/{id}/installs/{install_id}/tier-backend-mapping replaces the mapping stored on the install record, so the verdict flips to runnable without uninstalling. The body is the operator's complete desired binding (a tier omitted becomes unbound and readiness names it); an unknown tier or blank backend id is refused 422, a missing/retired/foreign install is 404, and an install whose entry declares no mapping step is refused 400 rather than acquiring a requirement it never shipped. The install detail view renders each unmet requirement and offers the fix (collection-install-unmet, collection-complete-tier-mapping, the tier-backend-mapping-* controls, collection-tier-mapping-save), announcing the save (backend/src/farna/core/library_service/install.py set_install_tier_backend_mapping, backend/src/farna/api/routes/library.py set_install_tier_backend_mapping_endpoint, frontend/src/views/CollectionDetailView.vue, frontend/src/components/library/TierBackendMappingFields.vue)"
             - "[x] Registry-sourced collections restrict agent tool/connector access until an operator explicitly grants access via grant_collection_agents (sets agents_granted=True, idempotent)"
             - "[x] Non-registry-sourced collections (source=local) are not subject to the grant gate and agents are immediately usable"
             # Connector checklist
-            - "[x] Each unique connector_type_id referenced by any agent in the collection gets a checklist entry with status=pending; the runnability check verifies all entries are configured+bound"
+            - "[x] Each unique connector_type_id from the collection's explicit connector_requirements or any materialized agent's connector_type_refs gets a checklist entry with status=pending; optional entries are skipped, alternative groups are satisfied by one configured+bound member, and the runnability check verifies the remaining entries are configured+bound"
             # Version upgrade (FAR-759)
             - "[x] Collection authors cut a new version via POST /libraries/collections/{id}/versions (201 draft copying pins through version_group_id; 400 non-collection/foreign/non-published, 409 existing draft sibling); publishing the draft back-propagates update_available_version_id to installed orgs via notify_importers_of_update (backend/src/farna/api/routes/library.py create_collection_version_endpoint, backend/src/farna/core/library_service/__init__.py notify_importers_of_update)"
             - "[x] Installed orgs preview and apply the upgrade, operator-initiated only with no auto-updates: GET /libraries/collections/{id}/installs/{install_id}/update reports update_available plus current/available versions and the per-entity added/changed/unchanged/removed delta with operator-modified flags (404 unknown install), and POST .../upgrade reconciles in place returning the reconciled/preserved/reported split plus warnings — operator-modified entities (cleared collection_install_id or content drifted from the install-time entity_fingerprints snapshot) are never clobbered, added pins are reported not materialised, removed pins reported not deleted, structural pipeline-graph changes reported manual, and the install record re-points at the new version row (404 unknown install, 409 no update available); the detail view surfaces the update badge and Upgrade button (collection-update-available, collection-upgrade, collection-upgrade-error) (backend/src/farna/api/routes/library.py get_collection_update_endpoint + upgrade_collection_endpoint, backend/src/farna/core/library_service/upgrade.py detect_collection_update + upgrade_collection, frontend/src/views/CollectionDetailView.vue, docs/product-map/library/library-collections.md)"
@@ -10537,8 +10784,8 @@ features:
             # FAR-794: work-item refs → journeys (provenance-tagged minting)
             - "[x] Runs record the work items they serve as canonical refs (kind + ref) under the reserved `_work_item_refs` input-payload carrier with ENGINE-ASSIGNED provenance — caller for authenticated channels (manual REST/MCP triggers, reruns), derived for extraction-driven channels (webhook, cron, polling, agent_signal, replay), agent for node emissions; the wire source value is never trusted and every entry passes the single shape validator (kind/ref canonicalisation, source vocabulary, done/attempted status)"
             - "[x] caller/derived refs mint journeys at run creation and terminal finalise via a rank-guarded upsert (agent(0) < derived(1) < caller(2) — provenance only ever upgrades, first_seen_source is immutable after mint, latest_*/run_count stay owned by the finalise evidence CAS); agent-sourced refs are collected and stored on the run and confirmed against EXISTING journeys (advisory, match-only) but never mint — agent minting is deferred pending its safety substrate (FAR-795); coalesced deliveries merge refs into the surviving run with the same rank-guarded union"
-            - "[x] The persisted `source` vocabulary is exactly `caller`/`derived`/`agent`: the legacy `reported` alias was dropped (FAR-795), migration 0222 rewrote stored rows to `agent`, the self-report parser stamps advisory claims `agent` directly, and any payload entry still declaring `source: reported` is rejected/dropped by the validator; the unified `work_item_refs_cap` (env FARNA_CONTROL_WORK_ITEM_REFS_CAP, default 100, clamped to [1, 100000]) bounds self-report normalisation, the finalise merge, and node-input injection with deterministic lowest-provenance-first cap drops (agent → derived → caller, then array position)"
-            - "[x] A pipeline declaring `work_item_refs_required: true` in run_context_defaults refuses a delivery that supplied no refs — 422 work_item_refs_required on the REST, MCP, and webhook paths (reject-and-retry for webhooks, not acked-as-accepted); nodes declaring a `work_item_refs` input property in input_schema_json receive the run's create-time refs read-only as a {{ work_item_refs }} template variable at node start (a read failure degrades to fewer refs, never a failed node); journeys carry provenance + first_seen_source columns (migration 0220) and the refs pipeline emits modulo_work_item_refs_* OTel counters"
+            - "[x] The persisted `source` vocabulary is exactly `caller`/`derived`/`agent`: the legacy `reported` alias is accepted on every read/intake path and normalised to `agent` at intake/merge boundaries (create intake, coalesce merge, finalise merge, self-report, node output collection), migration 0409 rewrote stored `runs.work_item_refs` entries and journey provenance values to `agent`, and the self-report parser stamps advisory claims `agent` directly; the unified `work_item_refs_cap` (env FARNA_CONTROL_WORK_ITEM_REFS_CAP, default 100, clamped to [1, 100000]) refuses caller-provenanced refs over the limit at admission (422 on the REST create-run and rerun routes, `work_item_refs_cap_exceeded` on MCP trigger_pipeline) and bounds self-report normalisation, the finalise merge, and node-input injection with deterministic lowest-provenance-first cap drops (agent → derived → caller, then array position)"
+            - "[x] A pipeline declaring `work_item_refs_required: true` in run_context_defaults refuses a delivery that supplied no refs — 422 work_item_refs_required on the REST, MCP, and webhook paths (reject-and-retry for webhooks, not acked-as-accepted); nodes declaring a `work_item_refs` input property in input_schema_json receive the run's create-time refs read-only as a {{ work_item_refs }} template variable at node start (a read failure degrades to fewer refs, never a failed node); journeys carry provenance + first_seen_source columns (baseline migration 0350_baseline_schema.py; legacy `reported` values rewritten to `agent` by migration 0409) and the refs pipeline emits modulo_work_item_refs_* OTel counters"
         deferrals:
             - Attributed journeys on the read-only renderer are grouped per stage as before; only the unattributed list is paginated
     feat-mcp:
@@ -10654,6 +10901,7 @@ features:
             - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
             - "[x] The onboarding model step (FAR-3567) is the live model UI in FirstRunWizardActionScreen: it reuses an active model backend silently with a compact summary and Change control, shows the shared model-backend form only when no suitable backend exists, lists configured models with provider and model identity, and runs the bounded POST /api/v1/model-backends/{id}/health-check before enabling Run; unhealthy results carry a stable reason_code (invalid_credentials, rate_limited, model_not_found, unreachable, timeout, unknown) with specific recovery copy and Retry / Choose another actions, and not_applicable is shown truthfully as unverified. The selected active backend id is carried through FirstRunWizardModal/useFirstRun as model_backend_id on POST /api/v1/libraries/{id}/onboarding-pipeline, validated server-side (same-org, active, usable, typed model_backend_not_found / model_backend_inactive / model_backend_unusable refusals plus the 409 model_backend_team_mismatch rule against the eventual pipeline/install owner) and bound to the materialised agents; POST /api/v1/libraries/{id}/create-pipeline accepts the same optional selection so an org with multiple backends avoids model_backend_choice_required and enforces the same team-visibility rule before any write. Secrets never enter emitted events, URLs, logs or onboarding state (frontend/src/components/onboarding/OnboardingModelStep.vue, frontend/src/components/onboarding/FirstRunWizardActionScreen.vue, frontend/src/components/onboarding/FirstRunWizardModal.vue, frontend/src/composables/useFirstRun.ts, backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/src/farna/api/routes/library.py, frontend/src/__tests__/components/OnboardingModelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardActionScreen.modelStep.spec.ts, frontend/src/__tests__/components/FirstRunWizardModal.spec.ts, backend/tests/unit/api/test_model_backend_health_check_classification.py, backend/tests/unit/api/test_library_onboarding_pipeline.py, backend/tests/unit/api/test_library_endpoint.py)"
             - "[x] The onboarding runner step (FAR-3568) is the live runner UI in FirstRunWizardActionScreen: it lists the organisation's active org-visible environment profiles, reuses or lets the operator select one, and runs POST /api/v1/onboarding/runner-preflight against the selected profile, the selected model backend and optional source ref/SHA. Preflight validates the selected runner (fail closed, never falling back) and derives the job's required capability tokens and credential scopes server-side from its JobKind contract: unsupported provider, runner unavailable, unapproved/missing required capabilities, refused or unsupported workspace selection and read-only unsupported return typed refusals with actionable copy, missing_capabilities and Retry/Choose another actions; a ready preflight renders the Ready-to-run summary (caller-supplied source ref/SHA shape-checked and marked supplied_unverified or an honest not-selected-yet state, model identity/status, runner and workspace name/mode) and the side-effect warning that a run creates a branch and can open a pull request and never merges. The step never blocks the existing in-process first run and never leaks a host path; backend preflight refusals are audited path-free, and manual run creation accepts an optional Idempotency-Key header so retries and double submits converge to one run and one snapshot while reusing the key with a differing pipeline, payload, source or work-item refs is refused 409 idempotency_key_conflict and audited (the immutable run contract snapshot is stored on the existing run binding snapshot execution slot with caller-supplied unverified source, environment profile/runtime digest, model backend identity digest, workflow snapshot version and connector references, marking unresolved values honestly) (frontend/src/components/onboarding/RunnerSelectionStep.vue, frontend/src/components/onboarding/FirstRunWizardActionScreen.vue, frontend/src/composables/useFirstRun.ts, backend/src/farna/core/onboarding_jobs/preflight.py, backend/src/farna/binding_snapshot/onboarding_snapshot.py, backend/src/farna/api/routes/onboarding.py, backend/src/farna/api/routes/runs.py, backend/src/farna/db/crud/run.py)"
+            - "[x] The onboarding source step (FAR-3566) renders on the live / first-run surface after the goal seam and captures a credential-free source selection (frontend/src/components/onboarding/OnboardingSourceStep.vue, SourceForgeConnection.vue, SourceForgeScopeSummary.vue, SourceForgeConnectForm.vue, SourceForgeConnectionFeedback.vue, SourceForgeTargetPicker.vue, SourceForgeTargetManualForm.vue, SourceLocalWorkspace.vue, frontend/src/composables/onboardingSourceSelection.ts, useSourceForgeConnection.ts, useSourceForgeTargetPicker.ts, frontend/src/stores/onboardingFirstRun.ts selectedSource): guided forge connection for validated forges only, with pipeline job capability names (allowed_scopes_for) clearly separated from the forge token scopes each connector needs, explicit reuse of an org-visible connector (never auto-bound), org-visible disclosure on create, a credential connection test through GET /api/v1/connectors/{id}/health and the FAR-3565 code-source descriptor whose declared capabilities and native terminology drive goal/provider capability gating, terminology and scope display (an unsupported goal/provider combination shows a localized unsupported-capability state naming the forge and goal, not raw capability ids, and emits no selection, e.g. Azure Repos for Review a PR), a failed post-create health/descriptor check discards the unverified connector (DELETE, best-effort; retry/change suppressed while cleanup is in flight; fallback PATCH credential rotation when cleanup fails) so the corrected retry POSTs the fixed name again without a 409 collision (409 classified as already_exists), a superseded POST still cleans up or records the created connector so no orphan or follow-up 409 remains, the connect token stays available for Retry after a failed post-create verification, connection feedback rendered independently of the connector-list load state, and a secret-free ask-admin state on a 403 role refusal; repository/project, branch/ref and open pull/merge request selection through the FAR-3565 bounded listing endpoints with manual owner/repo + PR-number fallbacks and typed localized errors including 409 already_exists; a selected PR target branch survives a late branch-list load and manual ref mode copies and preserves the picked/typed ref; a restored selection captured at setup is not wiped by the immediate null emit while restore is pending (including the Change setup remount) and a transient connector-list or capability-load error keeps the restore pending for retry; and a first-class local workspace option using the FAR-3557 WorkspaceFolderSelector and capability endpoint with host-machine meaning and path-free folder summaries. Wired into FirstRunWizardActionScreen/FirstRunWizardModal as a non-gating live step without changing the current Simplest Workflow fast path (frontend/src/__tests__/components/OnboardingSourceStep.spec.ts, SourceForgeTargetPicker.spec.ts, SourceLocalWorkspace.spec.ts, frontend/src/__tests__/composables/onboardingSourceSelection.spec.ts, frontend/src/__tests__/runners/WorkspaceFolderSelector.spec.ts, docs/product-map/auth/onboarding.md)"
             - "[x] The first-run result is outcome-first (FAR-3569): the reusable OnboardingOutcomeResult and OnboardingNextSteps components render on the live / first-run surface composed by FirstRunWizardResultScreen. Outcome state derives from the useFirstRun phase and the observed run status so a live creating/running phase never resolves to success, an actionable HITL status renders an awaiting-human state, and terminal statuses map to success/failed/cancelled/other (state derivation in onboardingOutcome.ts; wired by frontend/src/__tests__/components/OnboardingOutcomeResult.spec.ts, OnboardingNextSteps.spec.ts and onboardingOutcome.spec.ts). Success shows the change headline when a future starter-job flow supplies observed change facts (changed files, branch, commit, worktree path or observed PR/MR URLs), The review is ready when a posted review alone is observed, and the generic run headline otherwise (OnboardingChangeFacts.vue renders only the present fields); agent-reported delivered_pr_urls from run_classification render in a separate Reported-by-the-agent block with a provenance qualifier without switching the headline, non-http(s) URLs are dropped, and the agent output is labelled Reported by the agent. Failure shows the observed reason, the last successful step from node_labels/outputs_json, a logs link to /runs/:id#run-detail-logs (the execution trace card in RunDetailView carries that anchor and the page scrolls to it after the async run load), Retry, Change setup and View run details; the evidence compact row plus default-open Disclosure expander holds the receipt, per-field provenance, binding snapshot, audit line, check results and evidence-pack export. Next steps render the primary concrete outcome first (open PR/MR, open posted review, inspect local change, open run) then only options that exist: fix a posted review's findings when a review is present, onboarding job options only for availableJobs (empty until the flow exists in FAR-3588; omitted rather than dead links or coming-soon), run the same task again on non-failure terminal runs, view this run's evidence, browse template pipelines (/library), System Maps only when the published-read feature (system_maps_read) is enabled and the unreleased route is available (plan loaded, developer mode, non-demo, system_maps.read), and Leave me to explore through the existing per-account dismissal (a failed dismissal surfaces its error on the result surface and disables the action while in flight); the runner prerequisite gate stays inside the panel and no MCP-token, persona or knowledge-surface items render (frontend/src/components/onboarding/OnboardingOutcomeResult.vue, OnboardingChangeFacts.vue, OnboardingNextSteps.vue, onboardingOutcome.ts, FirstRunWizardResultScreen.vue, FirstRunWizardModal.vue, frontend/src/views/RunDetailView.vue)"
     feat-org:
         description: Organization settings and feature flags
@@ -10779,7 +11027,7 @@ features:
         status: covered
         behaviours:
             - "[x] Each run records an immutable per-slot binding snapshot at mint (adapter identity, capabilities and deltas, model identity with per-field provenance, frozen binding configuration) and historical reads — the run record API and page, the first-run receipt and the signed evidence-pack run record — render those frozen snapshot values from the immutable rows only, never a live adapter, binding or configuration row (backend/src/farna/binding_snapshot/, backend/src/farna/api/routes/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
-            - "[x] The agent runtime slot records, per sandbox agent node, the skills and MCP servers its pinned agent bundle offers: source, revision, provenance class and a content digest derived from the bundle bytes (skills) or an explicit unavailable content digest (MCP server implementations), with the bundled client configuration digest (excluding URL userinfo, query strings, fragments and secret-named argument values) and the reported tool-definition digest as of agent version publish; MCP URLs, commands, headers and environment values are not recorded, and use, unpinned nodes and image or workspace configuration are recorded as not observed (backend/src/farna/binding_snapshot/agent_components.py, backend/src/farna/binding_snapshot/mint.py, backend/tests/unit/core/binding_snapshot/test_agent_components.py)"
+            - "[x] The agent runtime slot records, per sandbox agent node, the skills and MCP servers its pinned agent bundle offers: source, revision, provenance class and a content digest derived from the bundle bytes (skills) or an explicit unavailable content digest (MCP server implementations), with the bundled client configuration digest (excluding URL userinfo, query strings, fragments and the values of secret-named arguments and of -u and -p where not clearly non-secret) and the reported tool-definition digest as of agent version publish; MCP URLs, commands, headers and environment values are not recorded, and use, unpinned nodes and image or workspace configuration are recorded as not observed (backend/src/farna/binding_snapshot/agent_components.py, backend/src/farna/binding_snapshot/mint.py, backend/tests/unit/core/binding_snapshot/test_agent_components.py)"
             - "[x] The rendered binding snapshot carries its snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and per-field provenance alongside each slot's model identity provenance; the digest is sealed over the masked rendered bytes and resealed after evidence redaction, the run record and first-run receipt display the identity and provenance, and the signed evidence-pack run record verifies offline with the same snapshot identity and provenance as the run record (backend/src/farna/binding_snapshot_identity.py, backend/src/farna/canonical_json.py, backend/src/farna/core/binding_snapshot_render.py, backend/src/farna/binding_snapshot/historical.py, backend/src/farna/core/evidence_pack/redaction.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
     feat-runs:
         description: Run execution, history, detail, and output diffs
@@ -10956,6 +11204,7 @@ features:
             - "[x] Lifecycle and audit: active=false deactivates the org membership without writing accounts.active and remains readable as active=false; DELETE stamps deactivated_at and scim_deleted_at, then GET returns 404 noTarget and LIST excludes; a repeat DELETE is an idempotent 204, active=true reactivates a deactivated membership, a SCIM-deleted membership can be recreated by POST with the same externalId, break-glass accounts are 404 across lifecycle operations, and every mutation writes one machine-attributed scim-channel audit event atomically inside its transaction (fail-closed)"
             - "[x] Conformance is tracked against docs/scim/conformance-matrix.yaml: the implemented RFC 7643 schema/discovery/meta and RFC 7644 auth/pagination/create/read/replace/patch/delete/errors/media-type rows, plus front-door routing and the native single-port behaviour, are exercised by named tests"
             - "[x] Supported-subset gaps closed (FAR-3554): emails.value filters every stored SCIM email value (falling back to the account userName only when no list is stored and matching nothing when unassigned); manager.$ref is echoed as the manager User resource URI and accepted on write; mixed-case write attribute keys are persisted and rendered in canonical attribute-name case while values keep their case; and the native single-port SPA fallback excludes the /scim path space so an unmatched /scim path is a 404 rather than index.html whether SCIM is enabled or disabled"
+            - "[x] Rejected writes are visible (FAR-3656): an authenticated POST/PUT/PATCH/DELETE on a SCIM User or Group answered with an error is recorded outside the rolled-back request (identifiers, status, scimType and truncated detail only; coalesced per target and method and capped per organisation), raises one admin notification while any warning is open, and is listed on /admin/users until an org admin acknowledges it (one at a time or all shown, with checked warnings viewable); throttling and unavailability become one organisation-wide warning; an empty list is not proof of sync; a later successful request never clears it (backend/src/farna/api/scim/rejected_writes.py, backend/src/farna/api/routes/admin_scim_sync.py, backend/tests/unit/scim/test_scim_rejected_writes.py, frontend/src/components/ScimRejectedWritesPanel.vue)"
             - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the record/replay fixture harness exists but no live IdP conformance run has been executed, and passing those runs is required before SCIM is offered"
         deferrals:
             - "Disabled by default and not offered: the /scim/v2 router mounts only when FARNA_CONTROL_SCIM_ENABLED=true; re-enabling is planned for Beta, scoped to a self-hosted single-organisation install, and needs the pending Okta/Entra conformance runs"
@@ -11069,6 +11318,8 @@ features:
             - "[x] A cron trigger whose org/pipeline exceeds its daily spend limit is skipped with reason 'spend_limit' and records a spend_limit_reached TriggerEvent"
             - "[x] A cron trigger's input_template populates the run input payload on fire; snapshot_id pins the fired graph"
             - "[x] A trigger may pin only a snapshot of its own pipeline: every trigger write (REST, MCP, bundle install) refuses any other snapshot_id, and run creation refuses a snapshot belonging to a different pipeline, recording a validation_failed TriggerEvent for the refused firing"
+            - "[x] A cron, polling or ongoing fire whose snapshot_id pin is not a UUID or names a snapshot that no longer exists starts no run and records a no_pipeline TriggerEvent; an agent_signal fire records no_pipeline for a missing snapshot and poll_error for a malformed pin"
+            - "[x] Only agent_signal, cron, ongoing and polling triggers accept a snapshot_id pin: REST and MCP create and update refuse one on any other trigger type (422 / validation error), and sending snapshot_id as null removes a stored pin"
 
             # Webhook
             - "[x] Webhook delivery is HMAC-SHA256 verified via X-Farna-Control-Webhook-Secret with an X-Farna-Control-Timestamp validated within the ±300s replay window; invalid/missing signature -> 401, missing trigger -> 404, expired timestamp -> 400"

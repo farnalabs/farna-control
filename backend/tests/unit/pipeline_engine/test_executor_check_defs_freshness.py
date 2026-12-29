@@ -50,6 +50,7 @@ def _make_snapshot() -> MagicMock:
         "edges": [],
     }
     snap.run_context_defaults = {}
+    snap.config_json = {}
     return snap
 
 

@@ -26,7 +26,9 @@ class JobKind(StrEnum):
 _REPOSITORY_READ: Final[str] = "repository.read"
 _REVIEW_SCOPE: Final[str] = "pr.review"
 _READ_AND_LOCAL_WRITE: Final[frozenset[str]] = frozenset({_REPOSITORY_READ, "contents.write", "branch.create", "commit.create"})
-_PUBLISH_PAIR: Final[frozenset[str]] = frozenset({"push", "pr.create"})
+_PUSH_SCOPE: Final[frozenset[str]] = frozenset({"push"})
+_PR_SCOPE: Final[frozenset[str]] = frozenset({"pr.create"})
+_PUBLISH_PAIR: Final[frozenset[str]] = _PUSH_SCOPE | _PR_SCOPE
 FORBIDDEN_DELIVERY_SCOPES: Final[frozenset[str]] = frozenset(
     {
         "merge",
@@ -49,7 +51,7 @@ def allowed_scopes_for(job: JobKind | str, *, open_pr: bool = True) -> frozenset
         return _READ_AND_LOCAL_WRITE | (_PUBLISH_PAIR if open_pr else frozenset())
     if selected is JobKind.REVIEW_A_PR:
         return frozenset({_REVIEW_SCOPE})
-    return _READ_AND_LOCAL_WRITE | (_PUBLISH_PAIR if open_pr else frozenset())
+    return _READ_AND_LOCAL_WRITE | _PUSH_SCOPE | (_PR_SCOPE if open_pr else frozenset())
 
 
 _JOB_REQUIRED_CAPABILITIES: Final[dict[JobKind, frozenset[str]]] = {

@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/core/run_context/__init__.py
   - backend/src/farna/core/run_context/autonomy.py
+  - backend/src/farna/core/run_context/autonomy_signals.py
   - backend/src/farna/core/run_context/autonomy_telemetry.py
   - backend/src/farna/core/pipeline_engine/executor.py
   - backend/src/farna/core/pipeline_engine/decorator.py
@@ -13,6 +14,8 @@ unit-tests:
   - backend/tests/unit/core/run_context/test_run_context_bdd.py
   - backend/tests/unit/core/run_context/test_autonomy.py
   - backend/tests/unit/core/run_context/test_autonomy_telemetry.py
+  - backend/tests/unit/core/run_context/test_autonomy_signals.py
+  - backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py
   - backend/tests/unit/core/run_context/test_decorator_resilience.py
 bdd:
   - backend/tests/bdd/features/pipelines/run_context.feature
@@ -65,6 +68,23 @@ telemetry emits gate-outcome events for observability.
       HITL gate and the publish-review step require a human instead of using the
       level pinned at run start, and the reason is logged and recorded
       <!-- behaviour: run-context-09 | tests: backend/tests/unit/pipeline_engine/test_node_runner_hitl.py::test_gate_interrupts_and_records_reason, backend/tests/unit/pipeline_engine/test_publish_review_node.py::test_run_refuses_to_post_when_autonomy_state_is_unreadable, backend/tests/unit/core/run_context/test_autonomy_earned_reads.py::test_registry_error_is_unreadable -->
+- [x] Shadow-mode autonomy signal evaluation (FAR-1176, ADR 062 S2): behind
+      the default-off `autonomy_gating` flag, each pipeline is evaluated over a
+      rolling window for the four defined signals — persistent guardrail
+      violations (the corrected-pass `budget_exhausted` trail), evasion drift
+      (errored/unexpected-skip band against the baseline window), escapes on
+      bypassed gates (a `run.autonomy_level_applied` gate outcome in
+      `skipped`/`auto_approved` joined to a later failure FeedbackRecord, a
+      correction run, or a downstream blocking error on the same run) and the
+      human rejection rate on fired gates — never a raw pass rate. A signal
+      below its sample minimum is an explicit `insufficient_evidence` no-op,
+      and the policy thresholds/sample minimums come from the applied
+      guardrail config-as-code pin (`autonomy_policy`). The evaluator emits
+      `pipeline.autonomy_demotion_shadowed` / `pipeline.autonomy_promotion_shadowed`
+      with an evidence snapshot and NEVER changes the pipeline's
+      `earned_autonomy_level`; it runs after run terminalization (failure
+      isolated) and via an hourly system sweep.
+      <!-- behaviour: run-context-10 | tests: backend/tests/unit/core/run_context/test_autonomy_signals.py::test_shadow_evaluator_below_sample_minimum_and_no_raw_pass_rate, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_post_finalize_invokes_shadow_evaluator, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_shadow_evaluator_failure_is_isolated, backend/tests/integration/test_autonomy_signals_integration.py::test_escape_join_and_audit_api_visibility -->
 
 ## Known Gaps
 

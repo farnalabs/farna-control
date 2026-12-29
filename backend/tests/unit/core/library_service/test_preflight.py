@@ -271,6 +271,36 @@ class TestPreflightInformationalFindings:
         assert report.installable
         assert report.to_dict()["model_backend"]["missing"] is True
 
+    async def test_onboarding_job_manual_placeholder_reports_model_requirement(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {
+            "pipeline": {
+                "graph_nodes_json": [{"id": "deliver-ticket", "node_type": "manual"}],
+                "config_json": {"onboarding_job": {"job": "deliver-a-ticket"}},
+            },
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(
+            monkeypatch,
+            bundle=bundle,
+            checklist=[],
+            uses_model=False,
+            backend_present=False,
+        )
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.model_backend is not None
+        assert report.model_backend.needs_model_backend
+        assert not report.model_backend.present
+        assert report.to_dict()["model_backend"]["missing"] is True
+
     async def test_model_using_bundle_reports_a_present_backend(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_preflight(
             monkeypatch,
