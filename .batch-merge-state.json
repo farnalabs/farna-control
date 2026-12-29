@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "2f7dfc7035856abb66372382c2327909247750d5",
   "batch_head_sha": "41f40e8b9e4f3d4a4bc184bf0bbb5cfd27cd7927",
   "batch_id": "1798513832-2dfc5521",
@@ -15,7 +15,6 @@
       "pr_number": 4929
     }
   ],
-  "continuation_run_id": "34279c1b-e808-49b8-ac67-7ddbf966d0f7",
   "created_at": "2026-12-29T03:10:32Z",
   "deterministic_repair": {
     "at": "2026-12-29T03:39:27Z",
@@ -29,7 +28,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-29T03:18:35Z",
+  "dispatched_at": "2026-12-29T03:47:59Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -134,57 +133,6 @@
       "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
     }
   ],
-  "failed_at": "2026-12-29T03:38:58Z",
-  "failed_jobs": [
-    {
-      "conclusion": "cancelled",
-      "id": 162221267623,
-      "name": "Validation: backend unit (shard 5/6)"
-    },
-    {
-      "conclusion": "cancelled",
-      "id": 162221267644,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162221267728,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162228727678,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "cancelled",
-        "id": 162221267623,
-        "name": "Validation: backend unit (shard 5/6)"
-      },
-      {
-        "conclusion": "cancelled",
-        "id": 162221267644,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162221267728,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162228727678,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52439913076
-  },
   "included": [
     {
       "head_ref": "renovate/major-fontsource-monorepo",
@@ -228,8 +176,10 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52439913076
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -261,43 +211,8 @@
     }
   ],
   "repair_commit": "41f40e8b9e4f3d4a4bc184bf0bbb5cfd27cd7927",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 5/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 5/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: backend unit (shard 5/6)"
-    ],
-    "run_id": 52439913076
-  },
-  "run_id": 52439913076,
-  "updated_at": "2026-12-29T03:47:56Z",
-  "validation_conclusion": "failure",
+  "run_id": 52443738943,
+  "updated_at": "2026-12-29T03:48:30Z",
   "validation_pr_number": 4933,
   "version": 1
 }
