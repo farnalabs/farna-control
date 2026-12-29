@@ -1162,9 +1162,9 @@ def _terminal_verdict_snapshot_with_ids() -> MagicMock:
 def test_graph_node_def_handles_missing_shapes_and_matches() -> None:
     from farna.core.pipeline_engine.executor_parts import hubs as hubs_mod
 
-    assert hubs_mod._graph_node_def(None, "n") == {}
-    assert hubs_mod._graph_node_def({"nodes": "nope"}, "n") == {}
-    assert hubs_mod._graph_node_def({"nodes": ["bad", {"id": "other"}]}, "n") == {}
+    assert not hubs_mod._graph_node_def(None, "n")
+    assert not hubs_mod._graph_node_def({"nodes": "nope"}, "n")
+    assert not hubs_mod._graph_node_def({"nodes": ["bad", {"id": "other"}]}, "n")
     node = {"id": "n", "node_type": "connector"}
     assert hubs_mod._graph_node_def({"nodes": [node]}, "n") == node
 
@@ -1221,4 +1221,4 @@ async def test_publish_terminal_verdict_logs_credential_failure_and_skips_write(
     _teardown, log = await _drive_publisher(executor, snapshot=snapshot, hub=_VerdictHub(connector))
 
     assert log.error.call_args.args[0] == "pipeline.terminal_verdict_credential_failed"
-    assert connector.writes == []
+    assert not connector.writes
