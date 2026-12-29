@@ -403,8 +403,27 @@
     "max_batch_size": 100
   },
   "pending_prs": [],
-  "phase": "conflict_pending",
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0412_assistant_context_sources_personal_unique.py",
+        "backend/src/farna/db/migrations/versions/0412_release_evidence_records.py",
+        "backend/src/farna/db/migrations/versions/0412_run_budget_reservations.py",
+        "backend/src/farna/db/migrations/versions/0412_scim_oauth_clients.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0412_assistant_context_sources_personal_unique (backend/src/farna/db/migrations/versions/0412_assistant_context_sources_personal_unique.py), 0412_release_evidence_records (backend/src/farna/db/migrations/versions/0412_release_evidence_records.py), 0412_run_budget_reservations (backend/src/farna/db/migrations/versions/0412_run_budget_reservations.py), 0412_scim_oauth_clients (backend/src/farna/db/migrations/versions/0412_scim_oauth_clients.py); reconcile down_revision so exactly one head remains"
+    },
+    {
+      "files": [
+        "db/crud/scim_oauth.py"
+      ],
+      "job": "lock_inventory",
+      "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: db/crud/scim_oauth.py"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-29T22:00:47Z",
+  "updated_at": "2026-12-29T22:01:33Z",
   "version": 1
 }
