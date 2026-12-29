@@ -40,13 +40,17 @@
         class="mb-4 flex flex-col gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm sm:flex-row sm:items-center sm:justify-between"
       >
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <!-- FAR-3683: every figure in the summary describes the loaded page;
+               the total figure states the list-wide total honestly so a page
+               with no active runs never reads as if the whole list is empty. -->
+          <span class="text-xs font-medium text-muted-foreground">{{ $t('views.RunsListView.summary_page_scope') }}</span>
           <span class="inline-flex items-baseline gap-1">
             <span data-testid="runs-list-summary-active" class="font-semibold tabular-nums">{{ summaryActive }}</span>
             <span class="text-muted-foreground">{{ $t('views.RunsListView.summary_active') }}</span>
           </span>
           <span class="inline-flex items-baseline gap-1">
-            <span data-testid="runs-list-summary-total" class="font-semibold tabular-nums">{{ total }}</span>
-            <span class="text-muted-foreground">{{ $t('views.RunsListView.summary_total') }}</span>
+            <span data-testid="runs-list-summary-total" class="font-semibold tabular-nums">{{ summaryLoaded }}</span>
+            <span class="text-muted-foreground">{{ summaryTotalLabel }}</span>
           </span>
           <span data-testid="runs-list-summary-queue" aria-live="polite" class="text-muted-foreground">{{ queueSummary }}</span>
         </div>
@@ -708,6 +712,12 @@ function groupRunCount(count: number): string {
 }
 
 const summaryActive = computed(() => summariseRuns(runs.value).active)
+const summaryLoaded = computed(() => runs.value.length)
+const summaryTotalLabel = computed(() =>
+  total.value > summaryLoaded.value
+    ? t('views.RunsListView.summary_total_of', { total: total.value })
+    : t('views.RunsListView.summary_total'),
+)
 const queueSummary = computed(() => {
   const waiting = runs.value.filter((run) => run.capacity?.waiting === true).length
   if (waiting > 0) return t('views.RunsListView.summary_queue_waiting', { count: waiting }, waiting)

@@ -1,5 +1,5 @@
 import type { RunListItem } from '../lib/api/runs'
-import { isNonTerminalStatus } from '../constants/runStatuses'
+import { FAILURE_STATUSES, isFailureStatus, isNonTerminalStatus } from '../constants/runStatuses'
 import type { RunsGroupBy } from './runsListFilters'
 
 /**
@@ -11,15 +11,11 @@ import type { RunsGroupBy } from './runsListFilters'
  * failures.
  */
 
-export const FAILED_RUN_STATUSES: ReadonlyArray<string> = [
-  'failed',
-  'check_failed',
-  'stalled',
-  'budget_exceeded',
-  'cost_ceiling_exceeded',
-  'router_no_match',
-  'compensation_failed',
-]
+/**
+ * Alias of the shared FAILURE_STATUSES vocabulary in constants/runStatuses.ts
+ * (kept exported for existing consumers); the single definition lives there.
+ */
+export const FAILED_RUN_STATUSES: ReadonlyArray<string> = FAILURE_STATUSES
 
 export type RunStatusCategory = 'active' | 'completed' | 'failed' | 'cancelled'
 
@@ -49,7 +45,10 @@ export interface RunGroup {
 export function runStatusCategory(status: string): RunStatusCategory {
   if (isNonTerminalStatus(status)) return 'active'
   if (status === 'complete') return 'completed'
-  if (FAILED_RUN_STATUSES.includes(status)) return 'failed'
+  if (isFailureStatus(status)) return 'failed'
+  // Every remaining terminal status is a deliberate non-failure end:
+  // FAILURE_STATUSES is derived from TERMINAL_STATUSES minus exactly
+  // complete/cancelled/rejected, so only cancelled and rejected reach here.
   return 'cancelled'
 }
 

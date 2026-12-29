@@ -36,7 +36,10 @@ const PIPELINES = [
 const STATUSES_BY_PIPELINE: Record<string, string[]> = {
   p1: ['running', 'running', 'pending', 'complete', 'complete', 'failed', 'check_failed', 'complete'],
   p2: ['awaiting_human', 'complete', 'complete', 'complete', 'complete', 'complete', 'failed', 'stalled'],
-  p3: ['complete', 'complete', 'complete', 'complete', 'complete', 'complete', 'complete', 'complete'],
+  // The last four p3 runs land on page 2: an active run and a capacity-blocked
+  // queued run live on the later page so page-scoped summary figures are tested
+  // against later-page active work.
+  p3: ['complete', 'complete', 'complete', 'complete', 'running', 'pending', 'complete', 'complete'],
 }
 
 const NOW = new Date().toISOString()
@@ -142,9 +145,12 @@ test.describe('Runs list legibility (FAR-3683)', { tag: '@regression' }, () => {
   test('groups 20+ runs by pipeline with summary and collapsible groups', { tag: '@regression' }, async ({ page }) => {
     await openRuns(page)
 
-    // Compact summary: 4 active across 3 pipelines, 24 total, one capacity-blocked run.
+    // Compact summary scoped to the loaded page: 4 active on page 1, 20 loaded
+    // of the 24-run filtered total, and one capacity-blocked run on this page.
+    await expect(page.getByTestId('runs-list-summary')).toContainText('On this page:')
     await expect(page.getByTestId('runs-list-summary-active')).toHaveText('4')
-    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('24')
+    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('20')
+    await expect(page.getByTestId('runs-list-summary')).toContainText('of 24 total')
     await expect(page.getByTestId('runs-list-summary-queue')).toContainText('1 waiting for capacity')
 
     // Pipeline grouping is the default with per-group active/completed/failed counts.
@@ -158,9 +164,10 @@ test.describe('Runs list legibility (FAR-3683)', { tag: '@regression' }, () => {
     await expect(page.getByTestId('runs-list-group-toggle-pipeline:p2')).toBeVisible()
     await expect(page.getByTestId('runs-list-group-toggle-pipeline:p3')).toBeVisible()
 
-    // The API's 20-row keyset page renders while the summary keeps the 24-run total.
+    // The API's 20-row keyset page renders while the summary shows loaded of total.
     await expect(page.locator('[data-testid^="runs-list-view-"]')).toHaveCount(20)
-    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('24')
+    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('20')
+    await expect(page.getByTestId('runs-list-summary')).toContainText('of 24 total')
 
     // Collapse hides only that group's rows; the toggle stays keyboard operable.
     await p1Toggle.click()
@@ -206,7 +213,8 @@ test.describe('Runs list legibility (FAR-3683)', { tag: '@regression' }, () => {
 
     // Clear filters restores the full list and the clean URL.
     await page.getByTestId('runs-list-clear-filters').click()
-    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('24')
+    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('20')
+    await expect(page.getByTestId('runs-list-summary')).toContainText('of 24 total')
     await expect(page).not.toHaveURL(/status=|pipeline_id=|time=/)
 
     // Status grouping replaces pipeline grouping and keeps the URL in sync.
@@ -217,6 +225,26 @@ test.describe('Runs list legibility (FAR-3683)', { tag: '@regression' }, () => {
     await expect(page.getByTestId('runs-list-group-toggle-status:completed')).toBeVisible()
     await expect(page.getByTestId('runs-list-group-toggle-status:failed')).toBeVisible()
     await expect(page.getByTestId('runs-list-group-toggle-pipeline:p1')).toHaveCount(0)
+  })
+
+  test('scopes summary figures to the loaded page with later-page active runs and keeps the total honest', { tag: '@regression' }, async ({ page }) => {
+    await openRuns(page)
+
+    // Page 1: 20 loaded of 24, 4 active on this page, one capacity-blocked run.
+    await expect(page.getByTestId('runs-list-summary-active')).toHaveText('4')
+    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('20')
+    await expect(page.getByTestId('runs-list-summary')).toContainText('of 24 total')
+    await expect(page.getByTestId('runs-list-summary-queue')).toContainText('1 waiting for capacity')
+
+    // Page 2 carries the later-page active + capacity-blocked runs; the total
+    // still names the full filtered list.
+    await page.getByTestId('runs-list-next-page').click()
+    await expect(page).toHaveURL(/cursor=cursor-20/)
+    await expect(page.locator('[data-testid^="runs-list-view-"]')).toHaveCount(4)
+    await expect(page.getByTestId('runs-list-summary-active')).toHaveText('2')
+    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('4')
+    await expect(page.getByTestId('runs-list-summary')).toContainText('of 24 total')
+    await expect(page.getByTestId('runs-list-summary-queue')).toContainText('1 waiting for capacity')
   })
 })
 
@@ -235,7 +263,8 @@ test.describe('Runs list legibility — mobile', { tag: '@regression' }, () => {
     await openRuns(page)
 
     await expect(page.getByTestId('runs-list-summary-active')).toHaveText('4')
-    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('24')
+    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('20')
+    await expect(page.getByTestId('runs-list-summary')).toContainText('of 24 total')
     const p1Toggle = page.getByTestId('runs-list-group-toggle-pipeline:p1')
     await expect(p1Toggle).toBeVisible()
     await expect(page.getByTestId('runs-list-group-failed-pipeline:p1')).toBeVisible()
@@ -251,6 +280,7 @@ test.describe('Runs list legibility — mobile', { tag: '@regression' }, () => {
     await expect(page.getByTestId('runs-list-no-matches')).toBeVisible()
     await expect(page.getByTestId('runs-list-empty')).toHaveCount(0)
     await page.getByTestId('runs-list-no-matches-clear').click()
-    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('24')
+    await expect(page.getByTestId('runs-list-summary-total')).toHaveText('20')
+    await expect(page.getByTestId('runs-list-summary')).toContainText('of 24 total')
   })
 })

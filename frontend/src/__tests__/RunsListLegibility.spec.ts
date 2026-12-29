@@ -266,9 +266,13 @@ describe('Runs list summary header (FAR-3683)', () => {
     await flushPromises()
     await nextTick()
 
-    expect(wrapper.find('[data-testid="runs-list-summary"]').exists()).toBe(true)
+    const summary = wrapper.find('[data-testid="runs-list-summary"]')
+    expect(summary.exists()).toBe(true)
+    expect(summary.text()).toContain('On this page:')
     expect(wrapper.find('[data-testid="runs-list-summary-active"]').text()).toBe('2')
-    expect(wrapper.find('[data-testid="runs-list-summary-total"]').text()).toBe('24')
+    // The total is the loaded page count, labelled against the list-wide total.
+    expect(wrapper.find('[data-testid="runs-list-summary-total"]').text()).toBe('4')
+    expect(summary.text()).toContain('of 24 total')
     expect(wrapper.find('[data-testid="runs-list-summary-queue"]').text()).toContain('1 waiting for capacity')
     wrapper.unmount()
   })
@@ -279,6 +283,9 @@ describe('Runs list summary header (FAR-3683)', () => {
     await flushPromises()
     await nextTick()
     expect(queuedWrapper.find('[data-testid="runs-list-summary-queue"]').text()).toContain('1 queued')
+    // A single-page list shows the plain total label, not "of N total".
+    expect(queuedWrapper.find('[data-testid="runs-list-summary"]').text()).not.toContain('of 1 total')
+    expect(queuedWrapper.find('[data-testid="runs-list-summary-total"]').text()).toBe('1')
     queuedWrapper.unmount()
 
     setRuns([run({ run_id: 'a1', status: 'complete' })])
@@ -287,6 +294,96 @@ describe('Runs list summary header (FAR-3683)', () => {
     await nextTick()
     expect(clearWrapper.find('[data-testid="runs-list-summary-queue"]').text()).toContain('Queue clear')
     clearWrapper.unmount()
+  })
+
+  it('scopes active and queue figures to the loaded page while keeping the total list-wide', async () => {
+    runsResponse.value = {
+      items: [
+        run({ run_id: 'p1', status: 'running' }),
+        run({ run_id: 'p2', status: 'pending' }),
+        run({ run_id: 'p3', status: 'complete' }),
+      ],
+      total: 24,
+      page: 1,
+      page_size: 20,
+      next_cursor: 'cursor-20',
+      has_more: true,
+    }
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="runs-list-summary-active"]').text()).toBe('2')
+    expect(wrapper.find('[data-testid="runs-list-summary-total"]').text()).toBe('3')
+    expect(wrapper.find('[data-testid="runs-list-summary"]').text()).toContain('of 24 total')
+    expect(wrapper.find('[data-testid="runs-list-summary-queue"]').text()).toContain('1 queued')
+
+    // Page 2 carries no active or queued runs, so it reports zero on this page
+    // while the total keeps naming the full filtered population honestly.
+    runsResponse.value = {
+      items: [
+        run({ run_id: 'p4', status: 'complete' }),
+        run({ run_id: 'p5', status: 'failed' }),
+      ],
+      total: 24,
+      page: 2,
+      page_size: 20,
+      next_cursor: null,
+      has_more: false,
+    }
+    await wrapper.find('[data-testid="runs-list-next-page"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="runs-list-summary-active"]').text()).toBe('0')
+    expect(wrapper.find('[data-testid="runs-list-summary-total"]').text()).toBe('2')
+    expect(wrapper.find('[data-testid="runs-list-summary"]').text()).toContain('of 24 total')
+    expect(wrapper.find('[data-testid="runs-list-summary-queue"]').text()).toContain('Queue clear')
+    wrapper.unmount()
+  })
+
+  it('counts later-page active and capacity-blocked runs when that page is loaded', async () => {
+    // Filtered total spans two pages; page 1 is all complete runs.
+    runsResponse.value = {
+      items: Array.from({ length: 20 }, (_, index) => run({ run_id: `c${index}`, status: 'complete' })),
+      total: 24,
+      page: 1,
+      page_size: 20,
+      next_cursor: 'cursor-20',
+      has_more: true,
+    }
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="runs-list-summary-active"]').text()).toBe('0')
+    expect(wrapper.find('[data-testid="runs-list-summary-total"]').text()).toBe('20')
+    expect(wrapper.find('[data-testid="runs-list-summary"]').text()).toContain('of 24 total')
+    expect(wrapper.find('[data-testid="runs-list-summary-queue"]').text()).toContain('Queue clear')
+
+    // The active and capacity-blocked runs live on page 2.
+    runsResponse.value = {
+      items: [
+        run({ run_id: 'l1', status: 'running' }),
+        run({ run_id: 'l2', status: 'pending', capacity: { active_runs: 2, concurrency_limit: 2, waiting: true } }),
+        run({ run_id: 'l3', status: 'complete' }),
+        run({ run_id: 'l4', status: 'failed' }),
+      ],
+      total: 24,
+      page: 2,
+      page_size: 20,
+      next_cursor: null,
+      has_more: false,
+    }
+    await wrapper.find('[data-testid="runs-list-next-page"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="runs-list-summary-active"]').text()).toBe('2')
+    expect(wrapper.find('[data-testid="runs-list-summary-total"]').text()).toBe('4')
+    expect(wrapper.find('[data-testid="runs-list-summary"]').text()).toContain('of 24 total')
+    expect(wrapper.find('[data-testid="runs-list-summary-queue"]').text()).toContain('1 waiting for capacity')
+    wrapper.unmount()
   })
 })
 

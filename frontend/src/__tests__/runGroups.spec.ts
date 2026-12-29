@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import { FAILED_RUN_STATUSES, groupRuns, runStatusCategory, summariseRuns } from '../utils/runGroups'
+import { ANALYZABLE_FAILURE_STATUSES } from '../components/runs/analyzeRun'
+import {
+  FAILURE_STATUSES,
+  NON_FAILURE_TERMINAL_STATUSES,
+  TERMINAL_STATUSES,
+  isFailureStatus,
+} from '../constants/runStatuses'
 import type { RunListItem } from '../lib/api/runs'
 
 function run(overrides: Partial<RunListItem>): RunListItem {
@@ -48,16 +55,23 @@ describe('run status categories', () => {
     expect(runStatusCategory('some_future_status')).toBe('active')
   })
 
-  it('pins the failed status list to the product failure vocabulary', () => {
-    expect(FAILED_RUN_STATUSES).toEqual([
-      'failed',
-      'check_failed',
-      'stalled',
-      'budget_exceeded',
-      'cost_ceiling_exceeded',
-      'router_no_match',
-      'compensation_failed',
-    ])
+  it('pins the failed status list to the shared failure vocabulary derived from terminal statuses', () => {
+    const expected = TERMINAL_STATUSES.filter(
+      (status) => !(NON_FAILURE_TERMINAL_STATUSES as readonly string[]).includes(status),
+    )
+
+    expect(FAILED_RUN_STATUSES).toEqual(expected)
+    expect(FAILED_RUN_STATUSES).toEqual(FAILURE_STATUSES)
+    // The Analyze action reads the same vocabulary, so the two cannot drift.
+    expect(ANALYZABLE_FAILURE_STATUSES).toEqual(FAILURE_STATUSES)
+    for (const status of FAILED_RUN_STATUSES) {
+      expect(runStatusCategory(status)).toBe('failed')
+      expect(isFailureStatus(status)).toBe(true)
+    }
+    for (const status of NON_FAILURE_TERMINAL_STATUSES) {
+      expect(FAILED_RUN_STATUSES).not.toContain(status)
+      expect(isFailureStatus(status)).toBe(false)
+    }
   })
 })
 
