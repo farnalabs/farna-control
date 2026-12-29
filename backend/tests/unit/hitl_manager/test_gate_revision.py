@@ -145,6 +145,15 @@ def test_identity_and_lifecycle_fields_do_not_change_the_fingerprint() -> None:
     assert snapshot_governance_fingerprint(renamed) == baseline
 
 
+def test_uuid_governance_values_are_normalised() -> None:
+    profile_id = uuid.uuid4()
+    as_uuid = _snapshot(environment_profile_id=profile_id)
+    as_text = _snapshot(environment_profile_id=str(profile_id))
+    assert snapshot_governance_fingerprint(as_uuid) == snapshot_governance_fingerprint(as_text)
+    other = _snapshot(environment_profile_id=uuid.uuid4())
+    assert snapshot_governance_fingerprint(as_uuid) != snapshot_governance_fingerprint(other)
+
+
 def test_key_order_does_not_change_the_fingerprint() -> None:
     first = _snapshot(graph_json={"nodes": [{"id": "n1", "x": 1, "y": 2}], "edges": []})
     second = _snapshot(graph_json={"edges": [], "nodes": [{"y": 2, "x": 1, "id": "n1"}]})
