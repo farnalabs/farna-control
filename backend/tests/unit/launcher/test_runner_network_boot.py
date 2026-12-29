@@ -77,3 +77,47 @@ def test_native_boot_skips_mediator_when_network_probe_has_no_gateway(monkeypatc
     entry_module._add_egress_mediator_child(supervisor, {}, SimpleNamespace(api_port=18000), report)
 
     supervisor.add.assert_not_called()
+
+
+def test_native_boot_skips_mediator_when_the_probe_returned_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    supervisor = MagicMock()
+
+    entry_module._add_egress_mediator_child(supervisor, {}, SimpleNamespace(api_port=18000), None)
+
+    supervisor.add.assert_not_called()
+
+
+def test_native_boot_skips_mediator_when_mediation_is_explicitly_unmediated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+    supervisor = MagicMock()
+    report = WorkspaceNetworkReport(
+        network="farna-runner-mediated",
+        state="present",
+        detail="mediated present",
+        gateway="172.29.0.1",
+    )
+
+    entry_module._add_egress_mediator_child(supervisor, {}, SimpleNamespace(api_port=18000), report)
+
+    supervisor.add.assert_not_called()
+
+
+def test_native_boot_skips_mediator_when_mediation_config_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "sometimes")
+    supervisor = MagicMock()
+    report = WorkspaceNetworkReport(
+        network="farna-runner-mediated",
+        state="present",
+        detail="mediated present",
+        gateway="172.29.0.1",
+    )
+
+    with caplog.at_level("ERROR", logger="farna.launcher.entry"):
+        entry_module._add_egress_mediator_child(supervisor, {}, SimpleNamespace(api_port=18000), report)
+
+    supervisor.add.assert_not_called()
+    assert any("entry.egress_mediator_config_invalid" in record.getMessage() for record in caplog.records)

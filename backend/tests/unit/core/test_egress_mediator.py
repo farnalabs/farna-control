@@ -929,6 +929,32 @@ async def test_broker_origin_allows_the_pinned_agent_bundle_get(monkeypatch: pyt
         await _stop_server(upstream)
 
 
+def test_broker_origin_exemption_is_false_for_another_destination() -> None:
+    mediator = EgressMediator(broker=_broker(), broker_origin=_BROKER_ORIGIN)
+
+    assert mediator._is_broker_origin_exempt(_connect_destination("example.com:443")) is False
+
+
+def test_module_entrypoint_runs_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import runpy
+
+    from farna.core import logging_config
+
+    calls: list[str] = []
+    monkeypatch.setattr(logging_config, "configure_logging", lambda: calls.append("configure"))
+
+    def _run(coroutine: Any) -> None:
+        coroutine.close()
+        calls.append("run")
+
+    monkeypatch.setattr(asyncio, "run", _run)
+
+    runpy.run_path(egress_mediator.__file__, run_name="__main__")
+
+    assert calls == ["configure", "run"]
+
+
 async def test_broker_origin_denies_tunnel_and_non_broker_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     broker = _broker()
     token = _mint(broker, policy=_selected("allowed.test:443"))

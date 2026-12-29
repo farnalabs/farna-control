@@ -59,6 +59,7 @@ class _FakeNetworkEngine:
     gateway: str = ""
     inspect_error: BaseException | None = None
     create_error: BaseException | None = None
+    inspect_error_after_create: BaseException | None = None
     #: What the engine reports on a re-inspect after a create conflict.
     exists_after_conflict: bool | None = None
     #: When True, a successful create flips ``exists`` to True (real behaviour).
@@ -72,6 +73,8 @@ class _FakeNetworkEngine:
         self.inspect_calls.append(name)
         if self.inspect_error is not None:
             raise self.inspect_error
+        if self.inspect_error_after_create is not None and self.create_calls:
+            raise self.inspect_error_after_create
         exists = self.exists_after_conflict if self.exists_after_conflict is not None and self.create_calls else self.exists
         if not exists:
             return None
@@ -274,6 +277,56 @@ async def test_mediated_network_report_carries_bridge_gateway() -> None:
 
     assert report.state == "present"
     assert report.gateway == "172.29.0.1"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        "not-a-mapping",
+        {"IPAM": "not-a-mapping"},
+        {"IPAM": {"Config": "not-a-list"}},
+        {"IPAM": {"Config": ["not-a-mapping", {"Gateway": 7}, {"Gateway": "   "}]}},
+    ],
+    ids=["none", "not-mapping", "bad-ipam", "bad-config", "bad-entries"],
+)
+def test_network_gateway_ignores_unusable_inspect_shapes(payload: Any) -> None:
+    assert workspace_network_module._network_gateway(payload) == ""
+
+
+async def test_created_mediated_network_reports_gateway_from_reinspect() -> None:
+    engine = _FakeNetworkEngine(exists=False, internal=False, gateway="172.29.0.1")
+
+    report = await ensure_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "created"
+    assert report.gateway == "172.29.0.1"
+
+
+async def test_created_mediated_network_tolerates_a_failed_reinspect() -> None:
+    engine = _FakeNetworkEngine(
+        exists=False,
+        internal=False,
+        inspect_error_after_create=RuntimeError("inspect failed after create"),
+    )
+
+    report = await ensure_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "created"
+    assert report.gateway == ""
+
+
+async def test_create_conflict_tolerates_a_failed_reinspect() -> None:
+    engine = _FakeNetworkEngine(
+        exists=False,
+        create_error=aiodocker.exceptions.DockerError(409, "conflict"),
+        inspect_error_after_create=RuntimeError("inspect failed after conflict"),
+    )
+
+    report = await ensure_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "failed"
+    assert "409" in report.detail
 
 
 def test_mediated_network_boot_helper_creates_internal_network(monkeypatch: pytest.MonkeyPatch) -> None:

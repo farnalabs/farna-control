@@ -182,6 +182,16 @@ def test_sse_skips_oversized_event_line_and_resumes_on_next_line(monkeypatch: py
     assert observer.served_model_id == "after"
 
 
+def test_sse_keeps_skipping_an_oversized_partial_chunk_without_newline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_call_capture, "_MAX_EVENT_LINE_BYTES", 32)
+    observer = ModelResponseObserver("text/event-stream")
+
+    observer.feed(b"a" * 64)
+    observer.feed(b"still-too-long-without-newline")
+
+    assert observer.served_model_id is None
+
+
 def test_sse_skips_oversized_complete_event_line_in_one_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(model_call_capture, "_MAX_EVENT_LINE_BYTES", 32)
     observer = ModelResponseObserver("text/event-stream")
@@ -390,6 +400,27 @@ async def test_persist_failures_are_logged_and_never_raised(
     with caplog.at_level(logging.ERROR, logger="farna.core.model_call_capture"):
         await model_call_capture._persist(org_id, run_id, {"call_id": "abc"})
     assert "model_call_capture.persist_failed" in caplog.text
+
+
+def test_register_shutdown_manager_registers_model_call_capture_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from farna.api import main as api_main
+
+    registered: dict[str, Any] = {}
+
+    class _Manager:
+        def register(self, name: str, callback: Any) -> None:
+            registered[name] = callback
+
+    monkeypatch.setattr(api_main, "_shutdown_manager", _Manager())
+    monkeypatch.setattr(api_main, "get_or_create_engine", lambda _settings: SimpleNamespace(dispose=lambda: None))
+    monkeypatch.setattr(api_main, "db_engine", SimpleNamespace(dispose=lambda: None))
+    monkeypatch.setattr(api_main, "shutdown_rate_limiters", lambda: None)
+
+    api_main._register_shutdown_manager(SimpleNamespace())
+
+    assert registered["model_call_captures"] is api_main.drain_model_call_captures
 
 
 async def test_drain_model_call_captures_no_pending_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:

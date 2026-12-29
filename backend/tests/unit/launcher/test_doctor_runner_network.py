@@ -184,6 +184,23 @@ def test_mediator_health_probe_checks_service_identity(monkeypatch: pytest.Monke
     assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
 
 
+def test_mediator_health_probe_exception_is_reported_as_unhealthy(tmp_path: Path) -> None:
+    def _explode(_gateway: str) -> bool:
+        raise RuntimeError("probe socket failed")
+
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=_explode,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "not healthy" in result.detail
+
+
 def test_mediator_health_is_not_probed_while_the_native_launcher_is_stopped(tmp_path: Path) -> None:
     probes = _probes(
         runner_workspace_network=lambda: _report("present", "workspace present"),
