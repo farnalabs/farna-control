@@ -51,6 +51,8 @@ TLS_KEY_FILE = "key.pem"
 PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
 PEER_ORPHAN_EVIDENCE_PREFIX = "HELM_RUNNER_PEER_ORPHAN_EVIDENCE "
 ENGINE_PROBE_EVIDENCE_PREFIX = "HELM_RUNNER_ENGINE_PROBE_EVIDENCE "
+_SUBCOMMAND_PEER_OBSERVE = "peer-observe"
+_SUBCOMMAND_ENGINE_PROBE = "engine-probe"
 DISTINCT_ENDPOINT_MODE = "distinct_engines_socket_proxy"
 
 
@@ -1879,21 +1881,21 @@ def _engine_probe_main(payload: dict[str, Any]) -> int:
     return 0
 
 
-_SUBCOMMANDS = ("orphan-inject", "orphan-observe", "peer-observe", "engine-probe", "crash-begin", "crash-terminalize", "crash-observe")
+_SUBCOMMANDS = ("orphan-inject", "orphan-observe", _SUBCOMMAND_PEER_OBSERVE, _SUBCOMMAND_ENGINE_PROBE, "crash-begin", "crash-terminalize", "crash-observe")
 _SUBCOMMAND_HANDLERS = {
     "orphan-inject": _orphan_inject_main,
     "orphan-observe": _orphan_observe_main,
-    "peer-observe": _peer_observe_main,
-    "engine-probe": _engine_probe_main,
+    _SUBCOMMAND_PEER_OBSERVE: _peer_observe_main,
+    _SUBCOMMAND_ENGINE_PROBE: _engine_probe_main,
 }
 
 
 def _subcommand_evidence_prefix(subcommand: str) -> str:
     if subcommand.startswith("crash-"):
         return CRASH_EVIDENCE_PREFIX
-    if subcommand == "peer-observe":
+    if subcommand == _SUBCOMMAND_PEER_OBSERVE:
         return PEER_ORPHAN_EVIDENCE_PREFIX
-    if subcommand == "engine-probe":
+    if subcommand == _SUBCOMMAND_ENGINE_PROBE:
         return ENGINE_PROBE_EVIDENCE_PREFIX
     return ORPHAN_EVIDENCE_PREFIX
 
