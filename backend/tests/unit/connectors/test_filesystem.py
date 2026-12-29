@@ -75,6 +75,8 @@ async def test_path_traversal_in_write_blocked(connector):
 
 
 _NETWORK_PATHS = [
+    "//",
+    r"\\",
     "//server/share/file.txt",
     r"\\server\share\file.txt",
     "//?/UNC/server/share/file.txt",
@@ -138,6 +140,13 @@ def test_single_leading_separator_is_not_refused_before_resolve(connector, singl
     resolved = _record_resolve_calls(monkeypatch)
     with contextlib.suppress(PathTraversalError):
         connector._safe_path(single_separator_path)
+    assert len(resolved) == 1
+
+
+def test_single_separator_root_path_is_not_refused_before_resolve(connector, monkeypatch):
+    resolved = _record_resolve_calls(monkeypatch)
+    with pytest.raises(PathTraversalError):
+        connector._safe_path("/")
     assert len(resolved) == 1
 
 
