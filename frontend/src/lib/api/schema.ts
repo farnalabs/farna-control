@@ -24936,6 +24936,10 @@ export interface components {
             workspace_inputs?: {
                 [key: string]: unknown;
             }[] | null;
+            /** Credential Classes */
+            credential_classes?: {
+                [key: string]: string;
+            } | null;
             /** Deadline Triage */
             deadline_triage?: {
                 [key: string]: unknown;

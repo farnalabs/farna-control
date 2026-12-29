@@ -58,6 +58,7 @@ from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot import CapabilityDeltaRecord
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
+from farna.connectors.credential_issuance import CREDENTIAL_CLASSES
 from farna.core.audit_coverage import audited
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest.provenance import ProvenanceRecord
@@ -348,6 +349,7 @@ async def _do_get_run_with_gate(
                         PipelineSnapshot.snapshot_version,
                         PipelineSnapshot.agent_pins_json,
                         PipelineSnapshot.environment_profile_pins_json,
+                        PipelineSnapshot.connector_bindings_json,
                     )
                 )
             )
@@ -1515,6 +1517,7 @@ class RunResponse(BaseModel):
     # resolved/final SHAs — never credentials.  Absent when no workspace
     # inputs were configured for this run.
     workspace_inputs: list[dict[str, Any]] | None = None
+    credential_classes: dict[str, str] | None = None
     # FAR-704: node-deadline / cancellation triage evidence, projected from
     # the FAR-188 raw-output retention markers (run_node_outputs keyed by
     # attempt_key) that carry the ``deadline_triage`` signature. Each entry
@@ -1714,6 +1717,24 @@ def _resolve_snapshot_display(run: Any) -> tuple[Any, Any]:
     return snapshot_id, snapshot_version
 
 
+def _resolve_credential_classes(run: Any) -> dict[str, str] | None:
+    snapshot = _attached_snapshot(run)
+    if snapshot is None:
+        return None
+    bindings = getattr(snapshot, "connector_bindings_json", None)
+    if not isinstance(bindings, list):
+        return None
+    classes: dict[str, str] = {}
+    for entry in bindings:
+        if not isinstance(entry, dict):
+            continue
+        node_id = entry.get("node_id")
+        credential_class = entry.get("credential_class")
+        if isinstance(node_id, str) and isinstance(credential_class, str) and credential_class in CREDENTIAL_CLASSES:
+            classes[node_id] = credential_class
+    return classes or None
+
+
 def _resolve_masked_input_payload(run: Any) -> dict[str, Any] | None:
     """The run's input payload, masked, or None when absent/non-dict.
 
@@ -1772,6 +1793,7 @@ def _build_run_response(
 
     snapshot_id, snapshot_version = _resolve_snapshot_display(run)
     input_payload = _resolve_masked_input_payload(run)
+    credential_classes = _resolve_credential_classes(run)
     attached_snapshot = _attached_snapshot(run)
     agent_provenance = build_run_agent_provenance(attached_snapshot, run=run, telemetry=telemetry, outputs=outputs_json)
     governance_posture = (
@@ -1847,6 +1869,7 @@ def _build_run_response(
         warnings=compute_run_warnings(run.cost_breakdown),
         input_payload=input_payload,
         workspace_inputs=workspace_inputs,
+        credential_classes=credential_classes,
         deadline_triage=deadline_triage,
         # FAR-147: legacy agent verdict (read-only, does not affect work_intact)
         legacy_agent_verdict=legacy_agent_verdict,
