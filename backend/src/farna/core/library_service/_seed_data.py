@@ -72,6 +72,7 @@ _EPOCH = datetime(2024, 1, 1, tzinfo=UTC)
 # consumes it (the authoritative identity is the ``source`` column, which says
 # ``farna_control``), and rewriting stored customer content buys nothing.
 # See the persisted-value migration plan (decision 1: keep).
+BUILTIN_TRUST_SOURCE = "modulo"
 
 
 # Repeated seed/label values (S1192). Pure aliases — the strings are part of
@@ -1806,7 +1807,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": "GitHub token with review write"},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", _SEED_CODE_REVIEW, "pr", "github", "quick-start"],
         ),
@@ -1945,7 +1946,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                     {"kind": "sandbox_runner", "label": "A sandbox runner for the implementation step"},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", _SEED_CODE_GENERATION, "pr", "github", "sandbox"],
         ),
@@ -2066,7 +2067,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": "GitHub token with write access"},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", "changelog", "release", "github"],
         ),
@@ -2184,7 +2185,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", _SEED_RELEASE_NOTES, "github", "linear"],
         ),
@@ -2277,7 +2278,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", _SEED_PR_DESCRIPTION, "github"],
         ),
@@ -2448,7 +2449,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": _PREREQ_GITHUB_RW_LABEL},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", "triage", "issues", "github"],
         ),
@@ -2579,7 +2580,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "connector", "label": "GitHub token with read access"},
                     {"kind": "model_backend", "label": _PREREQ_MODEL_BACKEND_LABEL},
                 ],
-                "trust_header": {"source": "modulo", "verified": True},
+                "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
             },
             tags=["library_collection", "license", "compliance", "dependencies"],
         ),

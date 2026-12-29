@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator
 from farna.connectors.code_source import CodeSourceProvider
 from farna.core.graph_validator import GraphValidator, ValidationResult, check_sandbox_only_field_placement
 from farna.core.library_service import onboarding_deliver_ticket as bundle
-from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_CHECK_TAG
+from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, BUILTIN_TRUST_SOURCE, NO_QUALITY_CHECK_TAG
 from farna.core.library_service.install import CollectionInstallError, _build_bundle_from_pins
 from farna.core.onboarding_jobs import JobKind, allowed_scopes_for, parse_onboarding_job_policy
 from farna.core.onboarding_jobs import deliver_ticket as job
@@ -52,7 +52,7 @@ def test_bundle_is_seeded_published_and_discoverable() -> None:
     assert collection.status == "published"
     assert collection.name == "Deliver a Ticket"
     assert collection.version == "1.0"
-    assert collection.content_json["trust_header"] == {"source": "modulo", "verified": True}
+    assert collection.content_json["trust_header"] == {"source": BUILTIN_TRUST_SOURCE, "verified": True}
     assert collection.tags[0] == NO_QUALITY_CHECK_TAG
     assert {"library_collection", "deliver", "ticket", "onboarding", "sandbox", "quick-start"}.issubset(set(collection.tags))
 

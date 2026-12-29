@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from farna.connectors.code_source import CodeSourceProvider
+from farna.core.library_service._seed_data import BUILTIN_TRUST_SOURCE
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.deliver_ticket import (
     DEFAULT_MAX_COST_USD,
@@ -118,7 +119,7 @@ DELIVER_COLLECTION: dict[str, Any] = {
     "version": VERSION,
     "author": AUTHOR,
     "tags": ["library_collection", "deliver", "ticket", "onboarding", "sandbox", "quick-start"],
-    "trust_header": {"source": "modulo", "verified": True},
+    "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
     "manifest_pins": [
         {"slug": SCHEMA_SLUG, "version": "1.0"},
         {"slug": PIPELINE_SLUG, "version": "1.0"},
