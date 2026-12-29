@@ -198,6 +198,18 @@ def _stdio(*args: str) -> dict[str, Any]:
         (_http("x://h:a,b#password=p@fake-one"), _http("x://h:a,b#password=p@fake-two")),
         (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:one#x@other.example/rpc")),
     ],
+    ids=[
+        "url-userinfo-query-fragment",
+        "api-key-flag",
+        "password-equals",
+        "authorization-header",
+        "url-flag-query",
+        "bad-port-query-at",
+        "host-list-query-at",
+        "bad-port-fragment-at",
+        "host-list-fragment-at",
+        "fragment-at-host",
+    ],
 )
 def test_config_digest_ignores_secret_bearing_parts(first: dict[str, Any], second: dict[str, Any]) -> None:
     assert _config_digest(first) == _config_digest(second)
