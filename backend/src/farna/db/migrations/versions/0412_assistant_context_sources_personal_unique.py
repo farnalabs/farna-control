@@ -29,7 +29,7 @@ Downgrade drops the partial indexes only; deleted duplicate rows are not
 restored.
 
 Revision ID: 0412_assistant_context_sources_personal_unique
-Revises: 0411_account_sso_provider_key
+Revises: 0412_run_budget_reservations
 Create Date: 2026-12-29
 """
 
@@ -40,7 +40,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "0412_assistant_context_sources_personal_unique"
-down_revision: str | None = "0411_account_sso_provider_key"
+down_revision: str | None = "0412_run_budget_reservations"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

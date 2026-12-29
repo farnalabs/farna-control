@@ -6,7 +6,7 @@ level security. There is no pre-auth bootstrap arm: the token endpoint and the
 before reading a row.
 
 Revision ID: 0412_scim_oauth_clients
-Revises: 0411_account_sso_provider_key
+Revises: 0412_assistant_context_sources_personal_unique
 Create Date: 2026-12-28
 """
 
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0412_scim_oauth_clients"
-down_revision: str | None = "0411_account_sso_provider_key"
+down_revision: str | None = "0412_assistant_context_sources_personal_unique"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
