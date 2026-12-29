@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import get_current_tenant_user, set_rls_credential_scope_for_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited, bind_audit_details, bind_audit_resource
 from farna.db.crud.scim_rejected_write import (
@@ -114,6 +114,7 @@ async def list_scim_rejected_writes(
     org_id = current_user.organisation_id
     async with session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_credential_scope_for_principal(session, current_user)
         await purge_expired(session, org_id)
         acknowledged_count = await count_acknowledged(session, org_id)
         rows, total, open_count = await list_rejected_writes(session, org_id, include_acknowledged=include_acknowledged, limit=limit, offset=offset)

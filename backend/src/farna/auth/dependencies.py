@@ -10,7 +10,6 @@ from jwt import InvalidTokenError as JWTError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.api.db_error_handling import raise_session_contract_error
-from farna.auth.api_key import KEY_SCOPE_ORG
 from farna.auth.jwt import (
     CLIENT_KIND_PROGRAMMATIC,
     AuthenticatedPrincipal,
@@ -94,6 +93,10 @@ def credential_scope_for_principal(principal: AuthenticatedPrincipal) -> str | N
     (the GUC stays unset). A missing field reads as its fail-closed default, so
     a lightweight principal stand-in never gains the arm.
     """
+    # Lazy import: pulling auth.api_key (feature-flag registry) into this
+    # module's import time would widen the auth dependency graph.
+    from farna.auth.api_key import KEY_SCOPE_ORG
+
     if not getattr(principal, "via_api_key", False):
         return None
     if getattr(principal, "team_id", None) is not None:
