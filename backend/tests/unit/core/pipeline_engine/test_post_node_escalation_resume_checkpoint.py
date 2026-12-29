@@ -16,6 +16,7 @@ Pins the real LangGraph contract the checkpoint commit relies on:
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import Annotated, Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -176,6 +177,14 @@ async def test_post_node_escalation_commit_survives_resume_state_update() -> Non
     assert final.values["y"] == 2
     assert final.values["artifacts"] == ["n1"]
     assert final.values[_POST_NODE_ESCALATION_COMPLETED_NODE_KEY] is None
+
+
+@pytest.mark.asyncio
+async def test_restore_post_node_checkpoint_next_noop_without_callable_aget_state() -> None:
+    executor = _streaming_executor()
+
+    assert await executor._restore_post_node_checkpoint_next(object(), {}) is None
+    assert await executor._restore_post_node_checkpoint_next(SimpleNamespace(aget_state="not-callable"), {}) is None
 
 
 @pytest.mark.asyncio

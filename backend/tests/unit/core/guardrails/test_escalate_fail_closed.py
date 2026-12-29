@@ -8,12 +8,16 @@ detector cannot compile and when a required capability is absent/unknown.
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
-from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckResult, CheckType
+from farna.core.check_engine.policy_gate import Outcome
+from farna.core.check_engine.policy_gate_escalation import PolicyGateEscalationRequiredError
 from farna.core.guardrails import (
     GuardrailConfigError,
+    _apply_gate_outcome,
     evaluate_guardrails,
     non_conformant_blocking_guardrails,
     run_interception_pass_async,
@@ -21,6 +25,7 @@ from farna.core.guardrails import (
 from farna.core.guardrails.conformance import evaluate_conformance
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_GATE_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MALFORMED_PATTERN = "SECRET_[A-Z0-9{"
 
 
@@ -126,3 +131,73 @@ def test_non_conformant_blocking_guardrails_escalate_satisfied_not_reported() ->
     guardrail = _guardrail(name="g_escalate", required_capabilities=["read"])
 
     assert not non_conformant_blocking_guardrails([guardrail], {"read": True})
+
+
+def test_non_conformant_blocking_guardrails_skips_muted_nonblocking_and_unclaimed() -> None:
+    muted = _guardrail(name="muted-escalate", required_capabilities=["read"])
+    muted.is_muted = True
+    warn = _guardrail(name="warn-gated", action="warn", required_capabilities=["read"])
+    observe = _guardrail(name="observe-gated", action="observe", required_capabilities=["read"])
+    unclaimed = _guardrail(name="escalate-no-required")
+
+    assert not non_conformant_blocking_guardrails([muted, warn, observe, unclaimed], {"read": False})
+
+
+@pytest.mark.parametrize("action", ["warn", "observe"])
+def test_evaluate_conformance_nonblocking_gap_is_advisory(action: str) -> None:
+    guardrail = _guardrail(name=f"g_{action}", action=action, required_capabilities=["read"])
+
+    result = evaluate_conformance([guardrail], {"read": False})
+
+    assert result.blocked is False
+    assert result.warned is True
+    assert result.state == "absent"
+
+
+async def test_over_budget_escalate_guardrail_fails_closed() -> None:
+    outcome = await run_interception_pass_async(
+        CheckEngine(),
+        [_guardrail(name="big-escalate")],
+        {"body": "x" * 5000},
+        max_payload_bytes=100,
+    )
+
+    assert outcome.blocked is True
+    assert outcome.blocking_check_name == "<payload-budget>"
+
+
+def _violation_result(check_def: CheckDefinition) -> CheckResult:
+    mirrored = check_def.model_copy(update={"check_type": CheckType.REGEX, "failure_behaviour": "warn"})
+    return CheckEngine().evaluate({"body": "SECRET_ABC12345"}, mirrored)
+
+
+def _gate_stub() -> SimpleNamespace:
+    return SimpleNamespace(id=_GATE_ID)
+
+
+def test_guardrail_gate_escalate_outcome_raises_typed_error_with_metadata() -> None:
+    check_def = _guardrail(name="esc-meta").model_copy(update={"node_id": "n1"})
+    result = _violation_result(check_def)
+    outcome = Outcome(result=False, action="escalate", check_result_id=result.id, error=None)
+
+    with pytest.raises(PolicyGateEscalationRequiredError) as excinfo:
+        _apply_gate_outcome(outcome, _gate_stub(), check_def, result, [])
+
+    exc = excinfo.value
+    assert exc.node_id == "n1"
+    assert exc.policy_gate_id == str(_GATE_ID)
+    assert exc.check_id == str(check_def.id)
+    assert exc.check_name == "esc-meta"
+    assert exc.check_result_id == str(result.id)
+    assert exc.detail == result.detail
+
+
+def test_guardrail_gate_warn_outcome_logs_without_blocking() -> None:
+    check_def = _guardrail(name="warn-gate", action="warn")
+    result = _violation_result(check_def)
+    outcome = Outcome(result=False, action="warn", check_result_id=result.id, error=None)
+    violations: list[tuple[CheckDefinition, CheckResult]] = []
+
+    _apply_gate_outcome(outcome, _gate_stub(), check_def, result, violations)
+
+    assert not violations
