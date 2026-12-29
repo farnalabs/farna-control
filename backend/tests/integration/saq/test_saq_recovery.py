@@ -106,9 +106,11 @@ class TestNoSaqEvictionRedispatch:
             # actual row shape — a genuine pre-node NULL phase (re-dispatchable),
             # not a missing attribute (held back).
             dispatch_phase=None,
+            reconcile_admitted=True,
         )
 
         redis = MagicMock()
+        redis.get = AsyncMock(return_value=None)
         redis.delete = AsyncMock(return_value=1)
         redis.zrem = AsyncMock(return_value=1)
         redis.lrem = AsyncMock(return_value=1)
@@ -141,6 +143,9 @@ class TestNoSaqEvictionRedispatch:
 
             def begin(self) -> _FakeSession:
                 return self
+
+            async def rollback(self) -> None:
+                return None
 
             # FAR-1601: dispatcher_reconcile issues the transaction-scoped
             # lock_timeout bound (db.crud.row_lock.set_mutation_row_lock_timeout)
@@ -216,8 +221,10 @@ class TestNoSaqEvictionRedispatch:
             summary = await ch.dispatcher_reconcile()
 
         assert summary["repaired"] == 1
-        # B2: NO SAQ-internal eviction — no DEL/ZREM/LREM issued at all.
-        redis.delete.assert_not_awaited()
+        # B2: NO SAQ-internal eviction — no SAQ-key DEL/ZREM/LREM issued at all.
+        # The only DEL is the reconcile row-cursor reset (uncapped page wraps),
+        # never a SAQ-internal key.
+        redis.delete.assert_awaited_once_with(ch._reconcile_row_cursor_key(_ORG))
         redis.zrem.assert_not_awaited()
         redis.lrem.assert_not_awaited()
         # The deterministic key was re-checked (job exists -> skip; gone -> re-enqueue).
