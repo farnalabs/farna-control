@@ -866,8 +866,10 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     failure ceiling absorbs what the per-IP bucket used to bound.
 
     A signature-valid, unexpired OAuth access token counts as a
-    valid credential too, and is bucketed by its client id rather than by the
-    token, so minting a fresh token never buys a fresh request budget.
+    valid credential too, and is bucketed by its client id and secret generation
+    rather than by the token, so minting a fresh token never buys a fresh request
+    budget, and a token outliving a rotation cannot spend the new secret's budget.
+    Once a newer generation has been seen, all older ones share one bucket.
 
     The token endpoint is throttled on its refusals only (see
     :meth:`_dispatch_token_request`): behind a shared proxy IP, anything that
@@ -898,6 +900,8 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         self._valid_token = resolved.scim_token
         self._secret_key = resolved.secret_key
         self._registry = registry or _create_registry(resolved)
+        #: Newest secret generation this process has seen per OAuth client.
+        self._latest_generation: dict[str, int] = {}
         if isinstance(self._registry, _NoopRateLimiter):
             # The shared request ceiling needs Redis, exactly like the auth
             # limiter. Without it the failed-auth lockout below is the only
@@ -944,8 +948,19 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         presented_token = _bearer_token(request)
         oauth_claims = self._oauth_claims(presented_token)
         if oauth_claims is not None:
-            return True, f"client:{oauth_claims.client_id}"
+            return True, self._client_bucket_key(oauth_claims)
         return self._presented_token_is_valid(presented_token), _scim_token_key(request)
+
+    def _client_bucket_key(self, claims: ScimTokenClaims) -> str:
+        """The bucket identity of a verified access token's client and generation."""
+        client_id, generation = claims.client_id, claims.generation
+        latest = self._latest_generation.get(client_id)
+        if latest is not None and generation < latest:
+            return f"client:{client_id}:stale"
+        if latest is None and len(self._latest_generation) >= _SCIM_FAILURE_MAX_KEYS:
+            del self._latest_generation[next(iter(self._latest_generation))]
+        self._latest_generation[client_id] = generation
+        return f"client:{client_id}:{generation}"
 
     async def _record_outcome(self, response: Response, valid_token: bool, failure_keys: list[str]) -> None:
         """Feed the failed-auth counters from the upstream route's response."""

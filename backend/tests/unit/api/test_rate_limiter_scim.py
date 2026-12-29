@@ -27,7 +27,7 @@ from farna.api.middleware.rate_limiter import (
     _scim_token_key,
     _ScimFailureTracker,
 )
-from farna.auth.scim_oauth import mint_access_token
+from farna.auth.scim_oauth import ScimTokenClaims, mint_access_token
 from farna.core.rate_limiter import RateLimiterRegistry
 from farna.settings import Settings
 from tests.unit.scim.helpers import assert_scim_error
@@ -657,7 +657,24 @@ class TestScimOauthAccessTokens:
         with TestClient(_make_app(registry=registry, failure_tracker=tracker)) as client:
             resp = client.get("/scim/v2/Users", headers=_auth(token))
         assert resp.status_code == 200
-        assert registry.checked == ["scim:client:scim_abc"]
+        assert registry.checked == ["scim:client:scim_abc:1"]
+
+    def test_tokens_from_older_secret_generations_cannot_spend_the_current_budget(self) -> None:
+        organisation_id = uuid.uuid4()
+        registry = _FakeRegistry()
+        with TestClient(_make_app(registry=registry)) as client:
+            for generation in (1, 3, 1, 2, 3):
+                token = mint_access_token(client_id="scim_abc", organisation_id=organisation_id, generation=generation, secret_key=_settings().secret_key)
+                assert client.get("/scim/v2/Users", headers=_auth(token)).status_code == 200
+        current, stale = "scim:client:scim_abc:3", "scim:client:scim_abc:stale"
+        assert registry.checked == ["scim:client:scim_abc:1", current, stale, stale, current]
+
+    def test_the_remembered_generations_are_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(rate_limiter_module, "_SCIM_FAILURE_MAX_KEYS", 2)
+        middleware = ScimRateLimitMiddleware(FastAPI(), settings=_settings(), registry=_FakeRegistry())
+        for client_id in ("scim_a", "scim_b", "scim_b", "scim_c"):
+            middleware._client_bucket_key(ScimTokenClaims(client_id=client_id, organisation_id=uuid.uuid4(), generation=1))
+        assert list(middleware._latest_generation) == ["scim_b", "scim_c"]
 
     def test_forged_access_token_is_treated_as_an_unknown_credential(self) -> None:
         token = mint_access_token(client_id="scim_abc", organisation_id=uuid.uuid4(), generation=1, secret_key="b" * 32)

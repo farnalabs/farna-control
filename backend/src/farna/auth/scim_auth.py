@@ -111,8 +111,8 @@ def _refused_access_token() -> HTTPException:
     )
 
 
-async def _client_refusal_reason(session: AsyncSession, claims: ScimTokenClaims, org_id: uuid.UUID) -> str | None:
-    """Why the token's client no longer backs it, auditing the refusal; else ``None``.
+async def check_client(session: AsyncSession, claims: ScimTokenClaims, org_id: uuid.UUID) -> tuple[str | None, uuid.UUID | None]:
+    """``(why the token's client no longer backs it, or None; the client's row id)``.
 
     Runs inside the caller's transaction: the client row is re-read on every
     request, which is what makes revoke and rotate take effect immediately.
@@ -128,6 +128,14 @@ async def _client_refusal_reason(session: AsyncSession, claims: ScimTokenClaims,
     elif not await has_minting_authority(session, org_id, client.account_id):
         reason = "creator_not_authorised"
     else:
+        reason = None
+    return reason, None if client is None else client.id
+
+
+async def _client_refusal_reason(session: AsyncSession, claims: ScimTokenClaims, org_id: uuid.UUID) -> str | None:
+    """:func:`check_client`, auditing a refusal."""
+    reason, client_row_id = await check_client(session, claims, org_id)
+    if reason is None:
         return None
     if not refusal_audit_throttle.allow(f"access:{reason}", claims.client_id):
         return reason
@@ -136,7 +144,7 @@ async def _client_refusal_reason(session: AsyncSession, claims: ScimTokenClaims,
         org_id=org_id,
         event_type="scim_oauth_access_refused",
         resource_type="scim_oauth_client",
-        resource_id=None if client is None else client.id,
+        resource_id=client_row_id,
         payload_json={"outcome": "error", "reason": reason, "client_id": claims.client_id[:64], "channel": "scim"},
     )
     return reason
