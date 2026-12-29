@@ -2354,7 +2354,7 @@ async def test_run_bundled_runner_node_mediated_refuses_loop_intercept(patch_nod
 
     assert exc_info.value.error_code == "sandbox.tier_refused"
     assert "loop_intercept" in str(exc_info.value)
-    assert provider.created[0].egress_broker_enabled is True
-    probe.assert_awaited_once()
+    assert not provider.created
+    probe.assert_not_awaited()
     bridge.assert_not_awaited()
     reset_default_egress_broker()

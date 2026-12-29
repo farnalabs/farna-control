@@ -875,7 +875,7 @@ async def test_broker_origin_allows_only_the_broker_proxy_post_path(monkeypatch:
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         try:
-            request = b"POST http://broker.internal:8000/api/v1/egress/broker/run-1/proxy/OPENCODE_API_KEY/v1/chat HTTP/1.1\r\n" + f"Proxy-Authorization: {_basic_header(_RUN_ID, token)}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
+            request = f"POST http://broker.internal:8000/api/v1/egress/broker/{_RUN_ID}/proxy/OPENCODE_API_KEY/v1/chat HTTP/1.1\r\n".encode() + f"Proxy-Authorization: {_basic_header(_RUN_ID, token)}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
             writer.write(request)
             await writer.drain()
             raw = await asyncio.wait_for(reader.read(), timeout=5)
@@ -887,7 +887,7 @@ async def test_broker_origin_allows_only_the_broker_proxy_post_path(monkeypatch:
         assert not resolved
         assert connect_calls == [(("broker.internal",), 8000)]
         assert len(seen) == 1
-        assert seen[0].startswith(b"POST /api/v1/egress/broker/run-1/proxy/OPENCODE_API_KEY/v1/chat HTTP/1.1\r\n")
+        assert seen[0].startswith(f"POST /api/v1/egress/broker/{_RUN_ID}/proxy/OPENCODE_API_KEY/v1/chat HTTP/1.1\r\n".encode())
     finally:
         await _stop_server(server)
         await _stop_server(upstream)
@@ -932,7 +932,7 @@ async def test_broker_origin_allows_the_pinned_agent_bundle_get(monkeypatch: pyt
 def test_broker_origin_exemption_is_false_for_another_destination() -> None:
     mediator = EgressMediator(broker=_broker(), broker_origin=_BROKER_ORIGIN)
 
-    assert mediator._is_broker_origin_exempt(_connect_destination("example.com:443")) is False
+    assert mediator._is_broker_origin_exempt(_connect_destination("example.com:443"), SimpleNamespace(run_id=_RUN_ID)) is False
 
 
 def test_module_entrypoint_runs_main(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -970,7 +970,11 @@ async def test_broker_origin_denies_tunnel_and_non_broker_paths(monkeypatch: pyt
     requests = [
         b"CONNECT broker.internal:8000 HTTP/1.1\r\n" + f"Proxy-Authorization: {auth}\r\n\r\n".encode(),
         b"POST http://broker.internal:8000/api/v1/admin/other HTTP/1.1\r\n" + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\n\r\n".encode(),
-        b"GET http://broker.internal:8000/api/v1/egress/broker/run-1/proxy/OPENCODE_API_KEY/v1/models HTTP/1.1\r\n" + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\n\r\n".encode(),
+        f"GET http://broker.internal:8000/api/v1/egress/broker/{_RUN_ID}/proxy/OPENCODE_API_KEY/v1/models HTTP/1.1\r\n".encode() + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\n\r\n".encode(),
+        f"POST http://broker.internal:8000/api/v1/egress/broker/{_RUN_ID}/proxy/OPENCODE_API_KEY/v1/../../admin HTTP/1.1\r\n".encode() + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\n\r\n".encode(),
+        f"POST http://broker.internal:8000/api/v1/egress/broker/{_RUN_ID}/proxy/OPENCODE_API_KEY/%2e%2e/%2e%2e/admin HTTP/1.1\r\n".encode() + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\n\r\n".encode(),
+        f"POST http://broker.internal:8000/api/v1/egress/broker/{_RUN_ID}/proxy/OPENCODE_API_KEY/v1//chat HTTP/1.1\r\n".encode() + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\n\r\n".encode(),
+        b"POST http://broker.internal:8000/api/v1/egress/broker/99999999-9999-9999-9999-999999999999/proxy/OPENCODE_API_KEY/v1/chat HTTP/1.1\r\n" + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\n\r\n".encode(),
     ]
     try:
         for request in requests:

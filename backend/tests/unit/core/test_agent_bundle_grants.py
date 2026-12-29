@@ -180,6 +180,12 @@ class TestControlUrl:
         assert resolve_agent_bundle_control_url("runner_docker") == "http://backend:8000"
         assert resolve_agent_bundle_control_url("e2b") == "https://egress.control.internal"
 
+    def test_unmediated_docker_ignores_the_mediated_control_origin(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_urls(monkeypatch, public="https://control.example.test")
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER", "http://backend:8000")
+        assert resolve_agent_bundle_control_url("runner_docker") == "https://control.example.test"
+
     def test_docker_explicit_host_route_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_urls(monkeypatch, bundle_url="http://192.168.1.20:8000")
         assert resolve_agent_bundle_control_url("runner_docker") == "http://192.168.1.20:8000"

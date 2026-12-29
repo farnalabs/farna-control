@@ -61,6 +61,18 @@ EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
 #: would leak an unresolvable hostname into those sandboxes.
 EGRESS_BROKER_URL_DOCKER_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"
 EGRESS_BROKER_PROXY_PATH_TEMPLATE = "/api/v1/egress/broker/{run_id}/proxy"
+DOCKER_PROVIDER_TYPES = frozenset({"runner_docker", "docker", "local_docker"})
+
+
+def docker_broker_url_applies(provider_type: str | None) -> bool:
+    """Whether the Docker-internal broker origin applies to this provider."""
+    provider = (provider_type or "").strip().lower()
+    if provider not in DOCKER_PROVIDER_TYPES:
+        return False
+    from farna.core.egress_mediation import EgressMediationMode, egress_mediation_mode
+
+    return egress_mediation_mode() is EgressMediationMode.REQUIRED
+
 
 #: Upper bound on the in-memory denial ledger (the authoritative record is the
 #: structured log + denied-token metric + optional denial_sink). Entries also
@@ -844,7 +856,7 @@ def _rewrite_loopback_egress_url(resolved: str, provider: str) -> str:
     host = (parsed.hostname or "").lower()
     if host not in {"localhost", "127.0.0.1", "::1"}:
         return resolved
-    if provider in {"runner_docker", "docker", "local_docker"}:
+    if provider in DOCKER_PROVIDER_TYPES:
         netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
         return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)).rstrip("/")
     if provider in {"e2b", "kubernetes"}:
@@ -866,7 +878,7 @@ def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
     the host gateway) so the container reaches the control plane.
     """
     provider = (provider_type or "").strip().lower()
-    docker_provider = provider in {"runner_docker", "docker", "local_docker"}
+    docker_provider = docker_broker_url_applies(provider)
     if docker_provider:
         docker_explicit = os.environ.get(EGRESS_BROKER_URL_DOCKER_ENV, "").strip()
         if docker_explicit:

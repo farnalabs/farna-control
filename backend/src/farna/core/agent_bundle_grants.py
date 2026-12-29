@@ -32,6 +32,7 @@ from urllib.parse import urlsplit, urlunsplit
 from sqlalchemy import or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.egress_broker import DOCKER_PROVIDER_TYPES, docker_broker_url_applies
 from farna.db.background import background_session
 from farna.db.models.agent_bundle_grant import (
     AGENT_BUNDLE_GRANT_AUDIENCE,
@@ -64,7 +65,7 @@ AGENT_BUNDLE_GRANT_NODE_MARGIN_SECONDS = 60
 AGENT_BUNDLE_GRANT_MAX_TTL_SECONDS = 86400
 _ACTIVE_DISPATCH_STATES = frozenset({"dispatching", "script_executing"})
 _LOOPBACK_HOSTS = frozenset({"localhost"})
-_DOCKER_PROVIDERS = frozenset({"runner_docker", "docker", "local_docker"})
+_DOCKER_PROVIDERS = DOCKER_PROVIDER_TYPES
 _CONTAINER_PROVIDERS = frozenset({"e2b", "kubernetes", ""})
 
 BOOTSTRAP_FETCH_SCRIPT = """
@@ -353,7 +354,7 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:  
     egress = str(getattr(settings, "egress_broker_url", "") or "").strip()
     provider = (provider_type or "").strip().lower()
     docker_broker = ""
-    if provider in _DOCKER_PROVIDERS:
+    if docker_broker_url_applies(provider):
         from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV
 
         docker_broker = os.environ.get(EGRESS_BROKER_URL_DOCKER_ENV, "").strip()

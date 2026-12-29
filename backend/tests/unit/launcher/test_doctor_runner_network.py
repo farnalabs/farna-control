@@ -201,6 +201,20 @@ def test_mediator_health_probe_exception_is_reported_as_unhealthy(tmp_path: Path
     assert "not healthy" in result.detail
 
 
+def test_native_running_mediator_without_gateway_fails_the_runner_network_check(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present"),
+        runner_mediator_health=lambda _gateway: True,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "no bridge gateway" in result.detail
+
+
 def test_mediator_health_is_not_probed_while_the_native_launcher_is_stopped(tmp_path: Path) -> None:
     probes = _probes(
         runner_workspace_network=lambda: _report("present", "workspace present"),
@@ -232,7 +246,8 @@ def test_default_probes_wires_the_inspect_probe(tmp_path: Path) -> None:
 def test_both_networks_present_pass_the_runner_network_check(tmp_path: Path) -> None:
     probes = _probes(
         runner_workspace_network=lambda: _report("present", "workspace present"),
-        runner_mediated_network=lambda: _report("present", "mediated present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda _gateway: True,
     )
 
     result = check_runner_workspace_network(tmp_path, None, probes)

@@ -135,11 +135,15 @@ refused. If you publish the mediator port for the health probe, firewall it to
 the control-plane host only. Without mediation, set
 `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` explicitly (not a bounded-egress
 configuration).
-
-A desktop/native launcher install owned by the control plane also ensures both
-networks at boot on the engine it is configured against and starts the
-host-side mediator bound to the internal network's bridge gateway (FAR-3050,
-FAR-3369). Do not rely on that here: the deployment described above owns no
+A desktop/native launcher install owned by the control plane
+also ensures both networks at boot on a host-local engine and starts the
+host-side mediator only when the internal network's bridge gateway is bindable
+on that host; Docker Desktop and remote engines report a VM-side gateway, so
+the launcher refuses and the doctor fails until a mediator container runs on
+the engine (FAR-3050, FAR-3369). Docker's embedded DNS can still forward lookups
+from the internal bridge to the host resolver; treat DNS as an unmediated
+channel. Do not rely on that here: the deployment described
+above owns no
 launcher on this host, and the filtered proxy it reaches by default denies
 `/networks/*`, so a launcher-side ensure cannot create them through that
 endpoint either.

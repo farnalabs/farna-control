@@ -524,7 +524,8 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     assert set(pinned) == {"modulo-runner-workspace", "farna-runner-mediated"}
     workspace_network = "modulo-runner-workspace"
     assert workspace_network not in (services["docker-socket-proxy"].get("networks") or [])
-    assert any(workspace_network in (service.get("networks") or []) for service in services.values()), "a service must reference the workspace network, or compose will not create it"
+    assert workspace_network in (services["runner-workspace-network-holder"].get("networks") or []), "the workspace network holder must reference the workspace network, or compose will not create it"
+    assert "farna-runner-mediated" in (mediator.get("networks") or []), "the mediator must reference the mediated network, or compose will not create it"
     mediated = networks["farna-runner-mediated"]
     assert mediated["internal"] is True
     assert mediated["name"] == "farna-runner-mediated"

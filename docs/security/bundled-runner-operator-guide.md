@@ -304,10 +304,16 @@ image reference in another repository survives and is not reported as drift.
   uvicorn's 8000 is loopback-only in that image); the mediator sets the global
   `FARNA_CONTROL_EGRESS_BROKER_URL` to the same origin and is attached to both
   that app network and the internal job network. The proxy and mediator publish
-  no host ports. The native launcher starts the host-side mediator itself,
-  bound to the internal network's bridge gateway, and sets the mediator URL and
-  Docker broker origin for its API/workers/mediator children. Outside those
-  shapes (for example a remote Docker engine) your deployment must run
+  no host ports. The native launcher starts the host-side mediator itself only
+  when the internal network's bridge gateway is bindable on the host; Docker
+  Desktop and remote engines report a VM-side gateway, so the launcher refuses
+  and `farna-control doctor` fails the runner-network check until the mediator
+  runs on that engine. The launcher sets the mediator URL and Docker broker
+  origin for its API/workers/mediator children. Docker's embedded resolver can
+  still forward external name lookups from the internal bridge to the host
+  resolver; DNS lookup traffic is a known unmediated channel, not an approved
+  payload path. Outside those shapes (for example a remote Docker engine) your
+  deployment must run
   `python -m farna.core.egress_mediator` (listens on `:3128`, override the
   listen address with `FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST`) with the same
   `FERNET_KEY` signing key as the control plane, on an engine that can reach

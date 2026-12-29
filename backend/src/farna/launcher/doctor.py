@@ -1096,26 +1096,38 @@ def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorP
         if label == "mediated":
             mediated_report = report
         results.append((label, _runner_network_result(report)))
-    if mediated_report is not None and mediated_report.state in ("present", "created") and mediated_report.gateway and probes.launcher_running() and probes.runner_mediator_health is not None:
+    if mediated_report is not None and mediated_report.state in ("present", "created") and probes.launcher_running():
         gateway = mediated_report.gateway
-        try:
-            healthy = probes.runner_mediator_health(gateway)
-        except Exception:
-            _log.warning("runner_mediator_health probe failed", exc_info=True)
-            healthy = False
-        if healthy:
-            results.append(("mediator", CheckResult("runner-network", True, f"egress mediator healthy on {gateway}:3128")))
-        else:
+        if not gateway:
             results.append(
                 (
                     "mediator",
                     CheckResult(
                         "runner-network",
                         False,
-                        f"egress mediator is not healthy on {gateway}:3128 - mediated Docker jobs will fail closed",
+                        "mediated network has no bridge gateway - the native egress mediator cannot start and mediated Docker jobs will fail closed",
                     ),
                 )
             )
+        elif probes.runner_mediator_health is not None:
+            try:
+                healthy = probes.runner_mediator_health(gateway)
+            except Exception:
+                _log.warning("runner_mediator_health probe failed", exc_info=True)
+                healthy = False
+            if healthy:
+                results.append(("mediator", CheckResult("runner-network", True, f"egress mediator healthy on {gateway}:3128")))
+            else:
+                results.append(
+                    (
+                        "mediator",
+                        CheckResult(
+                            "runner-network",
+                            False,
+                            f"egress mediator is not healthy on {gateway}:3128 - mediated Docker jobs will fail closed",
+                        ),
+                    )
+                )
     if len(results) == 1:
         return results[0][1]
     detail = "; ".join(f"{label}: {result.detail}" for label, result in results)

@@ -301,6 +301,22 @@ async def test_create_workspace_mediated_missing_network_is_misconfigured(
     assert not provider._workspaces
 
 
+async def test_create_workspace_mediated_does_not_misclassify_image_404_as_missing_network(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.setattr("farna.core.runtime_provider.docker.assert_mediator_available", AsyncMock())
+    mock_docker_client.containers.create = AsyncMock(side_effect=_RealDockerError(404, "No such image: python:3.13-slim"))
+    spec = _make_spec(egress_policy="outbound", egress_broker_enabled=True)
+
+    with pytest.raises(_RealDockerError):
+        await provider.create_workspace(spec)
+
+    assert not provider._workspaces
+
+
 async def test_create_workspace_mediated_refuses_custom_workspace_network(
     provider: DockerRuntimeProvider,
     mock_docker_client: MagicMock,

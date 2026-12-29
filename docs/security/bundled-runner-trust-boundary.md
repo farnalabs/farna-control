@@ -69,6 +69,10 @@ attached network or if the network reports a gateway. The container never
 receives the `host.docker.internal:host-gateway` mapping; model calls reach the
 broker through the mediator. A profile that names any other workspace network
 is refused before container create with `egress.workspace_network_unmediated`.
+Docker's embedded resolver on an internal bridge still forwards name lookups to
+the host resolver. DNS lookup traffic is therefore a known unmediated channel
+and is not an approved payload path; block external DNS for the mediated bridge
+at the host firewall when DNS exfiltration is in scope.
 With mediation explicitly opted out (`FARNA_CONTROL_EGRESS_MEDIATION=unmediated`),
 the container attaches only to the dedicated `modulo-runner-workspace` bridge.
 

@@ -65,8 +65,7 @@ LISTEN_PORT = 3128
 #: broker proxy POST and the pinned agent-bundle GET. CONNECT is deliberately
 #: not exempt: an opaque tunnel to the control-plane API would let a job reach
 #: any API route on the shared origin.
-_BROKER_PROXY_PATH_PREFIX = "/api/v1/egress/broker/"
-_BROKER_PROXY_PATH_MARKER = "/proxy/"
+_BROKER_PROXY_PATH_RE = re.compile(r"^/api/v1/egress/broker/(?P<run_id>[0-9A-Za-z._-]+)/proxy/[A-Za-z0-9_.-]+/[A-Za-z0-9._~:/-]+$")
 _AGENT_BUNDLE_PATH_RE = re.compile(r"^/api/v1/agent-versions/[0-9a-fA-F-]{36}/bundle$")
 
 ERROR_CODE_DESTINATION_DENIED = "egress.destination_denied"
@@ -361,19 +360,25 @@ class EgressMediator:
         finally:
             await _close(upstream_writer)
 
-    def _is_broker_origin_exempt(self, destination: _Destination) -> bool:
+    def _is_broker_origin_exempt(self, destination: _Destination, claims: EgressTokenClaims) -> bool:
         """Whether a request may use the broker-origin private-address exemption."""
         if destination.key != self._broker_origin:
             return False
         if destination.method == "POST":
-            return destination.path.startswith(_BROKER_PROXY_PATH_PREFIX) and _BROKER_PROXY_PATH_MARKER in destination.path
+            path = destination.path
+            if "//" in path or "%" in path or "\\" in path:
+                return False
+            if any(part in {"", ".", ".."} for part in path.removeprefix("/").split("/")):
+                return False
+            match = _BROKER_PROXY_PATH_RE.fullmatch(path)
+            return match is not None and match.group("run_id") == claims.run_id
         if destination.method == "GET":
             return _AGENT_BUNDLE_PATH_RE.fullmatch(destination.path) is not None
         return False
 
     async def _open_upstream(self, destination: _Destination, claims: EgressTokenClaims) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         if destination.key == self._broker_origin:
-            if not self._is_broker_origin_exempt(destination):
+            if not self._is_broker_origin_exempt(destination, claims):
                 raise _denied(REASON_NOT_APPROVED)
             connect_host = os.environ.get(EGRESS_BROKER_CONNECT_HOST_ENV, "").strip() or destination.host
             return await self._connect((connect_host,), destination.port)

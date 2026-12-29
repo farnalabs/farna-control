@@ -929,7 +929,7 @@ def _run_foreground(
             composed = _compose_and_pin_config(data_dir, launcher_state, secrets)
             supervisor.add(_postgres_child(launcher_state, pgdata, effective_bin_dir, knobs))
             supervisor.add(_redis_child(launcher_state, secrets, effective_bin_dir, data_dir))
-            supervisor.start(start_monitor=True)
+            supervisor.start(start_monitor=False)
 
             _await_health(
                 {
@@ -950,6 +950,7 @@ def _run_foreground(
             # them in the overlay). Best-effort and idempotent - see the helper.
             mediated_report = _ensure_runner_workspace_network()
             _add_egress_mediator_child(supervisor, composed, launcher_state, mediated_report)
+            supervisor.start_monitor()
             # Foreground: announce the URL once the API lifespan reports ready.
             # Detached: the grandchild's stdout is the launcher log, so the
             # waiting parent prints instead (see ``_start_detached``).
@@ -1102,6 +1103,40 @@ def _ensure_runner_workspace_network() -> Any:
     return ensure_mediated_network_at_boot()
 
 
+_MEDIATOR_ENV_SYSTEM_KEYS = frozenset(
+    {
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "PYTHONIOENCODING",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
+
+
+def _host_can_bind_mediator_gateway(gateway: str) -> bool:
+    """Whether this host can bind a listener on the Docker bridge gateway."""
+    import socket
+
+    try:
+        family = socket.AF_INET6 if ":" in gateway else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as listener:
+            listener.bind((gateway, 0))
+    except OSError:
+        return False
+    return True
+
+
 def _add_egress_mediator_child(supervisor: Any, composed: dict[str, str], launcher_state: Any, mediated_report: Any) -> None:
     """Register the native host-side egress mediator.
 
@@ -1146,6 +1181,12 @@ def _add_egress_mediator_child(supervisor: Any, composed: dict[str, str], launch
             getattr(mediated_report, "detail", ""),
         )
         return
+    if not _host_can_bind_mediator_gateway(gateway):
+        _log.error(
+            "entry.egress_mediator_gateway_not_local gateway=%s - the Docker bridge gateway is not bindable on this host; run the mediator as a container attached to the mediated network or use a Docker engine whose bridge gateway is host-local",
+            gateway,
+        )
+        return
     broker_url = f"http://host.docker.internal:{api_port}"
     mediator_url = f"http://{gateway}:{LISTEN_PORT}"
     os.environ[EGRESS_BROKER_URL_DOCKER_ENV] = broker_url
@@ -1153,7 +1194,7 @@ def _add_egress_mediator_child(supervisor: Any, composed: dict[str, str], launch
     os.environ[EGRESS_MEDIATOR_PROBE_URL_ENV] = mediator_url
 
     def _env_builder(base: dict[str, str]) -> dict[str, str]:
-        env = dict(base)
+        env = {key: value for key, value in base.items() if key.upper() in _MEDIATOR_ENV_SYSTEM_KEYS}
         for key in ("FERNET_KEY", "FERNET_KEY_OLD"):
             if composed.get(key):
                 env[key] = composed[key]

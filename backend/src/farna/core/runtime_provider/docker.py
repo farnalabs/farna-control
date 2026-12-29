@@ -601,7 +601,8 @@ class DockerRuntimeProvider(RuntimeProvider):
             _log.exception("Failed to reach Docker daemon for workspace %s", ref)
             raise RuntimeError(f"Unable to reach the Docker daemon (is it running?): {exc}") from exc
         except Exception as exc:
-            if mediated is not None and getattr(exc, "status", None) == 404:
+            detail = str(exc).lower()
+            if mediated is not None and getattr(exc, "status", None) == 404 and "network" in detail and (mediated.network.lower() in detail or "not found" in detail):
                 _log.error(
                     "Mediated network %s is missing for workspace %s - refusing the dispatch",
                     mediated.network,

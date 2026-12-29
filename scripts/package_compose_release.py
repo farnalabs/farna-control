@@ -195,9 +195,10 @@ def validate_runner_overlay(content: str) -> str:
     if mediated_network.get("internal") is not True or mediated_network.get("name") != "farna-runner-mediated":
         raise ValueError("Bundled Runner overlay must declare farna-runner-mediated as an internal name-pinned network")
 
-    workspace_networks = {key for key, value in services.items() if any(name in (value.get("networks") or []) for name in pinned)}
-    if not workspace_networks:
-        raise ValueError("Bundled Runner overlay declares a workspace network no service references (compose will not create it)")
+    referenced_networks = {name for service in services.values() for name in (service.get("networks") or [])}
+    missing_networks = [name for name in ("modulo-runner-workspace", "farna-runner-mediated") if name not in referenced_networks]
+    if missing_networks:
+        raise ValueError(f"Bundled Runner overlay declares pinned network(s) no service references (compose will not create them): {missing_networks}")
 
     return content
 

@@ -2761,9 +2761,15 @@ class Supervisor:
         self._installed_bundle_pg_version = _resolve_bundled_postgres_version()
         self.tick()
         if start_monitor:
-            thread = threading.Thread(target=self.monitor_loop, name="modulo-supervisor", daemon=True)
-            self._monitor_thread = thread
-            thread.start()
+            self.start_monitor()
+
+    def start_monitor(self) -> None:
+        """Start the monitor thread if it is not already running."""
+        if self._monitor_thread is not None:
+            return
+        thread = threading.Thread(target=self.monitor_loop, name="modulo-supervisor", daemon=True)
+        self._monitor_thread = thread
+        thread.start()
 
     def _console_ctrl_event(self, ctrl_type: int) -> bool:
         """Windows console control callback: request a stop, never swallow it.
