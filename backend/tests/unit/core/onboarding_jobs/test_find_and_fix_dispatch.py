@@ -3862,7 +3862,7 @@ async def test_executor_maps_generic_check_exception_with_teardown() -> None:
     assert kwargs["error_code"] == "harness.executor_failed"
 
 
-async def test_run_job_branch_retry_uses_stored_proposal_without_model_call() -> None:
+def test_run_job_branch_retry_uses_stored_proposal_without_model_call() -> None:
     from farna.core.onboarding_jobs.find_and_fix_runtime import _proposal_from_stored_outcome
 
     stored = StoredFindFixOutcome(
