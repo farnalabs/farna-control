@@ -22,6 +22,7 @@ router is mounted.
 import hmac
 import logging
 import uuid
+from typing import Final
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -48,6 +49,9 @@ from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
 _log = logging.getLogger(__name__)
+
+_WWW_AUTHENTICATE: Final[str] = "WWW-Authenticate"
+_ACCESS_TOKEN_REJECTED_EVENT: Final[str] = "scim_oauth.access_token_rejected"
 
 _scim_bearer = HTTPBearer(auto_error=False)
 
@@ -103,7 +107,7 @@ def _refused_access_token() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail=_MSG_INVALID_ACCESS_TOKEN,
-        headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+        headers={_WWW_AUTHENTICATE: 'Bearer error="invalid_token"'},
     )
 
 
@@ -152,11 +156,11 @@ async def get_scim_oauth_principal(
     try:
         claims = decode_access_token(credentials.credentials, settings.secret_key)
     except InvalidScimTokenError as exc:
-        _log.warning("scim_oauth.access_token_rejected", extra={"reason": str(exc)})
+        _log.warning(_ACCESS_TOKEN_REJECTED_EVENT, extra={"reason": str(exc)})
         raise _refused_access_token() from None
     org_id = configured_scim_org_id(settings)
     if claims.organisation_id != org_id:
-        _log.warning("scim_oauth.access_token_rejected", extra={"reason": "organisation_is_not_the_scim_target"})
+        _log.warning(_ACCESS_TOKEN_REJECTED_EVENT, extra={"reason": "organisation_is_not_the_scim_target"})
         raise _refused_access_token()
     try:
         async with session.begin():
@@ -175,7 +179,7 @@ async def get_scim_oauth_principal(
             detail="SCIM authentication is temporarily unavailable due to a database error",
         ) from None
     if reason is not None:
-        _log.warning("scim_oauth.access_token_rejected", extra={"reason": reason})
+        _log.warning(_ACCESS_TOKEN_REJECTED_EVENT, extra={"reason": reason})
         raise _refused_access_token()
     setattr(request.state, CLIENT_STATE_ATTRIBUTE, claims.client_id)
     return ScimPrincipal(organisation_id=org_id)
@@ -196,7 +200,7 @@ def get_scim_principal(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing SCIM token",
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE: "Bearer"},
         )
 
     if isinstance(oauth_principal, ScimPrincipal):
@@ -217,7 +221,7 @@ def get_scim_principal(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid SCIM token",
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE: "Bearer"},
         )
 
     return ScimPrincipal(organisation_id=configured_scim_org_id(settings))

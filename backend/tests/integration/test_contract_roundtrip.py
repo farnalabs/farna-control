@@ -5261,7 +5261,8 @@ def api_inventory() -> list[ApiRoute]:
 #: routes are therefore a documented, structurally-guarded exemption rather than
 #: a silent gap: ``test_machine_only_routes_are_absent_from_the_frontend_schema``
 #: fails if any of them ever appears in ``schema.ts`` (forcing a real case) or
-#: if a non-SCIM route is added here.
+#: if a non-SCIM route is added here. The OAuth token endpoint that issues the
+#: SCIM access token is gated the same way.
 MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
     {
         "delete /scim/v2/Groups/{group_id}",
@@ -5278,6 +5279,7 @@ MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
         "patch /scim/v2/Groups/{group_id}",
         "patch /scim/v2/Users/{user_id}",
         "post /scim/v2/Groups",
+        "post /scim/oauth/token",
         "post /scim/v2/Users",
         "put /scim/v2/Groups/{group_id}",
         "put /scim/v2/Users/{user_id}",
@@ -6062,7 +6064,7 @@ def test_machine_only_routes_are_absent_from_the_frontend_schema() -> None:
     inventory = {route.route_id for route in api_inventory()}
     problems: list[str] = []
     for route_id in sorted(MACHINE_ONLY_ROUTES):
-        if " /scim/v2/" not in route_id:
+        if " /scim/v2/" not in route_id and route_id != "post /scim/oauth/token":
             problems.append(f"{route_id}: machine-only exemption is only for SCIM routes")
             continue
         if route_id not in inventory:

@@ -20,6 +20,7 @@ import jwt
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.auth.scim_oauth import (
     CLIENT_BUDGET_ATTRIBUTE,
@@ -378,7 +379,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 return ProblemDetail.from_type(
                     ProblemType.RATE_LIMITED,
                     detail="Rate limit exceeded. Try again later.",
-                ).to_response(headers={"Retry-After": str(retry_after)})
+                ).to_response(headers={RETRY_AFTER_HEADER: str(retry_after)})
         response: Response = await call_next(request)
         return response
 
@@ -624,7 +625,7 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
             return ProblemDetail.from_type(
                 ProblemType.RATE_LIMITED,
                 detail="Too many login attempts. Try again later.",
-            ).to_response(headers={"Retry-After": str(retry_after)})
+            ).to_response(headers={RETRY_AFTER_HEADER: str(retry_after)})
 
         return await call_next(request)
 
@@ -1080,7 +1081,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             429,
             detail,
             scim_type=SCIM_TYPE_TOO_MANY,
-            headers={"Retry-After": str(max(1, retry_after))},
+            headers={RETRY_AFTER_HEADER: str(max(1, retry_after))},
         )
 
 
