@@ -309,6 +309,74 @@ class TestGateNodeEscalation:
         assert exemptions[0]["review_id"] == review_id
         record.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_approved_gate_node_escalation_exemption_attached_on_check_condition_skip(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The approved escalation's one-shot exemption rides the check-reference
+        condition early-return path so the run keeps its exemption when a gate
+        skips because its bound check cleared the threshold."""
+        review_id = "policy_gate_escalation_node_n1_check_cond"
+        escalation = _escalation(review_id=review_id)
+        record = AsyncMock()
+        monkeypatch.setattr(node_hitl, "record_policy_gate_escalation_resolution", record)
+        monkeypatch.setattr(node_hitl, "interrupt", MagicMock(side_effect=AssertionError("must not interrupt")))
+        check_def = CheckDefDTO(
+            id=_CHECK_ID,
+            org_id=_ORG_ID,
+            node_id="n1",
+            name="quality-check",
+            check_type="regex",
+            config={"pattern": "pass", "field": "level"},
+            failure_behaviour="warn",
+        )
+        node_fn = make_hitl_review_fn(
+            {
+                "review_id": "gate-edge",
+                "check_condition": {"check_name": "quality-check", "threshold": 0.8, "operator": "lt"},
+            },
+            check_definitions=[check_def],
+        )
+        state: dict[str, object] = {
+            "artifacts": [],
+            "level": "pass",
+            "_run_id": str(_RUN_ID),
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "approved", "review_id": review_id},
+        }
+
+        result = await node_fn(state)
+
+        assert result["artifacts"][0]["status"] == "condition_skipped"
+        exemptions = result[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY]
+        assert isinstance(exemptions, list)
+        assert exemptions[0]["review_id"] == review_id
+        record.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_approved_gate_node_escalation_exemption_attached_on_autonomy_skip(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The approved escalation's one-shot exemption rides the autonomy
+        skip/auto-approve early-return path too."""
+        review_id = "policy_gate_escalation_node_n1_autonomy"
+        escalation = _escalation(review_id=review_id)
+        record = AsyncMock()
+        monkeypatch.setattr(node_hitl, "record_policy_gate_escalation_resolution", record)
+        monkeypatch.setattr(node_hitl, "interrupt", MagicMock(side_effect=AssertionError("must not interrupt")))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge", "human_only": False})
+        state: dict[str, object] = {
+            "artifacts": [],
+            "_run_id": str(_RUN_ID),
+            "run_context": {"_pipeline_default_autonomy": "fully_autonomous"},
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "approved", "review_id": review_id},
+        }
+
+        result = await node_fn(state)
+
+        assert result["artifacts"][0]["status"] == "skipped"
+        exemptions = result[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY]
+        assert isinstance(exemptions, list)
+        assert exemptions[0]["review_id"] == review_id
+        record.assert_awaited_once()
+
 
 class TestHumanModeEscalateParity:
     @pytest.mark.asyncio

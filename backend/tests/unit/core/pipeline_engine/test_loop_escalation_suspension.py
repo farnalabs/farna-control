@@ -332,6 +332,29 @@ async def test_resume_non_dict_replay_fails_closed(monkeypatch: pytest.MonkeyPat
     assert "not a decision" in str(excinfo.value)
 
 
+async def test_resume_non_dict_decision_reinterrupts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A malformed non-dict ``_hitl_decision`` is treated as absent (None, None)
+    and re-interrupts rather than being accepted as a decision."""
+    review_id = "guardrail_escalation_n1_abc123"
+    state = {
+        "_escalation_blocked_node": "n1",
+        "_escalation_blocked_gate": review_id,
+        "_escalation_pending": _pending(review_id),
+        "_hitl_decision": ["approved", review_id],
+    }
+    interrupt = MagicMock(return_value={"action": "approved", "review_id": review_id})
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
+    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", AsyncMock())
+
+    exemption = await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID)
+
+    assert exemption is not None
+    assert exemption.review_id == review_id
+    assert interrupt.call_count == 1
+    assert interrupt.call_args.args[0]["review_id"] == review_id
+    assert state["_hitl_decision"]["review_id"] == review_id
+
+
 async def test_resume_approval_without_explicit_run_id_uses_pending_run(monkeypatch: pytest.MonkeyPatch) -> None:
     review_id = "guardrail_escalation_n1_abc123"
     state = {

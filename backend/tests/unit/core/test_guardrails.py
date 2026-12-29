@@ -140,6 +140,32 @@ def test_apply_redaction_masks_block_policy_raises_when_present():
         )
 
 
+def test_apply_redaction_masks_block_policy_records_absent_field():
+    """A block policy whose guarded field is absent records field-absent, never raises."""
+    payload = {"body": "no secret here"}
+    redacted, entries = apply_redaction_masks(
+        payload,
+        [FieldRedactionPolicy(path="credentials.api_key", mode=FieldRedactionMode.BLOCK)],
+        raise_on_block=True,
+    )
+    assert redacted == payload
+    assert entries[0].applied is False
+    assert entries[0].reason == "field-absent"
+
+
+def test_apply_redaction_masks_block_policy_records_present_when_not_raising():
+    """With raise_on_block=False a present block-policy field is reported, not raised."""
+    payload = {"credentials": {"api_key": "sk-live-123"}}
+    redacted, entries = apply_redaction_masks(
+        payload,
+        [FieldRedactionPolicy(path="credentials.api_key", mode=FieldRedactionMode.BLOCK)],
+        raise_on_block=False,
+    )
+    assert redacted["credentials"]["api_key"] == "sk-live-123"
+    assert entries[0].applied is True
+    assert entries[0].reason == "present"
+
+
 def test_apply_redaction_masks_allowlist_never_touched():
     payload = {
         "run_id": "abc",
