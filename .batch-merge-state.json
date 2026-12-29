@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "2f7dfc7035856abb66372382c2327909247750d5",
-  "batch_head_sha": "ba0fd86cf15520c42d0354152694660a9b505c6a",
+  "batch_head_sha": "606629295ba17e36c3810fb33bb911e87ad72ce6",
   "batch_id": "1798513832-2dfc5521",
   "branch": "batch/1798513832-2dfc5521",
   "checkpointed_at": "2026-12-29T03:10:47Z",
@@ -130,13 +130,7 @@
       ],
       "number": 4929,
       "title": "fix(deps): update fontsource monorepo to v6"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-794-work-item-refs-gaps",
       "head_sha": "3646ac888542e498206b563dd2184b0ff4ac1f14",
@@ -150,7 +144,13 @@
       ],
       "number": 4931,
       "title": "feat(FAR-794): close work-item refs gaps \u2014 admission cap, legacy reported normalisation and backfill"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "far-2917-forge-required-checks",
       "head_sha": "6ec7481101885afd4f9810d6d93b899ea59421ae",
@@ -168,6 +168,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T03:10:51Z",
+  "updated_at": "2026-12-29T03:17:41Z",
   "version": 1
 }
