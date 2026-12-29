@@ -28,10 +28,34 @@ const mockPost = vi.fn().mockResolvedValue({
   updated_at: '2025-06-30T00:00:00Z',
 })
 
+const mockGetWorkspaces = vi.fn().mockResolvedValue({
+  items: [
+    {
+      id: 'ws-default',
+      organisation_id: 'org-1',
+      name: 'Default',
+      description: 'Default workspace',
+      owner_team_id: null,
+      visibility: 'org',
+      created_by: null,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    },
+  ],
+  total: 1,
+  page: 1,
+  page_size: 100,
+})
+
 vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
   api: {
-    GET: vi.fn(async (...args: unknown[]) => ({ data: await mockGet(...args), error: undefined })),
+    GET: vi.fn(async (url: unknown, ...rest: unknown[]) => {
+      if (url === '/api/v1/workspaces') {
+        return { data: await mockGetWorkspaces(url, ...rest), error: undefined }
+      }
+      return { data: await mockGet(url, ...rest), error: undefined }
+    }),
     POST: vi.fn(async (...args: unknown[]) => ({ data: await mockPost(...args), error: undefined })),
   },
 }))
@@ -197,9 +221,44 @@ describe('CopyPipelineWizard', () => {
     await vi.advanceTimersByTimeAsync(400)
     await nextTick()
 
+    expect(mockGetWorkspaces).toHaveBeenCalledWith('/api/v1/workspaces', {
+      params: { query: { page_size: 100 } },
+    })
     expect(mockPost).toHaveBeenCalled()
     expect(mockPost.mock.calls[0][0]).toContain('/clone')
     expect(mockPost.mock.calls[0][1]).toHaveProperty('body.name')
+    expect(mockPost.mock.calls[0][1]).toHaveProperty('body.workspace_id', 'ws-default')
+    vi.useRealTimers()
+  })
+
+  it('shows copy failure and does not clone when the workspace cannot be resolved', async () => {
+    vi.useFakeTimers()
+    mockGetWorkspaces.mockRejectedValueOnce(new Error('workspace lookup failed'))
+
+    router.push('/pipelines/copy')
+    await router.isReady()
+    const wrapper = mount(CopyPipelineWizard, {
+      global: {
+        plugins: [router],
+        stubs: { OwnershipPicker: true },
+      },
+    })
+    await nextTick()
+    await nextTick()
+
+    const options = wrapper.findAll('[data-testid="copy-wizard-pipeline-option"]')
+    await options[0].trigger('click')
+    await wrapper.find('[data-testid="copy-wizard-next-step1"]').trigger('click')
+    await wrapper.find('[data-testid="copy-wizard-next-step2"]').trigger('click')
+
+    await wrapper.find('[data-testid="copy-wizard-execute"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(1000)
+    await nextTick()
+    await nextTick()
+
+    expect(mockPost).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Copy Failed')
+    expect(wrapper.text()).toContain('workspace lookup failed')
     vi.useRealTimers()
   })
 
