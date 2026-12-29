@@ -368,7 +368,7 @@ class DetectionOnlyOutput(BaseModel):
     author: str = Field(min_length=1)
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: Literal["detection-only"] = DETECTION_ONLY_LABEL
 
     @field_validator("source_name", "author")
     @classmethod
