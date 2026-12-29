@@ -1203,173 +1203,179 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Agent node references an agent with no model backend configured.",
     ),
-    "find_fix_error": ErrorCodeSpec(
+    "find_fix.error": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix onboarding job failed; inspect error_detail for the typed cause.",
     ),
-    "find_fix_validation_failed": ErrorCodeSpec(
+    "find_fix.validation_failed": ErrorCodeSpec(
         error_class="contract",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix proposal or observed output failed validation.",
     ),
-    "find_fix_invalid_input": ErrorCodeSpec(
+    "find_fix.invalid_input": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix job input is invalid.",
     ),
-    "failing_test_did_not_fail": ErrorCodeSpec(
+    "find_fix.failing_test_did_not_fail": ErrorCodeSpec(
         error_class="contract",
         retryable=False,
         alert_severity="warning",
         guidance="The proposed test did not fail before applying the fix.",
     ),
-    "fix_verification_failed": ErrorCodeSpec(
+    "find_fix.verification_failed": ErrorCodeSpec(
         error_class="contract",
         retryable=False,
         alert_severity="warning",
         guidance="The proposed fix did not pass the failing test or checks.",
     ),
-    "budget_exceeded": ErrorCodeSpec(
+    "find_fix.budget_exceeded": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix job exceeded its time or cost budget.",
     ),
-    "publish_failed": ErrorCodeSpec(
+    "find_fix.publish_failed": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="Publishing the find-and-fix branch or pull request failed.",
     ),
-    "find_fix_branch_safety_refused": ErrorCodeSpec(
+    "find_fix.branch_safety_refused": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix job refused an unsafe branch operation.",
     ),
-    "find_fix_credential_scope_exceeded": ErrorCodeSpec(
+    "find_fix.credential_scope_exceeded": ErrorCodeSpec(
         error_class="scope",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix request exceeded (or fell short of) the permitted credential scopes.",
     ),
-    "find_fix_workspace_unavailable": ErrorCodeSpec(
+    "find_fix.workspace_unavailable": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix job requires a local checkout workspace.",
     ),
-    "find_fix_workspace_invalid": ErrorCodeSpec(
+    "find_fix.workspace_invalid": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="The selected find-and-fix workspace path is invalid.",
     ),
-    "find_fix_workspace_read_only": ErrorCodeSpec(
+    "find_fix.workspace_read_only": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="The selected find-and-fix workspace folder is read-only; choose a writable allowlisted folder.",
     ),
-    "find_fix_workspace_not_allowed": ErrorCodeSpec(
+    "find_fix.workspace_not_allowed": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="The selected find-and-fix workspace is not an allowlisted folder.",
     ),
-    "find_fix_connector_unavailable": ErrorCodeSpec(
+    "find_fix.connector_unavailable": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="No active connector is available for the selected find-and-fix forge.",
     ),
-    "find_fix_connector_forbidden": ErrorCodeSpec(
+    "find_fix.connector_forbidden": ErrorCodeSpec(
         error_class="scope",
         retryable=False,
         alert_severity="warning",
         guidance="No connector usable by this pipeline's team visibility is available for the selected find-and-fix forge.",
     ),
-    "find_fix_model_backend_unavailable": ErrorCodeSpec(
+    "find_fix.model_backend_unavailable": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="No active model backend is available for the find-and-fix agent.",
     ),
-    "find_fix_model_backend_forbidden": ErrorCodeSpec(
+    "find_fix.model_backend_forbidden": ErrorCodeSpec(
         error_class="scope",
         retryable=False,
         alert_severity="warning",
         guidance="The selected find-and-fix model backend is private to another team.",
     ),
-    "find_fix_invalid_run_id": ErrorCodeSpec(
+    "find_fix.invalid_run_id": ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix run id cannot be mapped to persisted operation records.",
     ),
-    "find_fix_git_timeout": ErrorCodeSpec(
+    "find_fix.git_timeout": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="A git operation in the find-and-fix sandbox timed out.",
     ),
-    "find_fix_git_failed": ErrorCodeSpec(
+    "find_fix.git_failed": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="A git operation in the find-and-fix sandbox failed.",
     ),
-    "find_fix_sandbox_unavailable": ErrorCodeSpec(
+    "find_fix.sandbox_unavailable": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="The OS-sandboxed local runner could not execute the find-and-fix test/check command (executor missing, unusable, or the sandbox failed); the command was refused rather than run unsandboxed.",
     ),
-    "find_fix_sandbox_violation": ErrorCodeSpec(
+    "find_fix.sandbox_violation": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix sandbox boundary was violated: repository git config is unsafe or a sandboxed command modified git metadata; the job refused to continue.",
     ),
-    "find_fix_invalid_branch": ErrorCodeSpec(
+    "find_fix.invalid_branch": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix job was given an unsafe branch or base ref.",
     ),
-    "find_fix_prepare_failed": ErrorCodeSpec(
+    "find_fix.prepare_failed": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix job could not prepare the dedicated branch in the workspace.",
     ),
-    "find_fix_wrong_branch": ErrorCodeSpec(
+    "find_fix.wrong_branch": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="The workspace HEAD was not on the prepared dedicated branch; the commit was refused.",
     ),
-    "find_fix_nothing_to_commit": ErrorCodeSpec(
+    "find_fix.nothing_to_commit": ErrorCodeSpec(
         error_class="contract",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix job found no changed files to commit.",
     ),
-    "find_fix_commit_failed": ErrorCodeSpec(
+    "find_fix.commit_failed": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="The find-and-fix job could not stage or commit the changed files.",
     ),
-    "find_fix_recovery_error": ErrorCodeSpec(
+    "find_fix.recovery_error": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,
         alert_severity="warning",
         guidance="Recorded find-and-fix recovery unexpectedly attempted to invoke the agent.",
+    ),
+    "find_fix.lookup_failed": ErrorCodeSpec(
+        error_class="connector",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix connector branch or pull-request lookup exceeded its page or time bound.",
     ),
 }
 

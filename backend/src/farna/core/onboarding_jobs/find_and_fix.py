@@ -32,7 +32,7 @@ from farna.core.onboarding_jobs.branch_safety import (
     assert_valid_ref_name,
     generate_branch_name,
 )
-from farna.core.onboarding_jobs.contracts import JobKind, validate_credential_scopes
+from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for, validate_credential_scopes
 from farna.core.onboarding_jobs.idempotency import (
     DuplicateOperationError,
     OperationRecord,
@@ -49,28 +49,34 @@ MAX_FILE_CHANGE_BYTES = 200000
 MAX_CHECKS = 10
 MAX_COMMAND_CHARS = 1000
 MAX_SUMMARY_CHARS = 4000
+DEFECT_SUMMARY_MAX_CHARS = 1000
+DEFECT_EVIDENCE_MAX_CHARS = 2000
+AGENT_REPORTED_MAX_KEYS = 5
+AGENT_REPORTED_VALUE_MAX_CHARS = 2000
 MIN_SECONDS = 60
 MAX_SECONDS = 3300
 DEFAULT_MAX_SECONDS = 1800
 MAX_COST_USD = 1000.0
 DEFAULT_MAX_COST_USD = 5.0
 MAX_ALLOWED_PATH_PREFIXES = 20
+_MAX_LOOKUP_PAGES = 10
+_LOOKUP_TIMEOUT_SECONDS = 60.0
 
 STATUS_PR_OPENED = "pr_opened"
 STATUS_BRANCH_READY = "branch_ready"
 STATUS_NO_DEFECT_FOUND = "no_defect_found"
 STATUS_FAILED = "failed"
 
-FAILURE_TEST_DID_NOT_FAIL = "failing_test_did_not_fail"
-FAILURE_VERIFICATION_FAILED = "fix_verification_failed"
-FAILURE_BUDGET_EXCEEDED = "budget_exceeded"
-FAILURE_PUBLISH_FAILED = "publish_failed"
+FAILURE_TEST_DID_NOT_FAIL = "find_fix.failing_test_did_not_fail"
+FAILURE_VERIFICATION_FAILED = "find_fix.verification_failed"
+FAILURE_BUDGET_EXCEEDED = "find_fix.budget_exceeded"
+FAILURE_PUBLISH_FAILED = "find_fix.publish_failed"
 MARKER_PREFIX = "farna-onboarding-find-fix:"
 _OP_RUN_CREATE = "run.create"
 _OP_BRANCH_PUSH = "branch.push"
 _OP_PR_CREATE = "pr.create"
 
-_CORE_SCOPES = frozenset({"repository.read", "contents.write", "branch.create", "commit.create"})
+_CORE_SCOPES = allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=False)
 _PUSH_SCOPES = frozenset({"push"})
 _PR_SCOPES = frozenset({"push", _OP_PR_CREATE})
 _INPUT_FIELDS = frozenset(
@@ -287,7 +293,8 @@ _SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@%\[\]# \-]+$")
 
 
 class FindFixError(RuntimeError):
-    error_code = "find_fix_error"
+    error_code = "find_fix.error"
+    outcome: Any = None
 
     def __init__(self, message: str, *, error_code: str | None = None) -> None:
         self.error_code = error_code or type(self).error_code
@@ -295,11 +302,11 @@ class FindFixError(RuntimeError):
 
 
 class FindFixValidationError(FindFixError, ValueError):
-    error_code = "find_fix_validation_failed"
+    error_code = "find_fix.validation_failed"
 
 
 class FindFixInputError(FindFixValidationError):
-    error_code = "find_fix_invalid_input"
+    error_code = "find_fix.invalid_input"
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,9 +444,10 @@ class _AuditTrail:
 
 
 class _BudgetTracker:
-    def __init__(self, max_seconds: int, max_cost_usd: float) -> None:
+    def __init__(self, max_seconds: int, max_cost_usd: float, *, max_tokens: int | None = None) -> None:
         self.max_seconds = max_seconds
         self.max_cost_usd = max_cost_usd
+        self.max_tokens = max_tokens
         self.elapsed_seconds = 0.0
         self.cost_usd = 0.0
         self.agent_cost_usd = 0.0
@@ -485,7 +493,8 @@ class _BudgetTracker:
         return max(0.0, self.max_seconds - self.elapsed_total())
 
     def exceeded(self) -> bool:
-        return self._timed_out or self.elapsed_total() > self.max_seconds or self.cost_usd > self.max_cost_usd
+        token_exceeded = self.max_tokens is not None and self._has_agent_usage and (self.input_tokens + self.output_tokens) > self.max_tokens
+        return self._timed_out or self.elapsed_total() > self.max_seconds or self.cost_usd > self.max_cost_usd or token_exceeded
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -661,9 +670,10 @@ def is_repo_relative_path(value: str) -> bool:
         return False
     if value.startswith("/") or value.endswith(("/", ".")):
         return False
-    parts = value.split("/")
-    if any(part in {"", ".", ".."} or part.lower() == ".git" for part in parts):
-        return False
+    for part in value.split("/"):
+        trimmed = part.rstrip(" .").lower()
+        if trimmed in {"", ".", "..", ".git"} or trimmed.startswith(("git~", ".git~")):
+            return False
     return posixpath.normpath(value) == value
 
 
@@ -866,7 +876,7 @@ def _parse_defect(raw: Any) -> DefectReport:
     unknown = set(raw) - _DEFECT_FIELDS
     if unknown:
         raise FindFixValidationError(f"defect has unknown fields: {sorted(unknown)}")
-    summary = _validate_agent_text(raw.get("summary"), "defect.summary", limit=1000)
+    summary = _validate_agent_text(raw.get("summary"), "defect.summary", limit=DEFECT_SUMMARY_MAX_CHARS)
     file_path: str | None = None
     if raw.get("file") is not None:
         file_path = _validate_repo_path(raw.get("file"), "defect.file")
@@ -878,7 +888,7 @@ def _parse_defect(raw: Any) -> DefectReport:
         line = raw_line
     evidence: str | None = None
     if raw.get("evidence") is not None:
-        evidence = _validate_agent_text(raw.get("evidence"), "defect.evidence", limit=2000)
+        evidence = _validate_agent_text(raw.get("evidence"), "defect.evidence", limit=DEFECT_EVIDENCE_MAX_CHARS)
     return DefectReport(summary=summary, file=file_path, line=line, evidence=evidence)
 
 
@@ -1008,13 +1018,13 @@ def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any]) -> 
 def _parse_agent_reported(raw: Any) -> dict[str, str]:
     if not isinstance(raw, Mapping):
         raise FindFixValidationError("agent_reported must be an object")
-    if len(raw) > 5:
+    if len(raw) > AGENT_REPORTED_MAX_KEYS:
         raise FindFixValidationError("agent_reported has too many entries")
     reported: dict[str, str] = {}
     for key, value in raw.items():
         if not isinstance(key, str) or not key.strip():
             raise FindFixValidationError("agent_reported keys must be non-empty strings")
-        reported[key.strip()] = _validate_agent_text(value, f"agent_reported.{key}", limit=2000)
+        reported[key.strip()] = _validate_agent_text(value, f"agent_reported.{key}", limit=AGENT_REPORTED_VALUE_MAX_CHARS)
     return reported
 
 
@@ -1087,7 +1097,9 @@ async def collect_find_fix_context(
             limit=min(max(max_files, 1), 100),
         )
     except ConnectorPermissionError as exc:
-        raise FindFixError("the selected connector does not permit reading the code source", error_code="find_fix_connector_forbidden") from exc
+        raise FindFixError("the selected connector does not permit reading the code source", error_code="find_fix.connector_forbidden") from exc
+    except CodeSourceError as exc:
+        raise FindFixError(f"could not read the selected code source: {exc}", error_code="find_fix.connector_unavailable") from exc
     paths: list[str] = []
     for item in getattr(listing, "items", []) or []:
         raw_path = item.get("path") if isinstance(item, Mapping) else None
@@ -1110,7 +1122,9 @@ async def collect_find_fix_context(
                 owner=request.source.owner,
             )
         except ConnectorPermissionError as exc:
-            raise FindFixError("the selected connector does not permit reading the code source", error_code="find_fix_connector_forbidden") from exc
+            raise FindFixError("the selected connector does not permit reading the code source", error_code="find_fix.connector_forbidden") from exc
+        except CodeSourceError as exc:
+            raise FindFixError(f"could not read the selected code source: {exc}", error_code="find_fix.connector_unavailable") from exc
         raw_content = _file_content(result)
         raw_entries.append({"path": path, "content": raw_content})
         clipped = raw_content[:MAX_FILE_BYTES]
@@ -1240,13 +1254,28 @@ def _pr_permitted(provider: CodeSourceProvider, request: FindFixInput) -> bool:
 async def _paginate_lookup(adapter_list: Callable[..., Awaitable[Any]], *, predicate: Callable[[Mapping[str, Any]], bool], request: FindFixInput) -> dict[str, Any] | None:
     cursor: str | None = None
     seen: set[str] = set()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _LOOKUP_TIMEOUT_SECONDS
+    pages = 0
     while True:
-        result = await adapter_list(
-            repository=request.source.repository,
-            owner=request.source.owner,
-            limit=100,
-            cursor=cursor,
-        )
+        if pages >= _MAX_LOOKUP_PAGES:
+            raise FindFixError("connector lookup exceeded the pagination cap", error_code="find_fix.lookup_failed")
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise FindFixError("connector lookup exceeded the lookup time budget", error_code="find_fix.lookup_failed")
+        try:
+            result = await asyncio.wait_for(
+                adapter_list(
+                    repository=request.source.repository,
+                    owner=request.source.owner,
+                    limit=100,
+                    cursor=cursor,
+                ),
+                timeout=remaining,
+            )
+        except TimeoutError as exc:
+            raise FindFixError("connector lookup exceeded the lookup time budget", error_code="find_fix.lookup_failed") from exc
+        pages += 1
         for item in getattr(result, "items", []) or []:
             if isinstance(item, Mapping) and predicate(item):
                 return dict(item)
@@ -2091,7 +2120,7 @@ async def _existing_pr_recovery(
     try:
         existing = await _find_existing_open_pr(adapter, branch=branch, request=request)
     except ConnectorPermissionError as exc:
-        raise FindFixError("the selected connector does not permit listing pull requests", error_code="find_fix_connector_forbidden") from exc
+        raise FindFixError("the selected connector does not permit listing pull requests", error_code="find_fix.connector_forbidden") from exc
     if existing is None:
         return None
     trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": recovery_input_sha256})
@@ -2249,6 +2278,24 @@ async def _commit_verified_change(
     return commit.commit_sha
 
 
+async def _preserve_failed_attempt(
+    sandbox: FindFixSandbox,
+    *,
+    proposal: FindFixProposal,
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+) -> None:
+    raw_changed = await _raw_changed_files(sandbox)
+    changed = [path for path in raw_changed if is_repo_relative_path(path) and not is_generated_artifact(path)]
+    observed["changed_files"] = changed
+    if not changed:
+        return
+    message = f"Find and fix failed attempt: {_sanitise_message(proposal.defect.summary if proposal.defect else proposal.summary, 80)}"
+    commit = _coerce_commit_observation(await sandbox.commit(message))
+    observed["commit_sha"] = commit.commit_sha
+    trail.add(AuditEventType.COMMIT_RECORDED, {"commit_sha": commit.commit_sha})
+
+
 async def _deliver_verified_change(
     adapter: Any,
     sandbox: FindFixSandbox,
@@ -2280,10 +2327,10 @@ async def _deliver_verified_change(
     )
     observed["budget"] = budget.snapshot()
     if not verified:
-        changed = await _raw_changed_files(sandbox)
-        observed["changed_files"] = [path for path in changed if is_repo_relative_path(path)]
         code = failure_code or FAILURE_VERIFICATION_FAILED
         trail.add(AuditEventType.REFUSAL, {"refusal_reason": code})
+        await _preserve_failed_attempt(sandbox, proposal=proposal, observed=observed, trail=trail)
+        observed["budget"] = budget.snapshot()
         return _failure_outcome(
             status=STATUS_FAILED,
             summary=_verification_failure_summary(failure_code),
@@ -2344,10 +2391,11 @@ async def execute_find_and_fix_job(
     stored_agent_reported: Mapping[str, str] | None = None,
     stored_changed_files: Sequence[str] | None = None,
     stored_observed: Mapping[str, Any] | None = None,
+    max_tokens: int | None = None,
 ) -> FindFixOutcome:
     provider, branch, keys, trail = _validate_execution_contract(adapter, request)
     current_records, branch_record = _prepare_recorded_state(records, keys=keys, request=request, trail=trail, branch=branch)
-    budget = _BudgetTracker(request.max_seconds, request.max_cost_usd)
+    budget = _BudgetTracker(request.max_seconds, request.max_cost_usd, max_tokens=max_tokens)
     observed = _base_observed(request, branch=branch, worktree_path=getattr(sandbox, "worktree_path", None), budget=budget)
     if branch_record is not None and stored_observed:
         for key in ("test_runs", "checks", "changed_files", "inspected_files", "model_usage", "worktree_path"):
@@ -2406,35 +2454,56 @@ async def execute_find_and_fix_job(
     observed["model_usage"] = budget.agent_usage_snapshot()
     if budget.exceeded():
         return _budget_failure(context.input_sha256)
-    proposal = validate_find_fix_proposal(raw_proposal)
-    agent_reported = _agent_report(proposal)
-    if not proposal.found:
-        if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
+    agent_reported: dict[str, str] = {}
+    try:
+        proposal = validate_find_fix_proposal(raw_proposal)
+        agent_reported = _agent_report(proposal)
+        if not proposal.found:
+            if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
+                observed["budget"] = budget.snapshot()
+                return _recorded_branch_mismatch_outcome(
+                    proposal=proposal,
+                    branch=branch,
+                    observed=observed,
+                    input_sha256=stored_input_sha256 or context.input_sha256,
+                    keys=keys,
+                    records=current_records,
+                    trail=trail,
+                )
+            _audit_workspace(trail, "no_defect_found")
             observed["budget"] = budget.snapshot()
-            return _recorded_branch_mismatch_outcome(
-                proposal=proposal,
-                branch=branch,
+            return _outcome(
+                status=STATUS_NO_DEFECT_FOUND,
+                summary="no confident bug found; no change was made",
                 observed=observed,
-                input_sha256=stored_input_sha256 or context.input_sha256,
-                keys=keys,
+                agent_reported=agent_reported,
+                input_sha256=context.input_sha256,
+                operation_key=keys["run"],
                 records=current_records,
                 trail=trail,
             )
-        _audit_workspace(trail, "no_defect_found")
-        observed["budget"] = budget.snapshot()
-        return _outcome(
-            status=STATUS_NO_DEFECT_FOUND,
-            summary="no confident bug found; no change was made",
-            observed=observed,
-            agent_reported=agent_reported,
-            input_sha256=context.input_sha256,
-            operation_key=keys["run"],
-            records=current_records,
-            trail=trail,
-        )
-    if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
-        return await _deliver_recorded_branch(
+        if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
+            return await _deliver_recorded_branch(
+                adapter,
+                request=request,
+                proposal=proposal,
+                agent_reported=agent_reported,
+                context=context,
+                provider=provider,
+                branch=branch,
+                keys=keys,
+                records=current_records,
+                branch_record=branch_record,
+                observed=observed,
+                budget=budget,
+                trail=trail,
+                stored_changed_files=stored_changed_files,
+                stored_agent_reported=stored_agent_reported,
+                stored_input_sha256=stored_input_sha256,
+            )
+        return await _deliver_verified_change(
             adapter,
+            sandbox,
             request=request,
             proposal=proposal,
             agent_reported=agent_reported,
@@ -2443,29 +2512,26 @@ async def execute_find_and_fix_job(
             branch=branch,
             keys=keys,
             records=current_records,
-            branch_record=branch_record,
             observed=observed,
             budget=budget,
             trail=trail,
-            stored_changed_files=stored_changed_files,
-            stored_agent_reported=stored_agent_reported,
-            stored_input_sha256=stored_input_sha256,
         )
-    return await _deliver_verified_change(
-        adapter,
-        sandbox,
-        request=request,
-        proposal=proposal,
-        agent_reported=agent_reported,
-        context=context,
-        provider=provider,
-        branch=branch,
-        keys=keys,
-        records=current_records,
-        observed=observed,
-        budget=budget,
-        trail=trail,
-    )
+    except (FindFixError, BranchSafetyError) as exc:
+        observed["budget"] = budget.snapshot()
+        failure_code = "find_fix.branch_safety_refused" if isinstance(exc, BranchSafetyError) else (getattr(exc, "error_code", None) or "find_fix.error")
+        failed_outcome = _failure_outcome(
+            status=STATUS_FAILED,
+            summary=redact_secrets(str(exc)) or "find-and-fix job failed",
+            observed=observed,
+            agent_reported=agent_reported,
+            input_sha256=context.input_sha256,
+            operation_key=keys["run"],
+            records=current_records,
+            trail=trail,
+            failure_code=failure_code,
+        )
+        exc.outcome = failed_outcome
+        raise
 
 
 __all__ = [
@@ -2499,6 +2565,10 @@ __all__ = [
     "FindFixValidationError",
     "collect_find_fix_context",
     "execute_find_and_fix_job",
+    "is_generated_artifact",
+    "is_repo_relative_path",
     "parse_find_fix_input",
+    "target_label",
+    "validate_command",
     "validate_find_fix_proposal",
 ]

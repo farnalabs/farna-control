@@ -84,9 +84,12 @@ before defaulting
 `credential_scopes`, narrowing the defaulted scopes to
 `allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=effective_open_pr)` so a
 branch-only request is accepted with core scopes only. Context collection reads
-a bounded number of repository files, redacts secrets and wraps source metadata,
-bug focus and file text in `data_boundary`, then hands the agent a single prompt
-input whose hash is recorded. The runtime calls the model backend with that
+a bounded number of repository files at the selected ref (local sources use the
+ref's git tree, never gitignored or dependency/cache directories), redacts
+secrets and wraps source metadata, bug focus and file text in `data_boundary`,
+then hands the agent a single prompt input whose hash is recorded. Writes refuse
+symlinks, paths escaping the workspace, existing untracked files and gitignored
+paths, so a proposal cannot overwrite local secrets or ignored user data. The runtime calls the model backend with that
 prompt and parses one JSON object from the chat reply (it does not read
 `/home/user/output.json`, and does not pass `output_schema` because native
 structured-output serialization drops the provider usage metadata needed for
@@ -142,7 +145,14 @@ from the agent backend's reported token usage: the runtime extracts
 `usage_metadata` (or `response_metadata.token_usage`) from the reply, prices it
 with the model pricing table (falling back to the platform per-token rates for
 unlisted models) and records the usage and cost in `observed.model_usage` and
-`observed.budget`; local sandbox commands report zero model cost. A command
+`observed.budget`; local sandbox commands report zero model cost. The pipeline's
+`max_duration_seconds` and `token_budget` also cap the job, and the onboarding
+node's configured timeout is registered before the node-deadline watchdog
+starts. Branch and pull-request lookups are bounded by a page cap and lookup
+time budget. A failed verification commits its attempt on the dedicated branch
+so the workspace stays clean for a retry, and an exception after agent
+invocation carries the observed facts, audit trail and model usage on its
+attached failure outcome so the run still persists them. A command
 timeout or cancellation kills and reaps the child process instead of leaving it
 running; command subprocesses also set `PYTHONDONTWRITEBYTECODE=1` and
 known generated test artifacts (`__pycache__`, `.pytest_cache`, cache dirs,
@@ -195,7 +205,11 @@ denying write produces the branch-only result. Node-scoped checks configured
 on the onboarding node are evaluated against the outcome, and an inserted
 onboarding node run signals first-node progress and node-deadline lifecycle
 hooks so the zombie and node watches apply. The git sandbox disables
-repository hooks for its own git operations. A workspace outside the allowlist
+repository hooks for its own git operations, refuses repository filters with
+unsafe driver names, gives sandboxed commands `GIT_OPTIONAL_LOCKS=0` so allowed
+read-only git commands cannot refresh the index, and snapshots the index,
+`info/exclude` and hooks alongside config, refs and `.gitattributes`. A
+workspace outside the allowlist, one whose root is not a git repository root,
 or an over-scoped policy request fails closed.
 Recorded PR responses are normalised across provider-native field shapes, and a
 pushed branch commit SHA is read from the push response or resolved from the

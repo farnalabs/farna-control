@@ -360,10 +360,10 @@ async def test_failing_test_that_passes_before_fix_is_refused_and_preserved() ->
     assert outcome.observed["changed_files"] == ["tests/test_calc.py"]
     assert outcome.observed["branch"] == _branch_for(_input())
     assert outcome.observed["worktree_path"] == "/worktrees/find-fix"
-    assert outcome.observed["commit_sha"] is None
+    assert outcome.observed["commit_sha"] == "abc123def456"
     sandbox_names = [call[0] for call in sandbox.calls]
     assert "prepare" in sandbox_names
-    assert "commit" not in sandbox_names
+    assert "commit" in sandbox_names
     adapter_names = _call_names(adapter)
     assert "create_branch" not in adapter_names
     assert "push_branch" not in adapter_names
@@ -387,7 +387,8 @@ async def test_fix_still_failing_after_change_is_refused_and_preserved() -> None
     assert [run["exit_code"] for run in outcome.observed["test_runs"]] == [1, 1]
     assert outcome.observed["changed_files"] == ["src/calc.py", "tests/test_calc.py"]
     assert outcome.observed["worktree_path"] == "/worktrees/find-fix"
-    assert "commit" not in [call[0] for call in sandbox.calls]
+    assert "commit" in [call[0] for call in sandbox.calls]
+    assert outcome.observed["commit_sha"] == "abc123def456"
     assert "create_pull_request" not in _call_names(adapter)
     _assert_schema_valid(outcome)
 
@@ -406,7 +407,7 @@ async def test_failing_check_after_passing_test_is_refused() -> None:
     assert outcome.failure_code == FAILURE_VERIFICATION_FAILED
     assert outcome.observed["checks"][0]["exit_code"] == 1
     assert outcome.observed["checks"][0]["passed"] is False
-    assert outcome.observed["commit_sha"] is None
+    assert outcome.observed["commit_sha"] == "abc123def456"
     _assert_schema_valid(outcome)
 
 
@@ -419,7 +420,8 @@ async def test_budget_exceeded_stops_and_preserves_branch() -> None:
     assert outcome.failure_code == FAILURE_BUDGET_EXCEEDED
     assert outcome.observed["budget"]["elapsed_seconds"] == 61.0
     assert outcome.observed["branch"] == _branch_for(request)
-    assert "commit" not in [call[0] for call in sandbox.calls]
+    assert "commit" in [call[0] for call in sandbox.calls]
+    assert outcome.observed["commit_sha"] == "abc123def456"
     assert "create_pull_request" not in _call_names(adapter)
     _assert_schema_valid(outcome)
 
@@ -1733,8 +1735,7 @@ async def test_execute_budget_zero_before_context_and_exceeded_after_context(mon
     assert outcome.status == STATUS_FAILED
     assert outcome.failure_code == FAILURE_BUDGET_EXCEEDED
 
-    ticks = iter([0.0, 0.0, 0.0, 100.0])
-    monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix.time.monotonic", lambda: next(ticks, 100.0))
+    monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix._BudgetTracker.wall_elapsed", lambda self: 100.0)
     exceeded = await execute_find_and_fix_job(FakeAdapter(), FakeSandbox(), request=_input(max_seconds=60), run_agent=_proposal_callback(VALID_PROPOSAL))
     assert exceeded.status == STATUS_FAILED
     assert exceeded.failure_code == FAILURE_BUDGET_EXCEEDED
@@ -2062,34 +2063,35 @@ def test_find_fix_failure_codes_are_registered() -> None:
     from farna.core.pipeline_engine.error_codes import ERROR_CODE_REGISTRY, map_legacy_code
 
     codes = [
-        "find_fix_error",
-        "find_fix_validation_failed",
-        "find_fix_invalid_input",
-        "failing_test_did_not_fail",
-        "fix_verification_failed",
-        "budget_exceeded",
-        "publish_failed",
-        "find_fix_branch_safety_refused",
-        "find_fix_credential_scope_exceeded",
-        "find_fix_workspace_unavailable",
-        "find_fix_workspace_invalid",
-        "find_fix_workspace_read_only",
-        "find_fix_workspace_not_allowed",
-        "find_fix_connector_unavailable",
-        "find_fix_connector_forbidden",
-        "find_fix_model_backend_unavailable",
-        "find_fix_model_backend_forbidden",
-        "find_fix_invalid_run_id",
-        "find_fix_git_timeout",
-        "find_fix_git_failed",
-        "find_fix_sandbox_unavailable",
-        "find_fix_sandbox_violation",
-        "find_fix_invalid_branch",
-        "find_fix_prepare_failed",
-        "find_fix_wrong_branch",
-        "find_fix_nothing_to_commit",
-        "find_fix_commit_failed",
-        "find_fix_recovery_error",
+        "find_fix.error",
+        "find_fix.validation_failed",
+        "find_fix.invalid_input",
+        "find_fix.failing_test_did_not_fail",
+        "find_fix.verification_failed",
+        "find_fix.budget_exceeded",
+        "find_fix.publish_failed",
+        "find_fix.branch_safety_refused",
+        "find_fix.credential_scope_exceeded",
+        "find_fix.workspace_unavailable",
+        "find_fix.workspace_invalid",
+        "find_fix.workspace_read_only",
+        "find_fix.workspace_not_allowed",
+        "find_fix.connector_unavailable",
+        "find_fix.connector_forbidden",
+        "find_fix.model_backend_unavailable",
+        "find_fix.model_backend_forbidden",
+        "find_fix.invalid_run_id",
+        "find_fix.git_timeout",
+        "find_fix.git_failed",
+        "find_fix.sandbox_unavailable",
+        "find_fix.sandbox_violation",
+        "find_fix.invalid_branch",
+        "find_fix.prepare_failed",
+        "find_fix.wrong_branch",
+        "find_fix.nothing_to_commit",
+        "find_fix.commit_failed",
+        "find_fix.recovery_error",
+        "find_fix.lookup_failed",
     ]
     for code in codes:
         assert code in ERROR_CODE_REGISTRY
@@ -2214,6 +2216,10 @@ def test_result_pull_request_normalises_provider_shapes() -> None:
     assert minimal["id"] == "10"
     assert minimal["number"] == "10"
     assert minimal["url"] is None
+    non_mapping_links = _result_pull_request({"_links": {"html": "not-a-mapping"}})
+    assert non_mapping_links["url"] is None
+    malformed_links = _result_pull_request({"_links": "not-a-mapping"})
+    assert malformed_links["url"] is None
 
 
 async def test_push_response_shapes_and_resolve_ref_fallback() -> None:
@@ -2250,6 +2256,11 @@ async def test_push_response_shapes_and_resolve_ref_fallback() -> None:
     failing_adapter.resolve_fail = True
     fallback = await execute_find_and_fix_job(failing_adapter, FakeSandbox(script=_valid_script()), request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
     assert fallback.observed["commit_sha"] == "abc123def456"
+
+    from farna.core.onboarding_jobs.find_and_fix import _commit_sha_from_push_result
+
+    assert _commit_sha_from_push_result({"commit": {"sha": "  "}}) is None
+    assert _commit_sha_from_push_result({"commit": {"id": "nested-id"}}) == "nested-id"
 
 
 async def test_connector_permission_denied_on_push_reports_branch_only() -> None:
@@ -2292,7 +2303,7 @@ async def test_connector_permission_denied_on_read_refuses_typed() -> None:
     request = _input()
     with pytest.raises(FindFixError) as exc_info:
         await collect_find_fix_context(_DeniedAdapter(), request)
-    assert exc_info.value.error_code == "find_fix_connector_forbidden"
+    assert exc_info.value.error_code == "find_fix.connector_forbidden"
 
     class _DeniedReadAdapter(FakeAdapter):
         async def read_file(self, path: str, **kwargs: Any) -> dict[str, Any]:
@@ -2301,7 +2312,7 @@ async def test_connector_permission_denied_on_read_refuses_typed() -> None:
 
     with pytest.raises(FindFixError) as read_exc:
         await collect_find_fix_context(_DeniedReadAdapter(), request)
-    assert read_exc.value.error_code == "find_fix_connector_forbidden"
+    assert read_exc.value.error_code == "find_fix.connector_forbidden"
 
 
 async def test_defect_location_outside_changed_scope_is_not_refused() -> None:
@@ -2320,3 +2331,127 @@ async def test_defect_location_outside_changed_scope_is_not_refused() -> None:
     )
     assert outcome.status == STATUS_PR_OPENED
     _assert_schema_valid(outcome)
+
+
+async def test_paginate_lookup_caps_pages_and_enforces_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.onboarding_jobs.find_and_fix import _paginate_lookup
+
+    class _EndlessAdapter:
+        def __init__(self) -> None:
+            self.pages = 0
+
+        async def list_branches(self, **kwargs: Any) -> Any:
+            del kwargs
+            self.pages += 1
+            return SimpleNamespace(items=[], next_cursor=f"next-{self.pages}")
+
+    request = _input()
+    with pytest.raises(FindFixError) as cap_exc:
+        await _paginate_lookup(_EndlessAdapter().list_branches, predicate=lambda item: False, request=request)
+    assert cap_exc.value.error_code == "find_fix.lookup_failed"
+
+    class _SlowAdapter:
+        async def list_branches(self, **kwargs: Any) -> Any:
+            del kwargs
+            await asyncio.sleep(1)
+            return SimpleNamespace(items=[], next_cursor=None)
+
+    monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix._LOOKUP_TIMEOUT_SECONDS", 0.01)
+    with pytest.raises(FindFixError) as timeout_exc:
+        await _paginate_lookup(_SlowAdapter().list_branches, predicate=lambda item: False, request=request)
+    assert timeout_exc.value.error_code == "find_fix.lookup_failed"
+
+
+async def test_token_budget_is_enforced_from_agent_usage() -> None:
+    usage = {"input_tokens": 100, "output_tokens": 50}
+
+    def _agent(_context: Any) -> tuple[dict[str, Any], float, dict[str, int]]:
+        return NO_DEFECT_PROPOSAL, 0.01, usage
+
+    outcome = await execute_find_and_fix_job(
+        FakeAdapter(),
+        FakeSandbox(),
+        request=_input(max_cost_usd=5.0),
+        run_agent=_agent,
+        max_tokens=100,
+    )
+    assert outcome.status == STATUS_FAILED
+    assert outcome.failure_code == FAILURE_BUDGET_EXCEEDED
+    assert outcome.observed["model_usage"]["total_tokens"] == 150
+    _assert_schema_valid(outcome)
+
+
+async def test_failed_job_exception_carries_observed_evidence() -> None:
+    bad_proposal = {"found": True, "summary": "missing fields"}
+
+    def _agent(_context: Any) -> tuple[dict[str, Any], float, dict[str, int]]:
+        return bad_proposal, 0.01, {"input_tokens": 5, "output_tokens": 5}
+
+    with pytest.raises(FindFixValidationError) as exc_info:
+        await execute_find_and_fix_job(
+            FakeAdapter(),
+            FakeSandbox(),
+            request=_input(),
+            run_agent=_agent,
+        )
+    attached = getattr(exc_info.value, "outcome", None)
+    assert attached is not None
+    assert attached.status == STATUS_FAILED
+    assert attached.failure_code == "find_fix.validation_failed"
+    assert attached.input_sha256
+    assert attached.observed["inspected_files"] == ["src/calc.py"]
+    assert attached.observed["model_usage"] is not None
+
+
+def test_changed_paths_scope_accepts_exact_file_entry() -> None:
+    from farna.core.onboarding_jobs.branch_safety import assert_changed_paths_in_scope
+
+    assert_changed_paths_in_scope(["src/calc.py"], ["src/calc.py"])
+    assert_changed_paths_in_scope(["src/calc.py"], ["src"])
+    with pytest.raises(BranchSafetyError):
+        assert_changed_paths_in_scope(["src/calc.py.bak"], ["src/calc.py"])
+
+
+async def test_failed_verification_with_no_changed_files_skips_commit() -> None:
+    adapter = FakeAdapter()
+    sandbox = FakeSandbox(script=[CommandObservation(exit_code=0, output="passed before fix")], changed_override=[])
+    outcome = await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_FAILED
+    assert outcome.observed["commit_sha"] is None
+    assert "commit" not in [call[0] for call in sandbox.calls]
+
+
+def test_merge_replay_observed_returns_current_when_stored_is_empty() -> None:
+    from farna.core.onboarding_jobs.find_and_fix_runtime import _merge_replay_observed
+
+    current = {"branch": "b", "failure_code": "find_fix.error"}
+    assert _merge_replay_observed(current, {}) == current
+
+
+async def test_paginate_lookup_expires_before_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.onboarding_jobs.find_and_fix import _paginate_lookup
+
+    class _Adapter:
+        async def list_open_pull_requests(self, **kwargs: Any) -> Any:
+            del kwargs
+            raise AssertionError("lookup should not run after the deadline")
+
+    monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix._LOOKUP_TIMEOUT_SECONDS", 0.0)
+    monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix.asyncio.get_running_loop", lambda: SimpleNamespace(time=lambda: 10.0))
+    with pytest.raises(FindFixError) as exc_info:
+        await _paginate_lookup(_Adapter().list_open_pull_requests, predicate=lambda item: False, request=_input())
+    assert exc_info.value.error_code == "find_fix.lookup_failed"
+
+
+async def test_budget_exceeded_immediately_after_context_collection(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = {"count": 0}
+
+    def _elapsed(self: Any) -> float:
+        del self
+        calls["count"] += 1
+        return 0.0 if calls["count"] == 1 else 100.0
+
+    monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix._BudgetTracker.wall_elapsed", _elapsed)
+    outcome = await execute_find_and_fix_job(FakeAdapter(), FakeSandbox(), request=_input(max_seconds=60), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_FAILED
+    assert outcome.failure_code == FAILURE_BUDGET_EXCEEDED

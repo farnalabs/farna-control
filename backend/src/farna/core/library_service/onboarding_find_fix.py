@@ -3,6 +3,27 @@ from __future__ import annotations
 from typing import Any
 
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
+from farna.core.onboarding_jobs.find_and_fix import (
+    AGENT_REPORTED_MAX_KEYS,
+    AGENT_REPORTED_VALUE_MAX_CHARS,
+    DEFAULT_MAX_COST_USD,
+    DEFAULT_MAX_SECONDS,
+    DEFECT_EVIDENCE_MAX_CHARS,
+    DEFECT_SUMMARY_MAX_CHARS,
+    FOCUS_MAX_CHARS,
+    MAX_ALLOWED_PATH_PREFIXES,
+    MAX_CHANGED_FILES,
+    MAX_CHECKS,
+    MAX_COST_USD,
+    MAX_INSPECTED_FILES,
+    MAX_SECONDS,
+    MAX_SUMMARY_CHARS,
+    MIN_SECONDS,
+    STATUS_BRANCH_READY,
+    STATUS_FAILED,
+    STATUS_NO_DEFECT_FOUND,
+    STATUS_PR_OPENED,
+)
 
 AUTHOR = "Farna Control"
 JOB_NAME = "find-and-fix"
@@ -13,7 +34,7 @@ COLLECTION_NAME = "Find and Fix a Bug"
 AGENT_NAME = "Bug Fixer"
 NODE_ID = JOB_NAME
 
-STATUSES = ["pr_opened", "branch_ready", "no_defect_found", "failed"]
+STATUSES = [STATUS_PR_OPENED, STATUS_BRANCH_READY, STATUS_NO_DEFECT_FOUND, STATUS_FAILED]
 SUPPORTED_FORGES = ("github", "gitlab", "gitea", "bitbucket", "azure_repos")
 LOCAL_CONNECTOR_TYPE = "filesystem"
 REQUIRED_CREDENTIAL_SCOPES = sorted(allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=True))
@@ -31,7 +52,7 @@ REQUIRED_RUNNER_CAPABILITIES = [
     "workspace.file.write",
     "workspace.teardown",
 ]
-DEFAULT_BUDGET = {"max_seconds": 1800, "max_cost_usd": 5.0, "max_files": 40}
+DEFAULT_BUDGET = {"max_seconds": DEFAULT_MAX_SECONDS, "max_cost_usd": DEFAULT_MAX_COST_USD, "max_files": MAX_INSPECTED_FILES}
 
 ONBOARDING_JOB_CONFIG: dict[str, Any] = {
     "onboarding_job": {
@@ -45,7 +66,7 @@ ONBOARDING_JOB_CONFIG: dict[str, Any] = {
 
 _CREDENTIAL_SCOPE_VALUES = list(REQUIRED_CREDENTIAL_SCOPES)
 _OPEN_PR_FALSE_SCOPE_VALUES = sorted(allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=False))
-_CORE_SCOPE_VALUES = ["branch.create", "commit.create", "contents.write", "repository.read"]
+_CORE_SCOPE_VALUES = list(_OPEN_PR_FALSE_SCOPE_VALUES)
 _PROVIDER_VALUES = [*SUPPORTED_FORGES, "local", "filesystem"]
 
 FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
@@ -63,23 +84,23 @@ FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
         "workspace": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Selected local host workspace checkout for the code source; required for every provider because the job runs tests and commits in a local checkout."},
         "ref": {"type": "string", "pattern": "\\S", "description": "The branch or commit to inspect."},
         "subfolder": {"type": "string", "description": "Optional repository-relative subfolder to inspect."},
-        "bug_focus": {"type": "string", "maxLength": 2000, "description": "Optional description of the bug or area to inspect; never required."},
+        "bug_focus": {"type": "string", "maxLength": FOCUS_MAX_CHARS, "description": "Optional description of the bug or area to inspect; never required."},
         "open_pr": {"type": "boolean", "description": "Whether a pull request may be opened when the selected forge capability and credentials permit."},
         "credential_scopes": {
             "type": "array",
-            "minItems": 4,
+            "minItems": len(_CORE_SCOPE_VALUES),
             "items": {"type": "string", "enum": _CREDENTIAL_SCOPE_VALUES},
             "allOf": [{"contains": {"const": scope}} for scope in _CORE_SCOPE_VALUES],
             "description": "Least-privilege scopes granted to the job for this run.",
         },
         "allowed_paths": {
             "type": "array",
-            "maxItems": 20,
+            "maxItems": MAX_ALLOWED_PATH_PREFIXES,
             "items": {"type": "string", "minLength": 1},
             "description": "Optional repository-relative path prefixes the job may change.",
         },
-        "max_seconds": {"type": "integer", "minimum": 60, "maximum": 3300, "description": "Optional wall-clock budget in seconds."},
-        "max_cost_usd": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Optional cost budget in USD."},
+        "max_seconds": {"type": "integer", "minimum": MIN_SECONDS, "maximum": MAX_SECONDS, "description": "Optional wall-clock budget in seconds."},
+        "max_cost_usd": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_COST_USD, "description": "Optional cost budget in USD."},
         "default_branch": {"type": "string", "minLength": 1, "description": "The repository default branch the job must never write."},
     },
     "allOf": [
@@ -188,24 +209,24 @@ FIND_FIX_PROPOSAL_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {
         "found": {"type": "boolean", "description": "Whether a confident, actionable defect was found."},
-        "summary": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "One-paragraph outcome summary from the agent."},
+        "summary": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_CHARS, "description": "One-paragraph outcome summary from the agent."},
         "defect": {
             "type": "object",
             "required": ["summary"],
             "additionalProperties": False,
             "properties": {
-                "summary": {"type": "string", "minLength": 1, "maxLength": 1000},
+                "summary": {"type": "string", "minLength": 1, "maxLength": DEFECT_SUMMARY_MAX_CHARS},
                 "file": {"type": "string", "minLength": 1},
                 "line": {"type": "integer", "minimum": 1},
-                "evidence": {"type": "string", "minLength": 1, "maxLength": 2000},
+                "evidence": {"type": "string", "minLength": 1, "maxLength": DEFECT_EVIDENCE_MAX_CHARS},
             },
         },
         "test_command": {"type": "string", "minLength": 1, "description": "The command that runs the new failing test."},
-        "test_files": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string", "minLength": 1}},
-        "checks": {"type": "array", "maxItems": 10, "items": {"type": "string", "minLength": 1}},
+        "test_files": {"type": "array", "minItems": 1, "maxItems": MAX_CHANGED_FILES, "items": {"type": "string", "minLength": 1}},
+        "checks": {"type": "array", "maxItems": MAX_CHECKS, "items": {"type": "string", "minLength": 1}},
         "changes": {
             "type": "array",
-            "maxItems": 10,
+            "maxItems": MAX_CHANGED_FILES,
             "items": {
                 "type": "object",
                 "required": ["path", "content"],
@@ -218,9 +239,9 @@ FIND_FIX_PROPOSAL_SCHEMA: dict[str, Any] = {
         },
         "agent_reported": {
             "type": "object",
-            "maxProperties": 5,
+            "maxProperties": AGENT_REPORTED_MAX_KEYS,
             "propertyNames": {"type": "string", "minLength": 1},
-            "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 2000},
+            "additionalProperties": {"type": "string", "minLength": 1, "maxLength": AGENT_REPORTED_VALUE_MAX_CHARS},
         },
     },
     "allOf": [
@@ -316,7 +337,7 @@ FIND_FIX_PROMPT = (
 
 _PREPARE_COMMAND = "opencode run --auto --format json < /home/user/prompt.md"
 
-_CONNECTOR_REFS: list[dict[str, Any]] = [{"connector_type": forge, "capabilities": ["read", "write"]} for forge in SUPPORTED_FORGES] + [{"connector_type": LOCAL_CONNECTOR_TYPE, "capabilities": ["read", "write"]}]
+_CONNECTOR_REFS: list[dict[str, Any]] = [{"connector_type": forge, "capabilities": ["read", "write"], "requirement_group": "code_source"} for forge in SUPPORTED_FORGES] + [{"connector_type": LOCAL_CONNECTOR_TYPE, "capabilities": ["read", "write"], "requirement_group": "code_source"}]
 
 FIND_FIX_AGENT: dict[str, Any] = {
     "name": AGENT_NAME,
@@ -357,8 +378,8 @@ FIND_FIX_PIPELINE: dict[str, Any] = {
             "agent_commands": [_PREPARE_COMMAND],
             "git_credentials": "scoped",
             "single_pr_per_run": True,
-            "timeout_seconds": DEFAULT_BUDGET["max_seconds"],
-            "wallclock_budget_seconds": DEFAULT_BUDGET["max_seconds"],
+            "timeout_seconds": MAX_SECONDS,
+            "wallclock_budget_seconds": MAX_SECONDS,
         }
     ],
     "edges": [],

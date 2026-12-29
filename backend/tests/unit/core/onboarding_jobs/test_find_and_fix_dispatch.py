@@ -565,13 +565,13 @@ async def test_local_git_sandbox_error_paths(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fail_exec)
     with pytest.raises(FindFixError, match="could not start git") as exc_info:
         await sandbox.is_clean()
-    assert exc_info.value.error_code == "find_fix_git_failed"
+    assert exc_info.value.error_code == "find_fix.git_failed"
 
     missing_root = tmp_path / "not-a-repo"
     missing_root.mkdir()
     with pytest.raises(FindFixError, match="not a git repository root") as root_exc:
         await _LocalGitSandbox(missing_root, timeout_seconds=1).is_clean()
-    assert root_exc.value.error_code == "find_fix_sandbox_violation"
+    assert root_exc.value.error_code == "find_fix.sandbox_violation"
 
 
 async def test_local_git_sandbox_timeout_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -693,6 +693,7 @@ async def test_local_git_sandbox_runs_commands_through_os_sandbox(tmp_path: Path
     assert dict(policy.extra_env)["HOME"] == policy.temp_dir
     assert dict(policy.extra_env)["TMPDIR"] == policy.temp_dir
     assert dict(policy.extra_env)["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert dict(policy.extra_env)["GIT_OPTIONAL_LOCKS"] == "0"
     assert policy.command_timeout_seconds == 5.0
     assert container_id.startswith("farna-control-find-fix-")
 
@@ -743,7 +744,7 @@ async def test_local_git_sandbox_fails_closed_when_os_sandbox_unavailable(tmp_pa
     )
     with pytest.raises(FindFixError) as exc_info:
         await sandbox.run_command("python3 --version")
-    assert exc_info.value.error_code == "find_fix_sandbox_unavailable"
+    assert exc_info.value.error_code == "find_fix.sandbox_unavailable"
 
 
 async def test_local_git_sandbox_maps_provider_failure_error(tmp_path: Path) -> None:
@@ -758,7 +759,7 @@ async def test_local_git_sandbox_maps_provider_failure_error(tmp_path: Path) -> 
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _FailingSandbox()))
     with pytest.raises(FindFixError) as exc_info:
         await sandbox.run_command("python3 --version")
-    assert exc_info.value.error_code == "find_fix_sandbox_unavailable"
+    assert exc_info.value.error_code == "find_fix.sandbox_unavailable"
 
 
 async def test_local_git_sandbox_rejects_git_metadata_tampering(tmp_path: Path) -> None:
@@ -774,7 +775,7 @@ async def test_local_git_sandbox_rejects_git_metadata_tampering(tmp_path: Path) 
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _TamperingSandbox()))
     with pytest.raises(FindFixError) as exc_info:
         await sandbox.run_command("python3 --version")
-    assert exc_info.value.error_code == "find_fix_sandbox_violation"
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
 
 
 async def test_local_git_sandbox_hardens_host_git_against_repo_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -898,7 +899,7 @@ async def test_local_git_sandbox_rejects_nested_gitattributes_tampering(tmp_path
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _TamperingSandbox()))
     with pytest.raises(FindFixError) as exc_info:
         await sandbox.run_command("python3 --version")
-    assert exc_info.value.error_code == "find_fix_sandbox_violation"
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
 
 
 async def test_local_git_sandbox_rejects_pruned_top_level_gitattributes_tampering(tmp_path: Path) -> None:
@@ -915,7 +916,7 @@ async def test_local_git_sandbox_rejects_pruned_top_level_gitattributes_tamperin
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _TamperingSandbox()))
     with pytest.raises(FindFixError) as exc_info:
         await sandbox.run_command("python3 --version")
-    assert exc_info.value.error_code == "find_fix_sandbox_violation"
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
 
 
 async def test_local_git_sandbox_accepts_cache_directory_creation(tmp_path: Path) -> None:
@@ -947,7 +948,7 @@ async def test_local_git_sandbox_reset_reused_branch_fails_closed(tmp_path: Path
     sandbox._reused_existing_branch = True
     with pytest.raises(FindFixError) as head_exc:
         await sandbox.reset_reused_branch_to("main")
-    assert head_exc.value.error_code == "find_fix_prepare_failed"
+    assert head_exc.value.error_code == "find_fix.prepare_failed"
     assert all(args[0] != "reset" for args in calls)
 
     async def _head_empty(*args: str, **kwargs: Any) -> tuple[int, str, str]:
@@ -959,7 +960,7 @@ async def test_local_git_sandbox_reset_reused_branch_fails_closed(tmp_path: Path
     monkeypatch.setattr(sandbox, "_git", _head_empty)
     with pytest.raises(FindFixError) as empty_exc:
         await sandbox.reset_reused_branch_to("main")
-    assert empty_exc.value.error_code == "find_fix_prepare_failed"
+    assert empty_exc.value.error_code == "find_fix.prepare_failed"
 
     async def _update_fails(*args: str, **kwargs: Any) -> tuple[int, str, str]:
         del kwargs
@@ -972,7 +973,7 @@ async def test_local_git_sandbox_reset_reused_branch_fails_closed(tmp_path: Path
     monkeypatch.setattr(sandbox, "_git", _update_fails)
     with pytest.raises(FindFixError) as update_exc:
         await sandbox.reset_reused_branch_to("main")
-    assert update_exc.value.error_code == "find_fix_prepare_failed"
+    assert update_exc.value.error_code == "find_fix.prepare_failed"
     assert all(args[0] != "reset" for args in calls)
 
 
@@ -990,7 +991,7 @@ async def test_local_git_sandbox_rejects_ref_tampering(tmp_path: Path) -> None:
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _TamperingSandbox()))
     with pytest.raises(FindFixError) as exc_info:
         await sandbox.run_command("python3 --version")
-    assert exc_info.value.error_code == "find_fix_sandbox_violation"
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
 
 
 def test_with_stored_outcome_evidence_backfills_branch_retry_evidence() -> None:
@@ -1018,11 +1019,15 @@ def test_local_git_sandbox_rejects_unsafe_git_config(tmp_path: Path) -> None:
     config_path.write_text("[include]\n\tpath = /tmp/evil.gitconfig\n", encoding="utf-8")
     with pytest.raises(FindFixError) as include_exc:
         sandbox._git_safety_args()
-    assert include_exc.value.error_code == "find_fix_sandbox_violation"
+    assert include_exc.value.error_code == "find_fix.sandbox_violation"
     config_path.write_text("[core]\n\tworktree = /tmp/elsewhere\n", encoding="utf-8")
     with pytest.raises(FindFixError) as worktree_exc:
         sandbox._git_safety_args()
-    assert worktree_exc.value.error_code == "find_fix_sandbox_violation"
+    assert worktree_exc.value.error_code == "find_fix.sandbox_violation"
+    config_path.write_text('[filter "a=b"]\n\tclean = /bin/sh\n', encoding="utf-8")
+    with pytest.raises(FindFixError, match="unsupported filter driver") as filter_exc:
+        sandbox._git_safety_args()
+    assert filter_exc.value.error_code == "find_fix.sandbox_violation"
 
 
 async def test_local_git_sandbox_rejects_symlinked_write_target(tmp_path: Path) -> None:
@@ -1287,8 +1292,10 @@ async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
     assert finalize_kwargs["final_status"] == "complete"
     assert finalize_kwargs["node_token_usage"] == {node_id: {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}}
     output = finalize_kwargs["completed_node_outputs"][node_id]
-    assert output["status"] == "no_defect_found"
-    assert output["observed"]["inspected_files"] == ["src/calc.py"]
+    assert output["output"]["status"] == "no_defect_found"
+    assert output["output"]["observed"]["inspected_files"] == ["src/calc.py"]
+    assert output["telemetry"]["status"] == "no_defect_found"
+    assert output["artifacts"][0]["output"]["output_json"] == output["output"]
 
 
 async def test_executor_dispatch_records_failed_job_outcome() -> None:
@@ -1332,7 +1339,7 @@ async def test_executor_dispatch_records_failed_job_outcome() -> None:
 
     with patch(
         "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
-        AsyncMock(side_effect=FindFixError("workspace refused", error_code="find_fix_workspace_not_allowed")),
+        AsyncMock(side_effect=FindFixError("workspace refused", error_code="find_fix.workspace_not_allowed")),
     ):
         result = await executor._execute_run(
             run_id=run_id,
@@ -1343,7 +1350,7 @@ async def test_executor_dispatch_records_failed_job_outcome() -> None:
     assert result is finalized
     finalize_kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert finalize_kwargs["final_status"] == "failed"
-    assert finalize_kwargs["error_code"] == "find_fix_workspace_not_allowed"
+    assert finalize_kwargs["error_code"] == "find_fix.workspace_not_allowed"
     assert finalize_kwargs["error_detail"] == "workspace refused"
     assert not finalize_kwargs["completed_node_outputs"]
 
@@ -1625,13 +1632,13 @@ async def test_executor_records_failed_outcome_and_handles_empty_graph() -> None
     outcome = FindFixOutcome(
         status=STATUS_FAILED,
         summary="verification failed",
-        observed={"failure_code": "fix_verification_failed"},
+        observed={"failure_code": "find_fix.verification_failed"},
         agent_reported={},
         input_sha256="a" * 64,
         operation_key="b" * 64,
         operation_records=(),
         audits=(),
-        failure_code="fix_verification_failed",
+        failure_code="find_fix.verification_failed",
     )
     with patch("farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job", AsyncMock(return_value=outcome)):
         result = await executor._execute_onboarding_job_run(
@@ -1648,7 +1655,7 @@ async def test_executor_records_failed_outcome_and_handles_empty_graph() -> None
     assert result is not None
     kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert kwargs["final_status"] == "failed"
-    assert kwargs["error_code"] == "fix_verification_failed"
+    assert kwargs["error_code"] == "find_fix.verification_failed"
     assert kwargs["error_detail"] == "verification failed"
     assert not kwargs["completed_node_outputs"]
 
@@ -2081,11 +2088,11 @@ async def test_executor_retry_reuses_persisted_operation_records_without_duplica
         first_kwargs = executor._finalize_then_publish_completed.await_args.kwargs
         assert first_kwargs["final_status"] == "complete"
         outputs = first_kwargs["completed_node_outputs"]
-        assert outputs[node_id]["status"] == "pr_opened"
-        records = outputs[node_id]["evidence"]["operation_records"]
+        assert outputs[node_id]["output"]["status"] == "pr_opened"
+        records = outputs[node_id]["output"]["evidence"]["operation_records"]
         operations = {record["operation"] for record in records}
         assert "pr.create" in operations
-        stored["outputs"] = outputs
+        stored["outputs"] = {node_id: outputs[node_id]["output"]}
         push_calls_before = sum(1 for call in adapter.calls if call[0] == "push_branch")
         create_calls_before = sum(1 for call in adapter.calls if call[0] == "create_pull_request")
         branch_calls_before = sum(1 for call in adapter.calls if call[0] == "create_branch")
@@ -2106,7 +2113,7 @@ async def test_executor_retry_reuses_persisted_operation_records_without_duplica
         )
         assert second is finalized
         second_kwargs = executor._finalize_then_publish_completed.await_args.kwargs
-        second_output = second_kwargs["completed_node_outputs"][node_id]
+        second_output = second_kwargs["completed_node_outputs"][node_id]["output"]
         assert second_output["status"] == "pr_opened"
         assert second_output["observed"]["pull_request"]["existing"] is True
 
@@ -2181,8 +2188,8 @@ async def test_executor_malformed_snapshot_policy_fails_with_teardown() -> None:
 
 async def test_executor_maps_expected_onboarding_refusals() -> None:
     cases: list[tuple[Exception, str]] = [
-        (BranchSafetyError("workspace must be clean before an onboarding job starts"), "find_fix_branch_safety_refused"),
-        (CredentialScopeError("find-and-fix", frozenset({"merge"})), "find_fix_credential_scope_exceeded"),
+        (BranchSafetyError("workspace must be clean before an onboarding job starts"), "find_fix.branch_safety_refused"),
+        (CredentialScopeError("find-and-fix", frozenset({"merge"})), "find_fix.credential_scope_exceeded"),
     ]
     for exc, expected_code in cases:
         executor = PipelineExecutor.__new__(PipelineExecutor)
@@ -2430,7 +2437,7 @@ async def test_resolve_forge_adapter_refuses_team_private_connector_for_other_te
         with pytest.raises(FindFixError, match="no connector usable") as exc_info:
             await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=hub, pipeline_owner_team_id=None)
         forbidden = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=hub, pipeline_owner_team_id=team)
-    assert exc_info.value.error_code == "find_fix_connector_forbidden"
+    assert exc_info.value.error_code == "find_fix.connector_forbidden"
     assert forbidden.provider is CodeSourceProvider.GITHUB
 
 
@@ -2496,7 +2503,7 @@ async def test_resolve_agent_refuses_team_private_backend_for_other_team() -> No
             model_backend_hub=hub,
             graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}]},
         )
-    assert exc_info.value.error_code == "find_fix_model_backend_forbidden"
+    assert exc_info.value.error_code == "find_fix.model_backend_forbidden"
 
 
 async def test_local_git_sandbox_disables_git_hooks(tmp_path: Path) -> None:
@@ -2552,7 +2559,7 @@ async def test_local_git_sandbox_rejects_metadata_file_tampering(tmp_path: Path,
         sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _tamper_sandbox(target, replacement)))
         with pytest.raises(FindFixError) as exc_info:
             await sandbox.run_command("python3 --version")
-        assert exc_info.value.error_code == "find_fix_sandbox_violation"
+        assert exc_info.value.error_code == "find_fix.sandbox_violation"
         if isinstance(replacement, bytes):
             target.write_bytes(b"one")
         else:
@@ -2695,7 +2702,7 @@ async def test_resolve_agent_refuses_unusable_or_missing_selected_backend() -> N
                 model_backend_hub=hub,
                 graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}]},
             )
-        assert exc_info.value.error_code == "find_fix_model_backend_unavailable"
+        assert exc_info.value.error_code == "find_fix.model_backend_unavailable"
 
     healthy_row = SimpleNamespace(status="active", tier="native", credentials_ciphertext=b"x", visibility="org", owner_team_id=None)
     hub = SimpleNamespace(get=AsyncMock(side_effect=BackendNotFoundError(backend_id)))
@@ -2713,7 +2720,7 @@ async def test_resolve_agent_refuses_unusable_or_missing_selected_backend() -> N
             model_backend_hub=hub,
             graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}]},
         )
-    assert hub_exc.value.error_code == "find_fix_model_backend_unavailable"
+    assert hub_exc.value.error_code == "find_fix.model_backend_unavailable"
 
 
 async def test_resolve_forge_adapter_skips_connector_denied_read() -> None:
@@ -2755,7 +2762,7 @@ async def test_resolve_forge_adapter_skips_connector_denied_read() -> None:
         pytest.raises(FindFixError) as exc_info,
     ):
         await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=hub)
-    assert exc_info.value.error_code == "find_fix_connector_forbidden"
+    assert exc_info.value.error_code == "find_fix.connector_forbidden"
 
 
 async def test_executor_onboarding_signals_progress_and_node_hooks() -> None:
@@ -2770,6 +2777,7 @@ async def test_executor_onboarding_signals_progress_and_node_hooks() -> None:
     async def _completed(node_id: str) -> None:
         events.append(f"completed:{node_id}")
 
+    executor._node_timeouts = {}
     executor.on_first_progress = lambda: events.append("progress")
     executor.on_node_started = lambda node_id: events.append(f"started:{node_id}")
     executor.on_node_completed = _completed
@@ -2791,7 +2799,7 @@ async def test_executor_onboarding_signals_progress_and_node_hooks() -> None:
             run_id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
-            graph_json={"nodes": [{"id": "find-and-fix"}]},
+            graph_json={"nodes": [{"id": "find-and-fix", "timeout_seconds": 1800}]},
             snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
             input_payload={},
             node_type_map={"find-and-fix": "sandbox_agent"},
@@ -2799,6 +2807,7 @@ async def test_executor_onboarding_signals_progress_and_node_hooks() -> None:
             connector_hub=None,
         )
     assert events == ["progress", "started:find-and-fix", "completed:find-and-fix"]
+    assert executor._node_timeouts == {"find-and-fix": 1800}
 
 
 async def test_executor_onboarding_runs_node_checks_and_maps_block() -> None:
@@ -2868,3 +2877,344 @@ async def test_executor_onboarding_runs_node_checks_and_maps_block() -> None:
     assert kwargs["final_status"] == "check_failed"
     assert kwargs["error_code"] == "check.blocked"
     assert "denied" in kwargs["error_detail"]
+
+
+async def test_local_adapter_reads_git_ref_and_excludes_gitignored_and_dependency_dirs(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / ".gitignore").write_text(".env\nnode_modules/\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "calc.py").write_text("committed\n", encoding="utf-8")
+    _run_git(tmp_path, "add", ".gitignore", "src/calc.py")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    (tmp_path / ".env").write_text("SECRET=value\n", encoding="utf-8")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "dep.js").write_text("dep\n", encoding="utf-8")
+    (tmp_path / "src" / "calc.py").write_text("working tree\n", encoding="utf-8")
+    adapter = _LocalCodeSourceAdapter(tmp_path)
+    listing = await adapter.list_files(ref="main", limit=20)
+    paths = [item["path"] for item in listing.items]
+    assert "src/calc.py" in paths
+    assert ".gitignore" in paths
+    assert ".env" not in paths
+    assert "node_modules/dep.js" not in paths
+    sub_listing = await adapter.list_files(ref="main", subfolder="src", limit=20)
+    assert [item["path"] for item in sub_listing.items] == ["src/calc.py"]
+    content = await adapter.read_file("src/calc.py", ref="main")
+    assert content["content"] == "committed\n"
+    with pytest.raises(FindFixError) as bad_ref:
+        await adapter.list_files(ref="../bad")
+    assert bad_ref.value.error_code == "find_fix.invalid_branch"
+    with pytest.raises(FindFixError) as missing_ref:
+        await adapter.list_files(ref="missing-ref")
+    assert missing_ref.value.error_code == "find_fix.git_failed"
+    with pytest.raises(FindFixError) as bad_path:
+        await adapter.read_file("../outside", ref="main")
+    assert bad_path.value.error_code == "find_fix.validation_failed"
+    with pytest.raises(FindFixError) as missing_file:
+        await adapter.read_file("src/missing.py", ref="main")
+    assert missing_file.value.error_code == "find_fix.validation_failed"
+
+
+async def test_local_git_sandbox_refuses_overwriting_untracked_workspace_file(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "calc.py").write_text("tracked\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "src/calc.py")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    (tmp_path / ".gitignore").write_text(".env\n", encoding="utf-8")
+    _run_git(tmp_path, "add", ".gitignore")
+    _run_git(tmp_path, "commit", "-q", "-m", "ignore")
+    (tmp_path / ".env").write_text("KEEP=me\n", encoding="utf-8")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.write_file(".env", "REPLACED=1\n")
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "KEEP=me\n"
+    (tmp_path / ".env").unlink()
+    with pytest.raises(FindFixError, match="gitignored") as ignored_exc:
+        await sandbox.write_file(".env", "NEW=1\n")
+    assert ignored_exc.value.error_code == "find_fix.sandbox_violation"
+    assert not (tmp_path / ".env").exists()
+    await sandbox.write_file("src/calc.py", "changed\n")
+    assert (tmp_path / "src" / "calc.py").read_bytes() == b"changed\n"
+    await sandbox.write_file("src/new.py", "new\n")
+    assert (tmp_path / "src" / "new.py").read_bytes() == b"new\n"
+
+
+async def test_git_path_rejects_win32_aliases() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import is_repo_relative_path
+
+    for path in (".git./config", ".git /config", "GIT~1/config", ".GIT~/config", "a/.. /b"):
+        assert not is_repo_relative_path(path)
+
+
+async def test_reply_token_usage_falls_back_when_token_keys_are_none() -> None:
+    from farna.core.onboarding_jobs.find_and_fix_runtime import _reply_token_usage
+
+    reply = SimpleNamespace(usage_metadata={"input_tokens": None, "prompt_tokens": 12, "output_tokens": None, "completion_tokens": 7})
+    assert _reply_token_usage(reply) == {"input_tokens": 12, "output_tokens": 7, "total_tokens": 19}
+
+
+async def test_run_job_applies_pipeline_duration_and_token_limits() -> None:
+    run_id = uuid.uuid4()
+    captured: dict[str, Any] = {}
+
+    async def _execute(adapter: Any, sandbox: Any, **kwargs: Any) -> Any:
+        del adapter, sandbox
+        captured.update(kwargs)
+        return FindFixOutcome(
+            status="no_defect_found",
+            summary="none",
+            observed={"failure_code": None},
+            agent_reported={},
+            input_sha256="a" * 64,
+            operation_key="b" * 64,
+            operation_records=(),
+            audits=(),
+        )
+
+    policy = _policy()
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter", AsyncMock(return_value=_FakeAdapter())),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_sandbox", AsyncMock(return_value=_FakeSandbox())),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_agent", AsyncMock(return_value=AsyncMock())),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.execute_find_and_fix_job", side_effect=_execute),
+    ):
+        await run_find_and_fix_onboarding_job(
+            run_id=str(run_id),
+            org_id=uuid.uuid4(),
+            input_payload={"provider": "local", "workspace": "/workspace"},
+            policy=policy,
+            session_factory=MagicMock(),
+            connector_hub=None,
+            model_backend_hub=MagicMock(),
+            graph_json={"nodes": []},
+            records=(),
+            max_duration_seconds=30,
+            token_budget=120,
+        )
+    assert captured["request"].max_seconds == 30
+    assert captured["max_tokens"] == 120
+    assert captured["request"].max_cost_usd == 5.0
+
+
+async def test_executor_persists_attached_failed_outcome_and_usage() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import FindFixValidationError
+
+    usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15, "cost_usd": 0.02}
+    failed = FindFixOutcome(
+        status="failed",
+        summary="validation failed",
+        observed={"model_usage": usage, "failure_code": "find_fix.validation_failed"},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+        failure_code="find_fix.validation_failed",
+    )
+    error = FindFixValidationError("bad proposal")
+    error.outcome = failed
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    with patch(
+        "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+        AsyncMock(side_effect=error),
+    ):
+        await executor._execute_onboarding_job_run(
+            run_id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            graph_json={"nodes": [{"id": "find-and-fix"}]},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+        )
+    kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    assert kwargs["final_status"] == "failed"
+    assert kwargs["error_code"] == "find_fix.validation_failed"
+    assert kwargs["node_token_usage"] == {"find-and-fix": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}
+    output = kwargs["completed_node_outputs"]["find-and-fix"]["output"]
+    assert output["observed"]["model_usage"] == usage
+
+
+async def test_resolve_sandbox_rejects_non_repository_workspace(tmp_path: Path) -> None:
+    policy = _policy()
+    request = build_find_fix_input(
+        run_id="run-1",
+        input_payload={"provider": "local", "workspace": str(tmp_path)},
+        policy=policy,
+    )
+    folder = SimpleNamespace(path=str(tmp_path), read_only=False)
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder])),
+        pytest.raises(FindFixError) as exc_info,
+    ):
+        await resolve_find_fix_sandbox(request, org_id=uuid.uuid4(), session_factory=_Factory())
+    assert exc_info.value.error_code == "find_fix.workspace_invalid"
+
+
+async def test_local_git_sandbox_rejects_oversized_git_config_and_bad_write_target(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "calc.py").write_text("initial\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "src/calc.py")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    with pytest.raises(FindFixValidationError):
+        await sandbox.write_file("src/calc.py/child.py", "x")
+    with pytest.raises(FindFixError) as bad_read_ref:
+        await _LocalCodeSourceAdapter(tmp_path).read_file("src/calc.py", ref="../bad")
+    assert bad_read_ref.value.error_code == "find_fix.invalid_branch"
+    config = tmp_path / ".git" / "config"
+    config.write_text("[core]\n\tquotePath = false\n" + ("x" * (1024 * 1024 + 10)), encoding="utf-8")
+    with pytest.raises(FindFixError, match="too large") as config_exc:
+        sandbox._git_safety_args()
+    assert config_exc.value.error_code == "find_fix.sandbox_violation"
+
+
+def test_git_dir_relative_pointer_and_empty_common_dir_and_no_git(tmp_path: Path) -> None:
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    assert sandbox._git_dir() is None
+    assert sandbox._git_safety_args() == ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
+    relative_dir = tmp_path / "relative-gitdir"
+    relative_dir.mkdir()
+    (tmp_path / ".git").write_text("gitdir: relative-gitdir\n", encoding="utf-8")
+    assert sandbox._git_dir() == relative_dir.resolve()
+    (relative_dir / "commondir").write_text("  \n", encoding="utf-8")
+    with pytest.raises(FindFixError) as exc_info:
+        sandbox._git_common_dir(relative_dir)
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+
+
+async def test_local_adapter_prunes_ref_paths_and_respects_limit_and_walk_case(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "generated.py").write_text("generated\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "calc.py").write_text("calc\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "-f", "build/generated.py", "src/calc.py")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    adapter = _LocalCodeSourceAdapter(tmp_path)
+    pruned = await adapter.list_files(ref="main", limit=20)
+    assert [item["path"] for item in pruned.items] == ["src/calc.py"]
+    limited = await adapter.list_files(ref="main", limit=1)
+    assert len(limited.items) == 1
+    weird = tmp_path / ".GIT"
+    weird.mkdir()
+    (weird / "hidden.py").write_text("hidden\n", encoding="utf-8")
+    walked = await adapter.list_files(limit=50)
+    assert all(".GIT" not in item["path"] and ".git" not in item["path"] for item in walked.items)
+
+
+async def test_resolve_adapter_supports_hub_without_acl(tmp_path: Path) -> None:
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"}, policy=policy)
+    row = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+
+    class _Session:
+        async def execute(self, statement: Any) -> Any:
+            result = MagicMock()
+            result.scalars.return_value.all.return_value = [row]
+            return result
+
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    hub = SimpleNamespace(get=MagicMock(return_value=MagicMock()))
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.ConnectorInstance", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
+    ):
+        adapter = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=hub)
+    assert adapter.provider.value == "github"
+
+
+async def test_executor_onboarding_handles_attached_branch_credential_and_sync_completion() -> None:
+    from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
+    from farna.core.onboarding_jobs.contracts import CredentialScopeError
+
+    for error, expected in (
+        (BranchSafetyError("dirty workspace"), "find_fix.branch_safety_refused"),
+        (CredentialScopeError("find-and-fix", frozenset({"merge"})), "find_fix.credential_scope_exceeded"),
+    ):
+        failed = FindFixOutcome(
+            status="failed",
+            summary="refused",
+            observed={"failure_code": expected},
+            agent_reported={},
+            input_sha256="a" * 64,
+            operation_key="b" * 64,
+            operation_records=(),
+            audits=(),
+            failure_code=expected,
+        )
+        error.outcome = failed
+        executor = PipelineExecutor.__new__(PipelineExecutor)
+        executor._session_factory = MagicMock()
+        executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+        executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+        executor._node_timeouts = {}
+        executor.on_node_completed = lambda node_id: None
+        with patch(
+            "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+            AsyncMock(side_effect=error),
+        ):
+            await executor._execute_onboarding_job_run(
+                run_id=uuid.uuid4(),
+                org_id=uuid.uuid4(),
+                pipeline_id=uuid.uuid4(),
+                graph_json={"nodes": [{"id": "find-and-fix"}]},
+                snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+                input_payload={},
+                node_type_map={"find-and-fix": "sandbox_agent"},
+                model_backend_hub=None,
+                connector_hub=None,
+            )
+        kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+        assert kwargs["final_status"] == "failed"
+        assert kwargs["error_code"] == expected
+        assert kwargs["completed_node_outputs"]["find-and-fix"]["output"]["status"] == "failed"

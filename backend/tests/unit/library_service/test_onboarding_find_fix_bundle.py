@@ -153,8 +153,8 @@ def test_pipeline_declares_find_and_fix_policy_and_sandbox_contract() -> None:
     assert node["agent_commands"] == ["opencode run --auto --format json < /home/user/prompt.md"]
     assert node["git_credentials"] == "scoped"
     assert node["single_pr_per_run"] is True
-    assert node["timeout_seconds"] == onboarding_find_fix.DEFAULT_BUDGET["max_seconds"]
-    assert node["wallclock_budget_seconds"] == onboarding_find_fix.DEFAULT_BUDGET["max_seconds"]
+    assert node["timeout_seconds"] == onboarding_find_fix.MAX_SECONDS
+    assert node["wallclock_budget_seconds"] == onboarding_find_fix.MAX_SECONDS
     embedded = content["agents"][0]
     assert "output_schema" not in embedded
     refs = embedded["connector_type_refs"]
@@ -187,6 +187,15 @@ def test_bundle_build_carries_onboarding_job_config_and_sandbox_node() -> None:
     assert node["input_schema_json"] == onboarding_find_fix.FIND_FIX_INPUT_SCHEMA
     assert node["output_schema_json"] == onboarding_find_fix.FIND_FIX_PROPOSAL_SCHEMA
     assert node["agent_id"]
+
+
+def test_connector_checklist_groups_all_code_sources_as_alternatives() -> None:
+    from farna.core.library_service.install import _build_connector_checklist
+
+    bundle = _build_bundle_from_pins([_schema(), _pipeline()])
+    checklist = _build_connector_checklist(bundle)
+    assert len(checklist) == 6
+    assert {entry["requirement_group"] for entry in checklist} == {"code_source"}
 
 
 def test_template_rejects_non_object_config_json() -> None:

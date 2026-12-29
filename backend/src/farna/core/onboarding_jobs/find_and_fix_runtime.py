@@ -9,11 +9,12 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -78,6 +79,7 @@ _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_GIT_CONFIG_BYTES = 1024 * 1024
 _MAX_COMMAND_OUTPUT_BYTES = 4096
 _SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".cache"})
+_SOURCE_PRUNED_DIRS = _SNAPSHOT_PRUNED_DIRS | frozenset({"dist", "build", "coverage", "htmlcov"})
 _SCRUBBED_ENV_KEYS = (
     "PATH",
     "PATHEXT",
@@ -125,15 +127,58 @@ class _LocalCodeSourceAdapter:
         limit: int = 100,
         cursor: str | None = None,
     ) -> CodeSourceList:
-        del ref, repository, owner, cursor
-        return await asyncio.to_thread(self._list_files_sync, subfolder, limit)
+        del repository, owner, cursor
+        return await asyncio.to_thread(self._list_files_sync, subfolder, limit, ref)
 
-    def _list_files_sync(self, subfolder: str | None, limit: int) -> CodeSourceList:
+    def _git_env(self) -> dict[str, str]:
+        env = _scrubbed_command_env()
+        env.update(
+            {
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_TERMINAL_PROMPT": "0",
+            }
+        )
+        return env
+
+    def _list_ref_files(self, ref: str, subfolder_rel: str, limit: int) -> CodeSourceList:
+        try:
+            assert_valid_ref_name(ref)
+        except BranchSafetyError as exc:
+            raise FindFixError(str(exc), error_code="find_fix.invalid_branch") from exc
+        args = ["git", "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "-z", ref]
+        if subfolder_rel:
+            args.extend(["--", subfolder_rel])
+        completed = subprocess.run(  # noqa: S603 - fixed read-only git argv with validated ref
+            args,
+            cwd=str(self._root),
+            env=self._git_env(),
+            capture_output=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise FindFixError("could not list files at the selected ref", error_code="find_fix.git_failed")
+        items: list[dict[str, Any]] = []
+        for raw in completed.stdout.decode("utf-8", errors="replace").split("\0"):
+            if not raw or not is_repo_relative_path(raw):
+                continue
+            if any(part in _SOURCE_PRUNED_DIRS for part in raw.split("/")):
+                continue
+            items.append({"path": raw})
+            if len(items) >= limit:
+                break
+        return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
+
+    def _list_files_sync(self, subfolder: str | None, limit: int, ref: str | None = None) -> CodeSourceList:
         base = validate_path_within_root(self._root / subfolder, self._root) if subfolder else self._root
+        if ref is not None:
+            subfolder_rel = base.relative_to(self._root).as_posix()
+            return self._list_ref_files(ref, "" if subfolder_rel == "." else subfolder_rel, limit)
         items: list[dict[str, Any]] = []
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
             current = Path(dirpath)
-            dirnames[:] = [name for name in sorted(dirnames) if name.lower() != ".git" and not (current / name).is_symlink()]
+            dirnames[:] = [name for name in sorted(dirnames) if name not in _SOURCE_PRUNED_DIRS and not (current / name).is_symlink()]
             for filename in sorted(filenames):
                 path = current / filename
                 if path.is_symlink() or not path.is_file():
@@ -154,10 +199,29 @@ class _LocalCodeSourceAdapter:
         repository: str | None = None,
         owner: str | None = None,
     ) -> dict[str, Any]:
-        del ref, repository, owner
-        return await asyncio.to_thread(self._read_file_sync, path)
+        del repository, owner
+        return await asyncio.to_thread(self._read_file_sync, path, ref)
 
-    def _read_file_sync(self, path: str) -> dict[str, Any]:
+    def _read_file_sync(self, path: str, ref: str | None = None) -> dict[str, Any]:
+        if ref is not None:
+            if not is_repo_relative_path(path):
+                raise FindFixError("path must be repository-relative", error_code="find_fix.validation_failed")
+            try:
+                assert_valid_ref_name(ref)
+            except BranchSafetyError as exc:
+                raise FindFixError(str(exc), error_code="find_fix.invalid_branch") from exc
+            completed = subprocess.run(  # noqa: S603 - fixed read-only git argv with validated ref and path
+                ["git", "-c", "core.quotepath=false", "show", f"{ref}:{path}"],  # noqa: S607 - git resolved from PATH
+                cwd=str(self._root),
+                env=self._git_env(),
+                capture_output=True,
+                timeout=_GIT_TIMEOUT_SECONDS,
+                check=False,
+            )
+            if completed.returncode != 0:
+                raise FindFixError(f"file is not present at the selected ref: {path}", error_code="find_fix.validation_failed")
+            data = completed.stdout[: MAX_FILE_BYTES * 4]
+            return {"path": path, "content": data.decode("utf-8", errors="replace")}
         target = validate_path_within_root(self._root / path, self._root)
         with target.open("rb") as handle:
             data = handle.read(MAX_FILE_BYTES * 4)
@@ -209,9 +273,9 @@ class _LocalGitSandbox:
         try:
             raw_target = commondir.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError) as exc:
-            raise FindFixError(f"could not inspect git common directory: {exc}", error_code="find_fix_sandbox_violation") from exc
+            raise FindFixError(f"could not inspect git common directory: {exc}", error_code="find_fix.sandbox_violation") from exc
         if not raw_target:
-            raise FindFixError("git common directory pointer is empty", error_code="find_fix_sandbox_violation")
+            raise FindFixError("git common directory pointer is empty", error_code="find_fix.sandbox_violation")
         target = Path(raw_target)
         return target.resolve() if target.is_absolute() else (git_dir / target).resolve()
 
@@ -245,19 +309,19 @@ class _LocalGitSandbox:
                 continue
             try:
                 if config_path.stat().st_size > _MAX_GIT_CONFIG_BYTES:
-                    raise FindFixError("repository git config is too large to inspect safely", error_code="find_fix_sandbox_violation")
+                    raise FindFixError("repository git config is too large to inspect safely", error_code="find_fix.sandbox_violation")
                 parser.read(config_path, encoding="utf-8")
             except FindFixError:
                 raise
             except (OSError, UnicodeDecodeError, configparser.Error) as exc:
-                raise FindFixError(f"could not inspect repository git config: {exc}", error_code="find_fix_sandbox_violation") from exc
+                raise FindFixError(f"could not inspect repository git config: {exc}", error_code="find_fix.sandbox_violation") from exc
         for section in parser.sections():
             normalized = section.strip()
             lowered = normalized.lower()
             if lowered == "include" or lowered.startswith(("include ", "includeif")):
-                raise FindFixError("repository git config includes another config file", error_code="find_fix_sandbox_violation")
+                raise FindFixError("repository git config includes another config file", error_code="find_fix.sandbox_violation")
             if lowered == "core" and parser.has_option(section, "worktree"):
-                raise FindFixError("repository git config sets core.worktree", error_code="find_fix_sandbox_violation")
+                raise FindFixError("repository git config sets core.worktree", error_code="find_fix.sandbox_violation")
             driver = None
             match = re.match(r'^filter\s+"([^"]+)"$', normalized, re.IGNORECASE) or re.match(r"^filter\s+(\S+)$", normalized, re.IGNORECASE)
             if match is not None:
@@ -266,6 +330,8 @@ class _LocalGitSandbox:
                 driver = normalized.split(".", 1)[1]
             if driver is None:
                 continue
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", driver):
+                raise FindFixError("repository git config uses an unsupported filter driver name", error_code="find_fix.sandbox_violation")
             args.extend(["-c", f"filter.{driver}.required=false"])
             for option in parser.options(section):
                 if option.lower() in {"clean", "smudge", "process"}:
@@ -331,7 +397,7 @@ class _LocalGitSandbox:
 
     async def _git(self, *args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
         if self._git_dir() is None:
-            raise FindFixError("workspace root is not a git repository root", error_code="find_fix_sandbox_violation")
+            raise FindFixError("workspace root is not a git repository root", error_code="find_fix.sandbox_violation")
         safety_args = await asyncio.to_thread(self._git_safety_args)
         env = _scrubbed_command_env()
         env.update(
@@ -354,12 +420,12 @@ class _LocalGitSandbox:
                 stderr=asyncio.subprocess.PIPE,
             )
         except OSError as exc:
-            raise FindFixError(f"could not start git: {exc}", error_code="find_fix_git_failed") from exc
+            raise FindFixError(f"could not start git: {exc}", error_code="find_fix.git_failed") from exc
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=wait_seconds or _GIT_TIMEOUT_SECONDS)
         except TimeoutError:
             await _reap_process(process)
-            raise FindFixError("git operation timed out", error_code="find_fix_git_timeout") from None
+            raise FindFixError("git operation timed out", error_code="find_fix.git_timeout") from None
         except asyncio.CancelledError:
             await _reap_process(process)
             raise
@@ -368,7 +434,7 @@ class _LocalGitSandbox:
     async def is_clean(self) -> bool:
         code, stdout, _stderr = await self._git("status", "--porcelain")
         if code != 0:
-            raise FindFixError("could not inspect workspace status", error_code="find_fix_git_failed")
+            raise FindFixError("could not inspect workspace status", error_code="find_fix.git_failed")
         return not stdout.strip()
 
     async def prepare(self, *, branch: str, base_ref: str) -> None:
@@ -376,7 +442,7 @@ class _LocalGitSandbox:
             assert_valid_ref_name(branch)
             assert_valid_ref_name(base_ref)
         except BranchSafetyError as exc:
-            raise FindFixError(str(exc), error_code="find_fix_invalid_branch") from exc
+            raise FindFixError(str(exc), error_code="find_fix.invalid_branch") from exc
         exists_code, _exists_out, exists_err = await self._git("show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
         self._reused_existing_branch = exists_code == 0
         if exists_code == 0:
@@ -384,9 +450,9 @@ class _LocalGitSandbox:
         elif exists_code == 1:
             code, _stdout, stderr = await self._git("checkout", "--quiet", "-b", branch, base_ref)
         else:
-            raise FindFixError(f"could not prepare branch: {exists_err.strip()}", error_code="find_fix_prepare_failed")
+            raise FindFixError(f"could not prepare branch: {exists_err.strip()}", error_code="find_fix.prepare_failed")
         if code != 0:
-            raise FindFixError(f"could not prepare branch: {stderr.strip()}", error_code="find_fix_prepare_failed")
+            raise FindFixError(f"could not prepare branch: {stderr.strip()}", error_code="find_fix.prepare_failed")
         self._branch = branch
 
     async def reset_reused_branch_to(self, base_ref: str) -> None:
@@ -395,16 +461,16 @@ class _LocalGitSandbox:
         head_code, head_sha, head_err = await self._git("rev-parse", "HEAD")
         previous_sha = head_sha.strip()
         if head_code != 0 or not previous_sha:
-            raise FindFixError(f"could not read the reused branch head: {head_err.strip()}", error_code="find_fix_prepare_failed")
+            raise FindFixError(f"could not read the reused branch head: {head_err.strip()}", error_code="find_fix.prepare_failed")
         update_code, _update_out, update_err = await self._git("update-ref", f"refs/farna-control/attempts/{previous_sha}", previous_sha)
         if update_code != 0:
             raise FindFixError(
                 f"could not preserve the previous branch attempt: {update_err.strip()}",
-                error_code="find_fix_prepare_failed",
+                error_code="find_fix.prepare_failed",
             )
         reset_code, _reset_out, reset_err = await self._git("reset", "--hard", base_ref)
         if reset_code != 0:
-            raise FindFixError(f"could not reset the reused dedicated branch: {reset_err.strip()}", error_code="find_fix_prepare_failed")
+            raise FindFixError(f"could not reset the reused dedicated branch: {reset_err.strip()}", error_code="find_fix.prepare_failed")
         self._reused_existing_branch = False
 
     def _safe_target(self, path: str) -> Path:
@@ -421,13 +487,24 @@ class _LocalGitSandbox:
         return current
 
     async def write_file(self, path: str, content: str) -> None:
+        target = self._safe_target(path)
+        if await asyncio.to_thread(target.exists):
+            code, _stdout, _stderr = await self._git("ls-files", "--error-unmatch", "--", path)
+            if code != 0:
+                raise FindFixError(f"refusing to overwrite untracked workspace file: {path!r}", error_code="find_fix.sandbox_violation")
+        else:
+            code, _stdout, _stderr = await self._git("check-ignore", "--quiet", "--", path)
+            if code == 0:
+                raise FindFixError(f"refusing to write gitignored workspace path: {path!r}", error_code="find_fix.sandbox_violation")
+            if code != 1:
+                raise FindFixError("could not verify the workspace path ignore state", error_code="find_fix.git_failed")
         await asyncio.to_thread(self._write_file_sync, path, content)
 
     def _write_file_sync(self, path: str, content: str) -> None:
         target = self._safe_target(path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            target.write_bytes(content.encode("utf-8"))
         except OSError as exc:
             raise FindFixValidationError(f"could not write workspace file {path!r}: {exc}") from exc
 
@@ -451,6 +528,7 @@ class _LocalGitSandbox:
                 ("TEMP", scratch_dir),
                 ("TMP", scratch_dir),
                 ("PYTHONDONTWRITEBYTECODE", "1"),
+                ("GIT_OPTIONAL_LOCKS", "0"),
             ),
         )
         container_id = f"farna-control-find-fix-{uuid.uuid4().hex[:16]}"
@@ -460,17 +538,17 @@ class _LocalGitSandbox:
             except SandboxExecutorUnavailableError as exc:
                 raise FindFixError(
                     f"the OS sandbox for find-and-fix commands is unavailable: {exc}",
-                    error_code="find_fix_sandbox_unavailable",
+                    error_code="find_fix.sandbox_unavailable",
                 ) from exc
             except RuntimeProviderError as exc:
                 raise FindFixError(
                     f"the OS sandbox for find-and-fix commands failed: {exc}",
-                    error_code="find_fix_sandbox_unavailable",
+                    error_code="find_fix.sandbox_unavailable",
                 ) from exc
             if await asyncio.to_thread(self._git_metadata_snapshot) != metadata_before:
                 raise FindFixError(
                     "the sandboxed command modified git metadata; refusing to continue",
-                    error_code="find_fix_sandbox_violation",
+                    error_code="find_fix.sandbox_violation",
                 )
             stderr = result.stderr or ""
             if result.timed_out:
@@ -491,7 +569,7 @@ class _LocalGitSandbox:
     async def changed_files(self) -> Sequence[str]:
         code, stdout, _stderr = await self._git("-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all")
         if code != 0:
-            raise FindFixError("could not list changed files", error_code="find_fix_git_failed")
+            raise FindFixError("could not list changed files", error_code="find_fix.git_failed")
         paths: list[str] = []
         for line in stdout.splitlines():
             if len(line) < 4:
@@ -507,13 +585,13 @@ class _LocalGitSandbox:
     async def commit(self, message: str) -> CommitObservation:
         code, stdout, stderr = await self._git("rev-parse", "--abbrev-ref", "HEAD")
         if code != 0 or stdout.strip() != self._branch:
-            raise FindFixError("workspace HEAD is not on the prepared dedicated branch", error_code="find_fix_wrong_branch")
+            raise FindFixError("workspace HEAD is not on the prepared dedicated branch", error_code="find_fix.wrong_branch")
         changed = list(await self.changed_files())
         if not changed:
-            raise FindFixError("no changed files to commit", error_code="find_fix_nothing_to_commit")
+            raise FindFixError("no changed files to commit", error_code="find_fix.nothing_to_commit")
         code, _stdout, stderr = await self._git("add", "--", *changed)
         if code != 0:
-            raise FindFixError(f"could not stage changed files: {stderr.strip()}", error_code="find_fix_commit_failed")
+            raise FindFixError(f"could not stage changed files: {stderr.strip()}", error_code="find_fix.commit_failed")
         code, _stdout, stderr = await self._git(
             "-c",
             "user.name=Farna Control",
@@ -524,10 +602,10 @@ class _LocalGitSandbox:
             message,
         )
         if code != 0:
-            raise FindFixError(f"could not commit changed files: {stderr.strip()}", error_code="find_fix_commit_failed")
+            raise FindFixError(f"could not commit changed files: {stderr.strip()}", error_code="find_fix.commit_failed")
         code, stdout, stderr = await self._git("rev-parse", "HEAD")
         if code != 0 or not stdout.strip():
-            raise FindFixError(f"could not read the commit SHA: {stderr.strip()}", error_code="find_fix_commit_failed")
+            raise FindFixError(f"could not read the commit SHA: {stderr.strip()}", error_code="find_fix.commit_failed")
         return CommitObservation(commit_sha=stdout.strip(), branch=self._branch)
 
 
@@ -594,11 +672,11 @@ def build_find_fix_input(*, run_id: str, input_payload: Mapping[str, Any], polic
 async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> Path:
     workspace = request.source.workspace
     if not workspace:
-        raise FindFixError("a local checkout workspace is required to run the find-and-fix job", error_code="find_fix_workspace_unavailable")
+        raise FindFixError("a local checkout workspace is required to run the find-and-fix job", error_code="find_fix.workspace_unavailable")
     try:
         candidate = validate_host_workspace_path(workspace)
     except WorkspacePathValidationError as exc:
-        raise FindFixError(f"workspace path is invalid ({exc.code})", error_code="find_fix_workspace_invalid") from exc
+        raise FindFixError(f"workspace path is invalid ({exc.code})", error_code="find_fix.workspace_invalid") from exc
     from farna.core.workspace_allowlist import list_runner_workspace_folders
 
     async with session_factory() as session, session.begin():
@@ -613,9 +691,9 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
         if candidate != folder_root:
             continue
         if getattr(folder, "read_only", False):
-            raise FindFixError("the selected workspace folder is read-only", error_code="find_fix_workspace_read_only")
+            raise FindFixError("the selected workspace folder is read-only", error_code="find_fix.workspace_read_only")
         return folder_root
-    raise FindFixError("workspace is not in the organisation allowlist", error_code="find_fix_workspace_not_allowed")
+    raise FindFixError("workspace is not in the organisation allowlist", error_code="find_fix.workspace_not_allowed")
 
 
 def _connector_read_permitted(connector_hub: Any, connector_id: Any) -> bool:
@@ -641,7 +719,7 @@ async def resolve_code_source_adapter(
         root = await _resolve_workspace_root(request, org_id=org_id, session_factory=session_factory)
         return _LocalCodeSourceAdapter(root)
     if connector_hub is None:
-        raise FindFixError("no connector hub is available for the selected forge", error_code="find_fix_connector_unavailable")
+        raise FindFixError("no connector hub is available for the selected forge", error_code="find_fix.connector_unavailable")
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
         await set_rls_execution_context(session)
@@ -676,17 +754,17 @@ async def resolve_code_source_adapter(
             workspace=request.source.workspace,
         )
     if rows and not usable:
-        raise FindFixError(f"no connector usable by this pipeline is available for {request.source.provider.value}", error_code="find_fix_connector_forbidden")
+        raise FindFixError(f"no connector usable by this pipeline is available for {request.source.provider.value}", error_code="find_fix.connector_forbidden")
     if permission_denied:
-        raise FindFixError(f"no connector permits reading the selected {request.source.provider.value} repository", error_code="find_fix_connector_forbidden")
-    raise FindFixError(f"no active {request.source.provider.value} connector is available", error_code="find_fix_connector_unavailable")
+        raise FindFixError(f"no connector permits reading the selected {request.source.provider.value} repository", error_code="find_fix.connector_forbidden")
+    raise FindFixError(f"no active {request.source.provider.value} connector is available", error_code="find_fix.connector_unavailable")
 
 
 async def resolve_find_fix_sandbox(request: FindFixInput, *, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> _LocalGitSandbox:
     root = await _resolve_workspace_root(request, org_id=org_id, session_factory=session_factory)
     sandbox = _LocalGitSandbox(root, timeout_seconds=request.max_seconds)
     if sandbox._git_dir() is None:
-        raise FindFixError("workspace is not a git repository root", error_code="find_fix_workspace_invalid")
+        raise FindFixError("workspace is not a git repository root", error_code="find_fix.workspace_invalid")
     return sandbox
 
 
@@ -751,11 +829,11 @@ async def _resolve_backend_id(
             if agent is not None and agent.model_backend_id is not None:
                 backend_row = (await session.execute(select(ModelBackend).where(ModelBackend.organisation_id == org_id, ModelBackend.id == agent.model_backend_id))).scalar_one_or_none()
                 if backend_row is None:
-                    raise FindFixError("the selected model backend is unavailable", error_code="find_fix_model_backend_unavailable")
+                    raise FindFixError("the selected model backend is unavailable", error_code="find_fix.model_backend_unavailable")
                 if model_backend_team_mismatch(getattr(backend_row, "visibility", "org"), getattr(backend_row, "owner_team_id", None), pipeline_owner_team_id):
-                    raise FindFixError("the selected model backend is private to another team", error_code="find_fix_model_backend_forbidden")
+                    raise FindFixError("the selected model backend is private to another team", error_code="find_fix.model_backend_forbidden")
                 if not _model_backend_usable(backend_row):
-                    raise FindFixError("the selected model backend is unavailable", error_code="find_fix_model_backend_unavailable")
+                    raise FindFixError("the selected model backend is unavailable", error_code="find_fix.model_backend_unavailable")
                 return cast(uuid.UUID, agent.model_backend_id)
         visibility_filter = ModelBackend.visibility != "team"
         if pipeline_owner_team_id is not None:
@@ -781,7 +859,7 @@ async def _resolve_backend_id(
             selected = cast(uuid.UUID, backend.id)
     if selected is not None:
         return selected
-    raise FindFixError("no active model backend is configured for the find-and-fix agent", error_code="find_fix_model_backend_unavailable")
+    raise FindFixError("no active model backend is configured for the find-and-fix agent", error_code="find_fix.model_backend_unavailable")
 
 
 def _model_backend_usable(backend: Any) -> bool:
@@ -803,8 +881,10 @@ def _reply_token_usage(reply: Any) -> dict[str, int] | None:
         usage = (metadata.get("token_usage") or metadata.get("usage")) if isinstance(metadata, Mapping) else None
     if not isinstance(usage, Mapping):
         return None
-    input_tokens = _coerce_token_count(usage.get("input_tokens", usage.get("prompt_tokens")))
-    output_tokens = _coerce_token_count(usage.get("output_tokens", usage.get("completion_tokens")))
+    raw_input = usage.get("input_tokens")
+    raw_output = usage.get("output_tokens")
+    input_tokens = _coerce_token_count(raw_input if raw_input is not None else usage.get("prompt_tokens"))
+    output_tokens = _coerce_token_count(raw_output if raw_output is not None else usage.get("completion_tokens"))
     if input_tokens is None and output_tokens is None:
         return None
     total_tokens = _coerce_token_count(usage.get("total_tokens"))
@@ -845,7 +925,7 @@ async def resolve_find_fix_agent(
 ) -> Callable[[FindFixContext], Any]:
     del request
     if model_backend_hub is None:
-        raise FindFixError("no model backend hub is available for the find-and-fix agent", error_code="find_fix_model_backend_unavailable")
+        raise FindFixError("no model backend hub is available for the find-and-fix agent", error_code="find_fix.model_backend_unavailable")
     backend_id = await _resolve_backend_id(
         org_id=org_id,
         session_factory=session_factory,
@@ -855,7 +935,7 @@ async def resolve_find_fix_agent(
     try:
         backend = await model_backend_hub.get(backend_id)
     except (BackendNotFoundError, BackendUnavailableError, BackendDecryptError) as exc:
-        raise FindFixError("the selected model backend is unavailable", error_code="find_fix_model_backend_unavailable") from exc
+        raise FindFixError("the selected model backend is unavailable", error_code="find_fix.model_backend_unavailable") from exc
     provider, model_id = _backend_provider_model(backend)
 
     async def _run(context: FindFixContext) -> tuple[dict[str, Any], float, dict[str, int] | None]:
@@ -941,7 +1021,7 @@ async def _load_find_fix_persisted_state(
     try:
         parsed_run_id = uuid.UUID(str(run_id))
     except (ValueError, AttributeError, TypeError) as exc:
-        raise FindFixError("run_id must be a UUID to load persisted operation records", error_code="find_fix_invalid_run_id") from exc
+        raise FindFixError("run_id must be a UUID to load persisted operation records", error_code="find_fix.invalid_run_id") from exc
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
         await set_rls_execution_context(session)
@@ -1054,7 +1134,7 @@ async def _replay_recorded_outcome(
     sandbox = cast(Any, SimpleNamespace(worktree_path=None))
 
     async def _unexpected_agent(_context: FindFixContext) -> dict[str, Any]:
-        raise FindFixError("recorded recovery unexpectedly invoked the agent", error_code="find_fix_recovery_error")
+        raise FindFixError("recorded recovery unexpectedly invoked the agent", error_code="find_fix.recovery_error")
 
     outcome = await execute_find_and_fix_job(
         adapter,
@@ -1080,8 +1160,12 @@ async def run_find_and_fix_onboarding_job(
     graph_json: Mapping[str, Any],
     records: Sequence[OperationRecord] | None = None,
     pipeline_owner_team_id: uuid.UUID | None = None,
+    max_duration_seconds: int | None = None,
+    token_budget: int | None = None,
 ) -> FindFixOutcome:
     request = build_find_fix_input(run_id=run_id, input_payload=input_payload, policy=policy)
+    if isinstance(max_duration_seconds, int) and not isinstance(max_duration_seconds, bool) and max_duration_seconds > 0 and max_duration_seconds < request.max_seconds:
+        request = replace(request, max_seconds=max_duration_seconds)
     stored_outcome = StoredFindFixOutcome()
     if records is not None:
         effective_records = tuple(records)
@@ -1122,6 +1206,7 @@ async def run_find_and_fix_onboarding_job(
         stored_agent_reported=stored_outcome.agent_reported,
         stored_changed_files=_stored_changed_files(stored_outcome),
         stored_observed=stored_outcome.observed,
+        max_tokens=token_budget,
     )
     if branch_retry and outcome.status in {STATUS_PR_OPENED, STATUS_BRANCH_READY, STATUS_FAILED}:
         return _with_stored_outcome_evidence(outcome, stored_outcome, branch_retry=True)

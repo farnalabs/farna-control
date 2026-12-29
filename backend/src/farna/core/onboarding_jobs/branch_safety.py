@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable
+from typing import Any
 
 DEFAULT_BRANCH_NAMES = frozenset({"main", "master", "trunk", "develop"})
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$")
@@ -12,6 +13,8 @@ _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$")
 
 class BranchSafetyError(ValueError):
     """Raised when a job would violate branch or preservation rules."""
+
+    outcome: Any = None
 
 
 def generate_branch_name(*, job: str, run_id: str, target: str) -> str:
@@ -51,10 +54,10 @@ def assert_clean_start(*, is_clean: bool) -> None:
 
 def assert_changed_paths_in_scope(changed_paths: Iterable[str], allowed_prefixes: Iterable[str]) -> None:
     """Require every changed path to stay inside the declared relative scope."""
-    prefixes = tuple(prefix.rstrip("/") + "/" for prefix in allowed_prefixes)
+    prefixes = tuple(prefix.rstrip("/") for prefix in allowed_prefixes)
     for path in changed_paths:
         normalized = path.replace("\\", "/")
-        if not normalized or normalized.startswith("/") or ":" in normalized or ".." in normalized.split("/") or not any(normalized.startswith(prefix) for prefix in prefixes):
+        if not normalized or normalized.startswith("/") or ":" in normalized or ".." in normalized.split("/") or not any(normalized == prefix or normalized.startswith(prefix + "/") for prefix in prefixes):
             raise BranchSafetyError(f"changed path is outside the declared scope: {path!r}")
 
 

@@ -118,6 +118,26 @@ def _agent_bundle_error_code(exc: BaseException) -> str | None:
     return None
 
 
+def _onboarding_outcome_envelope(node_id: str, outcome: Any) -> dict[str, Any]:
+    result = outcome.to_dict()
+    artifact_status = "failed" if outcome.status == "failed" else "completed"
+    return {
+        "output": result,
+        "telemetry": {"status": outcome.status, "summary": outcome.summary},
+        "artifacts": [
+            {
+                "node_id": node_id,
+                "status": artifact_status,
+                "output": {
+                    "status": outcome.status,
+                    "summary": outcome.summary,
+                    "output_json": result,
+                },
+            }
+        ],
+    }
+
+
 def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
     """The code an attempt RESET records for the failure that caused it (FAR-3052).
 
@@ -1262,6 +1282,8 @@ class RunExecuteMixin(_ExecutorHost):
             check_defs_by_node=check_defs_by_node,
             broker=broker,
             pipeline_owner_team_id=getattr(pipeline, "owner_team_id", None),
+            max_duration_seconds=getattr(pipeline, "max_duration_seconds", None),
+            token_budget=getattr(pipeline, "token_budget", None),
         )
         if onboarding_run is not None:
             clear_run_binding_snapshot()
@@ -1341,6 +1363,8 @@ class RunExecuteMixin(_ExecutorHost):
         check_defs_by_node: dict[str, list[CheckDefDTO]] | None = None,
         broker: Any | None = None,
         pipeline_owner_team_id: uuid.UUID | None = None,
+        max_duration_seconds: int | None = None,
+        token_budget: int | None = None,
     ) -> Run | None:
         from farna.core.check_engine import CheckBlockedError
         from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
@@ -1361,17 +1385,40 @@ class RunExecuteMixin(_ExecutorHost):
         final_status = "complete"
         error_code: str | None = None
         error_detail: str | None = None
+        node_lifecycle_started = False
         progress = getattr(self, "on_first_progress", None)
         node_started = getattr(self, "on_node_started", None)
         node_completed = getattr(self, "on_node_completed", None)
+
+        def _record_outcome(outcome: Any) -> None:
+            nonlocal node_token_usage
+            if node_id is None:
+                return
+            completed_node_outputs[node_id] = _onboarding_outcome_envelope(node_id, outcome)
+            usage = outcome.observed.get("model_usage")
+            if isinstance(usage, dict):
+                tokens = {key: int(usage.get(key, 0)) for key in ("input_tokens", "output_tokens", "total_tokens")}
+                if any(value > 0 for value in tokens.values()):
+                    node_token_usage = {node_id: tokens}
+
         try:
             policy = parse_onboarding_job_policy(raw_config)
             if policy is None or policy.job is not JobKind.FIND_AND_FIX:
                 return None
             if callable(progress):
                 progress()
-            if node_id is not None and callable(node_started):
-                node_started(node_id)
+            if node_id is not None:
+                node_timeouts = getattr(self, "_node_timeouts", None)
+                if isinstance(node_timeouts, dict) and node_id not in node_timeouts:
+                    configured_timeout = next(
+                        (node.get("timeout_seconds") for node in graph_json.get("nodes", []) if isinstance(node, dict) and str(node.get("id")) == node_id),
+                        None,
+                    )
+                    if isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0:
+                        node_timeouts[node_id] = configured_timeout
+                if callable(node_started):
+                    node_started(node_id)
+                    node_lifecycle_started = True
             outcome = await run_find_and_fix_onboarding_job(
                 run_id=str(run_id),
                 org_id=org_id,
@@ -1382,36 +1429,32 @@ class RunExecuteMixin(_ExecutorHost):
                 model_backend_hub=model_backend_hub,
                 graph_json=graph_json,
                 pipeline_owner_team_id=pipeline_owner_team_id,
+                max_duration_seconds=max_duration_seconds,
+                token_budget=token_budget,
             )
-            if node_id is not None:
-                completed_node_outputs[node_id] = outcome.to_dict()
-                usage = outcome.observed.get("model_usage")
-                if isinstance(usage, dict):
-                    tokens = {key: int(usage.get(key, 0)) for key in ("input_tokens", "output_tokens", "total_tokens")}
-                    if any(value > 0 for value in tokens.values()):
-                        node_token_usage = {node_id: tokens}
-                if check_defs_by_node and check_defs_by_node.get(node_id):
-                    ctx = _StreamContext(
-                        node_ids=node_ids,
-                        guard=None,
-                        completed_node_outputs=completed_node_outputs,
-                        run_trace_id=None,
-                        broker=cast(Any, broker),
-                        run_id=run_id,
-                        pipeline_id=pipeline_id,
-                        org_id=org_id,
-                        node_token_budgets=None,
-                        check_definitions_by_node=check_defs_by_node,
-                        node_type_map=node_type_map,
-                    )
-                    completed_node_outputs[node_id] = await self._intercept_node_output_and_run_checks(
-                        name=node_id,
-                        output=completed_node_outputs[node_id],
-                        ctx=ctx,
-                    )
+            _record_outcome(outcome)
+            if node_id is not None and check_defs_by_node and check_defs_by_node.get(node_id):
+                ctx = _StreamContext(
+                    node_ids=node_ids,
+                    guard=None,
+                    completed_node_outputs=completed_node_outputs,
+                    run_trace_id=None,
+                    broker=cast(Any, broker),
+                    run_id=run_id,
+                    pipeline_id=pipeline_id,
+                    org_id=org_id,
+                    node_token_budgets=None,
+                    check_definitions_by_node=check_defs_by_node,
+                    node_type_map=node_type_map,
+                )
+                completed_node_outputs[node_id] = await self._intercept_node_output_and_run_checks(
+                    name=node_id,
+                    output=completed_node_outputs[node_id],
+                    ctx=ctx,
+                )
             if outcome.status == STATUS_FAILED:
                 final_status = "failed"
-                error_code = outcome.failure_code or "find_fix_error"
+                error_code = outcome.failure_code or "find_fix.error"
                 error_detail = outcome.summary
         except CheckBlockedError as exc:
             detail = sanitize_error_text(str(exc))
@@ -1424,30 +1467,45 @@ class RunExecuteMixin(_ExecutorHost):
             error_detail = detail
         except FindFixError as exc:
             detail = sanitize_error_text(str(exc))
+            attached = getattr(exc, "outcome", None)
+            if attached is not None:
+                _record_outcome(attached)
+                error_code = attached.failure_code or exc.error_code
+            else:
+                error_code = exc.error_code
             _log.error(
                 "pipeline.onboarding_job_failed",
-                extra={"run_id": str(run_id), "error_code": exc.error_code, "error_detail": detail},
+                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
             )
             final_status = "failed"
-            error_code = exc.error_code
             error_detail = detail
         except BranchSafetyError as exc:
             detail = sanitize_error_text(str(exc))
+            attached = getattr(exc, "outcome", None)
+            if attached is not None:
+                _record_outcome(attached)
+                error_code = attached.failure_code or "find_fix.branch_safety_refused"
+            else:
+                error_code = "find_fix.branch_safety_refused"
             _log.warning(
                 "pipeline.onboarding_job_refused",
-                extra={"run_id": str(run_id), "error_code": "find_fix_branch_safety_refused", "error_detail": detail},
+                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
             )
             final_status = "failed"
-            error_code = "find_fix_branch_safety_refused"
             error_detail = detail
         except CredentialScopeError as exc:
             detail = sanitize_error_text(str(exc))
+            attached = getattr(exc, "outcome", None)
+            if attached is not None:
+                _record_outcome(attached)
+                error_code = attached.failure_code or "find_fix.credential_scope_exceeded"
+            else:
+                error_code = "find_fix.credential_scope_exceeded"
             _log.warning(
                 "pipeline.onboarding_job_refused",
-                extra={"run_id": str(run_id), "error_code": "find_fix_credential_scope_exceeded", "error_detail": detail},
+                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
             )
             final_status = "failed"
-            error_code = "find_fix_credential_scope_exceeded"
             error_detail = detail
         except Exception as exc:
             detail = sanitize_error_text(str(exc))
@@ -1464,7 +1522,7 @@ class RunExecuteMixin(_ExecutorHost):
             final_status = "failed"
             error_code = code
             error_detail = detail
-        if node_id is not None and callable(node_completed):
+        if node_lifecycle_started and node_id is not None and callable(node_completed):
             completion = node_completed(node_id)
             if isawaitable(completion):
                 await completion

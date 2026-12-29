@@ -267,8 +267,13 @@ def _unmet_connector_requirements(
     knows which connector to bind.
     """
     unmet: list[ReadinessRequirement] = []
+    groups: dict[str, list[dict[str, Any]]] = {}
     for entry in connector_checklist or []:
         if not isinstance(entry, dict):
+            continue
+        group = entry.get("requirement_group")
+        if isinstance(group, str) and group.strip():
+            groups.setdefault(group, []).append(entry)
             continue
         if entry.get("status") == "configured+bound":
             continue
@@ -277,6 +282,16 @@ def _unmet_connector_requirements(
             ReadinessRequirement(
                 code=CODE_CONNECTOR_UNBOUND,
                 detail=f"Connector '{connector_type_id}' is not configured and bound in this organisation",
+            )
+        )
+    for group, entries in groups.items():
+        if any(entry.get("status") == "configured+bound" for entry in entries):
+            continue
+        types = [str(entry.get("connector_type_id") or "unknown") for entry in entries]
+        unmet.append(
+            ReadinessRequirement(
+                code=CODE_CONNECTOR_UNBOUND,
+                detail=f"One of the connectors for requirement '{group}' must be configured and bound in this organisation ({', '.join(types)})",
             )
         )
     return unmet

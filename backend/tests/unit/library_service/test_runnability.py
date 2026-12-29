@@ -660,3 +660,27 @@ class TestShapeAccurateModelRequirement:
 
         assert readiness.runnable is False
         assert [requirement.code for requirement in readiness.unmet] == ["model_backend.missing"]
+
+
+class TestGroupedConnectorRequirements:
+    async def test_one_bound_connector_satisfies_an_alternative_group(self) -> None:
+        checklist = [
+            {"connector_type_id": "github", "status": "configured+bound", "requirement_group": "code_source"},
+            {"connector_type_id": "gitlab", "status": "pending", "requirement_group": "code_source"},
+        ]
+        session = _session(_install(checklist=checklist), _graphs_result(_graph("agent")), _backend(present=True))
+        readiness = await compute_readiness(session, uuid.uuid4())
+        assert readiness.runnable is True
+        assert not readiness.unmet
+
+    async def test_unbound_group_reports_one_requirement_naming_the_alternatives(self) -> None:
+        checklist = [
+            {"connector_type_id": "github", "status": "pending", "requirement_group": "code_source"},
+            {"connector_type_id": "gitlab", "status": "pending", "requirement_group": "code_source"},
+        ]
+        session = _session(_install(checklist=checklist), _graphs_result(_graph("agent")), _backend(present=True))
+        readiness = await compute_readiness(session, uuid.uuid4())
+        assert readiness.runnable is False
+        assert [requirement.code for requirement in readiness.unmet] == ["connector.unbound"]
+        assert "github" in readiness.unmet[0].detail
+        assert "gitlab" in readiness.unmet[0].detail
