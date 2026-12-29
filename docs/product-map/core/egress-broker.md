@@ -29,9 +29,7 @@ unit-tests:
   - backend/tests/integration/test_key_lifecycle_snapshot.py
 bdd: []
 depends-on: []
-deferrals:
-  - "E2B selected egress is enforced in-sandbox by the fail-closed policy script rather than by the Docker egress mediator; Kubernetes and local runners refuse selected egress."
-status: partial
+status: covered
 ---
 
 # Egress Broker Tokens

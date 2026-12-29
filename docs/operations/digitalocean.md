@@ -274,7 +274,7 @@ DigitalOcean steps.
    ```
 
    If the `DOCKER-ISOLATION` chains are absent, add the host-firewall
-   mitigation from    `docs/operations/bundled-runner-rented-compute.md` §3 (allow
+   mitigation from `docs/operations/bundled-runner-rented-compute.md` §3 (allow
    the proxy port and any mediator probe port only from the Farna Control host;
    keep the internal mediated network internal and drop traffic from runner
    subnets toward the default bridge and host-published ports).
