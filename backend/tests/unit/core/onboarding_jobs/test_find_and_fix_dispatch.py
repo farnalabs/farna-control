@@ -3278,7 +3278,7 @@ async def test_local_git_sandbox_detects_ignored_file_mutation(tmp_path: Path) -
     assert exc_info.value.error_code == "find_fix.sandbox_violation"
 
 
-async def test_local_git_sandbox_rejects_symlinked_metadata(tmp_path: Path) -> None:
+def test_local_git_sandbox_rejects_symlinked_metadata(tmp_path: Path) -> None:
     _run_git(tmp_path, "init", "-q")
     _run_git(tmp_path, "checkout", "-q", "-b", "main")
     _run_git(tmp_path, "config", "user.email", "test@example.com")
@@ -3407,7 +3407,7 @@ async def test_executor_runs_checks_on_attached_outcome_and_generic_attached_err
     assert kwargs["completed_node_outputs"]["find-and-fix"] == {"checked": True}
 
 
-async def test_git_metadata_snapshot_rejects_symlinks_and_bounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_git_metadata_snapshot_rejects_symlinks_and_bounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
 
     link_root = tmp_path / "linkroot"
@@ -3477,7 +3477,7 @@ async def test_git_metadata_snapshot_rejects_symlinks_and_bounds(tmp_path: Path,
         sandbox._git_metadata_snapshot()
 
 
-async def test_ignored_snapshot_prunes_and_bounds_and_maps_git_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ignored_snapshot_prunes_and_bounds_and_maps_git_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
 
     repo = tmp_path / "repo"
