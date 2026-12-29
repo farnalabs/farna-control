@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -286,6 +287,145 @@ async def _linked_model_backend_exists(
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
+class _CreateFields(NamedTuple):
+    vendor: str | None
+    model_class: str | None
+    credential_ref: str | None
+    model_backend_id: uuid.UUID | None
+
+
+def _resolve_decision_model_create(req: JudgeBackendCreate) -> _CreateFields:
+    vendor = req.vendor if req.vendor is not None else _VENDOR_JEV
+    model_class = req.model_class if req.model_class is not None else _MODEL_CLASS_DECISION
+    if vendor != _VENDOR_JEV:
+        raise _validation_error("vendor", f"decision_model vendor must be {_VENDOR_JEV!r}")
+    if model_class != _MODEL_CLASS_DECISION:
+        raise _validation_error("model_class", f"decision_model model_class must be {_MODEL_CLASS_DECISION!r}")
+    if req.model_backend_id is not None:
+        raise _validation_error("model_backend_id", "model_backend_id must be absent for a decision_model judge")
+    if req.credential_secret_key is None:
+        raise _validation_error("credential_secret_key", "credential_secret_key is required for a decision_model judge")
+    credential_ref = _canonical_credential_reference(req.credential_secret_key)
+    return _CreateFields(
+        vendor=vendor,
+        model_class=model_class,
+        credential_ref=credential_ref,
+        model_backend_id=None,
+    )
+
+
+def _resolve_model_backend_create(req: JudgeBackendCreate) -> _CreateFields:
+    if req.vendor is not None:
+        raise _validation_error("vendor", "vendor must be absent for a model_backend judge")
+    if req.model_class is not None:
+        raise _validation_error("model_class", "model_class must be absent for a model_backend judge")
+    if req.credential_secret_key is not None:
+        raise _validation_error("credential_secret_key", "credential_secret_key must be absent for a model_backend judge")
+    if req.model_backend_id is None:
+        raise _validation_error("model_backend_id", "model_backend_id is required for a model_backend judge")
+    return _CreateFields(
+        vendor=None,
+        model_class=None,
+        credential_ref=None,
+        model_backend_id=req.model_backend_id,
+    )
+
+
+def _resolve_create_fields(req: JudgeBackendCreate) -> _CreateFields:
+    if req.kind == "decision_model":
+        return _resolve_decision_model_create(req)
+    return _resolve_model_backend_create(req)
+
+
+async def _persist_created_backend(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    req: JudgeBackendCreate,
+    *,
+    name: str,
+    base_url: str | None,
+    resolved: _CreateFields,
+) -> uuid.UUID:
+    async with session.begin():
+        await _rls_enter(session, principal)
+        if resolved.model_backend_id is not None and not await _linked_model_backend_exists(
+            session,
+            principal.organisation_id,
+            resolved.model_backend_id,
+        ):
+            raise _validation_error("model_backend_id", "model backend was not found in this organisation")
+        if await _name_taken(session, principal.organisation_id, name):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A judge backend with name {name!r} already exists in this organisation",
+            )
+        row = TypedJudgeBackend(
+            organisation_id=principal.organisation_id,
+            name=name,
+            kind=req.kind,
+            vendor=resolved.vendor,
+            model_class=resolved.model_class,
+            model_backend_id=resolved.model_backend_id,
+            credential_secret_key=resolved.credential_ref,
+            base_url=base_url,
+            cost_per_call_usd=req.cost_per_call_usd,
+            status="inactive",
+        )
+        session.add(row)
+        await session.flush()
+        row_id = row.id
+        created_payload = _row_audit_payload(row)
+    await _emit_audit(
+        session,
+        principal,
+        event_type="judge_backend_created",
+        backend_id=row_id,
+        payload=created_payload,
+    )
+    return row_id
+
+
+async def _probe_and_activate(
+    session: AsyncSession,
+    settings: Settings,
+    principal: TenantPrincipal,
+    backend_id: uuid.UUID,
+    *,
+    kind: str,
+    model_backend_id: uuid.UUID | None,
+    credential_secret_key: str | None,
+    base_url: str | None,
+) -> None:
+    result = await _probe_backend(
+        session,
+        settings,
+        principal,
+        kind=kind,
+        model_backend_id=model_backend_id,
+        credential_secret_key=credential_secret_key,
+        base_url=base_url,
+    )
+    if not result.ok:
+        raise _probe_failed(result)
+    async with session.begin():
+        await _rls_enter(session, principal)
+        active_row = await _load_row(session, principal.organisation_id, backend_id)
+        if active_row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
+        active_row.status = "active"
+    await _emit_audit(
+        session,
+        principal,
+        event_type="judge_backend_updated",
+        backend_id=backend_id,
+        payload={
+            "backend_id": str(backend_id),
+            "status": "active",
+            "changed_fields": {"status": "active"},
+        },
+    )
+
+
 async def _probe_decision_model(
     session: AsyncSession,
     settings: Settings,
@@ -423,102 +563,180 @@ async def create_judge_backend_endpoint(
     """Create a judge backend (persisted inactive first; activation probes)."""
     name = _normalise_name(req.name)
     base_url = _normalise_base_url(req.base_url)
-
-    if req.kind == "decision_model":
-        vendor = req.vendor if req.vendor is not None else _VENDOR_JEV
-        model_class = req.model_class if req.model_class is not None else _MODEL_CLASS_DECISION
-        if vendor != _VENDOR_JEV:
-            raise _validation_error("vendor", f"decision_model vendor must be {_VENDOR_JEV!r}")
-        if model_class != _MODEL_CLASS_DECISION:
-            raise _validation_error("model_class", f"decision_model model_class must be {_MODEL_CLASS_DECISION!r}")
-        if req.model_backend_id is not None:
-            raise _validation_error("model_backend_id", "model_backend_id must be absent for a decision_model judge")
-        if req.credential_secret_key is None:
-            raise _validation_error("credential_secret_key", "credential_secret_key is required for a decision_model judge")
-        credential_ref = _canonical_credential_reference(req.credential_secret_key)
-        model_backend_id: uuid.UUID | None = None
-    else:
-        if req.vendor is not None:
-            raise _validation_error("vendor", "vendor must be absent for a model_backend judge")
-        if req.model_class is not None:
-            raise _validation_error("model_class", "model_class must be absent for a model_backend judge")
-        if req.credential_secret_key is not None:
-            raise _validation_error("credential_secret_key", "credential_secret_key must be absent for a model_backend judge")
-        if req.model_backend_id is None:
-            raise _validation_error("model_backend_id", "model_backend_id is required for a model_backend judge")
-        vendor = None
-        model_class = None
-        credential_ref = None
-        model_backend_id = req.model_backend_id
-
-    async with session.begin():
-        await _rls_enter(session, principal)
-        if model_backend_id is not None and not await _linked_model_backend_exists(
-            session,
-            principal.organisation_id,
-            model_backend_id,
-        ):
-            raise _validation_error("model_backend_id", "model backend was not found in this organisation")
-        if await _name_taken(session, principal.organisation_id, name):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"A judge backend with name {name!r} already exists in this organisation",
-            )
-        row = TypedJudgeBackend(
-            organisation_id=principal.organisation_id,
-            name=name,
-            kind=req.kind,
-            vendor=vendor,
-            model_class=model_class,
-            model_backend_id=model_backend_id,
-            credential_secret_key=credential_ref,
-            base_url=base_url,
-            cost_per_call_usd=req.cost_per_call_usd,
-            status="inactive",
-        )
-        session.add(row)
-        await session.flush()
-        row_id = row.id
-        created_payload = _row_audit_payload(row)
-    await _emit_audit(
+    resolved = _resolve_create_fields(req)
+    row_id = await _persist_created_backend(
         session,
         principal,
-        event_type="judge_backend_created",
-        backend_id=row_id,
-        payload=created_payload,
+        req,
+        name=name,
+        base_url=base_url,
+        resolved=resolved,
     )
 
     if req.status == "active":
-        result = await _probe_backend(
+        await _probe_and_activate(
             session,
             settings,
             principal,
+            row_id,
             kind=req.kind,
-            model_backend_id=model_backend_id,
-            credential_secret_key=credential_ref,
+            model_backend_id=resolved.model_backend_id,
+            credential_secret_key=resolved.credential_ref,
             base_url=base_url,
-        )
-        if not result.ok:
-            raise _probe_failed(result)
-        async with session.begin():
-            await _rls_enter(session, principal)
-            active_row = await _load_row(session, principal.organisation_id, row_id)
-            if active_row is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
-            active_row.status = "active"
-        await _emit_audit(
-            session,
-            principal,
-            event_type="judge_backend_updated",
-            backend_id=row_id,
-            payload={
-                "backend_id": str(row_id),
-                "status": "active",
-                "changed_fields": {"status": "active"},
-            },
         )
 
     return await _read_row_response(session, principal, row_id)
+
+
+@dataclass
+class _UpdateDraft:
+    org_id: uuid.UUID
+    backend_id: uuid.UUID
+    kind: str
+    old_status: str
+    new_name: str
+    new_cred_ref: str | None
+    new_base_url: str | None
+    new_model_backend_id: uuid.UUID | None
+    new_status: str
+    updates: dict[str, Any] = field(default_factory=dict)
+
+
+async def _apply_name_update(session: AsyncSession, draft: _UpdateDraft, raw_name: Any) -> None:
+    if raw_name is None:
+        raise _validation_error("name", "name must not be null")
+    new_name = _normalise_name(str(raw_name))
+    if new_name != draft.new_name and await _name_taken(
+        session,
+        draft.org_id,
+        new_name,
+        exclude_id=draft.backend_id,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A judge backend with name {new_name!r} already exists in this organisation",
+        )
+    draft.new_name = new_name
+    draft.updates["name"] = new_name
+
+
+def _apply_credential_update(draft: _UpdateDraft, raw_cred: Any) -> None:
+    if draft.kind != "decision_model":
+        raise _validation_error("credential_secret_key", "credential_secret_key is not allowed for a model_backend judge")
+    if raw_cred is None:
+        raise _validation_error("credential_secret_key", "credential_secret_key must not be null")
+    credential_ref = _canonical_credential_reference(str(raw_cred))
+    draft.new_cred_ref = credential_ref
+    draft.updates["credential_secret_key"] = credential_ref
+
+
+def _apply_base_url_update(draft: _UpdateDraft, raw_base_url: Any) -> None:
+    base_url = _normalise_base_url(raw_base_url)
+    draft.new_base_url = base_url
+    draft.updates["base_url"] = base_url
+
+
+def _apply_cost_update(draft: _UpdateDraft, raw_cost: Any) -> None:
+    cost = raw_cost if raw_cost is None else Decimal(str(raw_cost))
+    draft.updates["cost_per_call_usd"] = cost
+
+
+async def _apply_model_backend_update(session: AsyncSession, draft: _UpdateDraft, raw_mb: Any) -> None:
+    if draft.kind != "model_backend":
+        raise _validation_error("model_backend_id", "model_backend_id is not allowed for a decision_model judge")
+    if raw_mb is None:
+        raise _validation_error("model_backend_id", "model_backend_id must not be null")
+    model_backend_id = uuid.UUID(str(raw_mb))
+    if not await _linked_model_backend_exists(session, draft.org_id, model_backend_id):
+        raise _validation_error("model_backend_id", "model backend was not found in this organisation")
+    draft.new_model_backend_id = model_backend_id
+    draft.updates["model_backend_id"] = model_backend_id
+
+
+def _apply_status_update(draft: _UpdateDraft, raw_status: Any) -> None:
+    if raw_status is None:
+        raise _validation_error("status", "status must not be null")
+    new_status = str(raw_status)
+    draft.new_status = new_status
+    draft.updates["status"] = new_status
+
+
+async def _apply_update_fields(
+    session: AsyncSession,
+    draft: _UpdateDraft,
+    fields: dict[str, Any],
+) -> None:
+    if "name" in fields:
+        await _apply_name_update(session, draft, fields["name"])
+    if "credential_secret_key" in fields:
+        _apply_credential_update(draft, fields["credential_secret_key"])
+    if "base_url" in fields:
+        _apply_base_url_update(draft, fields["base_url"])
+    if "cost_per_call_usd" in fields:
+        _apply_cost_update(draft, fields["cost_per_call_usd"])
+    if "model_backend_id" in fields:
+        await _apply_model_backend_update(session, draft, fields["model_backend_id"])
+    if "status" in fields:
+        _apply_status_update(draft, fields["status"])
+
+
+async def _prepare_update(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    backend_id: uuid.UUID,
+    fields: dict[str, Any],
+) -> _UpdateDraft:
+    async with session.begin():
+        await _rls_enter(session, principal)
+        existing = await _load_row(session, principal.organisation_id, backend_id)
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
+        draft = _UpdateDraft(
+            org_id=principal.organisation_id,
+            backend_id=backend_id,
+            kind=existing.kind,
+            old_status=existing.status,
+            new_name=existing.name,
+            new_cred_ref=existing.credential_secret_key,
+            new_base_url=existing.base_url,
+            new_model_backend_id=existing.model_backend_id,
+            new_status=existing.status,
+        )
+        await _apply_update_fields(session, draft, fields)
+    return draft
+
+
+def _requires_probe(draft: _UpdateDraft, fields: dict[str, Any]) -> bool:
+    activation_relevant = any(key in fields for key in ("credential_secret_key", "base_url", "model_backend_id"))
+    return draft.new_status == "active" and ("status" in fields or activation_relevant)
+
+
+async def _persist_update(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    draft: _UpdateDraft,
+) -> None:
+    async with session.begin():
+        await _rls_enter(session, principal)
+        row = await _load_row(session, principal.organisation_id, draft.backend_id)
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
+        for key, value in draft.updates.items():
+            setattr(row, key, value)
+        final_status = row.status
+    safe_changes = _serialise_updates(draft.updates)
+    event_type = "judge_backend_disabled" if draft.old_status == "active" and final_status == "inactive" else "judge_backend_updated"
+    await _emit_audit(
+        session,
+        principal,
+        event_type=event_type,
+        backend_id=draft.backend_id,
+        payload={
+            "backend_id": str(draft.backend_id),
+            "status": final_status,
+            "changed_fields": safe_changes,
+        },
+    )
 
 
 @router.patch(
@@ -548,121 +766,22 @@ async def update_judge_backend_endpoint(
     kind/vendor/model_class are immutable and rejected by the model's extra
     forbid. A failed probe leaves the stored row untouched.
     """
-    fields = req.model_dump(exclude_unset=True)
-
-    async with session.begin():
-        await _rls_enter(session, principal)
-        existing = await _load_row(session, principal.organisation_id, backend_id)
-        if existing is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
-        kind = existing.kind
-        old_status = existing.status
-        new_name = existing.name
-        new_cred_ref = existing.credential_secret_key
-        new_base_url = existing.base_url
-        new_cost = existing.cost_per_call_usd
-        new_model_backend_id = existing.model_backend_id
-        new_status = existing.status
-        updates: dict[str, Any] = {}
-
-        if "name" in fields:
-            raw_name = fields["name"]
-            if raw_name is None:
-                raise _validation_error("name", "name must not be null")
-            new_name = _normalise_name(str(raw_name))
-            if new_name != existing.name and await _name_taken(
-                session,
-                principal.organisation_id,
-                new_name,
-                exclude_id=backend_id,
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"A judge backend with name {new_name!r} already exists in this organisation",
-                )
-            updates["name"] = new_name
-        if "credential_secret_key" in fields:
-            if kind != "decision_model":
-                raise _validation_error("credential_secret_key", "credential_secret_key is not allowed for a model_backend judge")
-            raw_cred = fields["credential_secret_key"]
-            if raw_cred is None:
-                raise _validation_error("credential_secret_key", "credential_secret_key must not be null")
-            new_cred_ref = _canonical_credential_reference(str(raw_cred))
-            updates["credential_secret_key"] = new_cred_ref
-        if "base_url" in fields:
-            new_base_url = _normalise_base_url(fields["base_url"])
-            updates["base_url"] = new_base_url
-        if "cost_per_call_usd" in fields:
-            raw_cost = fields["cost_per_call_usd"]
-            new_cost = raw_cost if raw_cost is None else Decimal(str(raw_cost))
-            updates["cost_per_call_usd"] = new_cost
-        if "model_backend_id" in fields:
-            if kind != "model_backend":
-                raise _validation_error("model_backend_id", "model_backend_id is not allowed for a decision_model judge")
-            raw_mb = fields["model_backend_id"]
-            if raw_mb is None:
-                raise _validation_error("model_backend_id", "model_backend_id must not be null")
-            new_model_backend_id = uuid.UUID(str(raw_mb))
-            if not await _linked_model_backend_exists(session, principal.organisation_id, new_model_backend_id):
-                raise _validation_error("model_backend_id", "model backend was not found in this organisation")
-            updates["model_backend_id"] = new_model_backend_id
-        if "status" in fields:
-            raw_status = fields["status"]
-            if raw_status is None:
-                raise _validation_error("status", "status must not be null")
-            new_status = str(raw_status)
-            updates["status"] = new_status
-
-    activation_relevant_change = any(key in fields for key in ("credential_secret_key", "base_url", "model_backend_id"))
-    requires_probe = new_status == "active" and ("status" in fields or activation_relevant_change)
-    if requires_probe:
+    fields: dict[str, Any] = req.model_dump(exclude_unset=True)
+    draft = await _prepare_update(session, principal, backend_id, fields)
+    if _requires_probe(draft, fields):
         result = await _probe_backend(
             session,
             settings,
             principal,
-            kind=kind,
-            model_backend_id=new_model_backend_id,
-            credential_secret_key=new_cred_ref,
-            base_url=new_base_url,
+            kind=draft.kind,
+            model_backend_id=draft.new_model_backend_id,
+            credential_secret_key=draft.new_cred_ref,
+            base_url=draft.new_base_url,
         )
         if not result.ok:
             raise _probe_failed(result)
-
-    if updates:
-        async with session.begin():
-            await _rls_enter(session, principal)
-            row = await _load_row(session, principal.organisation_id, backend_id)
-            if row is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
-            for key, value in updates.items():
-                setattr(row, key, value)
-            final_status = row.status
-        safe_changes = _serialise_updates(updates)
-        if old_status == "active" and final_status == "inactive":
-            await _emit_audit(
-                session,
-                principal,
-                event_type="judge_backend_disabled",
-                backend_id=backend_id,
-                payload={
-                    "backend_id": str(backend_id),
-                    "status": "inactive",
-                    "changed_fields": safe_changes,
-                },
-            )
-        else:
-            await _emit_audit(
-                session,
-                principal,
-                event_type="judge_backend_updated",
-                backend_id=backend_id,
-                payload={
-                    "backend_id": str(backend_id),
-                    "status": final_status,
-                    "changed_fields": safe_changes,
-                },
-            )
-
+    if draft.updates:
+        await _persist_update(session, principal, draft)
     return await _read_row_response(session, principal, backend_id)
 
 
@@ -781,32 +900,14 @@ async def activate_judge_backend_endpoint(
         model_backend_id = row.model_backend_id
         credential_ref = row.credential_secret_key
         base_url = row.base_url
-    result = await _probe_backend(
+    await _probe_and_activate(
         session,
         settings,
         principal,
+        backend_id,
         kind=kind,
         model_backend_id=model_backend_id,
         credential_secret_key=credential_ref,
         base_url=base_url,
-    )
-    if not result.ok:
-        raise _probe_failed(result)
-    async with session.begin():
-        await _rls_enter(session, principal)
-        active_row = await _load_row(session, principal.organisation_id, backend_id)
-        if active_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
-        active_row.status = "active"
-    await _emit_audit(
-        session,
-        principal,
-        event_type="judge_backend_updated",
-        backend_id=backend_id,
-        payload={
-            "backend_id": str(backend_id),
-            "status": "active",
-            "changed_fields": {"status": "active"},
-        },
     )
     return await _read_row_response(session, principal, backend_id)
