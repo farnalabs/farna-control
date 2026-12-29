@@ -15,7 +15,6 @@ unfiltered first page had.
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
@@ -23,9 +22,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
-os.environ.setdefault("SECRET_KEY", "a" * 32)
-os.environ.setdefault("FERNET_KEY", "a" * 32)
 
 import farna.db.models  # noqa: F401  (registers every table on Base.metadata)
 from farna.db.crud.pipeline_snapshot_versioning import list_snapshots
@@ -37,6 +33,12 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 
 #: The exclusion the frontend sends (lib/pipelineVersion NON_VERSION_CREATED_KINDS).
 _EXCLUDE_RUN = ["run"]
+
+
+@pytest.fixture(autouse=True)
+def _settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECRET_KEY", "a" * 32)
+    monkeypatch.setenv("FERNET_KEY", "a" * 32)
 
 
 def _sqlite_tables() -> list[object]:
