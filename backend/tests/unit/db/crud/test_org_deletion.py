@@ -199,6 +199,7 @@ class TestCollectOrgExport:
             "collection_installs",
             "connector_instances",
             "model_backends",
+            "scim_rejected_writes",
             "exported_at",
         ):
             assert key in summary

@@ -323,6 +323,22 @@ async def create_notification(
     return notification
 
 
+async def has_undismissed_notification(session: AsyncSession, *, org_id: uuid.UUID, category: str) -> bool:
+    """Whether an unexpired notification of *category* that nobody dismissed exists."""
+    dismissed = select(Dismissal.id).where(Dismissal.organisation_id == org_id, Dismissal.notification_id == Notification.id)
+    found = await session.scalar(
+        select(Notification.id)
+        .where(
+            Notification.organisation_id == org_id,
+            Notification.category == category,
+            _not_expired_clause(),
+            ~dismissed.exists(),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 async def get_notification(
     session: AsyncSession,
     *,

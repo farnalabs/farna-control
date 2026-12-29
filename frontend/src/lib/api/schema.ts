@@ -900,6 +900,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/scim/rejected-writes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Scim Rejected Writes */
+        get: operations["list_scim_rejected_writes_api_v1_admin_scim_rejected_writes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scim/rejected-writes/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge Scim Rejected Writes
+         * @description Acknowledge exactly the warnings, at the revisions, the administrator was shown.
+         */
+        post: operations["acknowledge_scim_rejected_writes_api_v1_admin_scim_rejected_writes_acknowledge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge Scim Rejected Write */
+        post: operations["acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/dev-mode": {
         parameters: {
             query?: never;
@@ -12817,6 +12871,27 @@ export interface components {
             /** Org Roles */
             org_roles?: string[];
         };
+        /** AcknowledgeItem */
+        AcknowledgeItem: {
+            /**
+             * Revision
+             * @description The revision shown when the warning was read
+             */
+            revision: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+        };
+        /** AcknowledgeRequest */
+        AcknowledgeRequest: {
+            /**
+             * Revision
+             * @description The revision shown when the warning was read
+             */
+            revision: number;
+        };
         /** ActivityReportFactResponse */
         ActivityReportFactResponse: {
             /** Value */
@@ -15167,6 +15242,21 @@ export interface components {
              * Format: binary
              */
             file: string;
+        };
+        /** BulkAcknowledgeRequest */
+        BulkAcknowledgeRequest: {
+            /** Items */
+            items: components["schemas"]["AcknowledgeItem"][];
+        };
+        /** BulkAcknowledgeResponse */
+        BulkAcknowledgeResponse: {
+            /** Acknowledged */
+            acknowledged: number;
+            /**
+             * Skipped
+             * @description Warnings that changed, or were already acknowledged, since they were read
+             */
+            skipped: number;
         };
         /** BulkReassignResponse */
         BulkReassignResponse: {
@@ -25305,6 +25395,66 @@ export interface components {
              */
             updated_at: string;
         };
+        /** ScimRejectedWriteListResponse */
+        ScimRejectedWriteListResponse: {
+            /** Items */
+            items: components["schemas"]["ScimRejectedWriteResponse"][];
+            /** Total */
+            total: number;
+            /** Open Count */
+            open_count: number;
+            /** Acknowledged Count */
+            acknowledged_count: number;
+        };
+        /** ScimRejectedWriteResponse */
+        ScimRejectedWriteResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Resource Type */
+            resource_type: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "resource" | "unidentified" | "overflow" | "throttled" | "refused";
+            /** Resource Id */
+            resource_id: string | null;
+            /** Resource Name */
+            resource_name: string | null;
+            /** User Name */
+            user_name: string | null;
+            /** External Id */
+            external_id: string | null;
+            /** Display Name */
+            display_name: string | null;
+            /** Method */
+            method: string;
+            /** Status Code */
+            status_code: number;
+            /** Scim Type */
+            scim_type: string | null;
+            /** Detail */
+            detail: string;
+            /** Failure Count */
+            failure_count: number;
+            /** Revision */
+            revision: number;
+            /**
+             * First Failed At
+             * Format: date-time
+             */
+            first_failed_at: string;
+            /**
+             * Last Failed At
+             * Format: date-time
+             */
+            last_failed_at: string;
+            /** Acknowledged At */
+            acknowledged_at: string | null;
+        };
         /**
          * SeamCoverageProvenance
          * @description The ADR-042 provenance classes, bound to the canonical constants.
@@ -30868,6 +31018,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SnapshotLockReleaseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_scim_rejected_writes_api_v1_admin_scim_rejected_writes_get: {
+        parameters: {
+            query?: {
+                include_acknowledged?: boolean;
+                limit?: number;
+                offset?: number;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScimRejectedWriteListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    acknowledge_scim_rejected_writes_api_v1_admin_scim_rejected_writes_acknowledge_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkAcknowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkAcknowledgeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                write_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcknowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScimRejectedWriteResponse"];
                 };
             };
             /** @description Validation Error */

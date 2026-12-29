@@ -198,6 +198,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "runner_probe_cache",
         "runs",
         "scheduled_reports",
+        "scim_rejected_writes",
         "agent_bundle_grants",
         "snapshot_agent_pins",
         "snapshot_schema_pins",
