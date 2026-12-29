@@ -7,6 +7,8 @@ code:
   - backend/src/farna/core/guardrails/output_intercept.py
   - backend/src/farna/core/guardrails/redaction_mode.py
   - backend/src/farna/core/guardrails/config.py
+  - backend/src/farna/core/guardrails/action_descriptor.py
+  - backend/src/farna/core/guardrails/runtime_adapters.py
   - backend/src/farna/core/guardrails/loop_intercept.py
   - backend/src/farna/core/guardrails/compensation.py
   - backend/src/farna/core/guardrails/correction.py
@@ -17,6 +19,7 @@ unit-tests:
   - backend/tests/unit/core/test_guardrails_output_intercept.py
   - backend/tests/unit/core/test_guardrails_contract.py
   - backend/tests/unit/test_guardrail_loop_intercept.py
+  - backend/tests/unit/core/guardrails/test_loop_action_descriptor.py
   - backend/tests/unit/pipeline_engine/test_node_runner_residual.py
   - backend/tests/unit/test_guardrail_compensation.py
   - backend/tests/unit/test_guardrail_correction.py
@@ -123,6 +126,31 @@ compensation, and single-node self-correction. Built on the check engine
       and each tool result before it re-enters model context, REUSING the T1
       guardrail rows + engine – detection is never reimplemented
       <!-- behaviour: guardrails-09 | tests: none -->
+- [x] The loop seam evaluates one canonical action descriptor produced at the
+      loop edge (`seam: "loop"`, `runtime: "opencode@<version>"`, `tool`,
+      `kind: "command" | "tool"`, `subject`, bounded `args`, `direction`) via a
+      Farna Control-owned runtime-adapter table (`bash` carries a command in
+      `args.command`; unknown runtime or tool degrades to `kind: "tool"` with
+      the verbatim tool id, never a silent skip); commands are split on
+      top-level unquoted/unescaped `&&`, `||`, `|`, `&`, `;` and newline and matched per
+      segment so `cd x && git push` matches a `^git\s+push\b` rule on
+      `field: subject`. Guardrail scope lives on the row:
+      `interception_point: "loop"` plus an optional
+      `selector: {kind, tool}`; the node's `loop_intercept` config carries no
+      tool-pattern list. Each bound loop guardrail gets one of four per-event
+      outcomes – `out_of_scope`, `evaluated_no_match`, `evaluated_match` or
+      `errored` – and the guardrail summary carries an `out_of_scope` bucket
+      with `evaluated + errored + skipped == bound`. Every evaluated loop
+      event emits a summary-only `guardrail.loop_outcomes` audit record
+      carrying the per-outcome counts (bound, evaluated, out_of_scope,
+      evaluated_no_match, evaluated_match, errored, skipped) so `out_of_scope`
+      is surfaced and counted separately in production; a malformed selector
+      counts as `errored`, and out-of-scope rows stay `out_of_scope` on a
+      timeout or bridge-error failure path. Rows authored against the removed
+      shell globs must be re-expressed as anchored regexes (for example
+      `^git\s+push\b` on `field: subject`)
+      (`backend/tests/unit/core/guardrails/test_loop_action_descriptor.py`)
+      <!-- behaviour: guardrails-19 | tests: backend/tests/unit/core/guardrails/test_loop_action_descriptor.py::test_bash_git_push_reaches_anchored_subject_rule_and_fires -->
 - [x] The bridge handoff is newline-safe (FAR-664): the rendered agent command
       is written to a command FILE (`/home/user/.modulo_bridge_cmd.sh`) and the
       wrapped command invokes `bash <file>` after `--` – never the command
