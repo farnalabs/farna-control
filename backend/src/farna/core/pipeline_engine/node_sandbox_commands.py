@@ -50,6 +50,7 @@ from farna.core.egress_broker import (
     resolve_egress_broker_base_url,
     resolve_egress_token_ttl,
 )
+from farna.core.egress_mediation import MediatedEgress, build_mediated_proxy_env
 from farna.core.guardrails.loop_intercept import (
     BRIDGE_ESCALATED_EXIT_CODE,
     parse_bridge_escalation_marker,
@@ -1043,14 +1044,22 @@ def _build_sandbox_envs(
     runner_bindings: dict[str, str] | None = None,
     sandbox_timeout: int | None = None,
     provider_type: str | None = None,
+    node_id: str | None = None,
+    mediated_egress: MediatedEgress | None = None,
 ) -> dict[str, str]:
     """Compose the sandbox envs dict with a per-run broker token and no provider key.
 
-    System env vars are set first and ``env_vars_extra`` merges last. Script
-    mode does not auto-inject the host GitHub PAT. Runner bindings are
+    System env vars are set first and ``env_vars_extra`` merges after them;
+    the broker token and mediated proxy variables are set last so node
+    ``env_vars`` cannot override them. Script mode does not auto-inject the
+    host GitHub PAT. Runner bindings are
     provider credentials: they stay host-side on the egress broker keyed by the
     minted per-run token, and the container receives only the broker token and
     audience. Any provider credential found in the environment fails closed.
+
+    A mediated dispatch also receives a separate general egress token inside
+    its proxy variables. Those are set last, so node ``env_vars`` cannot
+    redirect them; the internal job network is what enforces the route.
     """
     require_floor_component(FloorComponent.EGRESS_MEDIATOR)
     sandbox_envs: dict[str, str] = {
@@ -1076,8 +1085,19 @@ def _build_sandbox_envs(
         org_id=org_id,
         ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
         provider_credentials=host_provider_credentials or None,
+        node_id=node_id,
     )
     sandbox_envs.update(broker_env)
+    if mediated_egress is not None:
+        sandbox_envs.update(
+            build_mediated_proxy_env(
+                mediated_egress,
+                run_id=run_id,
+                org_id=org_id,
+                node_id=node_id,
+                ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
+            )
+        )
     if sandbox_mode != "script" and host_provider_credentials:
         broker_proxy_base = build_egress_broker_proxy_base_url(run_id, resolve_egress_broker_base_url(provider_type))
         sandbox_envs[EGRESS_BROKER_URL_ENV] = broker_proxy_base

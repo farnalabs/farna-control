@@ -1271,14 +1271,9 @@ def _check_sandbox_egress(node: dict[str, Any], nid: str, result: ValidationResu
             node_id=nid,
         )
     if egress_policy == "selected":
-        # FAR-296 Phase 3b-3 limitation: ``selected`` currently DENIES ALL egress
-        # (allow_internet_access=False); the allowlist is metadata-only until a
-        # template-side enforcement point exists. Warn (not error) so an operator
-        # expecting specific hosts to be reachable sees the limitation at
-        # save-time instead of discovering a deny_all-equivalent sandbox at run.
         result.warning(
             "SANDBOX_EGRESS_SELECTED_METADATA_ONLY",
-            f"Sandbox agent node '{nid}' egress_policy='selected' currently denies ALL egress — the egress_allowlist is carried as sandbox metadata and is NOT honored at runtime yet (it awaits a template-side enforcement point). Functionally equivalent to 'deny_all' until then.",
+            f"Sandbox agent node '{nid}' egress_policy='selected' applies the egress_allowlist through the egress mediator on the Docker runner and in-sandbox with the fail-closed policy script on E2B; the Kubernetes and local runners refuse it.",
             node_id=nid,
         )
 

@@ -40,6 +40,8 @@ from farna.core.air_gap import (
     provider_type_is_air_gap_capable,
 )
 from farna.core.audit_coverage import audited
+from farna.core.egress_broker import EgressBrokerError
+from farna.core.egress_mediation import docker_tier_is_mediated
 from farna.core.runtime_provider import build_hub
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.runtime_provider.process_sandbox import (
@@ -1062,6 +1064,7 @@ def _build_workspace_spec(profile: EnvironmentProfile, *, workspace_folder: Any 
         node_egress_allowlist=None,
         profile_network_policy=profile.network_policy,
         tier=_tier,
+        mediated=docker_tier_is_mediated(_tier),
     )
     if _egress.refusal is not None:
         from farna.core.pipeline_engine.sandbox_errors import (  # nosemgrep: inline-import-route-files
@@ -1108,6 +1111,8 @@ def _build_workspace_spec(profile: EnvironmentProfile, *, workspace_folder: Any 
         host_workspace_path=host_workspace_path,
         host_workspace_read_only=host_workspace_read_only,
         host_workspace_daemon_mapped=host_workspace_daemon_mapped,
+        workspace_network=cfg.get("workspace_network"),
+        egress_broker_enabled=_tier == "docker",
     )
 
 
@@ -1119,6 +1124,8 @@ def _sandbox_failure_event(exc: Exception) -> str | None:
 
     if isinstance(exc, SandboxTierRefusedError):
         return _sse_event("failed", str(exc))
+    if isinstance(exc, EgressBrokerError):
+        return _sse_event("failed", f"{exc.error_code}: {exc}")
     return None
 
 

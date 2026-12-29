@@ -57,7 +57,8 @@ class EgressPosture(StrEnum):
       *and the provider proves it on the ADR 040 refusal-contract path*
       (``apply_isolation`` / provisioning raise on a failed enforcement
       step). Only a tier that raises on failure — E2B in-sandbox steps,
-      Docker host network mode — may report this.
+      mediated Docker's mediator probe and post-create internal-network
+      verification, Docker host network mode — may report this.
     - ``DECLARED`` — Modulo authors the posture as a manifest that a
       customer-owned substrate is expected to enforce, and Modulo does
       **not** itself observe the enforcement (the Kubernetes NetworkPolicy
@@ -201,11 +202,15 @@ _TIER_ENFORCEMENT: dict[str, dict[str, bool]] = {
     "kubernetes": {"default": True, "deny_all": True, "selected": False},
 }
 
+_MEDIATED_TIER = "docker"
+_MEDIATED_POLICIES: frozenset[str] = frozenset({"default", "deny_all", "selected"})
+
 # Per-tier remediation appended to a capability refusal, where the fix is not
 # "pick another tier" (FAR-1051). A refusal without this reads as a bare
 # capability gap; with it the operator is told where the control actually
 # lives. Tiers not listed here keep the historical message unchanged.
 _TIER_REFUSAL_NOTES: dict[str, str] = {
+    "docker": "selected-mode egress on Docker needs egress mediation (FARNA_CONTROL_EGRESS_MEDIATION=required with the egress mediator running)",
     "kubernetes": ("on Kubernetes, selected-mode egress is the customer's NetworkPolicy on the workspace namespace (opt-in, requires an enforcing CNI) — the provider authors deny_all as a declared NetworkPolicy; selected cannot be expressed"),
 }
 
@@ -344,7 +349,7 @@ def _selected_allowlist(
     )
 
 
-def _tier_refusal(tier: str, effective: str | None) -> str | None:
+def _tier_refusal(tier: str, effective: str | None, *, mediated: bool = False) -> str | None:
     """Return a refusal reason when the tier cannot enforce the resolved policy.
 
     Kubernetes ``deny_all`` is additionally gated on the chart's workspace
@@ -356,6 +361,8 @@ def _tier_refusal(tier: str, effective: str | None) -> str | None:
     if tier_caps is None:
         return f"unknown tier {tier!r}; cannot determine enforcement capability"
     key = effective if effective is not None else "default"
+    if mediated and tier == _MEDIATED_TIER and key in _MEDIATED_POLICIES:
+        return None
     if not tier_caps.get(key, False):
         note = _TIER_REFUSAL_NOTES.get(tier)
         return f"tier {tier!r} cannot enforce egress policy {effective!r}; available enforcement on this tier: {[k for k, v in tier_caps.items() if v]}" + (f"; {note}" if note else "")
@@ -377,8 +384,16 @@ def resolve_egress(
     node_egress_allowlist: Sequence[dict[str, str | int]] | None,
     profile_network_policy: str | None,
     tier: str,
+    mediated: bool = False,
 ) -> EgressResolution:
     """Resolve the egress policy for a single dispatch.
+
+    ``mediated`` says that this dispatch attaches to the internal job network
+    whose only way out is the egress mediator. It applies to the Docker tier
+    only: Docker can then enforce ``selected``, and every permitted policy
+    carries an enforced posture because the network leaves no other route. It
+    defaults to ``False`` so a caller that does not know is never credited with
+    an enforcement.
 
     **Precedence (one rule):**
 
@@ -421,7 +436,8 @@ def resolve_egress(
                 posture=EgressPosture.NONE,
             )
 
-    refusal = _tier_refusal(tier, effective)
+    mediated_here = mediated and tier == _MEDIATED_TIER
+    refusal = _tier_refusal(tier, effective, mediated=mediated_here)
     if refusal is not None:
         return EgressResolution(
             policy=effective,
@@ -434,7 +450,5 @@ def resolve_egress(
         policy=effective,
         allowlist=effective_allowlist,
         refusal=None,
-        # A restrictive resolved policy carries the tier's establishment
-        # posture; the unrestricted provider default asserts no posture.
-        posture=(EgressPosture.NONE if effective is None else _restrictive_posture_for_tier(tier)),
+        posture=(EgressPosture.NONE if effective is None and not mediated_here else _restrictive_posture_for_tier(tier)),
     )
