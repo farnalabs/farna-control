@@ -37,6 +37,9 @@ code:
   - backend/src/farna/core/cost_controller
   - frontend/src/utils/runUtils.ts
   - frontend/src/lib/api/runs.ts
+  - frontend/src/views/RunsListView.vue
+  - frontend/src/utils/runsListFilters.ts
+  - frontend/src/utils/runGroups.ts
   - frontend/src/components/runs/RunNotProven.vue
   - frontend/src/components/runs/AgentActivityRecord.vue
   - frontend/src/views/RunAgentActivityView.vue
@@ -89,6 +92,10 @@ unit-tests:
   - backend/tests/unit/mcp/test_mcp_governance_posture.py
   - frontend/src/__tests__/RunGovernancePosture.spec.ts
   - frontend/src/__tests__/RunDetailGovernancePosture.spec.ts
+  - backend/tests/unit/db/crud/test_runs_list_created_after_filter.py
+  - frontend/src/__tests__/runsListFilters.spec.ts
+  - frontend/src/__tests__/runGroups.spec.ts
+  - frontend/src/__tests__/RunsListLegibility.spec.ts
 bdd:
   - backend/tests/bdd/features/errors
   - backend/tests/bdd/features/pipelines/run_lifecycle.feature
@@ -109,6 +116,13 @@ listing, stats and heatmaps, run detail with terminal status and guardrail/gate
 summaries, cancellation, node-level output and IO inspection, workspace events and
 leases, live event polling, node recovery / observation / guardrail-override /
 prompt-reveal actions, and error-state recovery BDD (`failed_state` / `recovery`).
+
+The runs list is legible at 20+ concurrent runs without Workspaces (FAR-3683):
+pipeline grouping, collapsible groups with per-group active/completed/failed
+counts, status grouping, a compact summary scoped to the loaded page (active and
+queue counts on this page, loaded count against the list-wide filtered total),
+URL + last-used filters (pipeline/status/trigger type/time) and distinct empty
+states.
 
 ## Run lifecycle state model
 
@@ -566,6 +580,7 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       <!-- behaviour: runs-33 | tests: backend/tests/architecture/test_agent_activity_copy.py::test_agent_activity_interface_copy_has_no_raw_internals_claim, backend/tests/architecture/test_agent_activity_copy.py::test_raw_internals_detector_flags_excluded_phrase_and_equivalents, frontend/src/__tests__/RunAgentActivityView.spec.ts::renders only allowlisted metadata sections with provenance and capture-degraded state -->
 - [x] The redacted operator view's dedicated permission key is enforced as a role and key matrix and every privileged view read is attributable (OBS-04): only the dedicated non-delegable `runs.agent_activity.read` key admits the view (the admin role passes; viewer, runner and operator are denied; no general read key or credential grant set implies it), the route declares that key as its only permission tag, the manifest route requires that permission with no general role fallback, a stored credential in an allowlisted capture field is withheld and the view marked capture-degraded so a seeded credential is absent from the rendered response, and every successful view read records a `run_agent_activity_viewed` audit event naming the acting account and the run (fail-closed: an audit append failure refuses the view)
       <!-- behaviour: runs-34 | tests: backend/tests/architecture/test_agent_activity_permission_matrix.py::test_role_matrix_allows_only_admin_for_the_dedicated_key, backend/tests/architecture/test_agent_activity_permission_matrix.py::test_agent_activity_route_is_gated_only_by_the_dedicated_key, backend/tests/architecture/test_agent_activity_permission_matrix.py::test_manifest_route_requires_only_the_dedicated_permission, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_access_is_attributed_to_the_actor_and_run, backend/tests/unit/api/test_agent_activity_endpoint.py::test_agent_activity_view_is_refused_when_audit_append_fails, backend/tests/unit/core/test_agent_activity_capture_scope.py::test_agent_activity_projection_withholds_stored_credential_and_marks_degraded, backend/tests/integration/test_observation_capture.py::test_real_postgres_agent_activity_view_shows_no_seeded_credentials -->
+- The runs list is legible at 20+ concurrent runs without Workspaces (FAR-3683): the loaded page is grouped by pipeline by default with collapsible group headers (native button, `aria-expanded`, `aria-controls`) and per-group active/completed/failed counts, and can instead be grouped by status or shown ungrouped; a compact summary header scopes active and queue counts to the loaded page and shows the loaded run count against the list-wide filtered total; filters cover pipeline, status, trigger type and time, where the time window maps to the `GET /api/v1/runs` `created_after` lower bound; the filter state persists in the URL query (a URL carrying any filter param is the complete shareable filter set) and in the user's last-used filter set (localStorage), with clear-filters affordances and distinct empty states for no runs versus no matches; loading skeleton, error retry and existing run actions are unchanged (`frontend/src/views/RunsListView.vue`, `frontend/src/utils/runsListFilters.ts`, `frontend/src/utils/runGroups.ts`, `backend/src/farna/api/routes/runs.py`, `backend/src/farna/db/crud/run.py`; `runsListFilters.spec.ts`, `runGroups.spec.ts`, `RunsListLegibility.spec.ts`, `test_runs_endpoint.py`, `test_runs_list_created_after_filter.py`)
 
 - [x] Run-frozen authored parameter values are readable by checks from the run's immutable snapshot (FAR-1397): `GET /api/v1/runs/{run_id}/authored-values` (viewer `run.status`, JWT or org API key, org- and team-scoped like run detail) and MCP `get_run_authored_values` return `run_id`, `pipeline_id`, `snapshot_id`, `snapshot_version`, `provenance: "run_snapshot"` and per-node `agent_id`/`parameter_schema_id`/`parameter_set_id`/`resolved_values`; values come only from `parameter_bindings_json` (or the frozen graph's `_resolved_parameters` for legacy snapshots) and never change when the live parameter set is edited. Credential-shaped keys and values are masked on every read; snapshot detail (REST and MCP resource) exposes masked `parameter_bindings_json` and strips/masks `_resolved_parameters` in the historic graph. The composed prompt is deliberately not stored (prompt/reveal reconstructs it from frozen configuration); `prompt_pins_json` records snapshot-minted template digests without read-time verification
       <!-- behaviour: runs-35 | tests: backend/tests/unit/core/test_run_authored_values.py::test_editing_live_parameter_set_after_capture_does_not_change_frozen_read, backend/tests/unit/api/test_run_authored_values_endpoint.py::test_returns_frozen_authored_values_with_explicit_provenance, backend/tests/unit/mcp/test_get_run_authored_values.py::test_returns_run_frozen_authored_values_with_masking, backend/tests/unit/api/test_pipeline_graph_masking.py::test_snapshot_detail_strips_resolved_parameters_and_exposes_masked_bindings -->
@@ -583,6 +598,7 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
 
 ## QA History
 
+- 2026-12-29: Added runs-list legibility (FAR-3683) - default pipeline grouping with collapsible groups and active/completed/failed counts, status grouping, compact active/total/queue summary header, pipeline/time filter controls mapped to the API `created_after` lower bound, URL + last-used filter persistence, clear-filters and distinct empty states; unit specs and a Playwright desktop/mobile legibility spec cover it.
 - 2026-12-27: Added the per-run read-time governance posture record (FAR-1706) composed from the frozen snapshot pins and binding snapshot, surfaced on run detail, MCP run status and the signed evidence-pack run record, with per-field provenance types and honest unavailable records for the absent authorized_targets fact and the unpersisted node-start conformance re-validation outcome.
 - 2026-12-04: **Improve Architecture product-map walk** - bound `runs-27` to the
   `RunAttemptHistory.spec.ts` node tests (ordered attempts and terminal reasons,
