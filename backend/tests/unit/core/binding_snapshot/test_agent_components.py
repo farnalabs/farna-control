@@ -386,6 +386,35 @@ def test_unparseable_url_is_excluded_from_the_config_digest() -> None:
     assert _config_digest(_http("https://[one/rpc")) == _config_digest(_http("https://[two/rpc"))
 
 
+@pytest.mark.parametrize(
+    ("leaking", "leaked_prefix"),
+    [
+        (_http("https://user:12#34@host/p"), _http("https://user:12")),
+        (_http("https://user:12?34@host/p"), _http("https://user:12")),
+        (_http("https://user:#34@host/p"), _http("https://user:")),
+        (_http("https://:12#34@host/p"), _http("https://:12")),
+    ],
+    ids=["hash-after-port", "question-after-port", "hash-after-empty-port", "hash-after-port-only"],
+)
+def test_host_port_looking_prefix_is_excluded_rather_than_leaking_password_delimiter(leaking: dict[str, Any], leaked_prefix: dict[str, Any]) -> None:
+    excluded = _config_digest(_http("https://[one/rpc"))
+
+    assert _config_digest(leaking) == excluded
+    assert _config_digest(leaking) != _config_digest(leaked_prefix)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_http("https://one.example:8443?k=p@tail"), _http("https://two.example:8443?k=p@tail")),
+        (_http("https://one.example:8443#k=p@tail"), _http("https://two.example:8443#k=p@tail")),
+    ],
+    ids=["query-at", "fragment-at"],
+)
+def test_host_port_url_with_at_in_tail_is_excluded_whole(first: dict[str, Any], second: dict[str, Any]) -> None:
+    assert _config_digest(first) == _config_digest(second)
+
+
 def test_unreadable_client_config_has_no_digest() -> None:
     server = _only_node(_version(raw_config="not json"))["mcp_servers"][0]
 

@@ -31,6 +31,7 @@ _ASSIGNMENT_RE = re.compile(r"([^=:\s/]++)\s*+[=:](?!//)\s*+(?=.)", re.DOTALL)
 _PACKAGE_VERSION_RE = re.compile(r":\d++(?:\.\d++){2}")
 _VERSION_HOST_RE = re.compile(r"latest|\d++(?:\.\d++){2}")
 _URL_DELIMITER_RE = re.compile(r"[/?#]")
+_HOST_PORT_RE = re.compile(r"(?:\[[0-9A-Fa-f:.]*+\]|[^:\[\]]*+)(?::(?:\d*+|\$?\{\w++\}))?")
 _PORT_MAPPING_RE = re.compile(r"(?:\d{1,3}(?:\.\d{1,3}){3}:)?\d{1,5}:\d{1,5}(?:/(?:tcp|udp))?")
 _SCRIPT_PATH_RE = re.compile(r"[^\s:@=]++(?<=\.py|\.js|\.sh|\.ts)")
 _PACKAGE_SPEC_RE = re.compile(r"(?:@[\w.-]++/)?[\w.-]++(?:@[\w.^~*-]++)?")
@@ -75,6 +76,9 @@ def _strip_url(match: re.Match[str]) -> str:
     scheme, _, rest = match.group(0).partition("://")
     head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
     tail = rest[len(head) :]
+    host = head.rpartition("@")[2]
+    if ":" in host and tail.startswith(("?", "#")) and "@" in tail and _HOST_PORT_RE.fullmatch(host):
+        return _EXCLUDED
     path = tail if tail.startswith("/") else ""
     try:
         parts = urlsplit(f"{scheme}://{head.rpartition('@')[2]}{path}")
