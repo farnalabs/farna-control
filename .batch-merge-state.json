@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "b3b702f8ae38cf16147d8f0582fba475dd2b708f",
+  "batch_head_sha": "fe08bd0e0522f3b07355dd8f4c2ce99b60bf2e0f",
   "batch_id": "1798574008-26b50bbe",
   "branch": "batch/1798574008-26b50bbe",
   "checkpointed_at": "2026-12-29T19:53:42Z",
@@ -209,13 +209,7 @@
       ],
       "number": 4936,
       "title": "feat(FAR-1397): expose run-frozen authored values to checks"
-    }
-  ],
-  "options": {
-    "batch_size": 25,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "prompt-pr-6bc0b13a-79ca-4c11-b785-5a1fdba4ee23",
       "head_sha": "c48e15ec413b70c39159b207aeb6223376df245e",
@@ -226,7 +220,13 @@
       ],
       "number": 4942,
       "title": "feat(FAR-2947): Add migration 0412 to deduplicate personal assistant context sources and enforce the partial unique inde"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 25,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-2085-action-descriptor",
       "head_sha": "123cc54f1709e481eae5be0d3077a515a471913a",
@@ -406,6 +406,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T20:23:20Z",
+  "updated_at": "2026-12-29T20:28:58Z",
   "version": 1
 }
