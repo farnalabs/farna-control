@@ -224,6 +224,8 @@ def _run_row(
         dispatched_at = datetime.now(UTC) if dispatched else None
     return SimpleNamespace(
         id=run_id,
+        created_at=datetime.now(UTC),
+        reconcile_admitted=True,
         pipeline_id=uuid.uuid4(),
         trigger_id=trigger_id,
         status=status,
@@ -1641,8 +1643,9 @@ class TestReconcileRedisFailSafe:
         assert summary["redis_errors"] == 1
         reenqueue.assert_not_awaited()
         ingest.assert_awaited_once()
-        # Fail-safe: NEVER act on an unreadable Redis — no DEL/ZREM/LREM issued.
-        redis_client.delete.assert_not_called()
+        # Fail-safe: NEVER act on an unreadable Redis — no non-cursor DEL, ZREM or LREM issued.
+        non_cursor_deletes = [call.args[0] for call in redis_client.delete.await_args_list if not str(call.args[0]).startswith(ch.RECONCILE_ROW_CURSOR_KEY_PREFIX)]
+        assert not non_cursor_deletes
         redis_client.zrem.assert_not_called()
         redis_client.lrem.assert_not_called()
 
@@ -1651,7 +1654,7 @@ class TestNoSaqEvictionRedispatch:
     @pytest.mark.asyncio
     async def test_evicted_job_redispatched_without_saq_eviction(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Worker stopped, job hash deleted -> reconcile re-dispatches WITHOUT
-        touching SAQ internals (B2): no DEL/ZREM/LREM, no SAQ list reads. The
+        touching SAQ internals (B2): no non-cursor DEL, ZREM or LREM, no SAQ list reads. The
         re-dispatch uses a FRESH key_suffix so SAQ key dedupe never suppresses
         the recovery enqueue; the atomic claim UPDATE is the real dedupe."""
         _patch_env(monkeypatch)
@@ -1674,7 +1677,8 @@ class TestNoSaqEvictionRedispatch:
 
         assert summary["repaired"] == 1
         # NO SAQ-internal eviction — the whole point of B2.
-        redis_client.delete.assert_not_called()
+        non_cursor_deletes = [call.args[0] for call in redis_client.delete.await_args_list if not str(call.args[0]).startswith(ch.RECONCILE_ROW_CURSOR_KEY_PREFIX)]
+        assert not non_cursor_deletes
         redis_client.zrem.assert_not_called()
         redis_client.lrem.assert_not_called()
         q.job.assert_awaited_with(f"run:{RUN_EVICTED}")
