@@ -308,7 +308,7 @@ There are three classes: no safe default host (self-hosted / per-tenant), no
 safe read-only endpoint, and auth that needs a token exchange outside plain
 HTTP.
 
-### Connectors (19 skipped)
+### Connectors (20 skipped)
 
 | Provider | Reason |
 | --- | --- |
@@ -318,6 +318,7 @@ HTTP.
 | `ci_runner` | Internal abstraction over multiple CI providers; no single upstream contract. |
 | `confluence` | Site-specific Atlassian host required. |
 | `filesystem` | Local filesystem connector; no network provider. |
+| `forgejo` | Self-hosted host required. |
 | `gitea` | Self-hosted host required. |
 | `grafana` | Self-hosted host required. |
 | `jenkins` | Self-hosted host required. |

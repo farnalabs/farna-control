@@ -720,6 +720,9 @@ skips:
   - id: filesystem
     kind: connector
     reason: "Local filesystem connector; it has no network provider contract."
+  - id: forgejo
+    kind: connector
+    reason: "Self-hosted instance host is required; there is no default host to probe."
   - id: gitea
     kind: connector
     reason: "Self-hosted instance host is required; there is no default host to probe."

@@ -58,6 +58,7 @@ from farna.db.lifecycle_refs import (
     WORK_ITEM_REFS_KEY,
     assigned_source_for_trigger,
     canonical_work_item_id,
+    normalise_ref_entry,
     notify_refs_event,
     notify_refs_shadow_strip_hit,
     sort_canonical_refs,
@@ -92,6 +93,7 @@ from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
 from farna.lifecycle import allowed_from_for_target
 from farna.ports import BindingRefusedError
+from farna.settings import work_item_refs_cap
 from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL, to_storage_status, to_storage_statuses
 
 _log = logging.getLogger(__name__)
@@ -144,6 +146,19 @@ class WorkItemRefsRequiredError(Exception):
     def __init__(self, pipeline_id: uuid.UUID) -> None:
         self.pipeline_id = pipeline_id
         super().__init__(f"pipeline {pipeline_id} requires work_item_refs but none were supplied")
+
+
+class WorkItemRefsCapExceededError(Exception):
+    """A caller supplied more work-item refs than the unified cap allows."""
+
+    def __init__(self, *, limit: int, submitted: int) -> None:
+        self.limit = limit
+        self.submitted = submitted
+        super().__init__(self.detail)
+
+    @property
+    def detail(self) -> str:
+        return f"Too many work_item_refs: supplied {self.submitted}, the cap is {self.limit}"
 
 
 # FAR-438 run-record idempotency-key persistence. The run record stores its STABLE
@@ -602,9 +617,10 @@ def _merge_rank_guarded_refs(
     the union is empty.
     """
     best: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
-    for entry in list(existing or []) + list(incoming or []):
-        if not isinstance(entry, dict) or not entry.get("kind") or not entry.get("ref"):
+    for raw_entry in list(existing or []) + list(incoming or []):
+        if not isinstance(raw_entry, dict) or not raw_entry.get("kind") or not raw_entry.get("ref"):
             continue
+        entry = normalise_ref_entry(raw_entry)
         key = (str(entry["kind"]), str(entry["ref"]))
         rank = _SOURCE_RANK.get(str(entry.get("source", "")), 0)
         current = best.get(key)
@@ -2880,8 +2896,22 @@ async def _resolve_run_creation_identity(
     ``work_item_refs_required`` refuses a delivery that supplied none. The
     flag is only queried when the canonical set is empty, so the hot path
     (refs present) pays no extra round-trip.
+
+    Caller admission cap (FAR-794 item 7): caller-provenanced refs over the
+    unified ``work_item_refs_cap`` raise ``WorkItemRefsCapExceededError``
+    before admission.
     """
     resolved_thread_id = thread_id if thread_id is not None else f"{org_id}:{run_id}"
+    assigned_source = assigned_source_for_trigger(trigger_type)
+    wire_refs = _harvest_wire_refs(stored_payload)
+    supplied_refs = work_item_refs if work_item_refs is not None else wire_refs
+    canonical_refs = _canonicalise_ref_entries(supplied_refs, force_source=assigned_source)
+    if canonical_refs is not None:
+        caller_supplied = sum(1 for entry in canonical_refs if entry.get("source") == "caller")
+        if caller_supplied:
+            cap = work_item_refs_cap()
+            if caller_supplied > cap:
+                raise WorkItemRefsCapExceededError(limit=cap, submitted=caller_supplied)
     run_number = await _allocate_run_number(session, org_id)
     idempotency_key = run_idempotency_key(run_idempotency_ref(pipeline_id, run_number))
     resolved_work_item_id = await _resolve_work_item_id(
@@ -2891,11 +2921,6 @@ async def _resolve_run_creation_identity(
         parent_run_id=parent_run_id,
         explicit=work_item_id,
     )
-
-    assigned_source = assigned_source_for_trigger(trigger_type)
-    wire_refs = _harvest_wire_refs(stored_payload)
-    supplied_refs = work_item_refs if work_item_refs is not None else wire_refs
-    canonical_refs = _canonicalise_ref_entries(supplied_refs, force_source=assigned_source)
 
     # Re-stamp the canonical refs into the stored payload so they fold into
     # ``input_hash`` and survive coalesce identity. The wire carrier is

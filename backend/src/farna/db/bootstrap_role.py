@@ -118,6 +118,7 @@ ACCOUNTS_WRITABLE_COLUMNS = (
     "active",
     "auth_provider",
     "sso_subject",
+    "sso_provider_key",
     "preferences",
     "last_login",
     "is_system_admin",

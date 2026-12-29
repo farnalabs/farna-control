@@ -41,6 +41,7 @@ from farna.db.models.primitive_abuse_report import PrimitiveAbuseReport
 from farna.db.models.primitive_rating import PrimitiveRating
 from farna.db.models.publisher import Publisher
 from farna.db.models.run import TERMINAL_STATUSES, Run
+from farna.db.models.scim_rejected_write import ScimRejectedWrite
 from farna.db.soft_delete import include_soft_deleted
 from farna.vocab_compat import to_storage_statuses
 
@@ -175,6 +176,8 @@ async def _collect_org_export(session: AsyncSession, org: Organisation) -> dict[
     publishers = (await session.execute(select(Publisher).where(Publisher.organisation_id == org_id))).scalars().all()
     installs = (await session.execute(include_soft_deleted(select(CollectionInstall).where(CollectionInstall.organisation_id == org_id)))).scalars().all()
 
+    scim_rejected = (await session.execute(select(ScimRejectedWrite).where(ScimRejectedWrite.organisation_id == org_id))).scalars().all()
+
     def _serialise(records: Any) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         for r in records:
@@ -205,6 +208,7 @@ async def _collect_org_export(session: AsyncSession, org: Organisation) -> dict[
         "collection_installs": _serialise(installs),
         "connector_instances": _serialise(connectors),
         "model_backends": _serialise(backends),
+        "scim_rejected_writes": _serialise(scim_rejected),
         "exported_at": datetime.now(UTC).isoformat(),
     }
 
