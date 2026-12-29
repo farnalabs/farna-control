@@ -281,6 +281,13 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
+    # The binding snapshot agent-components reader validates the stored
+    # resolved_json against the digest the agent-bundle writer produced, so it
+    # imports the writer's pure canonical_json and sha256_hex helpers rather
+    # than keeping a second canonicaliser copy that could drift from the
+    # writer. Only those two pure functions are imported; no core business
+    # logic flows into the DB layer.
+    farna.binding_snapshot.agent_components -> farna.core.agent_bundle
 
 [importlinter:contract:connectors-do-not-import-core]
 name = Connectors don't reach into core
