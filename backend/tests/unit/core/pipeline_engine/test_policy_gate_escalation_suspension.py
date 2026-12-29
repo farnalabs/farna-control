@@ -615,7 +615,10 @@ class TestHumanModeEscalateParity:
 # ---------------------------------------------------------------------------
 
 
-def _stream_ctx(check_defs_by_node: dict[str, list[CheckDefDTO]] | None = None) -> _StreamContext:
+def _stream_ctx(
+    check_defs_by_node: dict[str, list[CheckDefDTO]] | None = None,
+    checkpoint_post_node: Any = None,
+) -> _StreamContext:
     return _StreamContext(
         node_ids={"n1"},
         guard=None,
@@ -628,6 +631,7 @@ def _stream_ctx(check_defs_by_node: dict[str, list[CheckDefDTO]] | None = None) 
         node_token_budgets=None,
         check_definitions_by_node=check_defs_by_node or {"n1": [_escalate_dto()]},
         node_type_map=None,
+        checkpoint_post_node=checkpoint_post_node,
     )
 
 
@@ -644,26 +648,122 @@ class TestPostNodeEscalationStream:
             detail="pattern did not match",
         )
         executor._intercept_node_output_and_run_checks = AsyncMock(side_effect=exc)  # type: ignore[method-assign]
-        handle = AsyncMock(return_value=("awaiting_human", None, None, None))
-        executor._handle_graph_interrupt = handle  # type: ignore[method-assign]
+        order: list[str] = []
+
+        async def _checkpoint(node_name: str, node_output: dict[str, Any]) -> None:
+            order.append(f"checkpoint:{node_name}:{node_output!r}")
+
+        captured_interrupts: list[Any] = []
+
+        async def _handle_interrupt(interrupts: Any, *_args: Any, **_kwargs: Any) -> tuple[str, None, None, None]:
+            order.append("gate")
+            captured_interrupts.append(interrupts)
+            return ("awaiting_human", None, None, None)
+
+        executor._handle_graph_interrupt = _handle_interrupt  # type: ignore[method-assign]
         monkeypatch.setattr("farna.core.pipeline_engine.executor._record_chain_end_output", MagicMock(return_value={"output": {}}))
         monkeypatch.setattr("farna.core.pipeline_engine.executor._record_node_markers", MagicMock(return_value=(None, None, False)))
 
         outcome = await executor._handle_chain_end_event(
             state=_StreamState(),
-            ctx=_stream_ctx(),
+            ctx=_stream_ctx(checkpoint_post_node=_checkpoint),
             lg_event={"event": "on_chain_end", "name": "n1", "data": {"output": {}}},
         )
 
         assert outcome == ("awaiting_human", None, None, None)
-        handle.assert_awaited_once()
-        interrupts = handle.await_args.args[0]
-        payload = interrupts[0].value
+        assert order == ["checkpoint:n1:{'output': {}}", "gate"]
+        assert len(captured_interrupts) == 1
+        payload = captured_interrupts[0][0].value
         assert payload["review_id"].startswith("policy_gate_escalation_post_n1_")
         escalation = payload["escalation"]
         assert escalation["kind"] == "policy_gate"
         assert escalation["stage"] == ESCALATION_STAGE_POST_NODE
         assert escalation["check_result_id"] == "result-1"
+
+    @pytest.mark.asyncio
+    async def test_suspend_commits_completed_node_before_creating_gate(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        order: list[str] = []
+
+        async def _checkpoint(node_name: str, node_output: dict[str, Any]) -> None:
+            order.append("checkpoint")
+
+        async def _handle_interrupt(*_args: Any, **_kwargs: Any) -> tuple[str, None, None, None]:
+            order.append("gate")
+            return ("awaiting_human", None, None, None)
+
+        executor._handle_graph_interrupt = _handle_interrupt  # type: ignore[method-assign]
+        exc = PolicyGateEscalationRequiredError(
+            node_id="n1",
+            policy_gate_id=str(_GATE_ID),
+            check_id=str(_CHECK_ID),
+            check_name="esc-check",
+            check_result_id="result-1",
+            detail="pattern did not match",
+        )
+
+        outcome = await executor._suspend_post_node_policy_gate_escalation(
+            exc,
+            _StreamState(),
+            _stream_ctx(checkpoint_post_node=_checkpoint),
+            node_name="n1",
+            node_output={"output": {"x": 1}},
+        )
+
+        assert outcome == ("awaiting_human", None, None, None)
+        assert order == ["checkpoint", "gate"]
+
+    @pytest.mark.asyncio
+    async def test_suspend_without_checkpoint_callback_fails_closed(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        executor._handle_graph_interrupt = AsyncMock()  # type: ignore[method-assign]
+        exc = PolicyGateEscalationRequiredError(
+            node_id="n1",
+            policy_gate_id=str(_GATE_ID),
+            check_id=str(_CHECK_ID),
+            check_name="esc-check",
+            check_result_id="result-1",
+            detail="pattern did not match",
+        )
+
+        with pytest.raises(RuntimeError, match="checkpoint_post_node"):
+            await executor._suspend_post_node_policy_gate_escalation(
+                exc,
+                _StreamState(),
+                _stream_ctx(checkpoint_post_node=None),
+                node_name="n1",
+                node_output={"output": {"x": 1}},
+            )
+
+        executor._handle_graph_interrupt.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_suspend_checkpoint_failure_prevents_gate_creation(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        executor._handle_graph_interrupt = AsyncMock()  # type: ignore[method-assign]
+
+        async def _failing_checkpoint(node_name: str, node_output: dict[str, Any]) -> None:
+            raise RuntimeError("checkpoint unavailable")
+
+        exc = PolicyGateEscalationRequiredError(
+            node_id="n1",
+            policy_gate_id=str(_GATE_ID),
+            check_id=str(_CHECK_ID),
+            check_name="esc-check",
+            check_result_id="result-1",
+            detail="pattern did not match",
+        )
+
+        with pytest.raises(RuntimeError, match="checkpoint unavailable"):
+            await executor._suspend_post_node_policy_gate_escalation(
+                exc,
+                _StreamState(),
+                _stream_ctx(checkpoint_post_node=_failing_checkpoint),
+                node_name="n1",
+                node_output={"output": {"x": 1}},
+            )
+
+        executor._handle_graph_interrupt.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_chain_end_without_checks_returns_none(self) -> None:
@@ -1284,6 +1384,46 @@ class TestResumeStreamPostNodeEscalation:
         assert executor._policy_gate_escalation_exemptions == [exemption]
 
     @pytest.mark.asyncio
+    async def test_sequential_post_node_approvals_keep_merged_checkpoint_exemptions(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        first = {"review_id": "policy_gate_escalation_post_n1_first", "run_id": str(_RUN_ID), "node_id": "n1"}
+        second = {"review_id": "policy_gate_escalation_post_n2_second", "run_id": str(_RUN_ID), "node_id": "n2"}
+        compiled = MagicMock()
+        compiled.aupdate_state = AsyncMock()
+        compiled.aget_state = AsyncMock(return_value=SimpleNamespace(values={POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY: [first, second]}))
+        executor = PipelineExecutor(MagicMock())
+        executor._checkpointer_conn_string = "sqlite:///test.db"
+        executor._stream_graph = AsyncMock(return_value=("complete", None, None, None))  # type: ignore[method-assign]
+        executor._policy_gate_escalation_exemptions = [first]
+        resolve = AsyncMock(return_value=(None, {POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY: [second]}))
+        monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.run_execute.resolve_post_node_policy_gate_escalation", resolve)
+        settings_mock = MagicMock()
+        settings_mock.fernet_key = "test-fernet-key-not-for-production="
+        with (
+            patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=_checkpointer_scope_mock()),
+            patch("farna.settings.get_settings", return_value=settings_mock),
+        ):
+            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(
+                compiled=compiled,
+                config={},
+                node_ids=set(),
+                broker=MagicMock(),
+                run_id=_RUN_ID,
+                pipeline_id=uuid.uuid4(),
+                org_id=_ORG_ID,
+                resume_data={"action": "approved", "review_id": "policy_gate_escalation_post_n2_second"},
+                completed_node_outputs={},
+                guard=MagicMock(),
+                node_token_budgets={},
+                check_definitions_by_node={},
+                node_type_map={},
+            )
+
+        assert status == "complete"
+        state_arg = compiled.aupdate_state.await_args.args[1]
+        assert state_arg[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY] == [second]
+        assert executor._policy_gate_escalation_exemptions == [first, second]
+
+    @pytest.mark.asyncio
     async def test_normal_resume_preserves_existing_exemptions(self, monkeypatch: pytest.MonkeyPatch) -> None:
         existing = [{"review_id": "prior-review", "run_id": str(_RUN_ID)}]
         compiled = MagicMock()
@@ -1292,7 +1432,7 @@ class TestResumeStreamPostNodeEscalation:
         executor = PipelineExecutor(MagicMock())
         executor._checkpointer_conn_string = "sqlite:///test.db"
         executor._stream_graph = AsyncMock(return_value=("complete", None, None, None))  # type: ignore[method-assign]
-        executor._policy_gate_escalation_exemptions = existing
+        executor._policy_gate_escalation_exemptions = [{"stale": True}]
         resolve = AsyncMock(return_value=(None, {}))
         monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.run_execute.resolve_post_node_policy_gate_escalation", resolve)
         settings_mock = MagicMock()
