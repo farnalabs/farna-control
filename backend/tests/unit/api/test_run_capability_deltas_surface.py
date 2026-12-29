@@ -87,7 +87,7 @@ async def test_capability_deltas_helper_surfaces_fault_injected_optional_delta_o
     await _seed_snapshot_rows(engine, run_id=_RUN_ID, tracker_binding=adapter)
     monkeypatch.setattr("farna.api.routes.runs.set_rls_org", AsyncMock())
     maker = async_sessionmaker(engine, expire_on_commit=False)
-    rows = await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4()), _RUN_ID)
+    rows = await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4(), org_role="admin", via_api_key=False, key_scope=None, team_id=None), _RUN_ID)
     assert rows is not None
     delta = next(row for row in rows if row["capability"] == CAPABILITY_WORK_ITEM_LIST)
     assert delta["port"] == "tracker"
@@ -103,7 +103,7 @@ async def test_capability_deltas_helper_reads_snapshot_rows_for_display(engine: 
     await _seed_snapshot_rows(engine, run_id=_RUN_ID)
     monkeypatch.setattr("farna.api.routes.runs.set_rls_org", AsyncMock())
     maker = async_sessionmaker(engine, expire_on_commit=False)
-    rows = await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4()), _RUN_ID)
+    rows = await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4(), org_role="admin", via_api_key=False, key_scope=None, team_id=None), _RUN_ID)
     assert rows is not None
     assert len(rows) == 1
     delta = rows[0]
@@ -120,13 +120,13 @@ async def test_capability_deltas_helper_reads_snapshot_rows_for_display(engine: 
 async def test_capability_deltas_helper_returns_none_when_no_snapshot_rows(engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("farna.api.routes.runs.set_rls_org", AsyncMock())
     maker = async_sessionmaker(engine, expire_on_commit=False)
-    assert await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4()), uuid.uuid4()) is None
+    assert await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4(), org_role="admin", via_api_key=False, key_scope=None, team_id=None), uuid.uuid4()) is None
 
 
 async def test_capability_deltas_helper_logs_and_returns_none_on_failure(engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("farna.api.routes.runs.set_rls_org", AsyncMock(side_effect=RuntimeError("database unavailable")))
     maker = async_sessionmaker(engine, expire_on_commit=False)
-    assert await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4()), _RUN_ID) is None
+    assert await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4(), org_role="admin", via_api_key=False, key_scope=None, team_id=None), _RUN_ID) is None
 
 
 async def test_capability_deltas_helper_reraises_cancellation(engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,7 +135,7 @@ async def test_capability_deltas_helper_reraises_cancellation(engine: AsyncEngin
     monkeypatch.setattr("farna.api.routes.runs.set_rls_org", AsyncMock(side_effect=asyncio.CancelledError()))
     maker = async_sessionmaker(engine, expire_on_commit=False)
     with pytest.raises(asyncio.CancelledError):
-        await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4()), _RUN_ID)
+        await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4(), org_role="admin", via_api_key=False, key_scope=None, team_id=None), _RUN_ID)
 
 
 def test_capability_delta_display_rows_ignores_missing_deltas() -> None:

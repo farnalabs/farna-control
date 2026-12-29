@@ -543,6 +543,47 @@ def test_from_run_below_operator_returns_403(org_role: str) -> None:
         app.dependency_overrides.clear()
 
 
+def test_update_suite_alerting_admin_updates_fields() -> None:
+    session = _make_session()
+    _install_overrides(session)
+    try:
+        http = TestClient(app)
+        suite_mock = MagicMock()
+        suite_mock.id = _SUITE_ID
+        suite_mock.visibility = "org"
+        suite_mock.owner_team_id = None
+        suite_mock.baseline_window = 7
+        suite_mock.minimum_delta = None
+        suite_mock.cooldown = 30
+        suite_result = MagicMock()
+        suite_result.first.return_value = (None, "org")
+        suite_result.scalar_one_or_none.return_value = suite_mock
+
+        authz_result = MagicMock()
+        authz_result.scalar_one_or_none.return_value = None
+
+        async def _execute(stmt: object, *_args: object, **_kwargs: object) -> MagicMock:
+            stmt_str = str(stmt)
+            if "authz_enforce" in stmt_str:
+                return authz_result
+            if "check_suites" in stmt_str:
+                return suite_result
+            return authz_result
+
+        session.execute = AsyncMock(side_effect=_execute)
+        resp = http.put(
+            f"/api/v1/checks/suites/{_SUITE_ID}/alerting",
+            json={"cooldown": 30, "minimum_delta": 0.1},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["suite_id"] == str(_SUITE_ID)
+        assert resp.json()["cooldown"] == 30
+        assert suite_mock.cooldown == 30
+        assert suite_mock.minimum_delta == pytest.approx(0.1)
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_update_suite_alerting_rejects_operators() -> None:
     session = _make_session()
     _install_overrides(session, org_role="operator")
