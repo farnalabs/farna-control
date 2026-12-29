@@ -1511,9 +1511,9 @@ def _select_guardrail_definitions(
     ``interception_point`` values are KEPT here (they still run this pass and
     its strict validation fails closed on them).
     """
-    from farna.core.guardrails.output_intercept import exclude_output_interception_definitions
+    from farna.core.guardrails.output_intercept import exclude_non_input_interception_definitions
 
-    return exclude_output_interception_definitions(_select_all_guardrail_definitions(guardrail_rows, pinned_defs, snap_pins, saved_fingerprint))
+    return exclude_non_input_interception_definitions(_select_all_guardrail_definitions(guardrail_rows, pinned_defs, snap_pins, saved_fingerprint))
 
 
 def _downgrade_guardrails_to_observe(guardrail_defs: list[Any]) -> list[Any]:

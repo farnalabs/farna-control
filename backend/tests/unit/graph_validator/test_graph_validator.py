@@ -1347,14 +1347,43 @@ async def test_loop_intercept_malformed_field_is_hard_error():
     assert any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
 
 
-async def test_loop_intercept_empty_patterns_is_warning_not_error():
-    """An empty intercepted_tool_patterns list is valid shape (no error) but
-    warns that nothing will actually be intercepted."""
+async def test_loop_intercept_removed_patterns_field_is_hard_error():
+    """A removed intercepted_tool_patterns field fails closed at graph-save."""
     graph = {"nodes": [_sandbox_node(loop_intercept={"intercepted_tool_patterns": []})], "edges": []}
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
-    assert result.is_valid
-    assert any(i.code == "SANDBOX_LOOP_INTERCEPT_EMPTY_PATTERNS" for i in result.issues)
-    assert not any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
+    assert not result.is_valid
+    assert any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
+
+
+async def test_loop_intercept_non_dict_error_carries_message_and_node_id():
+    graph = {"nodes": [_sandbox_node(loop_intercept="block")], "edges": []}
+    result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
+    issue = next(i for i in result.issues if i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED")
+    assert issue.message == f"Sandbox agent node '{_UUID_A}' loop_intercept must be an object (or omitted)"
+    assert issue.node_id == _UUID_A
+
+
+async def test_loop_intercept_malformed_field_error_carries_message_and_node_id():
+    graph = {"nodes": [_sandbox_node(loop_intercept={"latency_budget_ms": 0})], "edges": []}
+    result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
+    issue = next(i for i in result.issues if i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED")
+    assert issue.message.startswith(f"Sandbox agent node '{_UUID_A}' loop_intercept: ")
+    assert "latency_budget_ms" in issue.message
+    assert issue.node_id == _UUID_A
+
+
+def test_loop_intercept_lazy_import_failure_surfaces_error(monkeypatch):
+    from farna.core.graph_validator import _check_sandbox_loop_intercept
+
+    monkeypatch.setitem(sys.modules, "farna.core.guardrails.loop_intercept", None)
+    result = ValidationResult()
+    _check_sandbox_loop_intercept({"id": _UUID_A, "loop_intercept": {"enabled": True}}, _UUID_A, result)
+    assert len(result.issues) == 1
+    issue = result.issues[0]
+    assert issue.severity == "error"
+    assert issue.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED"
+    assert issue.message == f"Sandbox agent node '{_UUID_A}' loop_intercept could not be validated"
+    assert issue.node_id == _UUID_A
 
 
 # ---------------------------------------------------------------------------
