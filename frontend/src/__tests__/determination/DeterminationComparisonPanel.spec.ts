@@ -216,6 +216,32 @@ describe('DeterminationComparisonPanel', () => {
     expect(wrapper.findAll('[data-testid="determination-comparison-edge-changed"]')).toHaveLength(1)
   })
 
+  it('separates the comparison property label from its value with a single space', () => {
+    const wrapper = mountPanel({ comparison: populatedComparison() })
+
+    const text = wrapper.find('[data-testid="determination-comparison-behaviour"]').text()
+    expect(text).toContain('Property: node_type')
+    expect(text).toContain('Property: hitl_review')
+  })
+
+  it('separates the comparison uncertainty label from its text with a single space', () => {
+    const comparison = {
+      ...emptyComparison(),
+      nodes_added: [
+        {
+          id: 'ship',
+          side: 'target',
+          node: { id: 'ship', node_type: 'manual', label: 'Ship it' },
+          provenance: { confidence: 'high' } as ProvenanceBundle,
+        },
+      ],
+    } as ProposalComparison
+    const wrapper = mountPanel({ comparison })
+
+    const added = wrapper.find('[data-testid="determination-comparison-node-added"]')
+    expect(added.text()).toContain('Uncertainty: No uncertainty recorded for this side.')
+  })
+
   it('shows each item side, provenance, confidence and uncertainty', () => {
     const wrapper = mountPanel({ comparison: populatedComparison() })
 
