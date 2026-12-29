@@ -254,9 +254,10 @@ def _immediately_claimable_heartbeat() -> datetime:
     stamp_depth = stale_seconds + _CLAIM_STALE_SKEW_GUARD_SECONDS
     # FAR-1728 settings invariant (documented at
     # ``_CLAIM_STALE_SKEW_GUARD_SECONDS``): the slot sweep's window must stay
-    # strictly above the stamp depth or the freshly-flipped run is swept
-    # ``heartbeat_stale`` before ``resume_run`` claims it (over-budget
-    # ``claim_count`` arm). WARN-only and isinstance-guarded (a test-double
+    # strictly above the stamp depth or the freshly-flipped run is swept as
+    # ``harness.worker_lost`` before ``resume_run`` claims it (node-started
+    # rows are excluded from requeue and terminal-failed under the pipeline's
+    # lost_run_policy). WARN-only and isinstance-guarded (a test-double
     # Settings without the field skips the check); the shipped defaults
     # (1800 > 510) never fire it.
     slot_window = getattr(settings, "slot_reconcile_stale_seconds", None)

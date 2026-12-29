@@ -8588,6 +8588,38 @@ async def _fail_run_dispatch_failed(session: AsyncSession, run_id: uuid.UUID, or
     )
 
 
+_LEGACY_HEARTBEAT_STALE_DOTTED = "harness.heartbeat_stale"
+_LEGACY_HEARTBEAT_STALE_RAW = "heartbeat_stale"
+_LOST_PENDING_LEGACY_CODES = frozenset({_LEGACY_HEARTBEAT_STALE_DOTTED, _LEGACY_HEARTBEAT_STALE_RAW})
+
+
+def _is_lost_run_pending_marker_row(row: Any) -> bool:
+    """Whether a pending row is a lost-run reset marker, including pre-upgrade ones."""
+    if getattr(row, "status", None) != "pending":
+        return False
+    from farna.lost_run_policy import WORKER_LOST_ERROR_CODE
+
+    error_code = getattr(row, "error_code", None)
+    if error_code == WORKER_LOST_ERROR_CODE:
+        return True
+    claim_count = getattr(row, "claim_count", None)
+    return error_code in _LOST_PENDING_LEGACY_CODES and isinstance(claim_count, int) and not isinstance(claim_count, bool) and claim_count >= 1 and getattr(row, "dispatched_at", None) is None
+
+
+async def _normalize_legacy_lost_pending_marker(session: AsyncSession, row: Any) -> None:
+    from farna.lost_run_policy import WORKER_LOST_ERROR_CODE
+
+    await session.execute(
+        text("UPDATE runs SET error_code = :worker_code WHERE id = :rid AND status = 'pending' AND dispatched_at IS NULL AND error_code IN (:dotted_legacy, :raw_legacy)"),
+        {
+            "rid": str(row.id),
+            "worker_code": WORKER_LOST_ERROR_CODE,
+            "dotted_legacy": _LEGACY_HEARTBEAT_STALE_DOTTED,
+            "raw_legacy": _LEGACY_HEARTBEAT_STALE_RAW,
+        },
+    )
+
+
 async def _fail_lost_run_policy_bound_run(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -8618,8 +8650,15 @@ async def _fail_lost_run_policy_bound_run(
             requeued=False,
         )
     result = await session.execute(
-        text("UPDATE runs SET status='failed', error_code=:code, error_detail=:detail, completed_at=now() WHERE id=:rid AND organisation_id=:oid AND status='pending' AND error_code=:code"),
-        {"rid": str(row.id), "oid": str(org_id), "code": WORKER_LOST_ERROR_CODE, "detail": detail},
+        text("UPDATE runs SET status='failed', error_code=:code, error_detail=:detail, completed_at=now() WHERE id=:rid AND organisation_id=:oid AND status='pending' AND (error_code=:code OR (error_code IN (:dotted_legacy, :raw_legacy) AND claim_count >= 1 AND dispatched_at IS NULL))"),
+        {
+            "rid": str(row.id),
+            "oid": str(org_id),
+            "code": WORKER_LOST_ERROR_CODE,
+            "detail": detail,
+            "dotted_legacy": _LEGACY_HEARTBEAT_STALE_DOTTED,
+            "raw_legacy": _LEGACY_HEARTBEAT_STALE_RAW,
+        },
     )
     return int(getattr(result, "rowcount", 0) or 0) > 0
 
@@ -12011,6 +12050,8 @@ async def _re_dispatch_reconciled_run(
     is_enqueue_failed: bool,
     enqueue_failed_redispatched: int,
     summary: dict[str, Any],
+    *,
+    on_enqueued: Callable[[], Awaitable[None]] | None = None,
 ) -> int:
     """Re-dispatch the repaired run through ``dispatch_run``; gate on the outcome.
 
@@ -12068,6 +12109,8 @@ async def _re_dispatch_reconciled_run(
             job_type,
             new_job_id,
         )
+        if on_enqueued is not None:
+            await on_enqueued()
     elif outcome == "deferred":
         # Still capacity-blocked: dispatch_run re-checked the pipeline + org
         # run concurrency limits in one transaction and deferred without
@@ -12680,7 +12723,6 @@ async def _reconcile_resume_identity_arm(
                 row.id,
             )
             return enqueue_failed_redispatched
-        await _record_lost_resume_requeued_audit(row, org_id)
         _log.info(
             "dispatcher_reconcile.unowned_node_started_redispatched run=%s org=%s dispatcher=%s dispatch_phase=%s — lost worker identity recovered via resume_run",
             row.id,
@@ -12699,6 +12741,7 @@ async def _reconcile_resume_identity_arm(
             is_enqueue_failed,
             enqueue_failed_redispatched,
             summary,
+            on_enqueued=lambda: _record_lost_resume_requeued_audit(row, org_id),
         )
 
     # FAR-1728 — guardrail-override resume self-heal (mirror of the F6a leg).
@@ -12898,12 +12941,15 @@ async def _reconcile_retry_budget_gate(
     if is_execute_execution:
         from farna.lost_run_policy import WORKER_LOST_ERROR_CODE, lost_run_should_requeue
 
-        if row.status == "pending" and getattr(row, "error_code", None) == WORKER_LOST_ERROR_CODE:
+        if _is_lost_run_pending_marker_row(row):
+            is_legacy_marker = getattr(row, "error_code", None) != WORKER_LOST_ERROR_CODE
             if lost_run_should_requeue(
                 getattr(row, "lost_run_policy", None),
                 getattr(row, "lost_run_requeue_limit", None),
                 getattr(row, "claim_count", None),
             ):
+                if is_legacy_marker:
+                    await _normalize_legacy_lost_pending_marker(session, row)
                 return None
             if await _fail_lost_run_policy_bound_run(session, org_id, row):
                 summary["lost_run_policy_failed"] = summary.get("lost_run_policy_failed", 0) + 1

@@ -205,17 +205,15 @@ async def test_fresh_node_started_row_is_not_terminalized() -> None:
 
 @pytest.mark.asyncio
 async def test_control_fresh_still_nodeless_row_is_terminalized() -> None:
-    """Control: the fresh row is still pre-node AND at the retry-budget
-    boundary, so the terminal-fail proceeds.
+    """Control: the fresh row is still pre-node AND past the fixture's
+    lost-run requeue limit, so the terminal-fail proceeds.
 
-    FAR-2076: the budget is measured on the durable
-    ``execution_attempt_count``, not ``claim_count``. ``claim_count=5`` here is
-    five executed nodeless attempts, so ``execution_attempt_count`` defaults to
-    5 — past the default ``SAQ_NODELESS_REDISPATCH_BUDGET`` (4). Below that
-    boundary the row is re-dispatched instead (see
+    The fixture row has requeue policy with lost_run_requeue_limit 4 and
+    claim_count 5, so the lost-run policy refuses another re-dispatch. Below
+    that limit the row is re-dispatched instead (see
     ``test_control_fresh_still_nodeless_row_with_budget_is_redispatched``);
     this test proves the guard discriminates on the FRESH phase and that the
-    fresh, budget-exhausted row still terminalises."""
+    fresh, over-limit row still terminalises."""
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(ch, "get_settings", _settings)
     try:

@@ -367,6 +367,20 @@ class TestHandlerRecoversByCheckpointResume:
         assert summary["repaired"] == 1
         assert summary["node_started_executor_lost"] == 0
 
+    async def test_unowned_resume_requeue_audit_only_fires_when_enqueued(self, monkeypatch: Any) -> None:
+        row = _unowned_row(uuid.uuid4())
+        with patch.object(ch, "_record_lost_resume_requeued_audit", new_callable=AsyncMock) as audit:
+            summary, reenqueue, _session = await _run_reconcile(
+                monkeypatch,
+                [row],
+                dispatch_result=("deferred", None),
+            )
+
+        reenqueue.assert_awaited_once()
+        audit.assert_not_awaited()
+        assert summary["capacity_deferred"] >= 1
+        assert summary["repaired"] == 0
+
     async def test_policy_fail_terminal_fails_an_unowned_node_started_row(self, monkeypatch: Any) -> None:
         row = _unowned_row(uuid.uuid4())
         row.lost_run_policy = "fail"

@@ -8,6 +8,7 @@ import { nextTick } from 'vue'
 const state = vi.hoisted(() => ({
   pipeline: {} as Record<string, unknown>,
   orgRole: 'admin' as string | null,
+  pipelineNull: false,
 }))
 
 vi.mock('../composables/useApi', async () =>
@@ -20,7 +21,7 @@ vi.mock('../composables/useCurrentUser', async () =>
 
 vi.mock('../lib/api/client', async () =>
   (await import('./helpers/pipelineEditorViewApi')).apiClientMock({
-    pipeline: () => ({ data: { ...state.pipeline }, error: undefined }),
+    pipeline: () => ({ data: state.pipelineNull ? null : { ...state.pipeline }, error: undefined }),
   }),
 )
 
@@ -80,6 +81,7 @@ beforeEach(() => {
   useApiFns.post.mockResolvedValue({})
   state.pipeline = defaultPipeline()
   state.orgRole = 'admin'
+  state.pipelineNull = false
   setPipelineEditorRoute()
 })
 
@@ -173,6 +175,67 @@ describe('PipelineEditorView - per-pipeline lost-run policy', () => {
     await flushPromises()
 
     expect(lostRunPatchBodies()).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('keeps the saved policy and limit after Cancel and resyncs to them on a later failure', async () => {
+    const wrapper = await mountEditor()
+    await choosePolicy(wrapper, 'requeue')
+    await wrapper.find(LIMIT_INPUT).setValue('3')
+    await wrapper.find(ACK_CHECKBOX).setValue(true)
+    await wrapper.find(SAVE_BUTTON).trigger('click')
+    await flushPromises()
+    expect(lostRunPatchBodies()).toEqual([{ lost_run_policy: 'requeue', lost_run_requeue_limit: 3 }])
+
+    await wrapper.find(CANCEL_BUTTON).trigger('click')
+    await flushPromises()
+    expect(policySelect(wrapper).props('modelValue')).toBe('requeue')
+    expect((wrapper.find(LIMIT_INPUT).element as HTMLInputElement).value).toBe('3')
+
+    vi.mocked(api.PATCH).mockImplementationOnce(() => Promise.reject(new Error('saved_policy_rejected')))
+    await wrapper.find(ACK_CHECKBOX).setValue(true)
+    await wrapper.find(SAVE_BUTTON).trigger('click')
+    await flushPromises()
+    expect(wrapper.find(SAVE_ERROR).text()).toContain('saved_policy_rejected')
+    expect(policySelect(wrapper).props('modelValue')).toBe('requeue')
+    expect((wrapper.find(LIMIT_INPUT).element as HTMLInputElement).value).toBe('3')
+    wrapper.unmount()
+  })
+
+  it('saves the fail policy even when the disabled limit input holds a stale out-of-range value', async () => {
+    state.pipeline.lost_run_policy = 'requeue'
+    state.pipeline.lost_run_requeue_limit = 2
+    const wrapper = await mountEditor()
+    await wrapper.find(LIMIT_INPUT).setValue('9')
+    await choosePolicy(wrapper, 'fail')
+    await wrapper.find(SAVE_BUTTON).trigger('click')
+    await flushPromises()
+
+    expect(lostRunPatchBodies()).toEqual([{ lost_run_policy: 'fail', lost_run_requeue_limit: 2 }])
+    expect(wrapper.find(SAVE_ERROR).exists()).toBe(false)
+    expect((wrapper.find(LIMIT_INPUT).element as HTMLInputElement).value).toBe('2')
+    wrapper.unmount()
+  })
+
+  it('uses the default limit for a fail-policy save when the stored limit is invalid', async () => {
+    state.pipeline.lost_run_policy = 'requeue'
+    state.pipeline.lost_run_requeue_limit = 9
+    const wrapper = await mountEditor()
+    await choosePolicy(wrapper, 'fail')
+    await wrapper.find(SAVE_BUTTON).trigger('click')
+    await flushPromises()
+
+    expect(lostRunPatchBodies()).toEqual([{ lost_run_policy: 'fail', lost_run_requeue_limit: 1 }])
+    wrapper.unmount()
+  })
+
+  it('saves the lost-run policy before the local pipeline record has loaded', async () => {
+    state.pipelineNull = true
+    const wrapper = await mountEditor()
+    await wrapper.find(SAVE_BUTTON).trigger('click')
+    await flushPromises()
+
+    expect(lostRunPatchBodies()).toEqual([{ lost_run_policy: 'fail', lost_run_requeue_limit: 1 }])
     wrapper.unmount()
   })
 

@@ -599,9 +599,10 @@ class TestReconcilePredicateMatrix:
         output after the nodeless window) is now RE-DISPATCHED (not terminal-failed):
         a nodeless zombie executed ZERO nodes, so re-dispatch is safe and recovers
         the run instead of permanently losing it. With no retry_policy, the
-        configurable budget (SAQ_NODELESS_REDISPATCH_BUDGET, default 4) applies
-        and claim_count == 1 is within it. dispatched_at is NULL (never
-        dispatched) so the re-dispatch throttle does not suppress it."""
+        pipeline lost-run policy applies: fixture policy is requeue with
+        lost_run_requeue_limit 4, and claim_count == 1 is within it.
+        dispatched_at is NULL (never dispatched) so the re-dispatch throttle
+        does not suppress it."""
         summary, reenqueue, ingest, _, _, session = await _run_reconcile(
             monkeypatch,
             [_run_row(RUN_RUNNING, "running", stale=False, nodeless=True, dispatched=False)],
@@ -617,12 +618,11 @@ class TestReconcilePredicateMatrix:
         session.record_facts.assert_not_awaited()
 
     async def test_running_nodeless_budget_exhausted_terminal_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Without a retry_policy, re-dispatch is bounded by the configurable
-        nodeless budget (SAQ_NODELESS_REDISPATCH_BUDGET, default 4 since
-        FAR-812). Once
-        claim_count has advanced past the budget (already re-dispatched), the
-        run is terminal-failed so it is never left dangling in a re-dispatch loop.
-        FAR-714: the terminal-fail now also ingests the
+        """Without a retry_policy, re-dispatch is bounded by the pipeline
+        lost-run policy: the fixture is requeue with lost_run_requeue_limit 4.
+        Once claim_count has advanced past that limit (already re-dispatched),
+        the run is terminal-failed so it is never left dangling in a
+        re-dispatch loop. FAR-714: the terminal-fail now also ingests the
         claimed-but-never-dispatched error event (alert surface)."""
         summary, reenqueue, ingest, _, _, session = await _run_reconcile(
             monkeypatch,
@@ -1005,10 +1005,10 @@ class TestNodelessZombiePredicateCompiled:
 
 
 class TestNodelessRedispatchBudget:
-    """FAR-509 + FAR-733 + FAR-812 + FAR-2076: the policy-less nodeless
-    re-dispatch budget is configurable via SAQ_NODELESS_REDISPATCH_BUDGET
-    (default 4 since FAR-812). Direct unit checks of
-    ``_should_redispatch_nodeless`` — the retry-policy taxonomy.
+    """FAR-509 + FAR-733 + FAR-1626 + FAR-2076: direct unit checks of
+    ``_should_redispatch_nodeless`` — the retry-policy taxonomy. When no
+    non-empty retry_policy applies, the per-pipeline lost-run policy decides:
+    the test fixture defaults to requeue with lost_run_requeue_limit 4.
     FAR-649: an ABSENT ``on`` (key missing or null) with a valid budget > 0 is
     ALL-events coverage (stall included) — the POLICY budget applies.
     FAR-733: when a stall-covered policy exists, the decision consults the
@@ -1016,10 +1016,10 @@ class TestNodelessRedispatchBudget:
     in-execute path and watchdog kills use).
     FAR-2076: ANY non-empty policy is a budget and uses the SHARED
     ``1 + max_retries`` ceiling; only an ABSENT policy / non-dict / the empty
-    ``{}`` column default reaches the configurable default. The 6-row
+    ``{}`` column default reaches the lost-run policy. The 6-row
     characterization matrix:
 
-      1. ``{}``                                        -> budget-default
+      1. ``{}``                                        -> lost-run policy (fixture requeue limit 4)
       2. ``{on: [], max_retries: N}``                  -> shared policy ceiling (1 + N)
       3. ``{max_retries: N}`` (absent on)              -> policy budget (FAR-649/FAR-733)
       4. non-empty ``on`` without "stall"              -> terminal-fail (False)
@@ -1041,35 +1041,35 @@ class TestNodelessRedispatchBudget:
 
     def test_policy_less_first_claim_redispatched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """claim_count=1 (the initial claim, never re-dispatched) is within the
-        default budget — re-dispatch."""
+        fixture lost-run requeue limit — re-dispatch."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(1)) is True
 
     def test_policy_less_second_claim_within_default_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Default budget 4: claim_count=2 is still re-dispatched (one
-        re-dispatch after the original claim)."""
+        """Fixture lost_run_requeue_limit 4: claim_count=2 is still
+        re-dispatched (one re-dispatch after the original claim)."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(2)) is True
 
     def test_policy_less_budget_exhausted_terminal_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Default budget 4: claim_count=5 has exhausted the budget — the
-        backstop terminal-fail applies."""
+        """Fixture lost_run_requeue_limit 4: claim_count=5 has exhausted the
+        limit — the backstop terminal-fail applies."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(5)) is False
 
     def test_policy_less_raised_default_keeps_third_and_fourth_claim_alive(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """FAR-812 regression: under the raised default budget (4, was 2), a
-        nodeless zombie on its THIRD claim (claim_count=3) and FOURTH claim
-        (claim_count=4) is re-dispatched — the pre-FAR-812 default of 2 would
-        have terminal-failed the third claim, losing a task that executed zero
-        nodes during a transient dispatch wobble."""
+        """With fixture policy requeue and lost_run_requeue_limit 4, a nodeless
+        zombie on its THIRD claim (claim_count=3) and FOURTH claim
+        (claim_count=4) is re-dispatched; a task that executed zero nodes
+        during a transient dispatch wobble is not lost."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(3)) is True
         assert ch._should_redispatch_nodeless(self._row(4)) is True
 
     def test_policy_less_claim_at_raised_budget_redispatched(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Boundary: claim_count == budget (4) is still within the raised
-        default — the budget is an INCLUSIVE upper bound on re-dispatch."""
+        """Boundary: claim_count == lost_run_requeue_limit (4) is still within
+        the fixture policy bound — the limit is an INCLUSIVE upper bound on
+        re-dispatch."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(4)) is True
 
@@ -1081,7 +1081,7 @@ class TestNodelessRedispatchBudget:
 
     def test_stall_retry_policy_honors_max_retries(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """FAR-733 + FAR-2076: a policy covering 'stall' honors its OWN
-        max_retries budget, not the global nodeless budget. The attempt count
+        max_retries budget, not the lost-run policy bound. The attempt count
         is the durable ``execution_attempt_count``, so with max_retries=2 (a
         ceiling of 3 executions) a zombie from execution 2 may be
         re-dispatched (2 <= 2) and one from execution 3 may not (3 > 2 — it
@@ -1093,15 +1093,15 @@ class TestNodelessRedispatchBudget:
 
     def test_non_stall_policy_never_redispatches(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A policy whose `on` NAMES events but WITHOUT 'stall' is terminal-failed
-        regardless of claim_count or the configured budget."""
+        regardless of claim_count or the lost-run policy bound."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(1, retry_policy={"on": ["ci_failure"], "max_retries": 5})) is False
 
     def test_empty_policy_treated_as_policy_less(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """An empty dict policy (the column default) is treated as policy-less:
-        the configurable budget applies. The raised FAR-812 default keeps the
+        the fixture lost-run policy (requeue limit 4) applies. It keeps the
         list (row 2), field (row 3) and release (row 4) claims alive; only a
-        claim past the budget (row 5) terminal-fails."""
+        claim past the limit (row 5) terminal-fails."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(2, retry_policy={})) is True
         assert ch._should_redispatch_nodeless(self._row(3, retry_policy={})) is True
@@ -1113,9 +1113,10 @@ class TestNodelessRedispatchBudget:
         explicit empty ``on`` and ``max_retries: 0``
         (``{on: [], max_retries: 0, backoff_schedule: {...}}``). A saveable
         policy authorises exactly ONE execution (the shared ``1 + max_retries``
-        ceiling), NOT the configurable four-retry default: every re-dispatch of
-        a nodeless zombie (consumed >= 1) is past that ceiling, so the row is
-        terminal-failed rather than executed up to five times."""
+        ceiling), NOT the fixture lost-run requeue limit 4: every re-dispatch
+        of a nodeless zombie (consumed >= 1) is past that ceiling, so the row
+        is terminal-failed rather than re-dispatched up to the lost-run
+        limit."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         noop_save = {"on": [], "max_retries": 0, "backoff_schedule": {"delay_seconds": 45, "multiplier": 2.0}}
         assert ch._should_redispatch_nodeless(self._row(2, retry_policy=noop_save)) is False
@@ -1128,8 +1129,8 @@ class TestNodelessRedispatchBudget:
         default pin): an ABSENT `on` key with a valid budget > 0 is now ALL-
         events coverage (stall included), so the POLICY budget applies —
         terminal-fail once the adjusted attempt count exceeds max_retries, NOT
-        the budget-default.  The attempt count is the durable execution count
-        (FAR-2076)."""
+        the lost-run policy bound.  The attempt count is the durable execution
+        count (FAR-2076)."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(3, retry_policy={"max_retries": 3})) is True
         assert ch._should_redispatch_nodeless(self._row(4, retry_policy={"max_retries": 3})) is False

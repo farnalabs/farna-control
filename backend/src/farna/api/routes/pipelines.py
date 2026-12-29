@@ -76,6 +76,7 @@ from farna.api.team_scope import (
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import (
+    PIPELINE_CREATE_PERMISSION,
     PermissionDenied,
     assert_org_role,
     grants_and_role,
@@ -227,7 +228,7 @@ _CODE_PIPELINE_LIST = "pipeline.list"
 _CODE_ROUTES_PIPELINES = "routes.pipelines"
 _CODE_PIPELINE_GRAPH_UPDATE = "pipeline.graph.update"
 _CODE_PIPELINE_UPDATE = "pipeline.update"
-_CODE_PIPELINE_CREATE = "pipeline.create"
+_CODE_PIPELINE_CREATE = PIPELINE_CREATE_PERMISSION
 
 _MSG_NOT_TEAM_MEMBER = "Not a member of the team that owns this resource"
 _MSG_NODE_NOT_FOUND = "Node not found"
@@ -6051,7 +6052,7 @@ async def clone_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineCloneRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: TenantPrincipal = require_permission(_CODE_PIPELINE_CREATE),
+    principal: TenantPrincipal = require_permission("pipeline.create"),
     # FAR-1276: parity + defence-in-depth with the sibling mutations (update /
     # replace-graph / convert-to-agent / revert-to-manual) - the request-time
     # membership-or-admin gate, then the in-txn re-check inside
@@ -6214,7 +6215,7 @@ async def save_as_composite_endpoint(
     pipeline_id: uuid.UUID,
     req: SaveAsCompositeRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission(_CODE_PIPELINE_CREATE)],
+    principal: Annotated[TenantPrincipal, require_permission("pipeline.create")],
     _: Annotated[
         TenantPrincipal,
         require_team_membership_or_admin(resolve_pipeline_team_scope),

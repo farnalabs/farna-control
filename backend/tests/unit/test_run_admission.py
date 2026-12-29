@@ -94,7 +94,7 @@ def _released_row() -> Any:
         id=RUN_ID,
         organisation_id=ORG_ID,
         pipeline_id=PIPELINE_ID,
-        claim_count=4,  # FAR-812: > HEARTBEAT_STALE_RETRY_BUDGET (3) -> terminal-fail
+        claim_count=4,  # beyond the fixture lost-run policy bound
     )
 
 

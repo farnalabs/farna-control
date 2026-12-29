@@ -130,6 +130,13 @@ export function usePipelineEditorPipelineSettings({
     lostRunPolicyAcknowledged.value = false
   }
 
+  function storedLostRunRequeueLimit(): number {
+    const stored = (pipeline.value as { lost_run_requeue_limit?: number | null } | null)?.lost_run_requeue_limit
+    return typeof stored === 'number' && Number.isInteger(stored) && stored >= LOST_RUN_REQUEUE_LIMIT_MIN && stored <= LOST_RUN_REQUEUE_LIMIT_MAX
+      ? stored
+      : LOST_RUN_REQUEUE_LIMIT_MIN
+  }
+
   function resetLostRunAcknowledgement() {
     lostRunPolicyAcknowledged.value = false
   }
@@ -143,8 +150,8 @@ export function usePipelineEditorPipelineSettings({
     if (!canUpdatePipeline.value) return
     const policy = lostRunPolicyInput.value === 'requeue' ? 'requeue' : 'fail'
     if (policy === 'requeue' && !lostRunPolicyAcknowledged.value) return
-    const parsedLimit = Number(lostRunRequeueLimitInput.value)
-    if (!Number.isInteger(parsedLimit) || parsedLimit < LOST_RUN_REQUEUE_LIMIT_MIN || parsedLimit > LOST_RUN_REQUEUE_LIMIT_MAX) {
+    const parsedLimit = policy === 'fail' ? storedLostRunRequeueLimit() : Number(lostRunRequeueLimitInput.value)
+    if (policy === 'requeue' && (!Number.isInteger(parsedLimit) || parsedLimit < LOST_RUN_REQUEUE_LIMIT_MIN || parsedLimit > LOST_RUN_REQUEUE_LIMIT_MAX)) {
       saveGraphError.value = t('views.PipelineEditorView.lost_run_requeue_limit_out_of_range', {
         min: LOST_RUN_REQUEUE_LIMIT_MIN,
         max: LOST_RUN_REQUEUE_LIMIT_MAX,
@@ -158,6 +165,11 @@ export function usePipelineEditorPipelineSettings({
         body: { lost_run_policy: policy, lost_run_requeue_limit: parsedLimit },
         signal,
       }))
+      if (pipeline.value) {
+        const stored = pipeline.value as { lost_run_policy?: string | null; lost_run_requeue_limit?: number | null }
+        stored.lost_run_policy = policy
+        stored.lost_run_requeue_limit = parsedLimit
+      }
       lostRunPolicyInput.value = policy
       lostRunRequeueLimitInput.value = parsedLimit
       lostRunPolicyAcknowledged.value = false

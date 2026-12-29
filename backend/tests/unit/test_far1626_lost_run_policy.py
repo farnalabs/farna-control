@@ -703,3 +703,83 @@ class TestLostPendingPolicyGateSkippedPaths:
         assert result == 0
         assert summary["skipped"] == 1
         assert not terminalized
+
+
+class TestLegacyLostPendingMarkers:
+    async def test_legacy_heartbeat_stale_pending_row_fails_as_worker_lost(self) -> None:
+        from farna.core import cron_helpers as ch
+
+        org_id = uuid.uuid4()
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            status="pending",
+            error_code="harness.heartbeat_stale",
+            error_detail="Slot reconciliation: heartbeat stale.",
+            claim_count=1,
+            dispatched_at=None,
+            lost_run_policy="fail",
+            lost_run_requeue_limit=1,
+            dispatcher="saq",
+            saq_job_id="job-legacy",
+        )
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+        summary: dict[str, object] = {"skipped": 0}
+        terminalized: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+        result = await ch._reconcile_retry_budget_gate(session, org_id, row, "execute_run", summary, terminalized, 0)
+
+        assert result == 0
+        assert summary["lost_run_policy_failed"] == 1
+        assert terminalized == [(row.id, org_id)]
+        params = session.execute.await_args.args[1]
+        assert params["code"] == "harness.worker_lost"
+        assert params["dotted_legacy"] == "harness.heartbeat_stale"
+        assert params["raw_legacy"] == "heartbeat_stale"
+        assert "dispatched_at IS NULL" in str(session.execute.await_args.args[0])
+
+    async def test_legacy_heartbeat_stale_pending_row_requeues_and_normalizes_marker(self) -> None:
+        from farna.core import cron_helpers as ch
+
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            status="pending",
+            error_code="harness.heartbeat_stale",
+            claim_count=1,
+            dispatched_at=None,
+            lost_run_policy="requeue",
+            lost_run_requeue_limit=2,
+        )
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+        summary: dict[str, object] = {"skipped": 0}
+        terminalized: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+        result = await ch._reconcile_retry_budget_gate(session, uuid.uuid4(), row, "execute_run", summary, terminalized, 0)
+
+        assert result is None
+        assert not terminalized
+        session.execute.assert_awaited_once()
+        stmt = session.execute.await_args.args[0]
+        params = session.execute.await_args.args[1]
+        assert "UPDATE runs SET error_code" in str(stmt)
+        assert params["worker_code"] == "harness.worker_lost"
+
+    def test_pending_marker_requires_unclaimed_or_unset_dispatch_for_legacy_codes(self) -> None:
+        import farna.core.cron_helpers as ch
+
+        base = SimpleNamespace(status="pending", error_code="harness.heartbeat_stale", claim_count=1, dispatched_at=None)
+        assert ch._is_lost_run_pending_marker_row(base) is True
+        base.dispatched_at = object()
+        assert ch._is_lost_run_pending_marker_row(base) is False
+        base.dispatched_at = None
+        base.claim_count = 0
+        assert ch._is_lost_run_pending_marker_row(base) is False
+        base.claim_count = 1
+        base.error_code = "harness.worker_lost"
+        base.dispatched_at = object()
+        assert ch._is_lost_run_pending_marker_row(base) is True
+        base.status = "running"
+        assert ch._is_lost_run_pending_marker_row(base) is False

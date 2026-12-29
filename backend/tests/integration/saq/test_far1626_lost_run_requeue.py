@@ -193,3 +193,33 @@ async def test_pending_lost_marker_at_bound_terminal_fails_as_worker_lost_with_a
     assert any(entry["event_type"] == "run.worker_lost" for entry in history)
     assert history[-1]["action"] == "failed"
     assert history[-1]["claim_count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_pre_upgrade_heartbeat_stale_pending_marker_fails_as_worker_lost(
+    saq_settings_env: str,
+    db_engine: Any,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    run_id = await _seed_lost_pipeline_run(
+        db_engine,
+        test_org,
+        test_user,
+        policy="fail",
+        limit=1,
+        status="pending",
+        claim_count=1,
+        error_code="harness.heartbeat_stale",
+        error_detail="Slot reconciliation: heartbeat stale.",
+    )
+    async with db_engine.begin() as conn:
+        await conn.execute(text("UPDATE runs SET dispatched_at = NULL WHERE id=:rid"), {"rid": str(run_id)})
+
+    await ch.dispatcher_reconcile()
+
+    final = await _run_row(db_engine, run_id)
+    assert final.status == "failed"
+    assert final.error_code == "harness.worker_lost"
+    assert "lost_run_policy=fail" in str(final.error_detail)
+    assert "terminal-failed without re-dispatch" in str(final.error_detail)

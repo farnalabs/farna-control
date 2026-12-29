@@ -73,6 +73,8 @@ SNIPPET_LIST_PERMISSION = "snippet.list"
 SNIPPET_MANAGE_PERMISSION = "snippet.manage"
 RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
 
+PIPELINE_CREATE_PERMISSION = "pipeline.create"
+
 PERMISSIONS: dict[str, str] = {
     # pipelines
     "pipeline.create": "operator",
