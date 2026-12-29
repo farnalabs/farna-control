@@ -1731,6 +1731,17 @@ async def _create_or_reuse_pr(
             records=records,
             trail=trail,
         )
+    except CodeSourceError as exc:
+        return _publish_failure_result(
+            summary="pull request lookup failed; the branch and change are preserved",
+            refusal_reason=f"pr_lookup_failed:{_error_code(exc)}",
+            proposal=proposal,
+            observed=observed,
+            input_sha256=input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+        )
     if existing_pr is not None:
         return _existing_pr_result(
             existing_pr=existing_pr,
@@ -2121,6 +2132,8 @@ async def _existing_pr_recovery(
         existing = await _find_existing_open_pr(adapter, branch=branch, request=request)
     except ConnectorPermissionError as exc:
         raise FindFixError("the selected connector does not permit listing pull requests", error_code="find_fix.connector_forbidden") from exc
+    except CodeSourceError as exc:
+        raise FindFixError(f"could not list open pull requests: {exc}", error_code="find_fix.connector_unavailable") from exc
     if existing is None:
         return None
     trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": recovery_input_sha256})
@@ -2247,21 +2260,36 @@ async def _deliver_recorded_branch(
     trail.add(AuditEventType.CHANGED_PATHS, {"changed_paths": list(changed_files)})
     _audit_workspace(trail, "recorded_branch_publish_recovery")
     marker = f"<!-- {MARKER_PREFIX}{keys['pr']} -->"
-    return await _publish_forge_change(
-        adapter,
-        request=request,
-        branch=branch,
-        proposal=proposal,
-        changes=proposal.changes,
-        changed_files=changed_files,
-        commit_sha=branch_record.identifier or "",
-        marker=marker,
-        keys=keys,
-        records=records,
-        observed=observed,
-        trail=trail,
-        input_sha256=effective_input_sha256,
-    )
+    remaining = budget.remaining_seconds()
+    try:
+        return await asyncio.wait_for(
+            _publish_forge_change(
+                adapter,
+                request=request,
+                branch=branch,
+                proposal=proposal,
+                changes=proposal.changes,
+                changed_files=changed_files,
+                commit_sha=branch_record.identifier or "",
+                marker=marker,
+                keys=keys,
+                records=records,
+                observed=observed,
+                trail=trail,
+                input_sha256=effective_input_sha256,
+            ),
+            timeout=remaining,
+        )
+    except TimeoutError:
+        return _budget_exhausted_outcome(
+            observed=observed,
+            agent_reported=agent_reported,
+            input_sha256=effective_input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+            budget=budget,
+        )
 
 
 async def _commit_verified_change(
@@ -2278,16 +2306,54 @@ async def _commit_verified_change(
     return commit.commit_sha
 
 
+def _budget_exhausted_outcome(
+    *,
+    observed: dict[str, Any],
+    agent_reported: dict[str, str],
+    input_sha256: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    trail: _AuditTrail,
+    budget: _BudgetTracker,
+) -> FindFixOutcome:
+    budget.mark_timed_out()
+    observed["budget"] = budget.snapshot()
+    trail.add(AuditEventType.REFUSAL, {"refusal_reason": FAILURE_BUDGET_EXCEEDED})
+    return _failure_outcome(
+        status=STATUS_FAILED,
+        summary=_verification_failure_summary(FAILURE_BUDGET_EXCEEDED),
+        observed=observed,
+        agent_reported=agent_reported,
+        input_sha256=input_sha256,
+        operation_key=keys["run"],
+        records=records,
+        trail=trail,
+        failure_code=FAILURE_BUDGET_EXCEEDED,
+    )
+
+
 async def _preserve_failed_attempt(
     sandbox: FindFixSandbox,
     *,
+    request: FindFixInput,
     proposal: FindFixProposal,
     observed: dict[str, Any],
     trail: _AuditTrail,
 ) -> None:
-    raw_changed = await _raw_changed_files(sandbox)
-    changed = [path for path in raw_changed if is_repo_relative_path(path) and not is_generated_artifact(path)]
-    observed["changed_files"] = changed
+    allowed = {change.path for change in proposal.changes}
+    raw_changed = [path for path in await _raw_changed_files(sandbox) if is_repo_relative_path(path) and not is_generated_artifact(path)]
+    unexpected = [path for path in raw_changed if path not in allowed]
+    if unexpected:
+        revert = getattr(sandbox, "revert_unexpected_changes", None)
+        if callable(revert):
+            await revert(sorted(allowed))
+            raw_changed = [path for path in await _raw_changed_files(sandbox) if is_repo_relative_path(path) and not is_generated_artifact(path)]
+            unexpected = [path for path in raw_changed if path not in allowed]
+        if unexpected:
+            observed["changed_files"] = [path for path in raw_changed if path in allowed]
+            return
+    changed = [path for path in raw_changed if path in allowed]
+    observed["changed_files"] = list(_validate_observed_changed_paths(changed, request)) if changed else []
     if not changed:
         return
     message = f"Find and fix failed attempt: {_sanitise_message(proposal.defect.summary if proposal.defect else proposal.summary, 80)}"
@@ -2329,7 +2395,7 @@ async def _deliver_verified_change(
     if not verified:
         code = failure_code or FAILURE_VERIFICATION_FAILED
         trail.add(AuditEventType.REFUSAL, {"refusal_reason": code})
-        await _preserve_failed_attempt(sandbox, proposal=proposal, observed=observed, trail=trail)
+        await _preserve_failed_attempt(sandbox, request=request, proposal=proposal, observed=observed, trail=trail)
         observed["budget"] = budget.snapshot()
         return _failure_outcome(
             status=STATUS_FAILED,
@@ -2342,12 +2408,21 @@ async def _deliver_verified_change(
             trail=trail,
             failure_code=code,
         )
-    for change in proposal.changes:
-        await sandbox.write_file(change.path, change.content)
-    changed_files = await _verify_observed_changes(sandbox, request=request, proposal=proposal)
-    observed["changed_files"] = list(changed_files)
-    trail.add(AuditEventType.CHANGED_PATHS, {"changed_paths": list(changed_files)})
-    commit_sha = await _commit_verified_change(sandbox, proposal=proposal, observed=observed, trail=trail)
+    try:
+        for change in proposal.changes:
+            await sandbox.write_file(change.path, change.content)
+        changed_files = await _verify_observed_changes(sandbox, request=request, proposal=proposal)
+        observed["changed_files"] = list(changed_files)
+        trail.add(AuditEventType.CHANGED_PATHS, {"changed_paths": list(changed_files)})
+        commit_sha = await _commit_verified_change(sandbox, proposal=proposal, observed=observed, trail=trail)
+    except (FindFixError, BranchSafetyError) as exc:
+        try:
+            await _preserve_failed_attempt(sandbox, request=request, proposal=proposal, observed=observed, trail=trail)
+        except (FindFixError, BranchSafetyError) as preserve_exc:
+            if preserve_exc.outcome is None:
+                preserve_exc.outcome = exc.outcome
+            raise preserve_exc from exc
+        raise
     marker = f"<!-- {MARKER_PREFIX}{keys['pr']} -->"
     if provider is CodeSourceProvider.LOCAL:
         _audit_workspace(trail, "local_branch_only")
@@ -2363,21 +2438,36 @@ async def _deliver_verified_change(
             trail=trail,
         )
     observed["budget"] = budget.snapshot()
-    return await _publish_forge_change(
-        adapter,
-        request=request,
-        branch=branch,
-        proposal=proposal,
-        changes=proposal.changes,
-        changed_files=changed_files,
-        commit_sha=commit_sha,
-        marker=marker,
-        keys=keys,
-        records=records,
-        observed=observed,
-        trail=trail,
-        input_sha256=context.input_sha256,
-    )
+    remaining = budget.remaining_seconds()
+    try:
+        return await asyncio.wait_for(
+            _publish_forge_change(
+                adapter,
+                request=request,
+                branch=branch,
+                proposal=proposal,
+                changes=proposal.changes,
+                changed_files=changed_files,
+                commit_sha=commit_sha,
+                marker=marker,
+                keys=keys,
+                records=records,
+                observed=observed,
+                trail=trail,
+                input_sha256=context.input_sha256,
+            ),
+            timeout=remaining,
+        )
+    except TimeoutError:
+        return _budget_exhausted_outcome(
+            observed=observed,
+            agent_reported=agent_reported,
+            input_sha256=context.input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+            budget=budget,
+        )
 
 
 async def execute_find_and_fix_job(
@@ -2418,25 +2508,30 @@ async def execute_find_and_fix_job(
             failure_code=FAILURE_BUDGET_EXCEEDED,
         )
 
-    recovery = await _existing_pr_recovery(
-        adapter,
-        request=request,
-        provider=provider,
-        branch=branch,
-        records=current_records,
-        observed=observed,
-        trail=trail,
-        keys=keys,
-        branch_record=branch_record,
-        stored_input_sha256=stored_input_sha256,
-        stored_agent_reported=stored_agent_reported,
-    )
+    remaining = budget.remaining_seconds()
+    try:
+        recovery = await asyncio.wait_for(
+            _existing_pr_recovery(
+                adapter,
+                request=request,
+                provider=provider,
+                branch=branch,
+                records=current_records,
+                observed=observed,
+                trail=trail,
+                keys=keys,
+                branch_record=branch_record,
+                stored_input_sha256=stored_input_sha256,
+                stored_agent_reported=stored_agent_reported,
+            ),
+            timeout=remaining,
+        )
+    except TimeoutError:
+        budget.mark_timed_out()
+        return _budget_failure(_request_hash(request))
     if recovery is not None:
         return recovery
     remaining = budget.remaining_seconds()
-    if remaining <= 0:
-        budget.mark_timed_out()
-        return _budget_failure(_request_hash(request))
     try:
         context = await asyncio.wait_for(collect_find_fix_context(adapter, request), timeout=remaining)
     except TimeoutError:
@@ -2446,16 +2541,16 @@ async def execute_find_and_fix_job(
     trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": context.input_sha256})
     if budget.exceeded():
         return _budget_failure(context.input_sha256)
-    try:
-        raw_proposal = await _run_agent(run_agent, context, budget)
-    except TimeoutError:
-        budget.mark_timed_out()
-        return _budget_failure(context.input_sha256)
-    observed["model_usage"] = budget.agent_usage_snapshot()
-    if budget.exceeded():
-        return _budget_failure(context.input_sha256)
     agent_reported: dict[str, str] = {}
     try:
+        try:
+            raw_proposal = await _run_agent(run_agent, context, budget)
+        except TimeoutError:
+            budget.mark_timed_out()
+            return _budget_failure(context.input_sha256)
+        observed["model_usage"] = budget.agent_usage_snapshot()
+        if budget.exceeded():
+            return _budget_failure(context.input_sha256)
         proposal = validate_find_fix_proposal(raw_proposal)
         agent_reported = _agent_report(proposal)
         if not proposal.found:
@@ -2531,6 +2626,23 @@ async def execute_find_and_fix_job(
             failure_code=failure_code,
         )
         exc.outcome = failed_outcome
+        raise
+    except Exception as exc:
+        from farna.core.pipeline_engine.error_codes import exception_error_code
+
+        observed["budget"] = budget.snapshot()
+        failed_outcome = _failure_outcome(
+            status=STATUS_FAILED,
+            summary=redact_secrets(str(exc)) or "find-and-fix agent failed",
+            observed=observed,
+            agent_reported=agent_reported,
+            input_sha256=context.input_sha256,
+            operation_key=keys["run"],
+            records=current_records,
+            trail=trail,
+            failure_code=exception_error_code(exc),
+        )
+        vars(exc)["outcome"] = failed_outcome
         raise
 
 

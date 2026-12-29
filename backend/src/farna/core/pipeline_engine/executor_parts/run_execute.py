@@ -1284,6 +1284,7 @@ class RunExecuteMixin(_ExecutorHost):
             pipeline_owner_team_id=getattr(pipeline, "owner_team_id", None),
             max_duration_seconds=getattr(pipeline, "max_duration_seconds", None),
             token_budget=getattr(pipeline, "token_budget", None),
+            pipeline_node_timeout_seconds=getattr(pipeline, "node_timeout_seconds", None),
         )
         if onboarding_run is not None:
             clear_run_binding_snapshot()
@@ -1365,6 +1366,7 @@ class RunExecuteMixin(_ExecutorHost):
         pipeline_owner_team_id: uuid.UUID | None = None,
         max_duration_seconds: int | None = None,
         token_budget: int | None = None,
+        pipeline_node_timeout_seconds: int | None = None,
     ) -> Run | None:
         from farna.core.check_engine import CheckBlockedError
         from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
@@ -1386,6 +1388,7 @@ class RunExecuteMixin(_ExecutorHost):
         error_code: str | None = None
         error_detail: str | None = None
         node_lifecycle_started = False
+        outcome_for_checks: Any | None = None
         progress = getattr(self, "on_first_progress", None)
         node_started = getattr(self, "on_node_started", None)
         node_completed = getattr(self, "on_node_completed", None)
@@ -1405,15 +1408,24 @@ class RunExecuteMixin(_ExecutorHost):
             policy = parse_onboarding_job_policy(raw_config)
             if policy is None or policy.job is not JobKind.FIND_AND_FIX:
                 return None
+            graph_nodes = [node for node in graph_json.get("nodes", []) if isinstance(node, dict)]
+            edges = graph_json.get("edges") or []
+            if len(graph_nodes) > 1 or edges:
+                raise FindFixError(
+                    "the onboarding job pipeline must contain a single node and no edges",
+                    error_code="find_fix.validation_failed",
+                )
             if callable(progress):
                 progress()
             if node_id is not None:
                 node_timeouts = getattr(self, "_node_timeouts", None)
                 if isinstance(node_timeouts, dict) and node_id not in node_timeouts:
                     configured_timeout = next(
-                        (node.get("timeout_seconds") for node in graph_json.get("nodes", []) if isinstance(node, dict) and str(node.get("id")) == node_id),
+                        (node.get("timeout_seconds") for node in graph_nodes if str(node.get("id")) == node_id),
                         None,
                     )
+                    if not (isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0):
+                        configured_timeout = pipeline_node_timeout_seconds
                     if isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0:
                         node_timeouts[node_id] = configured_timeout
                 if callable(node_started):
@@ -1433,7 +1445,79 @@ class RunExecuteMixin(_ExecutorHost):
                 token_budget=token_budget,
             )
             _record_outcome(outcome)
-            if node_id is not None and check_defs_by_node and check_defs_by_node.get(node_id):
+            outcome_for_checks = outcome
+            if outcome.status == STATUS_FAILED:
+                final_status = "failed"
+                error_code = outcome.failure_code or "find_fix.error"
+                error_detail = outcome.summary
+        except FindFixError as exc:
+            detail = sanitize_error_text(str(exc))
+            attached = getattr(exc, "outcome", None)
+            if attached is not None:
+                _record_outcome(attached)
+                outcome_for_checks = attached
+                error_code = attached.failure_code or exc.error_code
+            else:
+                error_code = exc.error_code
+            _log.error(
+                "pipeline.onboarding_job_failed",
+                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
+            )
+            final_status = "failed"
+            error_detail = detail
+        except BranchSafetyError as exc:
+            detail = sanitize_error_text(str(exc))
+            attached = getattr(exc, "outcome", None)
+            if attached is not None:
+                _record_outcome(attached)
+                outcome_for_checks = attached
+                error_code = attached.failure_code or "find_fix.branch_safety_refused"
+            else:
+                error_code = "find_fix.branch_safety_refused"
+            _log.warning(
+                "pipeline.onboarding_job_refused",
+                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
+            )
+            final_status = "failed"
+            error_detail = detail
+        except CredentialScopeError as exc:
+            detail = sanitize_error_text(str(exc))
+            attached = getattr(exc, "outcome", None)
+            if attached is not None:
+                _record_outcome(attached)
+                outcome_for_checks = attached
+                error_code = attached.failure_code or "find_fix.credential_scope_exceeded"
+            else:
+                error_code = "find_fix.credential_scope_exceeded"
+            _log.warning(
+                "pipeline.onboarding_job_refused",
+                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
+            )
+            final_status = "failed"
+            error_detail = detail
+        except Exception as exc:
+            detail = sanitize_error_text(str(exc))
+            attached = getattr(exc, "outcome", None)
+            if attached is not None:
+                _record_outcome(attached)
+                outcome_for_checks = attached
+                code = attached.failure_code or exception_error_code(exc)
+            else:
+                code = exception_error_code(exc)
+            _log.error(
+                "pipeline.onboarding_job_failed",
+                extra={
+                    "run_id": str(run_id),
+                    "error_code": code,
+                    "error_detail": detail,
+                    "exception_type": type(exc).__name__,
+                },
+            )
+            final_status = "failed"
+            error_code = code
+            error_detail = detail
+        if outcome_for_checks is not None and node_id is not None and check_defs_by_node and check_defs_by_node.get(node_id):
+            try:
                 ctx = _StreamContext(
                     node_ids=node_ids,
                     guard=None,
@@ -1452,76 +1536,15 @@ class RunExecuteMixin(_ExecutorHost):
                     output=completed_node_outputs[node_id],
                     ctx=ctx,
                 )
-            if outcome.status == STATUS_FAILED:
-                final_status = "failed"
-                error_code = outcome.failure_code or "find_fix.error"
-                error_detail = outcome.summary
-        except CheckBlockedError as exc:
-            detail = sanitize_error_text(str(exc))
-            _log.warning(
-                "pipeline.onboarding_job_check_blocked",
-                extra={"run_id": str(run_id), "error_code": "check.blocked", "error_detail": detail},
-            )
-            final_status = "check_failed"
-            error_code = "check.blocked"
-            error_detail = detail
-        except FindFixError as exc:
-            detail = sanitize_error_text(str(exc))
-            attached = getattr(exc, "outcome", None)
-            if attached is not None:
-                _record_outcome(attached)
-                error_code = attached.failure_code or exc.error_code
-            else:
-                error_code = exc.error_code
-            _log.error(
-                "pipeline.onboarding_job_failed",
-                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
-            )
-            final_status = "failed"
-            error_detail = detail
-        except BranchSafetyError as exc:
-            detail = sanitize_error_text(str(exc))
-            attached = getattr(exc, "outcome", None)
-            if attached is not None:
-                _record_outcome(attached)
-                error_code = attached.failure_code or "find_fix.branch_safety_refused"
-            else:
-                error_code = "find_fix.branch_safety_refused"
-            _log.warning(
-                "pipeline.onboarding_job_refused",
-                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
-            )
-            final_status = "failed"
-            error_detail = detail
-        except CredentialScopeError as exc:
-            detail = sanitize_error_text(str(exc))
-            attached = getattr(exc, "outcome", None)
-            if attached is not None:
-                _record_outcome(attached)
-                error_code = attached.failure_code or "find_fix.credential_scope_exceeded"
-            else:
-                error_code = "find_fix.credential_scope_exceeded"
-            _log.warning(
-                "pipeline.onboarding_job_refused",
-                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
-            )
-            final_status = "failed"
-            error_detail = detail
-        except Exception as exc:
-            detail = sanitize_error_text(str(exc))
-            code = exception_error_code(exc)
-            _log.error(
-                "pipeline.onboarding_job_failed",
-                extra={
-                    "run_id": str(run_id),
-                    "error_code": code,
-                    "error_detail": detail,
-                    "exception_type": type(exc).__name__,
-                },
-            )
-            final_status = "failed"
-            error_code = code
-            error_detail = detail
+            except CheckBlockedError as exc:
+                detail = sanitize_error_text(str(exc))
+                _log.warning(
+                    "pipeline.onboarding_job_check_blocked",
+                    extra={"run_id": str(run_id), "error_code": "check.blocked", "error_detail": detail},
+                )
+                final_status = "check_failed"
+                error_code = "check.blocked"
+                error_detail = detail
         if node_lifecycle_started and node_id is not None and callable(node_completed):
             completion = node_completed(node_id)
             if isawaitable(completion):

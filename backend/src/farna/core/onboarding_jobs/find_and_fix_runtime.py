@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -77,6 +78,8 @@ from farna.db.rls import set_rls_execution_context, set_rls_org
 _INPUT_SCHEMA_FIELDS = frozenset(FIND_FIX_INPUT_SCHEMA["properties"]) | {"run_id"}
 _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_GIT_CONFIG_BYTES = 1024 * 1024
+_MAX_METADATA_PATHS = 10000
+_MAX_METADATA_FILE_BYTES = 64 * 1024 * 1024
 _MAX_COMMAND_OUTPUT_BYTES = 4096
 _SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".cache"})
 _SOURCE_PRUNED_DIRS = _SNAPSHOT_PRUNED_DIRS | frozenset({"dist", "build", "coverage", "htmlcov"})
@@ -111,6 +114,73 @@ async def _reap_process(process: Any) -> None:
     await process.wait()
 
 
+def _git_command_env() -> dict[str, str]:
+    env = _scrubbed_command_env()
+    env.update(
+        {
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+    )
+    return env
+
+
+def _run_git_bounded(args: list[str], *, root: Path, env: dict[str, str], max_bytes: int, timeout_seconds: float) -> tuple[int, bytes, str, bool, bool]:
+    try:
+        process = subprocess.Popen(  # noqa: S603 - fixed read-only git argv, git resolved from PATH
+            args,
+            cwd=str(root),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise FindFixError(f"could not start git: {exc}", error_code="find_fix.git_failed") from exc
+    timed_out = threading.Event()
+
+    def _kill_for_timeout() -> None:
+        timed_out.set()
+        with contextlib.suppress(OSError):
+            process.kill()
+
+    timer = threading.Timer(timeout_seconds, _kill_for_timeout)
+    timer.daemon = True
+    timer.start()
+    chunks: list[bytes] = []
+    total = 0
+    truncated = False
+    stdout_pipe = cast(Any, process.stdout)
+    stderr_pipe = cast(Any, process.stderr)
+    try:
+        while total < max_bytes:
+            chunk = stdout_pipe.read(min(65536, max_bytes - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        truncated = total >= max_bytes
+        if truncated and process.poll() is None:
+            with contextlib.suppress(OSError):
+                process.kill()
+        try:
+            returncode = process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            truncated = True
+            with contextlib.suppress(OSError):
+                process.kill()
+            returncode = process.wait()
+        stderr = stderr_pipe.read(4096).decode("utf-8", errors="replace")
+        return returncode, b"".join(chunks), stderr, truncated, timed_out.is_set()
+    finally:
+        timer.cancel()
+        with contextlib.suppress(Exception):
+            stdout_pipe.close()
+        with contextlib.suppress(Exception):
+            stderr_pipe.close()
+
+
 class _LocalCodeSourceAdapter:
     provider = CodeSourceProvider.LOCAL
 
@@ -130,17 +200,6 @@ class _LocalCodeSourceAdapter:
         del repository, owner, cursor
         return await asyncio.to_thread(self._list_files_sync, subfolder, limit, ref)
 
-    def _git_env(self) -> dict[str, str]:
-        env = _scrubbed_command_env()
-        env.update(
-            {
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_TERMINAL_PROMPT": "0",
-            }
-        )
-        return env
-
     def _list_ref_files(self, ref: str, subfolder_rel: str, limit: int) -> CodeSourceList:
         try:
             assert_valid_ref_name(ref)
@@ -149,18 +208,22 @@ class _LocalCodeSourceAdapter:
         args = ["git", "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "-z", ref]
         if subfolder_rel:
             args.extend(["--", subfolder_rel])
-        completed = subprocess.run(  # noqa: S603 - fixed read-only git argv with validated ref
+        returncode, stdout, _stderr, truncated, timed_out = _run_git_bounded(
             args,
-            cwd=str(self._root),
-            env=self._git_env(),
-            capture_output=True,
-            timeout=_GIT_TIMEOUT_SECONDS,
-            check=False,
+            root=self._root,
+            env=_git_command_env(),
+            max_bytes=16 * 1024 * 1024,
+            timeout_seconds=_GIT_TIMEOUT_SECONDS,
         )
-        if completed.returncode != 0:
+        if timed_out:
+            raise FindFixError("timed out listing files at the selected ref", error_code="find_fix.git_timeout")
+        if returncode != 0 and not truncated:
             raise FindFixError("could not list files at the selected ref", error_code="find_fix.git_failed")
+        text = stdout.decode("utf-8", errors="replace")
+        if truncated and not text.endswith("\0"):
+            text = text.rsplit("\0", 1)[0]
         items: list[dict[str, Any]] = []
-        for raw in completed.stdout.decode("utf-8", errors="replace").split("\0"):
+        for raw in text.split("\0"):
             if not raw or not is_repo_relative_path(raw):
                 continue
             if any(part in _SOURCE_PRUNED_DIRS for part in raw.split("/")):
@@ -168,6 +231,8 @@ class _LocalCodeSourceAdapter:
             items.append({"path": raw})
             if len(items) >= limit:
                 break
+        if truncated and len(items) < limit:
+            raise FindFixError("repository file listing is too large to inspect safely", error_code="find_fix.git_failed")
         return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
 
     def _list_files_sync(self, subfolder: str | None, limit: int, ref: str | None = None) -> CodeSourceList:
@@ -203,25 +268,25 @@ class _LocalCodeSourceAdapter:
         return await asyncio.to_thread(self._read_file_sync, path, ref)
 
     def _read_file_sync(self, path: str, ref: str | None = None) -> dict[str, Any]:
+        if not is_repo_relative_path(path):
+            raise FindFixError("path must be repository-relative", error_code="find_fix.validation_failed")
         if ref is not None:
-            if not is_repo_relative_path(path):
-                raise FindFixError("path must be repository-relative", error_code="find_fix.validation_failed")
             try:
                 assert_valid_ref_name(ref)
             except BranchSafetyError as exc:
                 raise FindFixError(str(exc), error_code="find_fix.invalid_branch") from exc
-            completed = subprocess.run(  # noqa: S603 - fixed read-only git argv with validated ref and path
-                ["git", "-c", "core.quotepath=false", "show", f"{ref}:{path}"],  # noqa: S607 - git resolved from PATH
-                cwd=str(self._root),
-                env=self._git_env(),
-                capture_output=True,
-                timeout=_GIT_TIMEOUT_SECONDS,
-                check=False,
+            returncode, stdout, _stderr, truncated, timed_out = _run_git_bounded(
+                ["git", "-c", "core.quotepath=false", "show", f"{ref}:{path}"],
+                root=self._root,
+                env=_git_command_env(),
+                max_bytes=MAX_FILE_BYTES * 4,
+                timeout_seconds=_GIT_TIMEOUT_SECONDS,
             )
-            if completed.returncode != 0:
+            if timed_out:
+                raise FindFixError("timed out reading a file at the selected ref", error_code="find_fix.git_timeout")
+            if returncode != 0 and not truncated:
                 raise FindFixError(f"file is not present at the selected ref: {path}", error_code="find_fix.validation_failed")
-            data = completed.stdout[: MAX_FILE_BYTES * 4]
-            return {"path": path, "content": data.decode("utf-8", errors="replace")}
+            return {"path": path, "content": stdout.decode("utf-8", errors="replace")}
         target = validate_path_within_root(self._root / path, self._root)
         with target.open("rb") as handle:
             data = handle.read(MAX_FILE_BYTES * 4)
@@ -240,6 +305,7 @@ class _LocalGitSandbox:
         self._timeout = max(1, timeout_seconds)
         self._branch = ""
         self._reused_existing_branch = False
+        self._written_paths: set[str] = set()
         self._sandbox = sandbox or ProcessSandbox()
 
     @property
@@ -248,6 +314,8 @@ class _LocalGitSandbox:
 
     def _git_dir(self) -> Path | None:
         marker = self._root / ".git"
+        if marker.is_symlink():
+            raise FindFixError("workspace .git must not be a symbolic link", error_code="find_fix.sandbox_violation")
         if marker.is_dir():
             return marker
         if not marker.is_file():
@@ -268,6 +336,8 @@ class _LocalGitSandbox:
 
     def _git_common_dir(self, git_dir: Path) -> Path:
         commondir = git_dir / "commondir"
+        if commondir.is_symlink():
+            raise FindFixError("git common directory pointer is a symbolic link", error_code="find_fix.sandbox_violation")
         if not commondir.is_file():
             return git_dir
         try:
@@ -305,6 +375,8 @@ class _LocalGitSandbox:
             return args
         parser = configparser.RawConfigParser(strict=False, interpolation=None, allow_no_value=True)
         for config_path in self._git_config_paths(git_dir):
+            if config_path.is_symlink():
+                raise FindFixError("repository git config must not be a symbolic link", error_code="find_fix.sandbox_violation")
             if not config_path.is_file():
                 continue
             try:
@@ -339,9 +411,13 @@ class _LocalGitSandbox:
         return args
 
     def _snapshot_file(self, path: Path) -> str | None:
+        if path.is_symlink():
+            raise FindFixError(f"git metadata path must not be a symbolic link: {path}", error_code="find_fix.sandbox_violation")
         try:
             if not path.is_file():
                 return None
+            if path.stat().st_size > _MAX_METADATA_FILE_BYTES:
+                raise FindFixError(f"git metadata file is too large to snapshot: {path}", error_code="find_fix.sandbox_violation")
             digest = hashlib.sha256()
             size = 0
             with path.open("rb") as handle:
@@ -349,11 +425,64 @@ class _LocalGitSandbox:
                     size += len(chunk)
                     digest.update(chunk)
             return f"{size}:{digest.hexdigest()}"
+        except FindFixError:
+            raise
         except OSError:
             return "unreadable"
 
+    def _bounded_tree_files(self, root_dir: Path, paths: list[Path], *, counter: list[int]) -> None:
+        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
+            current = Path(dirpath)
+            kept: list[str] = []
+            for name in sorted(dirnames):
+                if (current / name).is_symlink():
+                    raise FindFixError(f"git metadata path must not be a symbolic link: {current / name}", error_code="find_fix.sandbox_violation")
+                kept.append(name)
+            dirnames[:] = kept
+            for name in sorted(filenames):
+                path = current / name
+                if path.is_symlink():
+                    raise FindFixError(f"git metadata path must not be a symbolic link: {path}", error_code="find_fix.sandbox_violation")
+                if not path.is_file():
+                    continue
+                counter[0] += 1
+                if counter[0] > _MAX_METADATA_PATHS:
+                    raise FindFixError("too many git metadata files to snapshot", error_code="find_fix.sandbox_violation")
+                paths.append(path)
+
+    def _ignored_workspace_snapshot(self) -> dict[str, str | None]:
+        if self._git_dir() is None:
+            return {}
+        args = ["git", "-c", "core.quotepath=false", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"]
+        returncode, stdout, _stderr, truncated, timed_out = _run_git_bounded(
+            args,
+            root=self._root,
+            env=_git_command_env(),
+            max_bytes=16 * 1024 * 1024,
+            timeout_seconds=_GIT_TIMEOUT_SECONDS,
+        )
+        if timed_out:
+            raise FindFixError("timed out listing ignored workspace files", error_code="find_fix.git_timeout")
+        if truncated:
+            raise FindFixError("too many ignored workspace files to snapshot", error_code="find_fix.sandbox_violation")
+        if returncode != 0:
+            raise FindFixError("could not inspect ignored workspace files or git metadata is invalid", error_code="find_fix.sandbox_violation")
+        snapshot: dict[str, str | None] = {}
+        count = 0
+        for raw in stdout.decode("utf-8", errors="replace").split("\0"):
+            if not raw:
+                continue
+            if any(part in _SNAPSHOT_PRUNED_DIRS for part in raw.split("/")):
+                continue
+            count += 1
+            if count > _MAX_METADATA_PATHS:
+                raise FindFixError("too many ignored workspace files to snapshot", error_code="find_fix.sandbox_violation")
+            snapshot[f"ignored:{raw}"] = self._snapshot_file(self._root / raw)
+        return snapshot
+
     def _git_metadata_snapshot(self) -> dict[str, str | None]:
         paths: list[Path] = [self._root / ".git", self._root / ".gitattributes"]
+        counter = [0]
         git_dir = self._git_dir()
         if git_dir is not None:
             common_dir = self._git_common_dir(git_dir)
@@ -364,16 +493,19 @@ class _LocalGitSandbox:
                     [
                         directory / "index",
                         directory / "info" / "exclude",
+                        directory / "info" / "grafts",
+                        directory / "info" / "sparse-checkout",
                         directory / "HEAD",
+                        directory / "MERGE_HEAD",
                         directory / "packed-refs",
                     ]
                 )
                 hooks_dir = directory / "hooks"
                 if hooks_dir.is_dir():
-                    paths.extend(hook_path for hook_path in sorted(hooks_dir.rglob("*")) if hook_path.is_file())
+                    self._bounded_tree_files(hooks_dir, paths, counter=counter)
                 refs_dir = directory / "refs"
                 if refs_dir.is_dir():
-                    paths.extend(ref_path for ref_path in sorted(refs_dir.rglob("*")) if ref_path.is_file())
+                    self._bounded_tree_files(refs_dir, paths, counter=counter)
         for dirpath, dirnames, filenames in os.walk(self._root, followlinks=False):
             kept: list[str] = []
             for name in sorted(dirnames):
@@ -382,17 +514,24 @@ class _LocalGitSandbox:
                 if name in _SNAPSHOT_PRUNED_DIRS:
                     candidate = Path(dirpath) / name / ".gitattributes"
                     if candidate.is_file():
+                        counter[0] += 1
+                        if counter[0] > _MAX_METADATA_PATHS:
+                            raise FindFixError("too many git metadata files to snapshot", error_code="find_fix.sandbox_violation")
                         paths.append(candidate)
                 else:
                     kept.append(name)
             dirnames[:] = kept
             if ".gitattributes" in filenames:
+                counter[0] += 1
+                if counter[0] > _MAX_METADATA_PATHS:
+                    raise FindFixError("too many git metadata files to snapshot", error_code="find_fix.sandbox_violation")
                 paths.append(Path(dirpath) / ".gitattributes")
         snapshot: dict[str, str | None] = {}
         for path in paths:
             key = str(path)
             if key not in snapshot:
                 snapshot[key] = self._snapshot_file(path)
+        snapshot.update(self._ignored_workspace_snapshot())
         return snapshot
 
     async def _git(self, *args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
@@ -432,10 +571,7 @@ class _LocalGitSandbox:
         return process.returncode or 0, stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace")
 
     async def is_clean(self) -> bool:
-        code, stdout, _stderr = await self._git("status", "--porcelain")
-        if code != 0:
-            raise FindFixError("could not inspect workspace status", error_code="find_fix.git_failed")
-        return not stdout.strip()
+        return not await self.changed_files()
 
     async def prepare(self, *, branch: str, base_ref: str) -> None:
         try:
@@ -488,17 +624,31 @@ class _LocalGitSandbox:
 
     async def write_file(self, path: str, content: str) -> None:
         target = self._safe_target(path)
-        if await asyncio.to_thread(target.exists):
-            code, _stdout, _stderr = await self._git("ls-files", "--error-unmatch", "--", path)
-            if code != 0:
-                raise FindFixError(f"refusing to overwrite untracked workspace file: {path!r}", error_code="find_fix.sandbox_violation")
-        else:
-            code, _stdout, _stderr = await self._git("check-ignore", "--quiet", "--", path)
-            if code == 0:
-                raise FindFixError(f"refusing to write gitignored workspace path: {path!r}", error_code="find_fix.sandbox_violation")
-            if code != 1:
-                raise FindFixError("could not verify the workspace path ignore state", error_code="find_fix.git_failed")
+        if path not in self._written_paths:
+            if await asyncio.to_thread(target.exists):
+                code, _stdout, _stderr = await self._git("ls-files", "--error-unmatch", "--", path)
+                if code != 0:
+                    raise FindFixError(f"refusing to overwrite untracked workspace file: {path!r}", error_code="find_fix.sandbox_violation")
+            else:
+                code, _stdout, _stderr = await self._git("check-ignore", "--quiet", "--", path)
+                if code == 0:
+                    raise FindFixError(f"refusing to write gitignored workspace path: {path!r}", error_code="find_fix.sandbox_violation")
+                if code != 1:
+                    raise FindFixError("could not verify the workspace path ignore state", error_code="find_fix.git_failed")
         await asyncio.to_thread(self._write_file_sync, path, content)
+        self._written_paths.add(path)
+
+    async def revert_unexpected_changes(self, allowed_paths: Sequence[str]) -> None:
+        allowed = set(allowed_paths)
+        for path in await self.changed_files():
+            if path in allowed:
+                continue
+            code, _stdout, _stderr = await self._git("ls-files", "--error-unmatch", "--", path)
+            if code == 0:
+                await self._git("checkout", "--", path)
+            else:
+                target = self._safe_target(path)
+                await asyncio.to_thread(target.unlink, missing_ok=True)
 
     def _write_file_sync(self, path: str, content: str) -> None:
         target = self._safe_target(path)

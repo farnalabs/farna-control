@@ -2449,9 +2449,111 @@ async def test_budget_exceeded_immediately_after_context_collection(monkeypatch:
     def _elapsed(self: Any) -> float:
         del self
         calls["count"] += 1
-        return 0.0 if calls["count"] == 1 else 100.0
+        return 0.0 if calls["count"] <= 2 else 100.0
 
     monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix._BudgetTracker.wall_elapsed", _elapsed)
     outcome = await execute_find_and_fix_job(FakeAdapter(), FakeSandbox(), request=_input(max_seconds=60), run_agent=_proposal_callback(VALID_PROPOSAL))
     assert outcome.status == STATUS_FAILED
     assert outcome.failure_code == FAILURE_BUDGET_EXCEEDED
+
+
+async def test_agent_callback_exception_carries_attached_outcome() -> None:
+    def _failing_agent(_context: Any) -> dict[str, Any]:
+        raise FindFixValidationError("agent reply did not contain a JSON object")
+
+    with pytest.raises(FindFixValidationError) as exc_info:
+        await execute_find_and_fix_job(FakeAdapter(), FakeSandbox(), request=_input(), run_agent=_failing_agent)
+    attached = getattr(exc_info.value, "outcome", None)
+    assert attached is not None
+    assert attached.status == STATUS_FAILED
+    assert attached.failure_code == "find_fix.validation_failed"
+    assert attached.observed["inspected_files"] == ["src/calc.py"]
+    assert attached.input_sha256
+
+
+async def test_pr_lookup_failure_after_push_preserves_branch_outcome() -> None:
+    class _FlakyListAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.list_open_calls = 0
+
+        async def list_open_pull_requests(self, **kwargs: Any) -> _ListResult:
+            self.calls.append(("list_open_pull_requests", kwargs))
+            self.list_open_calls += 1
+            if self.list_open_calls > 1:
+                raise CodeSourceProviderError("lookup unavailable")
+            return _ListResult([])
+
+    outcome = await execute_find_and_fix_job(
+        _FlakyListAdapter(),
+        FakeSandbox(script=_valid_script()),
+        request=_input(),
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+    )
+    assert outcome.status == STATUS_FAILED
+    assert outcome.failure_code == FAILURE_PUBLISH_FAILED
+    assert outcome.observed["commit_sha"] == "remote-commit-sha"
+    assert outcome.observed["branch"] == _branch_for(_input())
+    _assert_schema_valid(outcome)
+
+
+async def test_failed_verification_with_unexpected_changes_does_not_commit_them() -> None:
+    sandbox = FakeSandbox(
+        script=[CommandObservation(exit_code=0, output="passed before fix")],
+        changed_override=["tests/test_calc.py", "docs/unexpected.md"],
+    )
+    outcome = await execute_find_and_fix_job(FakeAdapter(), sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_FAILED
+    assert outcome.observed["changed_files"] == ["tests/test_calc.py"]
+    assert "commit" not in [call[0] for call in sandbox.calls]
+
+
+async def test_publish_timeout_reports_budget_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = {"count": 0}
+
+    def _remaining(self: Any) -> float:
+        del self
+        calls["count"] += 1
+        return 60.0 if calls["count"] <= 6 else 0.0
+
+    monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix._BudgetTracker.remaining_seconds", _remaining)
+    outcome = await execute_find_and_fix_job(
+        FakeAdapter(),
+        FakeSandbox(script=_valid_script()),
+        request=_input(),
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+    )
+    assert outcome.status == STATUS_FAILED
+    assert outcome.failure_code == FAILURE_BUDGET_EXCEEDED
+    _assert_schema_valid(outcome)
+
+
+async def test_failed_verification_uses_revert_and_rejects_remaining_unexpected() -> None:
+    class _RevertingSandbox(FakeSandbox):
+        def __init__(self, *, remove: bool, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.remove = remove
+
+        async def revert_unexpected_changes(self, allowed_paths: Any) -> None:
+            self.cleaned = list(allowed_paths)
+            if self.remove:
+                self.changed_override = [path for path in (self.changed_override or []) if path in set(allowed_paths)]
+
+    clean_sandbox = _RevertingSandbox(
+        remove=True,
+        script=[CommandObservation(exit_code=0, output="passed before fix")],
+        changed_override=["tests/test_calc.py", "docs/unexpected.md"],
+    )
+    outcome = await execute_find_and_fix_job(FakeAdapter(), clean_sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_FAILED
+    assert outcome.observed["commit_sha"] == "abc123def456"
+
+    stuck_sandbox = _RevertingSandbox(
+        remove=False,
+        script=[CommandObservation(exit_code=0, output="passed before fix")],
+        changed_override=["tests/test_calc.py", "docs/unexpected.md"],
+    )
+    stuck = await execute_find_and_fix_job(FakeAdapter(), stuck_sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert stuck.status == STATUS_FAILED
+    assert "docs/unexpected.md" not in stuck.observed["changed_files"]
+    assert "commit" not in [call[0] for call in stuck_sandbox.calls]

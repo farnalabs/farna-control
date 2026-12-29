@@ -575,7 +575,7 @@ async def test_local_git_sandbox_error_paths(tmp_path: Path, monkeypatch: pytest
 
 
 async def test_local_git_sandbox_timeout_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / ".git").mkdir()
+    _run_git(tmp_path, "init", "-q")
 
     class _SlowProcess:
         returncode = None
@@ -763,7 +763,7 @@ async def test_local_git_sandbox_maps_provider_failure_error(tmp_path: Path) -> 
 
 
 async def test_local_git_sandbox_rejects_git_metadata_tampering(tmp_path: Path) -> None:
-    (tmp_path / ".git").mkdir()
+    _run_git(tmp_path, "init", "-q")
     config_path = tmp_path / ".git" / "config"
     config_path.write_text("[core]\n\trepositoryformatversion = 0\n", encoding="utf-8")
 
@@ -886,7 +886,7 @@ def test_local_git_sandbox_uses_linked_worktree_common_config(tmp_path: Path) ->
 
 
 async def test_local_git_sandbox_rejects_nested_gitattributes_tampering(tmp_path: Path) -> None:
-    (tmp_path / ".git").mkdir()
+    _run_git(tmp_path, "init", "-q")
     (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
     nested = tmp_path / "src" / "pkg" / ".gitattributes"
 
@@ -903,7 +903,7 @@ async def test_local_git_sandbox_rejects_nested_gitattributes_tampering(tmp_path
 
 
 async def test_local_git_sandbox_rejects_pruned_top_level_gitattributes_tampering(tmp_path: Path) -> None:
-    (tmp_path / ".git").mkdir()
+    _run_git(tmp_path, "init", "-q")
     (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
     (tmp_path / "node_modules").mkdir()
     nested = tmp_path / "node_modules" / ".gitattributes"
@@ -920,7 +920,7 @@ async def test_local_git_sandbox_rejects_pruned_top_level_gitattributes_tamperin
 
 
 async def test_local_git_sandbox_accepts_cache_directory_creation(tmp_path: Path) -> None:
-    (tmp_path / ".git").mkdir()
+    _run_git(tmp_path, "init", "-q")
     (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
 
     class _CacheWritingSandbox(_RecordingSandbox):
@@ -933,6 +933,7 @@ async def test_local_git_sandbox_accepts_cache_directory_creation(tmp_path: Path
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _CacheWritingSandbox()))
     observation = await sandbox.run_command("python3 --version")
     assert observation.exit_code == 0
+    assert await sandbox.is_clean()
 
 
 async def test_local_git_sandbox_reset_reused_branch_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -978,10 +979,14 @@ async def test_local_git_sandbox_reset_reused_branch_fails_closed(tmp_path: Path
 
 
 async def test_local_git_sandbox_rejects_ref_tampering(tmp_path: Path) -> None:
-    (tmp_path / ".git" / "refs" / "heads").mkdir(parents=True)
-    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "a.txt").write_text("a\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "a.txt")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
     ref_path = tmp_path / ".git" / "refs" / "heads" / "main"
-    ref_path.write_text("a" * 40, encoding="utf-8")
 
     class _TamperingSandbox(_RecordingSandbox):
         async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
@@ -1525,7 +1530,7 @@ async def test_local_git_sandbox_git_failures(monkeypatch: pytest.MonkeyPatch, t
         return 1, "", "failed"
 
     monkeypatch.setattr(sandbox, "_git", _git_status_fail)
-    with pytest.raises(FindFixError, match="could not inspect workspace status"):
+    with pytest.raises(FindFixError, match="could not list changed files"):
         await sandbox.is_clean()
     with pytest.raises(FindFixError, match="could not list changed files"):
         await sandbox.changed_files()
@@ -2538,11 +2543,20 @@ async def test_local_git_sandbox_lists_unicode_changed_path(tmp_path: Path) -> N
 
 async def test_local_git_sandbox_rejects_metadata_file_tampering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     del monkeypatch
-    (tmp_path / ".git" / "info").mkdir(parents=True)
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "a.txt").write_text("a\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "a.txt")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
     index = tmp_path / ".git" / "index"
-    index.write_bytes(b"one")
     exclude = tmp_path / ".git" / "info" / "exclude"
-    exclude.write_text("initial\n", encoding="utf-8")
+    initial_index = index.read_bytes()
+    initial_exclude = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+    if not exclude.exists():
+        exclude.write_text("initial\n", encoding="utf-8")
+    initial_exclude = exclude.read_text(encoding="utf-8")
 
     def _tamper_sandbox(target: Path, replacement: bytes | str) -> Any:
         class _TamperSandbox(_RecordingSandbox):
@@ -2561,9 +2575,9 @@ async def test_local_git_sandbox_rejects_metadata_file_tampering(tmp_path: Path,
             await sandbox.run_command("python3 --version")
         assert exc_info.value.error_code == "find_fix.sandbox_violation"
         if isinstance(replacement, bytes):
-            target.write_bytes(b"one")
+            target.write_bytes(initial_index)
         else:
-            target.write_text("initial\n", encoding="utf-8")
+            target.write_text(initial_exclude, encoding="utf-8")
 
 
 async def test_local_git_sandbox_rejects_case_variant_git_paths(tmp_path: Path) -> None:
@@ -3218,3 +3232,352 @@ async def test_executor_onboarding_handles_attached_branch_credential_and_sync_c
         assert kwargs["final_status"] == "failed"
         assert kwargs["error_code"] == expected
         assert kwargs["completed_node_outputs"]["find-and-fix"]["output"]["status"] == "failed"
+
+
+async def test_local_git_sandbox_allows_repeated_writes_to_job_created_files(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "calc.py").write_text("initial\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "src/calc.py")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    await sandbox.prepare(branch="onboarding/test", base_ref="main")
+    await sandbox.write_file("tests/test_new.py", "first\n")
+    await sandbox.write_file("tests/test_new.py", "second\n")
+    await sandbox.write_file("src/fix.py", "fix one\n")
+    await sandbox.write_file("src/fix.py", "fix two\n")
+    assert (tmp_path / "tests" / "test_new.py").read_text(encoding="utf-8") == "second\n"
+    assert (tmp_path / "src" / "fix.py").read_text(encoding="utf-8") == "fix two\n"
+    changed = await sandbox.changed_files()
+    assert "tests/test_new.py" in changed
+    assert "src/fix.py" in changed
+
+
+async def test_local_git_sandbox_detects_ignored_file_mutation(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / ".gitignore").write_text(".env\n", encoding="utf-8")
+    _run_git(tmp_path, "add", ".gitignore")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    (tmp_path / ".env").write_text("KEEP=me\n", encoding="utf-8")
+
+    class _IgnoredMutator(_RecordingSandbox):
+        async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+            del policy, command, container_id, abort_event
+            await asyncio.to_thread((tmp_path / ".env").write_text, "MUTATED=1\n", encoding="utf-8")
+            return ExecResult(exit_code=0, stdout="ok", stderr="", duration_ms=1)
+
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _IgnoredMutator()))
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.run_command("python3 --version")
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+
+
+async def test_local_git_sandbox_rejects_symlinked_metadata(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside\n", encoding="utf-8")
+    (tmp_path / ".gitattributes").symlink_to(outside)
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    with pytest.raises(FindFixError) as exc_info:
+        sandbox._git_metadata_snapshot()
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+
+
+async def test_local_git_sandbox_reverts_unexpected_changes(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "tracked.txt").write_text("original\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "tracked.txt")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    (tmp_path / "tracked.txt").write_text("modified by command\n", encoding="utf-8")
+    (tmp_path / "extra.txt").write_text("extra\n", encoding="utf-8")
+    await sandbox.write_file("allowed.py", "allowed\n")
+    await sandbox.revert_unexpected_changes(["allowed.py"])
+    assert (tmp_path / "tracked.txt").read_text(encoding="utf-8") == "original\n"
+    assert not (tmp_path / "extra.txt").exists()
+    assert (tmp_path / "allowed.py").read_text(encoding="utf-8") == "allowed\n"
+
+
+async def test_executor_onboarding_rejects_multi_node_graph_and_registers_pipeline_timeout() -> None:
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    await executor._execute_onboarding_job_run(
+        run_id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        graph_json={"nodes": [{"id": "a"}, {"id": "b"}], "edges": []},
+        snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+        input_payload={},
+        node_type_map={},
+        model_backend_hub=None,
+        connector_hub=None,
+    )
+    kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    assert kwargs["final_status"] == "failed"
+    assert kwargs["error_code"] == "find_fix.validation_failed"
+    assert "single node and no edges" in kwargs["error_detail"]
+
+    outcome = FindFixOutcome(
+        status="no_defect_found",
+        summary="none",
+        observed={"failure_code": None},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+    )
+    executor2 = PipelineExecutor.__new__(PipelineExecutor)
+    executor2._session_factory = MagicMock()
+    executor2._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor2._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="complete"))
+    executor2._node_timeouts = {}
+    with patch(
+        "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+        AsyncMock(return_value=outcome),
+    ):
+        await executor2._execute_onboarding_job_run(
+            run_id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            graph_json={"nodes": [{"id": "find-and-fix"}]},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+            pipeline_node_timeout_seconds=300,
+        )
+    assert executor2._node_timeouts == {"find-and-fix": 300}
+
+
+async def test_executor_runs_checks_on_attached_outcome_and_generic_attached_error() -> None:
+    failed = FindFixOutcome(
+        status="failed",
+        summary="refused",
+        observed={"failure_code": "find_fix.validation_failed"},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+        failure_code="find_fix.validation_failed",
+    )
+    error = RuntimeError("backend exploded")
+    error.outcome = failed
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    executor._intercept_node_output_and_run_checks = AsyncMock(return_value={"checked": True})
+    with patch(
+        "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+        AsyncMock(side_effect=error),
+    ):
+        await executor._execute_onboarding_job_run(
+            run_id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            graph_json={"nodes": [{"id": "find-and-fix"}]},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+            check_defs_by_node={"find-and-fix": [MagicMock()]},
+        )
+    executor._intercept_node_output_and_run_checks.assert_awaited_once()
+    kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    assert kwargs["final_status"] == "failed"
+    assert kwargs["error_code"] == "find_fix.validation_failed"
+    assert kwargs["completed_node_outputs"]["find-and-fix"] == {"checked": True}
+
+
+async def test_git_metadata_snapshot_rejects_symlinks_and_bounds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
+
+    link_root = tmp_path / "linkroot"
+    link_root.mkdir()
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    (link_root / ".git").symlink_to(target_dir)
+    with pytest.raises(FindFixError) as dot_git_exc:
+        _LocalGitSandbox(link_root, timeout_seconds=5)._git_dir()
+    assert dot_git_exc.value.error_code == "find_fix.sandbox_violation"
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    commondir = repo / ".git" / "commondir"
+    commondir.symlink_to(target_dir)
+    with pytest.raises(FindFixError) as common_exc:
+        sandbox._git_common_dir(repo / ".git")
+    assert common_exc.value.error_code == "find_fix.sandbox_violation"
+    commondir.unlink()
+
+    config = repo / ".git" / "config"
+    outside = tmp_path / "outside.conf"
+    outside.write_text("[core]\n", encoding="utf-8")
+    config.unlink()
+    config.symlink_to(outside)
+    with pytest.raises(FindFixError) as config_exc:
+        sandbox._git_safety_args()
+    assert config_exc.value.error_code == "find_fix.sandbox_violation"
+    config.unlink()
+    config.write_text("[core]\n", encoding="utf-8")
+
+    monkeypatch.setattr(runtime, "_MAX_METADATA_FILE_BYTES", 0)
+    with pytest.raises(FindFixError, match="too large") as size_exc:
+        sandbox._git_metadata_snapshot()
+    assert size_exc.value.error_code == "find_fix.sandbox_violation"
+    monkeypatch.setattr(runtime, "_MAX_METADATA_FILE_BYTES", 64 * 1024 * 1024)
+
+    refs_heads = repo / ".git" / "refs" / "heads"
+    refs_heads.mkdir(parents=True, exist_ok=True)
+    link_file = refs_heads / "link"
+    link_file.symlink_to(outside)
+    with pytest.raises(FindFixError, match="symbolic link") as file_link_exc:
+        sandbox._git_metadata_snapshot()
+    assert file_link_exc.value.error_code == "find_fix.sandbox_violation"
+    link_file.unlink()
+    link_dir = repo / ".git" / "refs" / "linkdir"
+    link_dir.symlink_to(target_dir)
+    with pytest.raises(FindFixError, match="symbolic link") as dir_link_exc:
+        sandbox._git_metadata_snapshot()
+    assert dir_link_exc.value.error_code == "find_fix.sandbox_violation"
+    link_dir.unlink()
+
+    monkeypatch.setattr(runtime, "_MAX_METADATA_PATHS", 0)
+    with pytest.raises(FindFixError, match="too many git metadata files"):
+        sandbox._git_metadata_snapshot()
+    monkeypatch.setattr(runtime._LocalGitSandbox, "_bounded_tree_files", lambda self, root_dir, paths, *, counter: None)
+    monkeypatch.setattr(runtime._LocalGitSandbox, "_ignored_workspace_snapshot", lambda self: {})
+    (repo / ".gitattributes").write_text("* text=auto\n", encoding="utf-8")
+    with pytest.raises(FindFixError, match="too many git metadata files"):
+        sandbox._git_metadata_snapshot()
+    (repo / ".gitattributes").unlink()
+    (repo / "node_modules").mkdir()
+    (repo / "node_modules" / ".gitattributes").write_text("* filter=x\n", encoding="utf-8")
+    with pytest.raises(FindFixError, match="too many git metadata files"):
+        sandbox._git_metadata_snapshot()
+
+
+async def test_ignored_snapshot_prunes_and_bounds_and_maps_git_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    (repo / ".gitignore").write_text(".env\nnode_modules/\n", encoding="utf-8")
+    (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (repo / "node_modules").mkdir()
+    (repo / "node_modules" / "dep.js").write_text("dep\n", encoding="utf-8")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    snapshot = sandbox._ignored_workspace_snapshot()
+    assert "ignored:.env" in snapshot
+    assert "ignored:node_modules/dep.js" not in snapshot
+    monkeypatch.setattr(runtime, "_MAX_METADATA_PATHS", 0)
+    with pytest.raises(FindFixError, match="too many ignored"):
+        sandbox._ignored_workspace_snapshot()
+    monkeypatch.setattr(runtime, "_MAX_METADATA_PATHS", 100)
+
+    original = runtime._run_git_bounded
+    monkeypatch.setattr(runtime, "_run_git_bounded", lambda *args, **kwargs: (0, b"", "", False, True))
+    with pytest.raises(FindFixError) as timeout_exc:
+        sandbox._ignored_workspace_snapshot()
+    assert timeout_exc.value.error_code == "find_fix.git_timeout"
+    monkeypatch.setattr(runtime, "_run_git_bounded", lambda *args, **kwargs: (0, b"", "", True, False))
+    with pytest.raises(FindFixError) as truncated_exc:
+        sandbox._ignored_workspace_snapshot()
+    assert truncated_exc.value.error_code == "find_fix.sandbox_violation"
+    monkeypatch.setattr(runtime, "_run_git_bounded", lambda *args, **kwargs: (1, b"", "err", False, False))
+    with pytest.raises(FindFixError) as failed_exc:
+        sandbox._ignored_workspace_snapshot()
+    assert failed_exc.value.error_code == "find_fix.sandbox_violation"
+    monkeypatch.setattr(runtime, "_run_git_bounded", original)
+
+
+async def test_ref_list_and_read_handle_timeout_and_truncation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    adapter = _LocalCodeSourceAdapter(repo)
+    original = runtime._run_git_bounded
+    monkeypatch.setattr(runtime, "_run_git_bounded", lambda *args, **kwargs: (0, b"a\x00part", "", True, False))
+    with pytest.raises(FindFixError) as truncated_exc:
+        await adapter.list_files(ref="main", limit=5)
+    assert truncated_exc.value.error_code == "find_fix.git_failed"
+    monkeypatch.setattr(runtime, "_run_git_bounded", lambda *args, **kwargs: (0, b"ok\x00", "", True, False))
+    partial = await adapter.list_files(ref="main", limit=1)
+    assert partial.items == [{"path": "ok"}]
+    monkeypatch.setattr(runtime, "_run_git_bounded", lambda *args, **kwargs: (0, b"", "", False, True))
+    with pytest.raises(FindFixError) as list_timeout:
+        await adapter.list_files(ref="main", limit=5)
+    assert list_timeout.value.error_code == "find_fix.git_timeout"
+    with pytest.raises(FindFixError) as read_timeout:
+        await adapter.read_file("src/calc.py", ref="main")
+    assert read_timeout.value.error_code == "find_fix.git_timeout"
+    monkeypatch.setattr(runtime, "_run_git_bounded", original)
+
+    rc, stdout, _stderr, truncated, timed_out = runtime._run_git_bounded(["git", "--version"], root=sandbox._root, env=runtime._git_command_env(), max_bytes=1024, timeout_seconds=5)
+    assert rc == 0
+    assert stdout
+    assert not timed_out
+    assert not truncated
+    _rc, _stdout, _stderr, truncated_big, _timed = runtime._run_git_bounded(["git", "--version"], root=sandbox._root, env=runtime._git_command_env(), max_bytes=1, timeout_seconds=5)
+    assert truncated_big
+    import sys
+
+    _rc, _stdout, _stderr, _trunc, timed = runtime._run_git_bounded(
+        [sys.executable, "-c", "import time; time.sleep(0.5)"],
+        root=sandbox._root,
+        env=runtime._git_command_env(),
+        max_bytes=1024,
+        timeout_seconds=0.05,
+    )
+    assert timed
+
+
+async def test_local_git_sandbox_handles_ignore_check_error_and_reset_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    monkeypatch.setattr(sandbox, "_git", AsyncMock(return_value=(2, "", "bad")))
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.write_file("new.py", "x")
+    assert exc_info.value.error_code == "find_fix.git_failed"
+
+    reset_sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    reset_sandbox._reused_existing_branch = True
+
+    async def _fake_git(*args: str, **kwargs: Any) -> tuple[int, str, str]:
+        del kwargs
+        if args[0] == "rev-parse":
+            return 0, "abc123\n", ""
+        if args[0] == "update-ref":
+            return 0, "", ""
+        return 1, "", "reset failed"
+
+    monkeypatch.setattr(reset_sandbox, "_git", _fake_git)
+    with pytest.raises(FindFixError, match="reset the reused") as reset_exc:
+        await reset_sandbox.reset_reused_branch_to("main")
+    assert reset_exc.value.error_code == "find_fix.prepare_failed"

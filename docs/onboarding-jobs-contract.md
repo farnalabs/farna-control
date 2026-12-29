@@ -126,7 +126,7 @@ afterwards), denies network by default, and gives the child only an explicit
 environment allowlist (no host environment inheritance), so host credentials
 such as `SECRET_KEY`, `FERNET_KEY` and database URLs never reach command-derived
 subprocesses. An unavailable or unusable OS-sandbox executor fails closed with
-`find_fix_sandbox_unavailable` — there is no unsandboxed host fallback. Trusted
+`find_fix.sandbox_unavailable` — there is no unsandboxed host fallback. Trusted
 fixed workspace mechanics operate directly on the host workspace: git plumbing
 runs with hooks, fsmonitor, repository-configured filters and gpg signing
 disabled, refuses repository config (including a linked worktree's common git
@@ -149,10 +149,11 @@ unlisted models) and records the usage and cost in `observed.model_usage` and
 `max_duration_seconds` and `token_budget` also cap the job, and the onboarding
 node's configured timeout is registered before the node-deadline watchdog
 starts. Branch and pull-request lookups are bounded by a page cap and lookup
-time budget. A failed verification commits its attempt on the dedicated branch
-so the workspace stays clean for a retry, and an exception after agent
-invocation carries the observed facts, audit trail and model usage on its
-attached failure outcome so the run still persists them. A command
+time budget. A failed verification reverts unexpected or out-of-scope workspace changes and
+commits its proposal attempt on the dedicated branch so the workspace stays
+clean for a retry, and an exception after agent invocation carries the observed
+facts, audit trail and model usage on its attached failure outcome so the run
+still persists them. A command
 timeout or cancellation kills and reaps the child process instead of leaving it
 running; command subprocesses also set `PYTHONDONTWRITEBYTECODE=1` and
 known generated test artifacts (`__pycache__`, `.pytest_cache`, cache dirs,
@@ -202,13 +203,16 @@ usable only by a pipeline owned by the same team. A model backend is usable
 only when it is active, credential-bearing, not `in_dev` and visible to the
 pipeline owner team; a connector ACL denying read refuses the run and one
 denying write produces the branch-only result. Node-scoped checks configured
-on the onboarding node are evaluated against the outcome, and an inserted
-onboarding node run signals first-node progress and node-deadline lifecycle
-hooks so the zombie and node watches apply. The git sandbox disables
+on the onboarding node are evaluated against the outcome (including attached
+failure outcomes), an onboarding pipeline must carry a single node and no
+edges, and an inserted onboarding node run signals first-node progress and
+node-deadline lifecycle hooks so the zombie and node watches apply (using the
+node timeout or the pipeline's `node_timeout_seconds`). The git sandbox disables
 repository hooks for its own git operations, refuses repository filters with
 unsafe driver names, gives sandboxed commands `GIT_OPTIONAL_LOCKS=0` so allowed
 read-only git commands cannot refresh the index, and snapshots the index,
-`info/exclude` and hooks alongside config, refs and `.gitattributes`. A
+`info/exclude`, hooks and gitignored workspace files alongside config, refs and
+`.gitattributes`. A
 workspace outside the allowlist, one whose root is not a git repository root,
 or an over-scoped policy request fails closed.
 Recorded PR responses are normalised across provider-native field shapes, and a
@@ -218,7 +222,7 @@ recorded `branch.push` exists, a retry reuses the preserved branch/commit and
 publishes without re-running verification, so a retry after a publish failure
 can complete. An expected job failure keeps its
 typed error code (branch-safety and credential-scope refusals map to
-`find_fix_branch_safety_refused` and `find_fix_credential_scope_exceeded`); an
+`find_fix.branch_safety_refused` and `find_fix.credential_scope_exceeded`); an
 unexpected failure is logged as a sanitized structured record (`error_code`,
 `error_detail`, `exception_type`) without raw `exc_info`, mapped through the
 canonical error taxonomy, and written to the run with a sanitised detail.
