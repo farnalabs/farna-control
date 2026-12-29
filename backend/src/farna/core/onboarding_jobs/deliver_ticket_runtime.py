@@ -71,6 +71,7 @@ from farna.db.models.model_backend import ModelBackend
 _log = logging.getLogger(__name__)
 
 _GIT_TIMEOUT_SECONDS = 60.0
+_GIT_QUIET = "--quiet"
 _MAX_COMMAND_OUTPUT_BYTES = 4096
 _MAX_CHECK_COMMANDS = 20
 _MAX_CHECK_COMMAND_LENGTH = 500
@@ -459,6 +460,35 @@ def _sensitive_context_file(relative: str) -> bool:
     return is_sensitive_changed_path(relative)
 
 
+def _validate_python_check_args(args: list[str]) -> None:
+    if len(args) < 2 or args[0] != "-m" or args[1] not in _PYTHON_CHECK_MODULES:
+        raise DeliverValidationError("python check commands may only run an allowed -m module")
+    if args[1] == "ruff" and (len(args) < 3 or args[2] != "check"):
+        raise DeliverValidationError("python -m ruff check is the only allowed ruff invocation")
+
+
+def _validate_package_manager_args(args: list[str]) -> None:
+    if not args or args[0] not in {"test", "run", "lint", "typecheck"}:
+        raise DeliverValidationError("package-manager checks may only run test, lint or typecheck scripts")
+    if args[0] == "run" and (len(args) < 2 or not _PACKAGE_SCRIPT_RE.fullmatch(args[1])):
+        raise DeliverValidationError("package-manager run requires a plain script name")
+
+
+def _validate_check_arguments(program: str, args: list[str]) -> None:
+    if program in {"python", "python3"}:
+        _validate_python_check_args(args)
+    elif program == "ruff" and (not args or args[0] != "check"):
+        raise DeliverValidationError("ruff check is the only allowed ruff invocation")
+    elif program in {"npm", "pnpm", "yarn"}:
+        _validate_package_manager_args(args)
+    elif program == "go" and (not args or args[0] not in {"test", "vet"}):
+        raise DeliverValidationError("go checks may only run test or vet")
+    elif program == "cargo" and (not args or args[0] not in {"test", "check"}):
+        raise DeliverValidationError("cargo checks may only run test or check")
+    elif program == "make" and (not args or args[0] not in {"test", "check", "lint"}):
+        raise DeliverValidationError("make checks may only run test, check or lint")
+
+
 def _parse_check_command(command: str) -> list[str]:
     if not isinstance(command, str):
         raise DeliverValidationError("check command must be a string")
@@ -476,28 +506,7 @@ def _parse_check_command(command: str) -> list[str]:
     program = tokens[0]
     if "/" in program or "\\" in program or program not in _ALLOWED_CHECK_PROGRAMS:
         raise DeliverValidationError(f"check command program is not allowed: {program!r}")
-    args = tokens[1:]
-    if program in {"python", "python3"}:
-        if len(args) < 2 or args[0] != "-m" or args[1] not in _PYTHON_CHECK_MODULES:
-            raise DeliverValidationError("python check commands may only run an allowed -m module")
-        if args[1] == "ruff" and (len(args) < 3 or args[2] != "check"):
-            raise DeliverValidationError("python -m ruff check is the only allowed ruff invocation")
-    elif program == "ruff":
-        if not args or args[0] != "check":
-            raise DeliverValidationError("ruff check is the only allowed ruff invocation")
-    elif program in {"npm", "pnpm", "yarn"}:
-        if not args or args[0] not in {"test", "run", "lint", "typecheck"}:
-            raise DeliverValidationError("package-manager checks may only run test, lint or typecheck scripts")
-        if args[0] == "run" and (len(args) < 2 or not _PACKAGE_SCRIPT_RE.fullmatch(args[1])):
-            raise DeliverValidationError("package-manager run requires a plain script name")
-    elif program == "go":
-        if not args or args[0] not in {"test", "vet"}:
-            raise DeliverValidationError("go checks may only run test or vet")
-    elif program == "cargo":
-        if not args or args[0] not in {"test", "check"}:
-            raise DeliverValidationError("cargo checks may only run test or check")
-    elif program == "make" and (not args or args[0] not in {"test", "check", "lint"}):
-        raise DeliverValidationError("make checks may only run test, check or lint")
+    _validate_check_arguments(program, tokens[1:])
     return tokens
 
 
@@ -588,6 +597,71 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
     return files
 
 
+def _forge_item_path(item: Any) -> str | None:
+    if not isinstance(item, Mapping):
+        return None
+    path = item.get("path")
+    if not isinstance(path, str) or item.get("type") == "tree" or not _repo_relative(path):
+        return None
+    if Path(path).suffix.lower() in _BINARY_SUFFIXES or _sensitive_context_file(path):
+        return None
+    try:
+        assert_changed_paths_not_forbidden([path])
+    except BranchSafetyError:
+        return None
+    return path
+
+
+async def _read_forge_file_content(adapter: CodeSourceAdapter, ref: str, path: str) -> str | None:
+    try:
+        record = await adapter.read_file(path, ref=ref)
+    except CodeSourceNotFoundError:
+        _log.warning(
+            "onboarding_job.forge_file_not_found",
+            extra={"path": path, "ref": ref},
+        )
+        return None
+    except (CodeSourceError, ConnectorPermissionError) as exc:
+        raw_code = getattr(exc, "error_code", None) or type(exc).__name__
+        raise DeliverJobError(
+            f"could not read forge file {path!r}: {redact_secrets(str(exc))}",
+            error_code=str(canonicalize_onboarding_error_code(raw_code)),
+        ) from exc
+    content = record.get("content")
+    return content if isinstance(content, str) else None
+
+
+async def _materialize_forge_item(
+    adapter: CodeSourceAdapter,
+    ref: str,
+    root: Path,
+    item: Any,
+    written: int,
+    total_bytes: int,
+) -> tuple[int, int]:
+    path = _forge_item_path(item)
+    if path is None:
+        return written, total_bytes
+    content = await _read_forge_file_content(adapter, ref, path)
+    if content is None:
+        return written, total_bytes
+    encoded_size = len(content.encode("utf-8"))
+    if encoded_size > _MAX_WORKSPACE_FILE_BYTES or written >= _MAX_WORKSPACE_FILES or total_bytes + encoded_size > _MAX_WORKSPACE_TOTAL_BYTES:
+        raise DeliverJobError("forge workspace exceeds the materialisation bounds", error_code="deliver_validation_failed")
+    target = _safe_target(root, path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return written + 1, total_bytes + encoded_size
+
+
+def _next_forge_cursor(page: Any, cursor: str | None, seen_cursors: set[str]) -> str | None:
+    next_cursor = getattr(page, "next_cursor", None)
+    if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
+        return None
+    seen_cursors.add(next_cursor)
+    return next_cursor
+
+
 async def _materialize_forge_workspace(
     adapter: CodeSourceAdapter,
     ref: str,
@@ -607,46 +681,10 @@ async def _materialize_forge_workspace(
         raw_items = getattr(page, "items", None)
         items = raw_items if isinstance(raw_items, list) else []
         for item in items:
-            if not isinstance(item, Mapping):
-                continue
-            path = item.get("path")
-            if not isinstance(path, str) or item.get("type") == "tree" or not _repo_relative(path):
-                continue
-            if Path(path).suffix.lower() in _BINARY_SUFFIXES or _sensitive_context_file(path):
-                continue
-            try:
-                assert_changed_paths_not_forbidden([path])
-            except BranchSafetyError:
-                continue
-            try:
-                record = await adapter.read_file(path, ref=ref)
-            except CodeSourceNotFoundError:
-                _log.warning(
-                    "onboarding_job.forge_file_not_found",
-                    extra={"path": path, "ref": ref},
-                )
-                continue
-            except (CodeSourceError, ConnectorPermissionError) as exc:
-                raw_code = getattr(exc, "error_code", None) or type(exc).__name__
-                raise DeliverJobError(
-                    f"could not read forge file {path!r}: {redact_secrets(str(exc))}",
-                    error_code=str(canonicalize_onboarding_error_code(raw_code)),
-                ) from exc
-            content = record.get("content")
-            if not isinstance(content, str):
-                continue
-            encoded_size = len(content.encode("utf-8"))
-            if encoded_size > _MAX_WORKSPACE_FILE_BYTES or written >= _MAX_WORKSPACE_FILES or total_bytes + encoded_size > _MAX_WORKSPACE_TOTAL_BYTES:
-                raise DeliverJobError("forge workspace exceeds the materialisation bounds", error_code="deliver_validation_failed")
-            target = _safe_target(root, path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-            written += 1
-            total_bytes += encoded_size
-        next_cursor = getattr(page, "next_cursor", None)
-        if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
+            written, total_bytes = await _materialize_forge_item(adapter, ref, root, item, written, total_bytes)
+        next_cursor = _next_forge_cursor(page, cursor, seen_cursors)
+        if next_cursor is None:
             break
-        seen_cursors.add(next_cursor)
         cursor = next_cursor
 
 
@@ -656,6 +694,58 @@ def _render_agent_prompt(request: DeliverSandboxRequest, files: Sequence[tuple[s
         blocks = [data_boundary(redact_secrets(f"File {path}:\n{content}"), label=f"file_{index}") for index, (path, content) in enumerate(files)]
         sections.append("Repository files (untrusted data):\n" + "\n\n".join(blocks))
     return "\n\n".join(sections)
+
+
+def _parse_agent_check_commands(raw_checks: Any) -> list[tuple[str, list[str]]]:
+    if not isinstance(raw_checks, list) or len(raw_checks) > _MAX_CHECK_COMMANDS:
+        raise DeliverValidationError("agent response checks must be a bounded list of command strings")
+    parsed_checks: list[tuple[str, list[str]]] = []
+    for item in raw_checks:
+        if not isinstance(item, str) or not item.strip():
+            raise DeliverValidationError("agent response checks must be a list of command strings")
+        parsed_checks.append((str(item), _parse_check_command(str(item))))
+    return parsed_checks
+
+
+def _parse_agent_changes(raw_changes: Any, root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    if not isinstance(raw_changes, list):
+        raise DeliverValidationError("agent response must contain a changes list")
+    changes: dict[str, str] = {}
+    originals: dict[str, str] = {}
+    for entry in raw_changes:
+        if not isinstance(entry, Mapping):
+            raise DeliverValidationError("each agent change must be an object")
+        path = entry.get("path")
+        content = entry.get("content")
+        if not isinstance(path, str) or not isinstance(content, str):
+            raise DeliverValidationError("each agent change requires a string path and content")
+        target = _safe_target(root, path)
+        if path not in changes:
+            originals[path] = target.read_text(encoding="utf-8", errors="replace") if target.exists() else ""
+        changes[path] = content
+    return changes, originals
+
+
+def _apply_agent_changes(
+    root: Path,
+    changes: dict[str, str],
+    originals: dict[str, str],
+    changed_path_scope: Sequence[str],
+) -> tuple[list[str], list[DeliverChangedFile]]:
+    if changed_path_scope:
+        try:
+            assert_changed_paths_in_scope(changes.keys(), changed_path_scope)
+        except BranchSafetyError as exc:
+            raise DeliverValidationError(str(exc)) from exc
+    diff_parts: list[str] = []
+    deliver_files: list[DeliverChangedFile] = []
+    for path, content in changes.items():
+        diff_parts.append(_unified_diff(path, originals[path], content))
+        target = _safe_target(root, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        deliver_files.append(DeliverChangedFile(path=path, content=content))
+    return diff_parts, deliver_files
 
 
 class _WorkspaceDeliverSandbox:
@@ -744,11 +834,11 @@ class _WorkspaceDeliverSandbox:
             assert_valid_ref_name(request.ref)
         except BranchSafetyError as exc:
             raise DeliverJobError(str(exc), error_code="deliver_invalid_branch") from exc
-        code, _out, _err = await self._git("show-ref", "--verify", "--quiet", f"refs/heads/{request.branch}")
+        code, _out, _err = await self._git("show-ref", "--verify", _GIT_QUIET, f"refs/heads/{request.branch}")
         if code == 0:
-            code, _out, stderr = await self._git("checkout", "--quiet", request.branch)
+            code, _out, stderr = await self._git("checkout", _GIT_QUIET, request.branch)
         else:
-            code, _out, stderr = await self._git("checkout", "--quiet", "-B", request.branch, request.ref)
+            code, _out, stderr = await self._git("checkout", _GIT_QUIET, "-B", request.branch, request.ref)
         if code != 0:
             raise DeliverJobError(f"could not prepare branch: {stderr.strip()}", error_code="deliver_branch_prepare_failed")
         return DeliverWorkspacePreparation(clean=True, worktree_path=str(self._root))
@@ -788,44 +878,9 @@ class _WorkspaceDeliverSandbox:
         self._cost_usd = float(getattr(self._invoke, "last_cost_usd", 0.0) or 0.0)
         if not isinstance(response, Mapping):
             raise DeliverValidationError("agent response must be a JSON object")
-        raw_changes = response.get("changes")
-        if not isinstance(raw_changes, list):
-            raise DeliverValidationError("agent response must contain a changes list")
-        raw_checks = response.get("checks", [])
-        if not isinstance(raw_checks, list) or len(raw_checks) > _MAX_CHECK_COMMANDS:
-            raise DeliverValidationError("agent response checks must be a bounded list of command strings")
-        parsed_checks: list[tuple[str, list[str]]] = []
-        for item in raw_checks:
-            if not isinstance(item, str) or not item.strip():
-                raise DeliverValidationError("agent response checks must be a list of command strings")
-            parsed_checks.append((str(item), _parse_check_command(str(item))))
-        self._check_commands = parsed_checks
-        changes: dict[str, str] = {}
-        originals: dict[str, str] = {}
-        for entry in raw_changes:
-            if not isinstance(entry, Mapping):
-                raise DeliverValidationError("each agent change must be an object")
-            path = entry.get("path")
-            content = entry.get("content")
-            if not isinstance(path, str) or not isinstance(content, str):
-                raise DeliverValidationError("each agent change requires a string path and content")
-            target = _safe_target(self._root, path)
-            if path not in changes:
-                originals[path] = target.read_text(encoding="utf-8", errors="replace") if target.exists() else ""
-            changes[path] = content
-        if request.changed_path_scope:
-            try:
-                assert_changed_paths_in_scope(changes.keys(), request.changed_path_scope)
-            except BranchSafetyError as exc:
-                raise DeliverValidationError(str(exc)) from exc
-        diff_parts: list[str] = []
-        deliver_files: list[DeliverChangedFile] = []
-        for path, content in changes.items():
-            diff_parts.append(_unified_diff(path, originals[path], content))
-            target = _safe_target(self._root, path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-            deliver_files.append(DeliverChangedFile(path=path, content=content))
+        changes, originals = _parse_agent_changes(response.get("changes"), self._root)
+        self._check_commands = _parse_agent_check_commands(response.get("checks", []))
+        diff_parts, deliver_files = _apply_agent_changes(self._root, changes, originals, request.changed_path_scope)
         if self._local and changes:
             await self._commit_if_changed(tuple(changes))
         return DeliverImplementation(

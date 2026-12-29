@@ -308,6 +308,64 @@ else:
         __slots__ = ()
 
 
+def _resolve_onboarding_policy(snapshot: Any) -> tuple[Any, Any, bool]:
+    from farna.core.onboarding_jobs.contracts import JobKind
+    from farna.core.onboarding_jobs.policy import OnboardingJobPolicyError, parse_onboarding_job_policy
+
+    try:
+        policy = parse_onboarding_job_policy(getattr(snapshot, "config_json", None))
+    except OnboardingJobPolicyError as exc:
+        return None, exc, True
+    if policy is None:
+        return None, None, False
+    if policy.job is not JobKind.DELIVER_A_TICKET:
+        return None, None, False
+    return policy, None, True
+
+
+def _onboarding_exception_code(exc: BaseException) -> str:
+    from farna.core.onboarding_jobs.policy import ONBOARDING_JOB_POLICY_ERROR_CODE, OnboardingJobPolicyError
+
+    code = getattr(exc, "error_code", "")
+    if not code and isinstance(exc, OnboardingJobPolicyError):
+        code = ONBOARDING_JOB_POLICY_ERROR_CODE
+    if not code:
+        code = getattr(exc, "reason", "")
+    return str(code or type(exc).__name__)
+
+
+def _build_onboarding_node_result(outcome: Any, sorted_node_ids: list[str]) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
+    node_id = sorted_node_ids[0] if sorted_node_ids else None
+    if node_id is None:
+        return None, None, None
+    output = outcome.to_dict()
+    output["model_cost_usd"] = outcome.model_cost_usd
+    if outcome.operation_records:
+        output["operation_records"] = [{"key": record.key, "operation": record.operation, "identifier": record.identifier} for record in outcome.operation_records]
+    usage = outcome.model_usage
+    node_token_usage: dict[str, Any] | None = None
+    if usage:
+        output["model_tokens_input"] = usage.get("input_tokens", 0)
+        output["model_tokens_output"] = usage.get("output_tokens", 0)
+        output["model_tokens_total"] = usage.get("total_tokens", 0)
+        output["token_usage"] = {"input": usage.get("input_tokens", 0), "output": usage.get("output_tokens", 0), "total": usage.get("total_tokens", 0)}
+        node_token_usage = {
+            node_id: {
+                "input_tokens": usage.get("input_tokens", 0),
+                "output_tokens": usage.get("output_tokens", 0),
+                "total_tokens": usage.get("total_tokens", 0),
+            }
+        }
+    return node_id, output, node_token_usage
+
+
+def _publish_onboarding_failure_event(broker: Any, *, run_id: uuid.UUID, error_code: str | None, error_detail: str | None) -> None:
+    try:
+        broker.publish("run_failed", {"error": error_code, "detail": error_detail})
+    except Exception:
+        _log.exception("pipeline.run_failed_publish_failed", extra={"run_id": str(run_id)})
+
+
 class RunExecuteMixin(_ExecutorHost):
     """``execute`` / ``resume`` entry points and transient-failure recovery."""
 
@@ -1318,6 +1376,70 @@ class RunExecuteMixin(_ExecutorHost):
             transient_retry=transient_retry,
         )
 
+    async def _run_onboarding_job_attempt(
+        self,
+        *,
+        run_id: uuid.UUID,
+        org_id: uuid.UUID,
+        pipeline_id: uuid.UUID,
+        input_payload: dict[str, Any],
+        policy: Any,
+        policy_error: Any,
+        graph_json: dict[str, Any],
+        node_ids: set[str],
+        completed_node_outputs: dict[str, Any],
+        model_backend_hub: ModelBackendHub | None,
+        connector_hub: Any | None,
+        pipeline_owner_team_id: uuid.UUID | None,
+        scope: _RunScope | None,
+    ) -> tuple[dict[str, Any] | None, str, str | None, str | None]:
+        from farna.core.onboarding_jobs.deliver_ticket import (
+            DELIVER_STATUS_BUDGET_EXCEEDED,
+            DELIVER_STATUS_CHECKS_FAILED,
+            DELIVER_STATUS_PR_CREATE_FAILED,
+            DELIVER_STATUS_PUBLISH_FAILED,
+        )
+        from farna.core.onboarding_jobs.deliver_ticket_runtime import run_deliver_ticket_onboarding_job
+
+        node_token_usage: dict[str, Any] | None = None
+        final_status = "complete"
+        error_code: str | None = None
+        error_detail: str | None = None
+        try:
+            if policy_error is not None:
+                raise policy_error
+            records = (await self._load_onboarding_operation_records(run_id=run_id, org_id=org_id)) if scope is not None else ()
+            outcome = await run_deliver_ticket_onboarding_job(
+                run_id=str(run_id),
+                org_id=org_id,
+                input_payload=input_payload,
+                policy=policy,
+                session_factory=self._session_factory,
+                connector_hub=connector_hub,
+                model_backend_hub=model_backend_hub,
+                graph_json=graph_json,
+                pipeline_owner_team_id=pipeline_owner_team_id,
+                records=records,
+            )
+            node_id, output, node_token_usage = _build_onboarding_node_result(outcome, sorted(node_ids))
+            if node_id is not None and output is not None:
+                completed_node_outputs[node_id] = output
+            if outcome.status in {
+                DELIVER_STATUS_CHECKS_FAILED,
+                DELIVER_STATUS_PUBLISH_FAILED,
+                DELIVER_STATUS_PR_CREATE_FAILED,
+                DELIVER_STATUS_BUDGET_EXCEEDED,
+            }:
+                final_status = "failed"
+                error_code = str(outcome.observed.get("error_code") or outcome.status)
+                error_detail = outcome.message
+        except Exception as exc:
+            _log.exception("onboarding_job.failed", extra={"run_id": str(run_id), "pipeline_id": str(pipeline_id)})
+            final_status = "failed"
+            error_code = _onboarding_exception_code(exc)
+            error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
+        return node_token_usage, final_status, error_code, error_detail
+
     async def _execute_onboarding_job_run(
         self,
         *,
@@ -1336,95 +1458,31 @@ class RunExecuteMixin(_ExecutorHost):
         is_correction_run: bool = False,
         graph_idempotent: bool = False,
     ) -> Run | None:
-        from farna.core.onboarding_jobs.contracts import JobKind
-        from farna.core.onboarding_jobs.deliver_ticket import (
-            DELIVER_STATUS_BUDGET_EXCEEDED,
-            DELIVER_STATUS_CHECKS_FAILED,
-            DELIVER_STATUS_PR_CREATE_FAILED,
-            DELIVER_STATUS_PUBLISH_FAILED,
-            canonicalize_onboarding_error_code,
-        )
-        from farna.core.onboarding_jobs.deliver_ticket_runtime import run_deliver_ticket_onboarding_job
-        from farna.core.onboarding_jobs.policy import (
-            ONBOARDING_JOB_POLICY_ERROR_CODE,
-            OnboardingJobPolicyError,
-            parse_onboarding_job_policy,
-        )
+        from farna.core.onboarding_jobs.deliver_ticket import canonicalize_onboarding_error_code
 
-        raw_config = getattr(snapshot, "config_json", None)
-        policy: Any = None
-        policy_error: OnboardingJobPolicyError | None = None
-        try:
-            policy = parse_onboarding_job_policy(raw_config)
-        except OnboardingJobPolicyError as exc:
-            policy_error = exc
-        if policy is None and policy_error is None:
-            return None
-        if policy is not None and policy.job is not JobKind.DELIVER_A_TICKET:
+        policy, policy_error, applies = _resolve_onboarding_policy(snapshot)
+        if not applies:
             return None
         node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
         completed_node_outputs: dict[str, Any] = stream_config.completed_node_outputs if stream_config is not None else {}
-        node_token_usage: dict[str, Any] | None = None
-        final_status = "complete"
-        error_code: str | None = None
-        error_detail: str | None = None
         progress = getattr(self, "on_first_progress", None)
         if progress is not None:
             progress()
-        try:
-            if policy_error is not None:
-                raise policy_error
-            records = (await self._load_onboarding_operation_records(run_id=run_id, org_id=org_id)) if scope is not None else ()
-            outcome = await run_deliver_ticket_onboarding_job(
-                run_id=str(run_id),
-                org_id=org_id,
-                input_payload=input_payload,
-                policy=policy,
-                session_factory=self._session_factory,
-                connector_hub=connector_hub,
-                model_backend_hub=model_backend_hub,
-                graph_json=graph_json,
-                pipeline_owner_team_id=pipeline_owner_team_id,
-                records=records,
-            )
-            node_id = next(iter(sorted(node_ids)), None)
-            if node_id is not None:
-                output = outcome.to_dict()
-                output["model_cost_usd"] = outcome.model_cost_usd
-                if outcome.operation_records:
-                    output["operation_records"] = [{"key": record.key, "operation": record.operation, "identifier": record.identifier} for record in outcome.operation_records]
-                if outcome.model_usage:
-                    usage = outcome.model_usage
-                    output["model_tokens_input"] = usage.get("input_tokens", 0)
-                    output["model_tokens_output"] = usage.get("output_tokens", 0)
-                    output["model_tokens_total"] = usage.get("total_tokens", 0)
-                    output["token_usage"] = {
-                        "input": usage.get("input_tokens", 0),
-                        "output": usage.get("output_tokens", 0),
-                        "total": usage.get("total_tokens", 0),
-                    }
-                    node_token_usage = {
-                        node_id: {
-                            "input_tokens": usage.get("input_tokens", 0),
-                            "output_tokens": usage.get("output_tokens", 0),
-                            "total_tokens": usage.get("total_tokens", 0),
-                        }
-                    }
-                completed_node_outputs[node_id] = output
-            if outcome.status in {
-                DELIVER_STATUS_CHECKS_FAILED,
-                DELIVER_STATUS_PUBLISH_FAILED,
-                DELIVER_STATUS_PR_CREATE_FAILED,
-                DELIVER_STATUS_BUDGET_EXCEEDED,
-            }:
-                final_status = "failed"
-                error_code = str(outcome.observed.get("error_code") or outcome.status)
-                error_detail = outcome.message
-        except Exception as exc:
-            _log.exception("onboarding_job.failed", extra={"run_id": str(run_id), "pipeline_id": str(pipeline_id)})
-            final_status = "failed"
-            error_code = str(getattr(exc, "error_code", "") or (ONBOARDING_JOB_POLICY_ERROR_CODE if isinstance(exc, OnboardingJobPolicyError) else "") or getattr(exc, "reason", "") or type(exc).__name__)
-            error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
+        node_token_usage, final_status, error_code, error_detail = await self._run_onboarding_job_attempt(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            input_payload=input_payload,
+            policy=policy,
+            policy_error=policy_error,
+            graph_json=graph_json,
+            node_ids=node_ids,
+            completed_node_outputs=completed_node_outputs,
+            model_backend_hub=model_backend_hub,
+            connector_hub=connector_hub,
+            pipeline_owner_team_id=pipeline_owner_team_id,
+            scope=scope,
+        )
         error_code = canonicalize_onboarding_error_code(error_code)
         retry_decision = "none"
         if scope is not None and stream_config is not None:
@@ -1441,10 +1499,7 @@ class RunExecuteMixin(_ExecutorHost):
                 retry_policy_eligible=True,
             )
         if final_status == "failed" and retry_decision == "none" and stream_config is not None:
-            try:
-                stream_config.broker.publish("run_failed", {"error": error_code, "detail": error_detail})
-            except Exception:
-                _log.exception("pipeline.run_failed_publish_failed", extra={"run_id": str(run_id)})
+            _publish_onboarding_failure_event(stream_config.broker, run_id=run_id, error_code=error_code, error_detail=error_detail)
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,

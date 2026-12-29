@@ -1423,6 +1423,96 @@ async def _preserve_forge_changes(
     return (OperationRecord(key=facts.branch_push_key, operation=OPERATION_BRANCH_PUSH, identifier=facts.branch),)
 
 
+async def _failure_preserving_forge(
+    adapter: CodeSourceAdapter,
+    facts: _RunFacts,
+    implementation: DeliverImplementation,
+    *,
+    status: str,
+    message_preserved: str,
+    message_unpreserved: str,
+    agent_claims: AgentClaims,
+    changed_files: tuple[str, ...],
+    diff_sha256: str,
+    checks: Sequence[dict[str, Any]],
+    checks_passed: bool,
+    worktree_path: str | None,
+    duration_seconds: float,
+    cost_usd: float,
+    error_code: str,
+) -> DeliverJobOutcome:
+    preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
+    preserved = facts.deliver_input.provider is CodeSourceProvider.LOCAL or bool(preserved_records)
+    return _failure(
+        facts,
+        status=status,
+        message=message_preserved if preserved else message_unpreserved,
+        last_successful_step=DELIVER_STEP_CHANGE_IMPLEMENTED,
+        agent_claims=agent_claims,
+        changed_files=changed_files,
+        diff_sha256=diff_sha256,
+        checks=checks,
+        checks_passed=checks_passed,
+        worktree_path=worktree_path,
+        duration_seconds=duration_seconds,
+        cost_usd=cost_usd,
+        error_code=error_code,
+        operation_records=preserved_records,
+        preserved=preserved,
+    )
+
+
+async def _complete_deliver_steps(
+    adapter: CodeSourceAdapter,
+    facts: _RunFacts,
+    implementation: DeliverImplementation,
+    *,
+    agent_claims: AgentClaims,
+    changed_files: tuple[str, ...],
+    diff_sha256: str,
+    checks: tuple[dict[str, Any], ...],
+    worktree_path: str | None,
+    duration_seconds: float,
+    cost_usd: float,
+) -> DeliverJobOutcome:
+    deliver_input = facts.deliver_input
+    if not deliver_input.open_pr and deliver_input.provider is CodeSourceProvider.LOCAL:
+        return _local_outcome(
+            facts,
+            agent_claims=agent_claims,
+            changed_files=changed_files,
+            diff_sha256=diff_sha256,
+            checks=checks,
+            worktree_path=worktree_path,
+            duration_seconds=duration_seconds,
+            cost_usd=cost_usd,
+        )
+    if not deliver_input.open_pr:
+        return await _publish_branch(
+            adapter,
+            facts,
+            implementation=implementation,
+            agent_claims=agent_claims,
+            changed_files=changed_files,
+            diff_sha256=diff_sha256,
+            checks=checks,
+            duration_seconds=duration_seconds,
+            cost_usd=cost_usd,
+        )
+    return await _publish_pull_request(
+        adapter,
+        facts,
+        implementation=implementation,
+        agent_claims=agent_claims,
+        changed_files=changed_files,
+        diff_sha256=diff_sha256,
+        checks=checks,
+        worktree_path=worktree_path,
+        duration_seconds=duration_seconds,
+        cost_usd=cost_usd,
+    )
+
+
 async def _run_steps(
     adapter: CodeSourceAdapter,
     sandbox: DeliverSandboxRunner,
@@ -1448,13 +1538,14 @@ async def _run_steps(
     try:
         checks_result = await sandbox.run_checks(request)
     except Exception as exc:
-        preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
-        preserved = deliver_input.provider is CodeSourceProvider.LOCAL or bool(preserved_records)
-        return _failure(
+        detail = redact_secrets(str(exc))
+        return await _failure_preserving_forge(
+            adapter,
             facts,
+            implementation,
             status=DELIVER_STATUS_CHECKS_FAILED,
-            message=f"running checks failed; branch and diff preserved ({redact_secrets(str(exc))})" if preserved else f"running checks failed; branch preservation failed ({redact_secrets(str(exc))})",
-            last_successful_step=DELIVER_STEP_CHANGE_IMPLEMENTED,
+            message_preserved=f"running checks failed; branch and diff preserved ({detail})",
+            message_unpreserved=f"running checks failed; branch preservation failed ({detail})",
             agent_claims=agent_claims,
             changed_files=changed_files,
             diff_sha256=diff_sha256,
@@ -1464,8 +1555,6 @@ async def _run_steps(
             duration_seconds=0.0,
             cost_usd=0.0,
             error_code=_error_code(exc),
-            operation_records=preserved_records,
-            preserved=preserved,
         )
     checks = _normalise_checks(checks_result.checks)
     checks_passed = bool(checks_result.passed)
@@ -1473,13 +1562,13 @@ async def _run_steps(
     cost_usd = _finite_non_negative(checks_result.cost_usd, "cost_usd")
     over_budget = bool(checks_result.budget_exceeded) or duration_seconds > deliver_input.max_runtime_seconds or cost_usd > deliver_input.max_cost_usd
     if over_budget:
-        preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
-        preserved = deliver_input.provider is CodeSourceProvider.LOCAL or bool(preserved_records)
-        return _failure(
+        return await _failure_preserving_forge(
+            adapter,
             facts,
+            implementation,
             status=DELIVER_STATUS_BUDGET_EXCEEDED,
-            message="the run exceeded its time or cost budget; branch and diff preserved" if preserved else "the run exceeded its time or cost budget; branch preservation failed",
-            last_successful_step=DELIVER_STEP_CHANGE_IMPLEMENTED,
+            message_preserved="the run exceeded its time or cost budget; branch and diff preserved",
+            message_unpreserved="the run exceeded its time or cost budget; branch preservation failed",
             agent_claims=agent_claims,
             changed_files=changed_files,
             diff_sha256=diff_sha256,
@@ -1489,17 +1578,15 @@ async def _run_steps(
             duration_seconds=duration_seconds,
             cost_usd=cost_usd,
             error_code="budget_exceeded",
-            operation_records=preserved_records,
-            preserved=preserved,
         )
     if not checks_passed:
-        preserved_records = await _preserve_forge_changes(adapter, facts, implementation)
-        preserved = deliver_input.provider is CodeSourceProvider.LOCAL or bool(preserved_records)
-        return _failure(
+        return await _failure_preserving_forge(
+            adapter,
             facts,
+            implementation,
             status=DELIVER_STATUS_CHECKS_FAILED,
-            message="checks failed; branch, changed files and diff preserved" if preserved else "checks failed; branch preservation failed",
-            last_successful_step=DELIVER_STEP_CHANGE_IMPLEMENTED,
+            message_preserved="checks failed; branch, changed files and diff preserved",
+            message_unpreserved="checks failed; branch preservation failed",
             agent_claims=agent_claims,
             changed_files=changed_files,
             diff_sha256=diff_sha256,
@@ -1509,36 +1596,11 @@ async def _run_steps(
             duration_seconds=duration_seconds,
             cost_usd=cost_usd,
             error_code="checks_failed",
-            operation_records=preserved_records,
-            preserved=preserved,
         )
-    if not deliver_input.open_pr:
-        if deliver_input.provider is CodeSourceProvider.LOCAL:
-            return _local_outcome(
-                facts,
-                agent_claims=agent_claims,
-                changed_files=changed_files,
-                diff_sha256=diff_sha256,
-                checks=checks,
-                worktree_path=worktree_path,
-                duration_seconds=duration_seconds,
-                cost_usd=cost_usd,
-            )
-        return await _publish_branch(
-            adapter,
-            facts,
-            implementation=implementation,
-            agent_claims=agent_claims,
-            changed_files=changed_files,
-            diff_sha256=diff_sha256,
-            checks=checks,
-            duration_seconds=duration_seconds,
-            cost_usd=cost_usd,
-        )
-    return await _publish_pull_request(
+    return await _complete_deliver_steps(
         adapter,
         facts,
-        implementation=implementation,
+        implementation,
         agent_claims=agent_claims,
         changed_files=changed_files,
         diff_sha256=diff_sha256,
