@@ -3,10 +3,10 @@
 Adds ``run_budget_reservations`` (one row per run and reserved scope) and
 ``daily_budget_reservations`` (the per-organisation/scope/day reserved total
 used for atomic admission checks) on top of
-``0411_account_sso_provider_key``.
+``0412_release_evidence_records``.
 
 Revision ID: 0412_run_budget_reservations
-Revises: 0411_account_sso_provider_key
+Revises: 0412_release_evidence_records
 Create Date: 2026-12-28
 """
 
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0412_run_budget_reservations"
-down_revision: str | None = "0411_account_sso_provider_key"
+down_revision: str | None = "0412_release_evidence_records"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
