@@ -219,8 +219,18 @@ def test_receive_webhook_unbound_installation_slot_returns_409(client: TestClien
 
 
 def test_receive_webhook_floor_component_absent_returns_409_naming_code(client: TestClient) -> None:
+    from farna.api.routes import webhooks as webhook_routes
+
     error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+    recorded: list[BaseException] = []
+    orig_mint = webhook_routes.mint_refusal_http
+
+    def _record(exc: BaseException) -> HTTPException:
+        recorded.append(exc)
+        return orig_mint(exc)
+
     with (
+        patch("farna.api.routes.webhooks.mint_refusal_http", new=_record),
         patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock, side_effect=error),
         patch("farna.api.routes.webhooks.set_rls_org"),
     ):
@@ -233,6 +243,7 @@ def test_receive_webhook_floor_component_absent_returns_409_naming_code(client: 
     assert resp.status_code == 409
     assert resp.json()["detail"] == str(error)
     assert error.error_code in resp.json()["detail"]
+    assert recorded == [error]
 
 
 def test_receive_webhook_records_error_event_on_dispatch_failure(client: TestClient) -> None:
@@ -1196,9 +1207,19 @@ def test_replay_webhook_unbound_installation_slot_returns_409(client: TestClient
 
 
 def test_replay_webhook_floor_component_absent_returns_409_naming_code(client: TestClient) -> None:
+    from farna.api.routes import webhooks as webhook_routes
+
     event_id = uuid.uuid4()
     error = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+    recorded: list[BaseException] = []
+    orig_mint = webhook_routes.mint_refusal_http
+
+    def _record(exc: BaseException) -> HTTPException:
+        recorded.append(exc)
+        return orig_mint(exc)
+
     with (
+        patch("farna.api.routes.webhooks.mint_refusal_http", new=_record),
         patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock, side_effect=error),
         patch("farna.api.routes.webhooks.set_rls_org"),
     ):
@@ -1210,6 +1231,7 @@ def test_replay_webhook_floor_component_absent_returns_409_naming_code(client: T
     assert resp.status_code == 409
     assert resp.json()["detail"] == str(error)
     assert error.error_code in resp.json()["detail"]
+    assert recorded == [error]
 
 
 def test_replay_webhook_not_found_returns_404(client: TestClient) -> None:

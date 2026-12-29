@@ -2353,17 +2353,27 @@ class TestVariantBindingRefusal:
         assert error.requirement in exc_info.value.detail
 
     async def test_run_variant_floor_component_absent_returns_409_naming_code(self) -> None:
+        from farna.api.routes import variants as variant_routes
+
         principal = make_mock_principal()
         mock_session = make_session_mock()
         group_id = uuid.uuid4()
         body = MagicMock()
         body.input_payload = {}
         error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+        recorded: list[BaseException] = []
+        orig_mint = variant_routes.mint_refusal_http
+
+        def _record(exc: BaseException) -> HTTPException:
+            recorded.append(exc)
+            return orig_mint(exc)
+
         group = MagicMock()
         group.pipeline_id = uuid.uuid4()
         group.variants = [{"name": "v", "snapshot_id": str(uuid.uuid4())}]
 
         with (
+            patch("farna.api.routes.variants.mint_refusal_http", new=_record),
             patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
             patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
             patch("farna.api.routes.variants.check_pipeline_run_quota", new_callable=AsyncMock, return_value=True),
@@ -2377,19 +2387,30 @@ class TestVariantBindingRefusal:
         assert exc_info.value.status_code == 409
         assert exc_info.value.detail == str(error)
         assert error.error_code in exc_info.value.detail
+        assert recorded == [error]
 
     async def test_run_batch_floor_component_absent_returns_409_naming_code(self) -> None:
+        from farna.api.routes import variants as variant_routes
+
         principal = make_mock_principal()
         mock_session = make_session_mock()
         group_id = uuid.uuid4()
         body = MagicMock()
         body.input_payload = {}
         error = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+        recorded: list[BaseException] = []
+        orig_mint = variant_routes.mint_refusal_http
+
+        def _record(exc: BaseException) -> HTTPException:
+            recorded.append(exc)
+            return orig_mint(exc)
+
         group = MagicMock()
         group.pipeline_id = uuid.uuid4()
         group.variants = [{"name": "v", "snapshot_id": str(uuid.uuid4())}]
 
         with (
+            patch("farna.api.routes.variants.mint_refusal_http", new=_record),
             patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
             patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
             patch("farna.api.routes.variants.enforce_run_start_team_gate", new_callable=AsyncMock),
@@ -2402,6 +2423,7 @@ class TestVariantBindingRefusal:
         assert exc_info.value.status_code == 409
         assert exc_info.value.detail == str(error)
         assert error.error_code in exc_info.value.detail
+        assert recorded == [error]
 
 
 @pytest.mark.parametrize(

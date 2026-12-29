@@ -163,8 +163,18 @@ class TestCreateFeedback:
         assert error.requirement in detail
 
     def test_creates_feedback_floor_component_absent_returns_409_naming_code(self, client: TestClient) -> None:
+        from farna.api.routes import feedback as feedback_routes
+
         error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+        recorded: list[BaseException] = []
+        orig_mint = feedback_routes.mint_refusal_http
+
+        def _record(exc: BaseException) -> HTTPException:
+            recorded.append(exc)
+            return orig_mint(exc)
+
         with (
+            patch("farna.api.routes.feedback.mint_refusal_http", new=_record),
             patch("farna.api.routes.feedback.set_rls_org"),
             patch("farna.api.routes.feedback.FeedbackManager.create_feedback_record", new_callable=AsyncMock, side_effect=error),
         ):
@@ -182,6 +192,7 @@ class TestCreateFeedback:
         assert resp.status_code == 409
         assert resp.json()["detail"] == str(error)
         assert error.error_code in resp.json()["detail"]
+        assert recorded == [error]
 
     def test_creates_feedback_emits_feedback_created_audit(self, client: TestClient) -> None:
         mock_record = _make_mock_record()
@@ -2020,8 +2031,18 @@ def test_create_correction_run_unbound_slot_returns_409_naming_slot_and_requirem
 
 
 def test_create_correction_run_floor_component_absent_returns_409_naming_code(client: TestClient) -> None:
+    from farna.api.routes import feedback as feedback_routes
+
     error = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+    recorded: list[BaseException] = []
+    orig_mint = feedback_routes.mint_refusal_http
+
+    def _record(exc: BaseException) -> HTTPException:
+        recorded.append(exc)
+        return orig_mint(exc)
+
     with (
+        patch("farna.api.routes.feedback.mint_refusal_http", new=_record),
         patch("farna.api.routes.feedback.set_rls_org"),
         patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record", return_value=_make_mock_record(feedback_status="pending")),
         patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run", new_callable=AsyncMock, side_effect=error),
@@ -2034,3 +2055,4 @@ def test_create_correction_run_floor_component_absent_returns_409_naming_code(cl
     assert resp.status_code == 409
     assert resp.json()["detail"] == str(error)
     assert error.error_code in resp.json()["detail"]
+    assert recorded == [error]

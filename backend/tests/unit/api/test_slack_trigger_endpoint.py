@@ -363,10 +363,20 @@ def test_app_mention_unbound_installation_slot_returns_409(client: TestClient) -
 
 
 def test_app_mention_floor_component_absent_returns_409(client: TestClient) -> None:
+    from farna.api.routes import slack as slack_routes
+
     body = _event_body()
     ts = str(int(time.time()))
     error = FloorComponentAbsentError(FloorComponent.POLICY_ENFORCEMENT_POINT)
+    recorded: list[BaseException] = []
+    orig_mint = slack_routes.mint_refusal_http
+
+    def _record(exc: BaseException) -> HTTPException:
+        recorded.append(exc)
+        return orig_mint(exc)
+
     with (
+        patch("farna.api.routes.slack.mint_refusal_http", new=_record),
         patch("farna.api.routes.slack.handle_app_mention", new_callable=AsyncMock, side_effect=error),
         patch("farna.api.routes.slack.set_rls_org"),
         patch("farna.api.routes.slack.create_snapshot_from_live_graph", new_callable=AsyncMock) as snap,
@@ -383,6 +393,7 @@ def test_app_mention_floor_component_absent_returns_409(client: TestClient) -> N
     assert resp.status_code == 409
     assert resp.json()["detail"] == str(error)
     assert error.error_code in resp.json()["detail"]
+    assert recorded == [error]
 
 
 def test_app_mention_bad_signature_returns_401(client: TestClient) -> None:
