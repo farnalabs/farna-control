@@ -13,8 +13,11 @@ logged for a minute per process, so a throttled first sync neither floods the
 list nor costs a transaction per request. Every other error, including 501 and
 503, is about the resource addressed and is recorded against it.
 
-Only requests carrying the valid SCIM bearer token are recorded. The token and
-the raw request body are never stored, and neither identifiers from the body nor
+Only authenticated requests are recorded: the static SCIM token, or an OAuth
+access token the route accepted. A throttled request never reaches the route, so
+there a correctly signed, unexpired access token for the SCIM organisation is
+enough. The OAuth token endpoint is not a resource write and is never recorded.
+The token and the raw request body are never stored, and neither identifiers from the body nor
 database error text are logged. Recording is best effort towards the response:
 if it fails, the provider still gets its error and the failure is logged.
 
@@ -55,7 +58,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from farna.auth.scim_auth import get_scim_principal
+from farna.auth.scim_auth import configured_scim_org_id, get_scim_principal
+from farna.auth.scim_oauth import CLIENT_STATE_ATTRIBUTE, InvalidScimTokenError, decode_access_token, is_scim_access_token
 from farna.core.audit_coverage import audit_session
 from farna.db.crud.notifications import create_notification, has_undismissed_notification
 from farna.db.crud.scim_rejected_write import (
@@ -76,7 +80,7 @@ from farna.db.models.scim_rejected_write import (
 )
 from farna.db.rls import set_rls_org
 from farna.scim.schema import SCIM_PATH_PREFIX
-from farna.settings import get_settings
+from farna.settings import Settings, get_settings
 
 _log = logging.getLogger(__name__)
 
@@ -90,6 +94,7 @@ _RECORD_TIMEOUT_SECONDS: Final[float] = 5.0
 _WRITE_METHODS: Final[frozenset[str]] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _RESOURCE_TYPES: Final[dict[str, str]] = {"users": "User", "groups": "Group"}
 _SERVER_ERROR_DETAIL: Final[str] = "Farna Control failed to process the request"
+_NEEDS_ROUTE_PROOF: Final[str] = "scim_rejected_needs_proof"
 NOTIFICATION_CATEGORY: Final[str] = "scim.write_rejected"
 NOTIFICATION_ACTION_URL: Final[str] = "/admin/users#scim-sync"
 _THROTTLED_DETAIL: Final[str] = "Requests from your identity provider were throttled, so some changes may not have been applied. Check all memberships against your identity provider."
@@ -124,10 +129,25 @@ def _target(method: str, path: str) -> tuple[str, str | None] | None:
     return None if segments[1].lower() == ".search" else (resource_type, segments[1])
 
 
-def _authenticated_org(scope: Scope) -> uuid.UUID | None:
-    """The organisation of a request bearing the valid SCIM token, else ``None``.
+def _access_token_org(credential: str, settings: Settings) -> uuid.UUID | None:
+    """The SCIM organisation a signed, unexpired access token names, else ``None``.
 
-    Uses the routes' own authentication so the two cannot disagree.
+    Signature only: whether its client is still live is the route's decision.
+    """
+    try:
+        claims = decode_access_token(credential, settings.secret_key)
+        org_id = configured_scim_org_id(settings)
+    except (InvalidScimTokenError, HTTPException):
+        return None
+    return org_id if claims.organisation_id == org_id else None
+
+
+def _authenticated_org(scope: Scope) -> uuid.UUID | None:
+    """The organisation of a request with an acceptable SCIM bearer, else ``None``.
+
+    The static token uses the routes' own authentication so the two cannot
+    disagree. An access token is only a candidate until the route accepts it, which
+    is flagged in the request state.
     """
     overrides = scope["app"].dependency_overrides
     settings = overrides.get(get_settings, get_settings)()
@@ -139,7 +159,12 @@ def _authenticated_org(scope: Scope) -> uuid.UUID | None:
     try:
         return get_scim_principal(HTTPAuthorizationCredentials(scheme=scheme, credentials=credential), settings).organisation_id
     except HTTPException:
-        return None
+        if not is_scim_access_token(credential):
+            return None
+    org_id = _access_token_org(credential, settings)
+    if org_id is not None:
+        scope.setdefault("state", {})[_NEEDS_ROUTE_PROOF] = True
+    return org_id
 
 
 def _json_object(raw: bytes) -> dict[str, Any]:
@@ -398,10 +423,16 @@ class ScimRejectedWriteMiddleware:
         if org_id is None:
             await self.app(scope, receive, send)
             return
+        # Created here so the route's ``request.state`` writes are visible below.
+        state = scope.setdefault("state", {})
         buffered, replay = await _buffer_body(receive)
         request_body, fingerprint = _inspectable(scope, buffered)
 
         async def record(status_code: int, response_body: bytes) -> None:
+            # A revoked or rotated client is refused by the route, which then
+            # never names it; only the limiter's 429 comes before that check.
+            if state.get(_NEEDS_ROUTE_PROOF) and status_code != 429 and CLIENT_STATE_ATTRIBUTE not in state:
+                return
             await _record(scope, org_id, request_body, status_code, response_body, fingerprint)
 
         capture = _HeldErrorResponse(send, record)

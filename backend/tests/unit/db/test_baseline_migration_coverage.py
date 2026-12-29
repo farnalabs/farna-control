@@ -88,6 +88,7 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "release_evidence_records",
         "daily_budget_reservations",
         "run_budget_reservations",
+        "scim_oauth_clients",
     }
 )
 

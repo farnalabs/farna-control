@@ -301,6 +301,8 @@ PERMISSIONS: dict[str, str] = {
     # FAR-3656: rejected SCIM writes (list, and clear a possibly-out-of-sync warning)
     "scim_sync.list": "admin",
     "scim_sync.acknowledge": "admin",
+    # FAR-3657: SCIM OAuth client credentials (mint, rotate, revoke, list).
+    "scim_oauth_client.manage": "admin",
     "monitor_config.manage": "admin",
     "runtime_config.manage": "admin",
     "error_forwarder.manage": "admin",
