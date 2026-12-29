@@ -7900,7 +7900,9 @@ export interface paths {
          *
          *     The response lists one entry per artefact TYPE THE INSTANCE PRODUCES - the
          *     audit chain, run snapshots, HITL decisions, check results, autonomy changes,
-         *     the release SBOM and the build identity. It does not list every artefact the
+         *     release evidence, the release SBOM and the build identity. The top-level
+         *     ``releases`` list carries one row per signed release with its verification
+         *     status and pack path. It does not list every artefact the
          *     pack maps: a row resting on ``customer_records`` (policies, risk assessments,
          *     internal-audit reports, incident and restore-test records) is the customer's
          *     own evidence, produced outside Farna Control, and the index produces no entry for
@@ -7919,6 +7921,30 @@ export interface paths {
          *     single compliant/not-compliant verdict.
          */
         get: operations["get_evidence_index_endpoint_api_v1_compliance_evidence_index_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/compliance/release-evidence/{release_id}/pack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Release Evidence Pack Endpoint
+         * @description Download one release's signed evidence pack.
+         *
+         *     Verify it offline with ``farna-control release-evidence verify`` and the
+         *     published verification key. The organisation comes from the authenticated
+         *     principal, so another organisation's release id reads as not found.
+         */
+        get: operations["get_release_evidence_pack_endpoint_api_v1_compliance_release_evidence__release_id__pack_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -18287,6 +18313,8 @@ export interface components {
             missing_artifact_types: string[];
             /** Artifacts */
             artifacts: components["schemas"]["ArtifactEntry"][];
+            /** Releases */
+            releases?: components["schemas"]["ReleaseRow"][];
         };
         /** EvidencePackResponse */
         EvidencePackResponse: {
@@ -24126,6 +24154,36 @@ export interface components {
             claim_token: string;
             /** Reason */
             reason: string;
+        };
+        /**
+         * ReleaseRow
+         * @description One release with stored evidence: the latest signed pack for its range.
+         */
+        ReleaseRow: {
+            /** Release Id */
+            release_id: string;
+            /** From Ref */
+            from_ref: string;
+            /** To Ref */
+            to_ref: string;
+            /** Head Sha */
+            head_sha: string;
+            /** Created At */
+            created_at: string;
+            /** Signer Identity */
+            signer_identity: string;
+            /** Second Approver Identity */
+            second_approver_identity: string | null;
+            /** Tickets */
+            tickets: string[];
+            /** Run Count */
+            run_count: number;
+            /** Verification Status */
+            verification_status: string;
+            /** Verification Detail */
+            verification_detail: string | null;
+            /** Pack Path */
+            pack_path: string;
         };
         /** RenameOrgRequest */
         RenameOrgRequest: {
@@ -45249,6 +45307,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EvidenceIndex"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_release_evidence_pack_endpoint_api_v1_compliance_release_evidence__release_id__pack_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                release_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The signed release evidence pack. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description No signed release evidence pack with this id exists in the caller's organisation. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
