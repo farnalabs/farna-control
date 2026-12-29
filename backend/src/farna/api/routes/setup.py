@@ -55,6 +55,9 @@ Security posture (deliberately narrow):
 * Concurrent first-admin creations are serialised by a Postgres transaction
   advisory lock, then the human-account count is re-checked INSIDE the lock.
   The loser of the race sees the winner's account and answers 409.
+* Rate limiting reuses the per-IP login budget. If its Redis is unreachable the
+  gate fails CLOSED with a 503 ``service_unavailable`` problem (never a 500 and
+  never a bypass); bookkeeping writes are best-effort and fail open with a log.
 
 The route is CSRF-exempt the same way the login route is: the default
 ``csrf_exempt_paths`` includes a prefix for it (see ``Settings``), because a
@@ -72,16 +75,19 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session
 from farna.api.middleware.rate_limiter import get_auth_rate_limiter
+from farna.api.models.problem import ProblemException, ProblemType
 from farna.auth.passwords import validate_password_strength
 from farna.core.audit_coverage import audited_system, bind_audit_org
-from farna.core.rate_limiter import AuthRateLimiter
+from farna.core.rate_limiter import AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER, AuthRateLimiter
 from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.rls import set_rls_org
@@ -567,14 +573,33 @@ async def create_first_admin(
 
 
 async def _check_rate_limit(limiter: AuthRateLimiter | None, ip: str) -> None:
+    """Refuse setup once the per-IP limiter is exhausted.
+
+    An unreachable Redis fails CLOSED with a 503 ``service_unavailable`` problem
+    (and ``Retry-After``), never a 500 and never a bypass; the bookkeeping calls
+    (``_record_failure`` / ``_record_success``) inherit the core fail-open.
+    """
     if limiter is None:
         return
-    allowed, retry_after = await limiter.check_login(ip)
+    try:
+        allowed, retry_after = await limiter.check_login(ip)
+    except RedisConnectionError:
+        # Gate: fail CLOSED (503). Bookkeeping (record_failure/record_success)
+        # is best-effort -> fail OPEN with a log (see AuthRateLimiter docstring).
+        _log.error(
+            "auth_ratelimit.unavailable",
+            extra={"dependency": "redis", "operation": "check_login", "ip": ip},
+        )
+        raise ProblemException(
+            ProblemType.SERVICE_UNAVAILABLE,
+            detail="Setup is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again.",
+            headers={RETRY_AFTER_HEADER: str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)},
+        ) from None
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=_MSG_RATE_LIMITED,
-            headers={"Retry-After": str(retry_after)},
+            headers={RETRY_AFTER_HEADER: str(retry_after)},
         )
 
 
