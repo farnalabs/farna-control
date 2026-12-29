@@ -95,6 +95,7 @@ from farna.core.workspace_selection import (
     reject_unsupported_workspace_selection,
     resolve_selected_workspace,
 )
+from farna.floor_components import require_floor_components
 from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, SLOT_EXECUTION_ENVIRONMENT, BindingDecision, UnboundSlotError
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
@@ -2507,6 +2508,7 @@ async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch co
     dispatch marker is the correctness fence, and D8's uniform advisory
     gate replaces all pre-gates for every tier.
     """
+    require_floor_components()
     from farna.core.pipeline_engine.node_runner import (
         _UNSET,
         SandboxNodeFailedError,

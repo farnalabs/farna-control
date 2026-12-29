@@ -125,6 +125,7 @@ from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.webhook import WebhookPayload
 from farna.db.rls import set_rls_execution_context, set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import ensure_triggers_resumable
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import get_settings
 from farna.version import get_version
@@ -1877,6 +1878,8 @@ async def receive_webhook(
             raw_payload=raw_payload,
             principal=principal,
         )
+    except FloorComponentAbsentError as exc:
+        raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _raise_unexpected_delivery_error(
             exc,
@@ -2262,7 +2265,7 @@ async def _run_tracker_intake(
             detail="Pipeline busy - delivery not accepted; retry",
             headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _handle_tracker_unexpected_error(
@@ -2539,7 +2542,7 @@ async def replay_webhook(
             alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
         )
         raise
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _raise_unexpected_delivery_error(

@@ -36,6 +36,7 @@ from farna.core.policy_enforcement import (
 )
 from farna.db.background import background_session
 from farna.db.models.policy_decision import PolicyDecisionRecord
+from farna.floor_components import FloorComponent, require_floor_component
 from farna.policy_bundle_pin import PolicyBundleNotReadOnlyError
 
 
@@ -96,6 +97,7 @@ async def enforce_runner_dispatch_policy(
     enforcement fails closed against the changed bundle.
     """
     action = CONTROL_PLANE_DISPATCH_ACTION
+    require_floor_component(FloorComponent.POLICY_ENFORCEMENT_POINT)
     if session_factory is None or org_id is None:
         raise PolicyEnforcementError(action=action, reason="missing_control_plane_context")
     org_uuid = org_id if isinstance(org_id, uuid.UUID) else uuid.UUID(str(org_id))
