@@ -848,6 +848,7 @@ OWNED_PAGES = {
     ),
     "/checks/editor": (
         "frontend/src/views/CheckEditorView.vue",
+        "frontend/src/components/check/DecisionModelBackingFields.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),

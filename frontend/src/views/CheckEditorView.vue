@@ -178,44 +178,12 @@
                       <p v-else-if="!typedDraft.modelBackendId" class="mt-1 text-xs text-muted-foreground">{{ $t('views.CheckEditorView.judging.noBackendSelectedHint') }}</p>
                     </div>
 
-                    <div v-else>
-                      <label for="checkeditorview-backing-vendor" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.decisionVendor') }}</label>
-                      <Input
-                        id="checkeditorview-backing-vendor"
-                        v-model="typedDraft.decisionVendor"
-                        type="text"
-                        data-testid="check-editor-backing-vendor"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.CheckEditorView.judging.decisionVendorPlaceholder')"
-                      />
-                      <label for="checkeditorview-backing-model-class" class="mb-1 mt-2 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.decisionModelClass') }}</label>
-                      <Input
-                        id="checkeditorview-backing-model-class"
-                        v-model="typedDraft.decisionModelClass"
-                        type="text"
-                        data-testid="check-editor-backing-model-class"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.CheckEditorView.judging.decisionModelClassPlaceholder')"
-                      />
-                      <Checkbox
-                        id="checkeditorview-backing-hosted-egress"
-                        v-model="typedDraft.hostedEgressOptIn"
-                        class="mt-3 flex items-start gap-2 text-xs"
-                        control-class="accent-primary"
-                        data-testid="check-editor-backing-hosted-egress"
-                        aria-describedby="checkeditorview-backing-hosted-egress-disclosure"
-                        :aria-label="$t('views.CheckEditorView.judging.hostedEgressOptInAria')"
-                      >
-                        <span>{{ $t('views.CheckEditorView.judging.hostedEgressOptIn') }}</span>
-                      </Checkbox>
-                      <p
-                        id="checkeditorview-backing-hosted-egress-disclosure"
-                        class="mt-1 text-xs text-muted-foreground"
-                        data-testid="check-editor-backing-hosted-egress-disclosure"
-                      >
-                        {{ $t('views.CheckEditorView.judging.hostedEgressDisclosure') }}
-                      </p>
-                    </div>
+                    <DecisionModelBackingFields
+                      v-else
+                      v-model:vendor="typedDraft.decisionVendor"
+                      v-model:modelClass="typedDraft.decisionModelClass"
+                      v-model:hostedEgressOptIn="typedDraft.hostedEgressOptIn"
+                    />
 
                     <p class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground" data-testid="check-editor-backing-preview">
                       {{ backingPreview }}
@@ -968,6 +936,7 @@ import Checkbox from '../components/ui/Checkbox.vue'
 import Input from '../components/ui/Input.vue'
 import Select from '../components/shared/AppSelect.vue'
 import CheckList from '../components/check/CheckList.vue'
+import DecisionModelBackingFields from '../components/check/DecisionModelBackingFields.vue'
 import { Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import {
