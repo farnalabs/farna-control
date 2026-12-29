@@ -6524,6 +6524,12 @@ elements:
       - testid: pipeline-editor-queue-timeout
         type: input
         dynamic_testid: false
+      - testid: pipeline-editor-lost-run-policy
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-lost-run-requeue-limit
+        type: input
+        dynamic_testid: false
       - testid: pipeline-editor-node-worst-case
         type: element
         dynamic_testid: false
@@ -8010,6 +8016,12 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-detail-deadline-triage-entry
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-lost-run-history
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-lost-run-history-entry
         type: element
         dynamic_testid: false
     /runs/:id/activity:

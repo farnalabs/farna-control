@@ -147,6 +147,8 @@ class _CreatePipelineParsed(NamedTuple):
     folder_id: uuid.UUID | None
     business_owner_id: uuid.UUID | None
     reliability_owner_id: uuid.UUID | None
+    lost_run_policy: str
+    lost_run_requeue_limit: int
 
 
 def _validate_create_pipeline_args(
@@ -154,6 +156,8 @@ def _validate_create_pipeline_args(
     folder_id: str | None,
     hitl_review_window_seconds: int | None,
     queue_timeout_seconds: int | None,
+    lost_run_policy: str,
+    lost_run_requeue_limit: int,
     circuit_breaker_threshold: float | None,
     business_owner_id: str | None,
     reliability_owner_id: str | None,
@@ -195,6 +199,16 @@ def _validate_create_pipeline_args(
             "field": "queue_timeout_seconds",
             "detail": (f"queue_timeout_seconds must be between 1 and 604800 seconds, got {queue_timeout_seconds}"),
         }
+    from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
+
+    try:
+        resolved_lost_run_policy = normalize_lost_run_policy(lost_run_policy)
+    except ValueError as exc:
+        return {"error": "validation_failed", "field": "lost_run_policy", "detail": str(exc)}
+    try:
+        resolved_lost_run_requeue_limit = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
+    except ValueError as exc:
+        return {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
     threshold_error = _circuit_breaker_threshold_error(circuit_breaker_threshold)
     if threshold_error is not None:
         return threshold_error
@@ -211,7 +225,13 @@ def _validate_create_pipeline_args(
             validate_autonomy_ceiling(default_autonomy_level, max_autonomy_level)
         except ValueError as exc:
             return {"error": "invalid_max_autonomy_level", "detail": str(exc)}
-    return _CreatePipelineParsed(parsed_folder_id, parsed_business_owner, parsed_reliability_owner)
+    return _CreatePipelineParsed(
+        parsed_folder_id,
+        parsed_business_owner,
+        parsed_reliability_owner,
+        resolved_lost_run_policy,
+        resolved_lost_run_requeue_limit,
+    )
 
 
 @mcp.tool(
@@ -228,7 +248,11 @@ def _validate_create_pipeline_args(
     "Optional queue_timeout_seconds (1-604800) sets the per-pipeline capacity-queue timeout: "
     "when set, a pending run carrying a capacity marker older than this window is ended as a "
     "supersession (status rejected, error_code queue.expired), never a failure. Omit it, or "
-    "pass null (default), to never expire."
+    "pass null (default), to never expire. "
+    "Optional lost_run_policy ('fail' default, or 'requeue') chooses what happens when a run's "
+    "worker is lost: 'fail' terminal-fails it with the truthful worker-loss code, 'requeue' "
+    "re-dispatches it up to lost_run_requeue_limit (1-5, default 1) times and then fails. "
+    "Requeue re-executes the run, so it is only safe for idempotent pipelines."
 )
 @mcp_audited("pipeline_created", "pipeline", fail_closed=False)
 @_RETRY_DB
@@ -241,6 +265,8 @@ async def create_pipeline(
     node_timeout_seconds: int = 300,
     hitl_review_window_seconds: int | None = None,
     queue_timeout_seconds: int | None = None,
+    lost_run_policy: str = "fail",
+    lost_run_requeue_limit: int = 1,
     default_autonomy_level: str = "manual_approval",
     max_autonomy_level: str | None = None,
     folder_id: str | None = None,
@@ -257,6 +283,8 @@ async def create_pipeline(
         folder_id=folder_id,
         hitl_review_window_seconds=hitl_review_window_seconds,
         queue_timeout_seconds=queue_timeout_seconds,
+        lost_run_policy=lost_run_policy,
+        lost_run_requeue_limit=lost_run_requeue_limit,
         circuit_breaker_threshold=circuit_breaker_threshold,
         business_owner_id=business_owner_id,
         reliability_owner_id=reliability_owner_id,
@@ -268,6 +296,8 @@ async def create_pipeline(
     parsed_folder_id = args.folder_id
     parsed_business_owner = args.business_owner_id
     parsed_reliability_owner = args.reliability_owner_id
+    resolved_lost_run_policy = args.lost_run_policy
+    resolved_lost_run_requeue_limit = args.lost_run_requeue_limit
 
     try:
         if not await validate_current_auth():
@@ -308,6 +338,8 @@ async def create_pipeline(
                 node_timeout_seconds=node_timeout_seconds,
                 hitl_review_window_seconds=hitl_review_window_seconds,
                 queue_timeout_seconds=queue_timeout_seconds,
+                lost_run_policy=resolved_lost_run_policy,
+                lost_run_requeue_limit=resolved_lost_run_requeue_limit,
                 default_autonomy_level=default_autonomy_level,
                 max_autonomy_level=max_autonomy_level,
                 folder_id=parsed_folder_id,
@@ -322,6 +354,8 @@ async def create_pipeline(
             "description": pipeline.description,
             "visibility": pipeline.visibility,
             "max_concurrent_runs": pipeline.max_concurrent_runs,
+            "lost_run_policy": pipeline.lost_run_policy,
+            "lost_run_requeue_limit": pipeline.lost_run_requeue_limit,
             "default_autonomy_level": pipeline.default_autonomy_level,
             "circuit_breaker_threshold": _threshold_float(pipeline.circuit_breaker_threshold),
             "max_autonomy_level": pipeline.max_autonomy_level,
@@ -1111,7 +1145,11 @@ async def set_resource_owner_team(
         "team); the shared FAR-1558 validation runs server-side exactly as on REST PATCH "
         "/api/v1/pipelines/{pipeline_id}, and a violation returns validation_failed carrying "
         "the typed environment_profile_* code. Returns the stored binding. Requires the "
-        "pipeline.update permission."
+        "pipeline.update permission. Optional lost_run_policy ('fail' | 'requeue') and "
+        "lost_run_requeue_limit (1-5) set the per-pipeline lost-run policy: 'fail' "
+        "(the default) terminal-fails a lost run with the truthful worker-loss code, 'requeue' "
+        "re-dispatches up to the limit and then fails. Requeue re-executes the run, so it is "
+        "only safe for idempotent pipelines."
     ),
 )
 @mcp_audited("pipeline_environment_profile_updated", "pipeline", fail_closed=False)
@@ -1119,6 +1157,8 @@ async def set_resource_owner_team(
 async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branch maps one documented update contract
     pipeline_id: str,
     environment_profile_id: str | None,
+    lost_run_policy: str | None = None,
+    lost_run_requeue_limit: int | None = None,
 ) -> dict[str, Any]:
     """FAR-1599: MCP set path for the per-pipeline environment-profile binding.
 
@@ -1126,6 +1166,10 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
     shared FAR-1558 predicate the REST update route calls — never re-implemented
     here, so the MCP and REST writers cannot drift (same-org existence +
     team-visibility, raising HTTP 422 with the typed wire code).
+
+    FAR-1626: ``lost_run_policy`` ('fail' | 'requeue') and
+    ``lost_run_requeue_limit`` (1..5) set the per-pipeline lost-run policy. Both
+    omit = leave unchanged; requeue is only safe for idempotent pipelines.
     """
     try:
         if not await validate_current_auth():
@@ -1142,6 +1186,19 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
         parsed_profile, profile_err = _parse_optional_uuid(environment_profile_id, "environment_profile_id")
         if profile_err is not None:
             return profile_err
+        from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
+
+        updates: dict[str, Any] = {"environment_profile_id": parsed_profile}
+        if lost_run_policy is not None:
+            try:
+                updates["lost_run_policy"] = normalize_lost_run_policy(lost_run_policy)
+            except ValueError as exc:
+                return {"error": "validation_failed", "field": "lost_run_policy", "detail": str(exc)}
+        if lost_run_requeue_limit is not None:
+            try:
+                updates["lost_run_requeue_limit"] = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
+            except ValueError as exc:
+                return {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
 
         from farna.db.crud.pipeline import update_pipeline as update_pipeline_row
 
@@ -1185,7 +1242,7 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
             pipeline = await update_pipeline_row(
                 s,
                 pid,
-                {"environment_profile_id": parsed_profile},
+                updates,
                 org_id=org_id,
                 account_id=account_id,
             )
@@ -1196,6 +1253,8 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
             return {
                 "pipeline_id": pipeline_id,
                 "environment_profile_id": str(stored) if isinstance(stored, uuid.UUID) else None,
+                "lost_run_policy": getattr(pipeline, "lost_run_policy", "fail"),
+                "lost_run_requeue_limit": getattr(pipeline, "lost_run_requeue_limit", 1),
             }
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}

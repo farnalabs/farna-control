@@ -151,6 +151,7 @@ from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES
+from farna.lost_run_policy import LOST_RUN_HISTORY_EVENT_TYPES
 from farna.otel_bridge import trace_id_for_thread
 from farna.settings import Settings, get_settings
 
@@ -417,6 +418,57 @@ async def _do_get_otel_endpoint(
     except Exception:
         _log.warning("runs.otel_endpoint_unavailable", extra={"org_id": str(org_id)}, exc_info=True)
         return ""
+
+
+async def _do_get_lost_run_history(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> list[dict[str, Any]] | None:
+    """Load the run's lost-run history from its audit events.
+
+    Returns the ``run.worker_lost`` / ``run.requeued`` events recorded for this
+    run, oldest first. Best-effort: a read failure degrades to None so the run
+    detail response stays valid.
+    """
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(AuditEvent)
+                        .where(
+                            AuditEvent.organisation_id == principal.organisation_id,
+                            AuditEvent.resource_type == "run",
+                            AuditEvent.resource_id == run_id,
+                            AuditEvent.event_type.in_(LOST_RUN_HISTORY_EVENT_TYPES),
+                        )
+                        .order_by(AuditEvent.created_at, AuditEvent.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        history: list[dict[str, Any]] = []
+        for event in rows:
+            payload = event.payload_json if isinstance(event.payload_json, dict) else {}
+            history.append(
+                {
+                    "event_type": event.event_type,
+                    "summary": payload.get("summary"),
+                    "detail": sanitize_error_text(payload.get("error_detail")),
+                    "action": payload.get("action"),
+                    "claim_count": payload.get("claim_count"),
+                    "created_at": event.created_at.isoformat() if event.created_at else None,
+                }
+            )
+        return history
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("runs.lost_run_history_unavailable", extra={"run_id": str(run_id)}, exc_info=True)
+        return None
 
 
 async def _do_get_workspace_inputs(
@@ -1504,6 +1556,8 @@ class RunResponse(BaseModel):
     work_item_refs: list[dict[str, Any]] | None = None
     child_runs: list[dict[str, Any]] | None = None
     capacity: dict[str, Any] | None = None
+    # FAR-1626: the run's lost-run history (worker-loss and requeue audit events), oldest first.
+    lost_run_history: list[dict[str, Any]] | None = None
     # Masked input payload, matching the list endpoint shape (_build_list_item).
     # Safe to expose post-redaction: input_payload is persisted post-redaction
     # by the guardrails module, AND re-masked defensively here via
@@ -1731,6 +1785,7 @@ def _build_run_response(
     gate_fired: bool = False,
     workspace_inputs: list[dict[str, Any]] | None = None,
     deadline_triage: list[dict[str, Any]] | None = None,
+    lost_run_history: list[dict[str, Any]] | None = None,
     outputs_json: dict[str, Any] | None = None,
     telemetry: dict[str, Any] | None = None,
     binding_snapshot: dict[str, Any] | None = None,
@@ -1847,6 +1902,7 @@ def _build_run_response(
         input_payload=input_payload,
         workspace_inputs=workspace_inputs,
         deadline_triage=deadline_triage,
+        lost_run_history=lost_run_history,
         # FAR-147: legacy agent verdict (read-only, does not affect work_intact)
         legacy_agent_verdict=legacy_agent_verdict,
     )
@@ -2297,6 +2353,7 @@ async def get_run_status(
         otlp_endpoint = await _do_get_otel_endpoint(factory, principal.organisation_id)
         trigger_actor, capacity, child_runs = await _run_with_retry(lambda: _do_get_run_observability(factory, principal, run))
         workspace_inputs = await _run_with_retry(lambda: _do_get_workspace_inputs(factory, principal, run_id))
+        lost_run_history = await _do_get_lost_run_history(factory, principal, run_id)
         capability_deltas = await _run_with_retry(lambda: _do_get_capability_deltas(factory, principal, run_id))
         deadline_triage = await _run_with_retry(
             lambda: _do_get_deadline_triage(
@@ -2365,6 +2422,7 @@ async def get_run_status(
         gate_fired=gate_fired,
         workspace_inputs=workspace_inputs,
         deadline_triage=deadline_triage,
+        lost_run_history=lost_run_history,
         outputs_json=outputs_json,
         telemetry=telemetry,
         binding_snapshot=binding_snapshot,

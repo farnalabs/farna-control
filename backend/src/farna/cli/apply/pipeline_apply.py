@@ -470,6 +470,8 @@ def _create_payload(
         # sibling, so an explicit null (never expire, the default) writes
         # through and the drift hash compares it.
         "queue_timeout_seconds": entity.queue_timeout_seconds,
+        "lost_run_policy": entity.lost_run_policy,
+        "lost_run_requeue_limit": entity.lost_run_requeue_limit,
         "max_autonomy_level": entity.max_autonomy_level,
         "business_owner_id": business_owner_id,
         "reliability_owner_id": reliability_owner_id,
@@ -517,6 +519,8 @@ def _patch_payload(
         # declared value (or explicit null) must be able to set AND clear the
         # per-pipeline capacity-queue timeout.
         "queue_timeout_seconds": entity.queue_timeout_seconds,
+        "lost_run_policy": entity.lost_run_policy,
+        "lost_run_requeue_limit": entity.lost_run_requeue_limit,
         "business_owner_id": business_owner_id,
         "reliability_owner_id": reliability_owner_id,
     }

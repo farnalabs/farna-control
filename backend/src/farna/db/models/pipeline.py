@@ -63,6 +63,14 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
             name="ck_pipelines_queue_timeout",
         ),
         CheckConstraint(
+            "lost_run_policy IN ('fail', 'requeue')",
+            name="ck_pipelines_lost_run_policy",
+        ),
+        CheckConstraint(
+            "lost_run_requeue_limit BETWEEN 1 AND 5",
+            name="ck_pipelines_lost_run_requeue_limit",
+        ),
+        CheckConstraint(
             "default_autonomy_level IN ('manual_approval', 'notify_on_complete', 'fully_autonomous')",
             name="ck_pipelines_autonomy_level",
         ),
@@ -169,6 +177,8 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     # A cron pipeline should set this to its period so a fire that can no
     # longer be useful self-drops; webhook/manual/MCP pipelines leave it NULL.
     queue_timeout_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lost_run_policy: Mapped[str] = mapped_column(String(16), nullable=False, default="fail", server_default="fail")
+    lost_run_requeue_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     max_duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=3600, server_default="3600")
     max_steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     token_budget: Mapped[int | None] = mapped_column(Integer, nullable=True)

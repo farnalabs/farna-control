@@ -575,20 +575,24 @@ def _handback_row(execution_attempt_count: int) -> SimpleNamespace:
     return SimpleNamespace(
         retry_policy=_POLICY,
         execution_attempt_count=execution_attempt_count,
-        claim_count=99,
+        claim_count=1,
         node_attempt_count=99,
+        lost_run_policy="requeue",
+        lost_run_requeue_limit=5,
+        dispatcher="saq",
+        saq_job_id="job-1",
     )
 
 
-def test_handback_grants_the_second_execution_and_refuses_the_third() -> None:
-    """The policy ceiling is 3 executions but the worker-loss class cap is 2."""
+def test_handback_grants_both_retries_and_refuses_the_third_execution() -> None:
+    """The policy ceiling is 3 executions: executions 1 and 2 may re-run, 3 is refused."""
     allowed, reason = _node_started_policy_allows(_handback_row(1))
     assert allowed
     assert reason == ""
 
-    capped, cap_reason = _node_started_policy_allows(_handback_row(2))
-    assert not capped
-    assert "attempt cap" in cap_reason
+    second, second_reason = _node_started_policy_allows(_handback_row(2))
+    assert second
+    assert second_reason == ""
 
     refused, reason = _node_started_policy_allows(_handback_row(3))
     assert not refused

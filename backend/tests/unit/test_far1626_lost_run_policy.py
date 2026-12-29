@@ -1,0 +1,245 @@
+"""FAR-1626: per-pipeline lost-run policy vocabulary, validation and run history."""
+
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from pydantic import ValidationError
+
+from farna.api.routes.pipelines import PipelineCreate, PipelineUpdate
+from farna.lost_run_policy import (
+    DEFAULT_LOST_RUN_POLICY,
+    DEFAULT_LOST_RUN_REQUEUE_LIMIT,
+    LOST_RUN_HISTORY_EVENT_TYPES,
+    LOST_RUN_POLICY_FAIL,
+    LOST_RUN_POLICY_REQUEUE,
+    RUN_REQUEUED_EVENT,
+    RUN_WORKER_LOST_EVENT,
+    describe_lost_worker,
+    lost_run_event_payload,
+    lost_run_should_requeue,
+    normalize_lost_run_policy,
+    normalize_lost_run_requeue_limit,
+    resolve_lost_run_policy,
+    worker_lost_detail,
+)
+
+
+class TestNormalizeLostRunPolicy:
+    def test_defaults_are_fail_and_one(self) -> None:
+        assert DEFAULT_LOST_RUN_POLICY == "fail"
+        assert DEFAULT_LOST_RUN_REQUEUE_LIMIT == 1
+
+    @pytest.mark.parametrize("value", ["fail", "requeue"])
+    def test_valid_values_pass_through(self, value: str) -> None:
+        assert normalize_lost_run_policy(value) == value
+
+    @pytest.mark.parametrize("value", ["", "FAIL", "retry", None, 1, ["fail"]])
+    def test_invalid_values_raise(self, value: object) -> None:
+        with pytest.raises(ValueError, match="lost_run_policy must be one of"):
+            normalize_lost_run_policy(value)
+
+    @pytest.mark.parametrize("value", [1, 2, 5])
+    def test_valid_limits_pass_through(self, value: int) -> None:
+        assert normalize_lost_run_requeue_limit(value) == value
+
+    @pytest.mark.parametrize("value", [0, 6, -1, True, "2", 1.5, None])
+    def test_invalid_limits_raise(self, value: object) -> None:
+        with pytest.raises(ValueError, match="lost_run_requeue_limit"):
+            normalize_lost_run_requeue_limit(value)
+
+
+class TestResolveAndShouldRequeue:
+    def test_malformed_policy_resolves_to_fail(self) -> None:
+        assert resolve_lost_run_policy("bogus", 3) == ("fail", 3)
+
+    def test_requeue_with_invalid_limit_resolves_to_fail(self) -> None:
+        assert resolve_lost_run_policy("requeue", 9) == ("fail", 1)
+        assert resolve_lost_run_policy("requeue", None) == ("fail", 1)
+
+    def test_missing_limit_defaults_to_one_when_policy_fails(self) -> None:
+        assert resolve_lost_run_policy("fail", None) == ("fail", 1)
+
+    def test_fail_policy_never_requeues(self) -> None:
+        assert lost_run_should_requeue("fail", 5, 1) is False
+
+    def test_requeue_within_limit_is_allowed(self) -> None:
+        assert lost_run_should_requeue("requeue", 1, 1) is True
+
+    def test_requeue_past_limit_is_refused(self) -> None:
+        assert lost_run_should_requeue("requeue", 1, 2) is False
+
+    def test_missing_or_invalid_claim_count_is_refused(self) -> None:
+        assert lost_run_should_requeue("requeue", 5, None) is False
+        assert lost_run_should_requeue("requeue", 5, True) is False
+        assert lost_run_should_requeue("requeue", 5, 0) is False
+
+    def test_missing_policy_is_fail_closed(self) -> None:
+        assert lost_run_should_requeue(None, 5, 1) is False
+
+
+class TestDetailAndEvents:
+    def test_describe_lost_worker_names_recorded_identity(self) -> None:
+        assert describe_lost_worker("saq", "job-1") == "dispatcher=saq, saq_job_id=job-1"
+
+    def test_describe_lost_worker_handles_missing_identity(self) -> None:
+        assert describe_lost_worker(None, None) == "worker identity not recorded"
+
+    def test_worker_lost_detail_names_cause_identity_and_action(self) -> None:
+        detail = worker_lost_detail(
+            cause="heartbeat stale past 1800s",
+            dispatcher="saq",
+            saq_job_id="job-1",
+            policy="requeue",
+            requeue_limit=2,
+            claim_count=1,
+            requeued=True,
+        )
+        assert "Worker lost: the worker executing this run was lost" in detail
+        assert "heartbeat stale past 1800s" in detail
+        assert "dispatcher=saq, saq_job_id=job-1" in detail
+        assert "requeued for re-dispatch" in detail
+        assert "lost_run_policy=requeue, lost_run_requeue_limit=2, claim_count=1" in detail
+
+    def test_worker_lost_detail_terminal_action_and_unknown_count(self) -> None:
+        detail = worker_lost_detail(
+            cause="worker shut down",
+            dispatcher=None,
+            saq_job_id=None,
+            policy="fail",
+            requeue_limit=1,
+            claim_count=True,
+            requeued=False,
+        )
+        assert "terminal-failed without re-dispatch" in detail
+        assert "claim_count=unknown" in detail
+
+    def test_event_payload_for_requeue(self) -> None:
+        run_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        payload = lost_run_event_payload(
+            run_id=run_id,
+            pipeline_id=pipeline_id,
+            policy="requeue",
+            requeue_limit=2,
+            claim_count=1,
+            action="requeued",
+            error_code="harness.worker_lost",
+            error_detail="Worker lost",
+            actor_source="dispatcher_reconcile",
+        )
+        assert payload["summary"] == "Run requeued after its worker was lost (lost_run_policy=requeue, claim_count=1)"
+        assert payload["pipeline_run_id"] == str(run_id)
+        assert payload["pipeline_id"] == str(pipeline_id)
+        assert payload["lost_run_policy"] == "requeue"
+        assert payload["lost_run_requeue_limit"] == 2
+        assert payload["action"] == "requeued"
+
+    def test_event_payload_without_policy_falls_back_to_generic_summary(self) -> None:
+        payload = lost_run_event_payload(
+            run_id=uuid.uuid4(),
+            pipeline_id=None,
+            policy=None,
+            requeue_limit=None,
+            claim_count=2,
+            action="failed",
+            error_code="harness.worker_lost",
+            error_detail="Worker lost",
+            actor_source="worker_handoff",
+        )
+        assert payload["summary"].startswith("Run failed after its worker was lost")
+        assert "lost_run_policy" not in payload
+        assert payload["pipeline_id"] is None
+
+    def test_history_event_types_cover_worker_lost_and_requeued(self) -> None:
+        assert RUN_WORKER_LOST_EVENT in LOST_RUN_HISTORY_EVENT_TYPES
+        assert RUN_REQUEUED_EVENT in LOST_RUN_HISTORY_EVENT_TYPES
+
+
+class TestPipelineApiValidation:
+    def test_create_defaults_to_fail_and_one(self) -> None:
+        body = PipelineCreate(name="p")
+        assert body.lost_run_policy == LOST_RUN_POLICY_FAIL
+        assert body.lost_run_requeue_limit == 1
+
+    def test_create_accepts_requeue_policy(self) -> None:
+        body = PipelineCreate(name="p", lost_run_policy=LOST_RUN_POLICY_REQUEUE, lost_run_requeue_limit=5)
+        assert body.lost_run_policy == "requeue"
+        assert body.lost_run_requeue_limit == 5
+
+    def test_create_rejects_invalid_policy_and_limit(self) -> None:
+        with pytest.raises(ValidationError):
+            PipelineCreate(name="p", lost_run_policy="retry")
+        with pytest.raises(ValidationError):
+            PipelineCreate(name="p", lost_run_requeue_limit=6)
+
+    def test_update_omitted_fields_stay_unset(self) -> None:
+        body = PipelineUpdate.model_validate({"name": "renamed"})
+        dumped = body.model_dump(exclude_unset=True)
+        assert "lost_run_policy" not in dumped
+        assert "lost_run_requeue_limit" not in dumped
+
+    def test_update_accepts_valid_values(self) -> None:
+        body = PipelineUpdate.model_validate({"lost_run_policy": "requeue", "lost_run_requeue_limit": 3})
+        assert body.lost_run_policy == "requeue"
+        assert body.lost_run_requeue_limit == 3
+
+    def test_update_rejects_explicit_null(self) -> None:
+        with pytest.raises(ValidationError, match="lost_run_policy cannot be set to null"):
+            PipelineUpdate.model_validate({"lost_run_policy": None})
+        with pytest.raises(ValidationError, match="lost_run_requeue_limit cannot be set to null"):
+            PipelineUpdate.model_validate({"lost_run_requeue_limit": None})
+
+
+class TestLostRunHistoryLoader:
+    async def test_returns_events_oldest_first(self) -> None:
+        import farna.api.routes.runs as runs_module
+
+        run_id = uuid.uuid4()
+        org_id = uuid.uuid4()
+        event = SimpleNamespace(
+            event_type=RUN_WORKER_LOST_EVENT,
+            payload_json={"summary": "Run failed", "error_detail": "token ghp_abcdef123456", "action": "failed", "claim_count": 1},
+            created_at=None,
+        )
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [event]
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=result)
+        session.begin.return_value.__aenter__ = AsyncMock(return_value=session)
+        session.begin.return_value.__aexit__ = AsyncMock(return_value=False)
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+        factory = MagicMock(return_value=session)
+
+        with (
+            patch.object(runs_module, "set_rls_org", new=AsyncMock()),
+            patch.object(runs_module, "sanitize_error_text", return_value="token ••••••"),
+        ):
+            history = await runs_module._do_get_lost_run_history(
+                factory,
+                SimpleNamespace(organisation_id=org_id),
+                run_id,
+            )
+
+        assert history is not None
+        assert len(history) == 1
+        assert history[0]["event_type"] == RUN_WORKER_LOST_EVENT
+        assert history[0]["detail"] == "token ••••••"
+        assert history[0]["created_at"] is None
+
+    async def test_db_error_degrades_to_none(self) -> None:
+        import farna.api.routes.runs as runs_module
+
+        factory = MagicMock(side_effect=RuntimeError("db down"))
+        assert await runs_module._do_get_lost_run_history(factory, SimpleNamespace(organisation_id=uuid.uuid4()), uuid.uuid4()) is None
+
+    async def test_cancelled_error_propagates(self) -> None:
+        import farna.api.routes.runs as runs_module
+
+        factory = MagicMock(side_effect=__import__("asyncio").CancelledError())
+        with pytest.raises(__import__("asyncio").CancelledError):
+            await runs_module._do_get_lost_run_history(factory, SimpleNamespace(organisation_id=uuid.uuid4()), uuid.uuid4())

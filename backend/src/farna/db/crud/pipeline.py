@@ -292,6 +292,8 @@ class CreatePipelineOptions(TypedDict, total=False):
     node_timeout_seconds: int
     hitl_review_window_seconds: int | None
     queue_timeout_seconds: int | None
+    lost_run_policy: str
+    lost_run_requeue_limit: int
     run_context_defaults: dict[str, Any] | None
     default_autonomy_level: str
     max_autonomy_level: str | None
@@ -325,6 +327,15 @@ async def create_pipeline(
     node_timeout_seconds = options.get("node_timeout_seconds", 300)
     hitl_review_window_seconds = options.get("hitl_review_window_seconds")
     queue_timeout_seconds = options.get("queue_timeout_seconds")
+    from farna.lost_run_policy import (
+        DEFAULT_LOST_RUN_POLICY,
+        DEFAULT_LOST_RUN_REQUEUE_LIMIT,
+        normalize_lost_run_policy,
+        normalize_lost_run_requeue_limit,
+    )
+
+    lost_run_policy = normalize_lost_run_policy(options.get("lost_run_policy", DEFAULT_LOST_RUN_POLICY))
+    lost_run_requeue_limit = normalize_lost_run_requeue_limit(options.get("lost_run_requeue_limit", DEFAULT_LOST_RUN_REQUEUE_LIMIT))
     run_context_defaults = options.get("run_context_defaults")
     default_autonomy_level = options.get("default_autonomy_level", "manual_approval")
     max_autonomy_level = options.get("max_autonomy_level")
@@ -377,6 +388,8 @@ async def create_pipeline(
         node_timeout_seconds=node_timeout_seconds,
         hitl_review_window_seconds=hitl_review_window_seconds,
         queue_timeout_seconds=queue_timeout_seconds,
+        lost_run_policy=lost_run_policy,
+        lost_run_requeue_limit=lost_run_requeue_limit,
         run_context_defaults=run_context_defaults or {},
         default_autonomy_level=default_autonomy_level,
         max_autonomy_level=max_autonomy_level,
@@ -1019,6 +1032,8 @@ class _CloneSourceSnapshot:
     hitl_review_window_seconds: int | None
     # FAR-1883: nullable per-pipeline capacity-queue timeout (NULL = never).
     queue_timeout_seconds: int | None
+    lost_run_policy: str
+    lost_run_requeue_limit: int
     run_context_defaults: dict[str, Any]
     graph_nodes_json: list[dict[str, Any]]
     default_autonomy_level: str
@@ -1173,6 +1188,8 @@ async def _clone_pipeline_config(
         node_timeout_seconds=snapshot.node_timeout_seconds,
         hitl_review_window_seconds=snapshot.hitl_review_window_seconds,
         queue_timeout_seconds=snapshot.queue_timeout_seconds,
+        lost_run_policy=snapshot.lost_run_policy,
+        lost_run_requeue_limit=snapshot.lost_run_requeue_limit,
         run_context_defaults=copy.deepcopy(snapshot.run_context_defaults),
         config_json=copy.deepcopy(snapshot.config_json),
         # FAR-889: copying a stored snapshot replays its graph verbatim.  A
@@ -1663,6 +1680,8 @@ async def _read_clone_source_snapshot(
                 hitl_review_window_seconds=getattr(source, "hitl_review_window_seconds", None),
                 # getattr: same stand-in tolerance as the HITL override.
                 queue_timeout_seconds=getattr(source, "queue_timeout_seconds", None),
+                lost_run_policy=getattr(source, "lost_run_policy", "fail") or "fail",
+                lost_run_requeue_limit=getattr(source, "lost_run_requeue_limit", 1) or 1,
                 run_context_defaults=copy.deepcopy(source.run_context_defaults),
                 # FAR-889: raw source graph for the clone writer; carried
                 # verbatim so legacy schema-less manual nodes survive a copy

@@ -43,6 +43,8 @@ def _row(claim_count: int, retry_policy: Any = None, *, checkpoints_absent: bool
         # counter equals the claim count.
         execution_attempt_count=claim_count,
         retry_policy=retry_policy,
+        lost_run_policy="requeue",
+        lost_run_requeue_limit=4,
         node_token_usage=None,
         outputs_absent=True,
         checkpoints_absent=checkpoints_absent,

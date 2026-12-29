@@ -1035,8 +1035,10 @@ class TestStaleRunRecoverySweep:
         # node-started rows with no SAQ dispatcher, and — unlike the legacy
         # worker_lost arm — carries NO claim_count gate (the gate is what let the
         # leaked run sit ``running`` forever: its claim_count never grew).
-        orphan_stmts = [s for s in statements if "harness.worker_lost" in s]
+        orphan_stmts = [s for s in statements if "harness.worker_lost" in s and "claim_count" not in s]
         assert len(orphan_stmts) == 1
+        legacy_lost_stmts = [s for s in statements if "harness.worker_lost" in s and "claim_count >= 5" in s]
+        assert len(legacy_lost_stmts) == 1
         orphan_stmt = orphan_stmts[0]
         assert "AND (dispatcher IS NULL OR dispatcher != 'saq')" in orphan_stmt
         assert "AND dispatch_phase = :first_node_phase" in orphan_stmt
@@ -1344,9 +1346,9 @@ class TestStaleRunRecoverySweep:
                 # ``harness.worker_lost`` code; match the legacy raw spelling
                 # exactly so this arm is a no-op here (its own coverage lives in
                 # test_stale_sweep_dispatcherless_orphans.py).
-                if "error_code = 'harness.worker_lost'" in s:
+                if "error_code = 'harness.worker_lost'" in s and "claim_count" not in s:
                     return _AsyncResult()
-                if "error_code = 'harness.dispatch_failed'" in s and "claim_count >= 5" in s:
+                if "error_code = 'harness.worker_lost'" in s and "claim_count >= 5" in s:
                     return _AsyncResult(rowcount=1, rows=[(lost_run,)])
                 return _AsyncResult()
 
@@ -1480,7 +1482,7 @@ class TestStaleRunRecoverySweep:
         # [3]=queue_expired, [4]=stranded, [5]=worker_lost.
         assert params_seen[2]["detail"] == "Run was not dispatched within the stale threshold."
         assert params_seen[3]["detail"] == ("Waited in the capacity queue past the pipeline's queue_timeout.")
-        assert params_seen[5]["detail"] == "Worker lost heartbeat for this run."
+        assert params_seen[5]["detail_prefix"] == "Worker lost: the worker executing this run was lost"
 
     async def test_returns_error_dict_on_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _AsyncConn:

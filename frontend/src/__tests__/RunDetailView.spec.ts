@@ -40,6 +40,7 @@ let mockWorkItemRefs: unknown = null
 let mockChildRuns: unknown = null
 let mockCapacity: unknown = null
 let mockDeadlineTriage: unknown = null
+let mockLostRunHistory: unknown = null
 let mockPendingGates: Array<Record<string, unknown>> = []
 let mockWorkspaceLease: Record<string, unknown> | null = null
 let mockNodeLabels: Record<string, string> | null = null
@@ -115,6 +116,7 @@ vi.mock('../lib/api/client', () => {
               child_runs: mockChildRuns,
               capacity: mockCapacity,
               deadline_triage: mockDeadlineTriage,
+              lost_run_history: mockLostRunHistory,
             },
             error: undefined
           })
@@ -231,6 +233,7 @@ describe('RunDetailView', () => {
     mockChildRuns = null
     mockCapacity = null
     mockDeadlineTriage = null
+    mockLostRunHistory = null
     mockPendingGates = []
     mockWorkspaceLease = null
     mockNodeLabels = null
@@ -385,6 +388,52 @@ describe('RunDetailView', () => {
     await nextTick()
     await flushPromises()
     expect(wrapper.find('[data-testid="run-detail-deadline-triage"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('renders the lost-run history panel when the run carries history entries', async () => {
+    mockRunStatus = 'failed'
+    mockErrorCode = 'harness.worker_lost'
+    mockLostRunHistory = [
+      {
+        event_type: 'run.worker_lost',
+        summary: 'Run requeued after its worker was lost (lost_run_policy=requeue, claim_count=1)',
+        detail: 'Worker lost: the worker executing this run was lost (heartbeat stale; dispatcher=saq); requeued for re-dispatch.',
+        action: 'requeued',
+        claim_count: 1,
+        created_at: '2026-12-29T10:00:00+00:00',
+      },
+      {
+        event_type: 'run.requeued',
+        summary: 'Run requeued after its worker was lost (lost_run_policy=requeue, claim_count=1)',
+        detail: null,
+        action: 'requeued',
+        claim_count: 1,
+        created_at: '2026-12-29T10:00:01+00:00',
+      },
+    ]
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    const panel = wrapper.find('[data-testid="run-detail-lost-run-history"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('Run requeued after its worker was lost')
+    expect(panel.text()).toContain('claim count 1')
+    expect(panel.text()).toContain('requeued for re-dispatch')
+    expect(wrapper.findAll('[data-testid="run-detail-lost-run-history-entry"]')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('does not render the lost-run history panel without history entries', async () => {
+    mockLostRunHistory = []
+    router.push('/runs/test-run-id')
+    await router.isReady()
+    const wrapper = createWrapper()
+    await nextTick()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="run-detail-lost-run-history"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

@@ -415,6 +415,31 @@
         </div>
       </BaseCard>
 
+      <BaseCard
+        v-if="lostRunHistory.length > 0"
+        padding="md"
+        variant="muted"
+        class="mb-4"
+        data-testid="run-detail-lost-run-history"
+      >
+        <CardHeader heading-level="h2" header-class="mb-0!" :title="$t('views.RunDetailView.lost_run_history_title')" />
+        <p class="mt-1 text-xs text-muted-foreground mb-3">{{ $t('views.RunDetailView.lost_run_history_help') }}</p>
+        <div
+          v-for="(entry, entryIndex) in lostRunHistory"
+          :key="`${entry.event_type}-${entry.created_at ?? entryIndex}`"
+          data-testid="run-detail-lost-run-history-entry"
+          class="rounded border bg-card p-3 mb-2 last:mb-0"
+        >
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-medium">{{ entry.summary || entry.event_type }}</span>
+            <span v-if="entry.claim_count !== null && entry.claim_count !== undefined" class="text-muted-foreground">
+              {{ $t('views.RunDetailView.lost_run_history_claim_count', { count: entry.claim_count }) }}
+            </span>
+          </div>
+          <p v-if="entry.detail" class="mt-1 text-xs whitespace-pre-wrap font-mono">{{ entry.detail }}</p>
+        </div>
+      </BaseCard>
+
       <!-- Cancellation reason (FAR-1233): WHY this run was cancelled.
            Rendered for every cancelled run — the reason itself degrades to a
            neutral "not recorded" message when the run predates the
@@ -1127,6 +1152,15 @@ type RunResponse = components['schemas']['RunResponse'] & {
   // raw-output retention markers (generated schema not yet regenerated —
   // declared locally like work_item_refs until the next types refresh).
   deadline_triage?: DeadlineTriageEntry[] | null
+  lost_run_history?: LostRunHistoryEntry[] | null
+}
+interface LostRunHistoryEntry {
+  event_type?: string | null
+  summary?: string | null
+  detail?: string | null
+  action?: string | null
+  claim_count?: number | null
+  created_at?: string | null
 }
 type RunIOResponse = components['schemas']['RunIOResponse']
 interface ChildRunRef {
@@ -1693,6 +1727,11 @@ const cancelledByLabel = computed(() => {
 const deadlineTriageEntries = computed<DeadlineTriageEntry[]>(() => {
   const entries = run.value?.deadline_triage
   return Array.isArray(entries) ? (entries as DeadlineTriageEntry[]) : []
+})
+
+const lostRunHistory = computed<LostRunHistoryEntry[]>(() => {
+  const entries = run.value?.lost_run_history
+  return Array.isArray(entries) ? (entries as LostRunHistoryEntry[]) : []
 })
 
 function nodeStatusBadgeClass(node: NodeEntry): string {

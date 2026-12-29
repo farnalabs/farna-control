@@ -128,6 +128,8 @@ def _pipeline_item(name: str, pipeline_id: str, *, description: str | None = "Sa
         "stale_run_timeout_minutes": 30,
         "rate_limit_config": None,
         "retry_policy": {},
+        "lost_run_policy": "fail",
+        "lost_run_requeue_limit": 1,
         "snapshot_count": 0,
         "node_count": 1,
         "archived_at": None,
@@ -1458,6 +1460,95 @@ class TestQueueTimeoutPayloads:
         update = PipelineUpdate.model_validate(sent)
         assert "queue_timeout_seconds" in update.model_dump(exclude_unset=True)
 
+        stored = dict(current_row)
+        stored.update(update.model_dump(exclude_unset=True))
+        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        assert second.status == "unchanged"
+
+
+class TestLostRunPolicyPayloads:
+    """FAR-1626: lost_run_policy / lost_run_requeue_limit are parsed, planned
+    and sent on create and update, and round-trip through the real models."""
+
+    def test_managed_view_defaults_to_fail_and_one(self) -> None:
+        from farna.cli.apply.models import PipelineEntity
+
+        entity = PipelineEntity.model_validate({"name": "sample"})
+        assert entity.managed_view()["lost_run_policy"] == "fail"
+        assert entity.managed_view()["lost_run_requeue_limit"] == 1
+
+    def test_invalid_policy_and_limit_are_rejected(self) -> None:
+        from pydantic import ValidationError
+
+        from farna.cli.apply.models import PipelineEntity
+
+        with pytest.raises(ValidationError):
+            PipelineEntity.model_validate({"name": "sample", "lost_run_policy": "retry"})
+        with pytest.raises(ValidationError):
+            PipelineEntity.model_validate({"name": "sample", "lost_run_requeue_limit": 6})
+
+    @respx.mock
+    def test_requeue_policy_is_sent_and_converges(self) -> None:
+        from farna.cli.apply.plan import plan_entity
+
+        config = parse_apply_documents(
+            """
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      lost_run_policy: requeue
+      lost_run_requeue_limit: 3
+"""
+        )
+        entity = config.entities.pipelines[0]
+        assert entity.managed_view()["lost_run_policy"] == "requeue"
+        assert entity.managed_view()["lost_run_requeue_limit"] == 3
+
+        current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        assert first.status == "updated"
+
+        routes = _mock_current_with_pipelines([current_row])
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        sent = json.loads(routes["pipeline_patch"].calls.last.request.content)
+        assert sent["lost_run_policy"] == "requeue"
+        assert sent["lost_run_requeue_limit"] == 3
+        update = PipelineUpdate.model_validate(sent)
+        assert update.lost_run_policy == "requeue"
+        assert update.lost_run_requeue_limit == 3
+
+        stored = dict(current_row)
+        stored.update(update.model_dump(exclude_unset=True))
+        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        assert second.status == "unchanged"
+
+    @respx.mock
+    def test_omitted_policy_sends_defaults_and_converges(self) -> None:
+        from farna.cli.apply.plan import plan_entity
+
+        config = parse_apply_documents(GRAPHLESS_CONFIG_TEXT)
+        entity = config.entities.pipelines[0]
+        current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        current_row["lost_run_policy"] = "requeue"
+        current_row["lost_run_requeue_limit"] = 4
+        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        assert first.status == "updated"
+
+        routes = _mock_current_with_pipelines([current_row])
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        sent = json.loads(routes["pipeline_patch"].calls.last.request.content)
+        assert sent["lost_run_policy"] == "fail"
+        assert sent["lost_run_requeue_limit"] == 1
+        update = PipelineUpdate.model_validate(sent)
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
         second = plan_entity("pipeline", "sample", entity.managed_view(), stored)

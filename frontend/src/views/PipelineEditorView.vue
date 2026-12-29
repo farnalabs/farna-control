@@ -551,6 +551,48 @@
               />
               <span id="pipeline-queue-timeout-help" class="sr-only">{{ $t('views.PipelineEditorView.queue_timeout_help') }}</span>
             </div>
+            <!-- FAR-1626: per-pipeline lost-run policy. Default "fail" terminal-fails a
+                 lost run; "requeue" re-executes it up to the limit and is only safe
+                 for idempotent pipelines. -->
+            <div class="flex items-center gap-1" v-tooltip.bottom="$t('views.PipelineEditorView.lost_run_policy_help')">
+              <label
+                for="pipeline-lost-run-policy"
+                class="whitespace-nowrap text-[10px] text-muted-foreground"
+                :title="$t('views.PipelineEditorView.lost_run_policy_help')"
+              >{{ $t('views.PipelineEditorView.lost_run_policy_label') }}:</label>
+              <select id="pipeline-lost-run-policy"
+                v-model="lostRunPolicyInput"
+                :aria-describedby="'pipeline-lost-run-policy-help'"
+                class="rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                :disabled="!canUpdatePipeline"
+                @change="updateLostRunPolicy"
+                data-testid="pipeline-editor-lost-run-policy"
+              >
+                <option value="fail">{{ $t('views.PipelineEditorView.lost_run_policy_fail') }}</option>
+                <option value="requeue">{{ $t('views.PipelineEditorView.lost_run_policy_requeue') }}</option>
+              </select>
+              <label
+                for="pipeline-lost-run-requeue-limit"
+                class="whitespace-nowrap text-[10px] text-muted-foreground"
+                :title="$t('views.PipelineEditorView.lost_run_policy_help')"
+              >{{ $t('views.PipelineEditorView.lost_run_requeue_limit_label') }}:</label>
+              <!-- Raw for the same reject-and-revert reason as the HITL window input
+                   above. -->
+              <input id="pipeline-lost-run-requeue-limit"
+                v-model="lostRunRequeueLimitInput"
+                type="number"
+                min="1"
+                max="5"
+                step="1"
+                inputmode="numeric"
+                :aria-describedby="'pipeline-lost-run-policy-help'"
+                class="w-16 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                :disabled="!canUpdatePipeline || lostRunPolicyInput !== 'requeue'"
+                @change="updateLostRunPolicy"
+                data-testid="pipeline-editor-lost-run-requeue-limit"
+              />
+              <span id="pipeline-lost-run-policy-help" class="sr-only">{{ $t('views.PipelineEditorView.lost_run_policy_help') }}</span>
+            </div>
             <div class="relative">
               <Button
                 type="button"
@@ -2840,6 +2882,10 @@ const {
   queueTimeoutInput,
   updateQueueTimeout,
   syncQueueTimeoutFromPipeline,
+  lostRunPolicyInput,
+  lostRunRequeueLimitInput,
+  updateLostRunPolicy,
+  syncLostRunPolicyFromPipeline,
   ownerTeamInput,
   ownerTeamSelectOptions,
   ownerTeamError,
@@ -3716,6 +3762,7 @@ async function loadPipeline() {
     maxAutonomyInput.value = data?.max_autonomy_level ?? null
     syncHitlReviewWindowFromPipeline()
     syncQueueTimeoutFromPipeline()
+    syncLostRunPolicyFromPipeline()
     syncOwnerTeamFromPipeline()
     syncRetryPolicyFromPipeline()
   } catch (e) {

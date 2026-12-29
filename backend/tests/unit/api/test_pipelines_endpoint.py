@@ -328,6 +328,38 @@ def test_create_pipeline_returns_201(client: TestClient) -> None:
     assert create.await_args.kwargs["account_id"] == _USER_ID
 
 
+def test_create_pipeline_lost_run_policy_round_trip(client: TestClient) -> None:
+    pipeline = _make_pipeline()
+    pipeline.lost_run_policy = "requeue"
+    pipeline.lost_run_requeue_limit = 4
+
+    with (
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={"name": "Test Pipeline", "lost_run_policy": "requeue", "lost_run_requeue_limit": 4},
+        )
+
+    assert resp.status_code == 201
+    assert resp.json()["lost_run_policy"] == "requeue"
+    assert resp.json()["lost_run_requeue_limit"] == 4
+    assert create.await_args.kwargs["lost_run_policy"] == "requeue"
+    assert create.await_args.kwargs["lost_run_requeue_limit"] == 4
+
+
+def test_create_pipeline_rejects_invalid_lost_run_policy(client: TestClient) -> None:
+    resp = client.post("/api/v1/pipelines", json={"name": "Bad", "lost_run_policy": "retry"})
+    assert resp.status_code == 422
+
+
+def test_create_pipeline_rejects_out_of_range_lost_run_requeue_limit(client: TestClient) -> None:
+    resp = client.post("/api/v1/pipelines", json={"name": "Bad", "lost_run_requeue_limit": 6})
+    assert resp.status_code == 422
+
+
 def test_create_pipeline_name_collision_returns_machine_readable_code(client: TestClient) -> None:
     """FAR-3290: the (organisation_id, name) unique violation answers 409 with
     the ``pipeline_name_conflict`` code so the client can tell it apart from a
@@ -3243,6 +3275,32 @@ def test_update_pipeline_returns_200(client: TestClient) -> None:
 
     assert resp.status_code == 200
     assert resp.json()["name"] == "Updated"
+
+
+def test_update_pipeline_lost_run_policy_round_trip(client: TestClient) -> None:
+    pipeline = _make_pipeline()
+    pipeline.lost_run_policy = "requeue"
+    pipeline.lost_run_requeue_limit = 2
+
+    with (
+        patch("farna.api.routes.pipelines.update_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.get_pipeline", new=AsyncMock(return_value=pipeline)),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"lost_run_policy": "requeue", "lost_run_requeue_limit": 2},
+        )
+
+    assert resp.status_code == 200
+    assert resp.json()["lost_run_policy"] == "requeue"
+    assert resp.json()["lost_run_requeue_limit"] == 2
+
+
+def test_update_pipeline_rejects_null_lost_run_policy(client: TestClient) -> None:
+    resp = client.patch(f"/api/v1/pipelines/{_PIPELINE_ID}", json={"lost_run_policy": None})
+    assert resp.status_code == 422
 
 
 def test_update_pipeline_autonomy_level(client: TestClient) -> None:

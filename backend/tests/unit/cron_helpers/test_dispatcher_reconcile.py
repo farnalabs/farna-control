@@ -216,6 +216,8 @@ def _run_row(
     trigger_id: uuid.UUID | None = None,
     execution_attempt_count: int | None = None,
     admission_deferred_at: Any = None,
+    lost_run_policy: str | None = "requeue",
+    lost_run_requeue_limit: int | None = 4,
 ) -> SimpleNamespace:
     heartbeat = datetime.now(UTC) - timedelta(minutes=30) if stale else datetime.now(UTC)
     if dispatched_minutes_ago is not None:
@@ -258,6 +260,9 @@ def _run_row(
         # counter equals the claim count unless a test says otherwise.
         execution_attempt_count=claim_count if execution_attempt_count is None else execution_attempt_count,
         retry_policy=retry_policy,
+        lost_run_policy=lost_run_policy,
+        lost_run_requeue_limit=lost_run_requeue_limit,
+        saq_job_id="saq:job:runs:run:x",
     )
 
 
@@ -267,8 +272,6 @@ def _settings(**overrides: object) -> MagicMock:
         "saq_reenqueue_window": 600,
         "saq_job_heartbeat": 300,
         "saq_claimed_nodeless_minutes": 35,
-        # FAR-812 raised the default 2 -> 4 (mirrors HEARTBEAT_STALE_RETRY_BUDGET).
-        "saq_nodeless_redispatch_budget": 4,
         "redis_url": "redis://localhost:6379/0",
         "saq_redis_pool_size": 5,
         "saq_run_claim_cap": 20,
@@ -1070,11 +1073,11 @@ class TestNodelessRedispatchBudget:
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(4)) is True
 
-    def test_policy_less_custom_budget_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """With SAQ_NODELESS_REDISPATCH_BUDGET=1, claim_count=2 is already past
-        the budget — terminal-fail (the pre-FAR-509 hardcoded behaviour)."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=1))
-        assert ch._should_redispatch_nodeless(self._row(2)) is False
+    def test_policy_less_custom_limit_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """With lost_run_requeue_limit=1, claim_count=2 is past the limit — terminal-fail."""
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
+        row = _run_row(RUN_RUNNING, "running", stale=False, nodeless=True, claim_count=2, lost_run_requeue_limit=1)
+        assert ch._should_redispatch_nodeless(row) is False
 
     def test_stall_retry_policy_honors_max_retries(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """FAR-733 + FAR-2076: a policy covering 'stall' honors its OWN
@@ -1193,18 +1196,16 @@ class TestNodelessRedispatchBudget:
         assert ch._should_redispatch_nodeless(self._row(1, retry_policy={"on": ["stall"], "max_retries": 1})) is True
 
     def test_durable_execution_counter_not_claim_count_decides(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """FAR-2076: the decision reads the durable execution counter, never
-        ``claim_count``.
+        """FAR-2076: the retry-policy budget reads the durable execution counter.
 
-        A row with 30 claims but only ONE execution (the rest were
-        capacity-demoted / resume claims) under ``max_retries: 2`` (ceiling 3)
-        must re-dispatch. The reverse — one claim but three executions — is
-        already at the ceiling and must terminal-fail. A measure reverted to
-        ``claim_count`` flips both."""
+        Within the lost-run requeue limit, a row with only ONE execution under
+        ``max_retries: 2`` (ceiling 3) must re-dispatch, while the same claim
+        count at three executions is already at the ceiling and must
+        terminal-fail. FAR-1626 adds the separate claim-count gate on top."""
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         policy = {"on": ["stall"], "max_retries": 2}
-        assert ch._should_redispatch_nodeless(self._row(30, retry_policy=policy, execution_attempt_count=1)) is True
-        assert ch._should_redispatch_nodeless(self._row(1, retry_policy=policy, execution_attempt_count=3)) is False
+        assert ch._should_redispatch_nodeless(self._row(2, retry_policy=policy, execution_attempt_count=1)) is True
+        assert ch._should_redispatch_nodeless(self._row(2, retry_policy=policy, execution_attempt_count=3)) is False
 
 
 class TestNodelessRedispatchThrottle:

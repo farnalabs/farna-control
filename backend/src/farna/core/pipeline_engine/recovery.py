@@ -166,11 +166,10 @@ _JOB_TYPE_EXECUTE = "execute_run"
 # ``run_admission.reconcile_pipeline_slots`` staleness window, default 1800)
 # must stay STRICTLY GREATER than that depth. The override flips the run to
 # ``running`` with this ALREADY-stale heartbeat, so a slot window at or below
-# the depth would make the freshly-flipped row sweep-eligible immediately: for
-# an OVER-BUDGET row (``claim_count > heartbeat_stale_retry_budget`` — the
-# sweep's node-started exclusion guards the in-budget RETRY arm only) the slot
-# sweep would terminal-fail it ``heartbeat_stale`` before ``resume_run`` ever
-# claims it, destroying the override resume. Defaults are safe (1800 > 510);
+# the depth would make the freshly-flipped row sweep-eligible immediately: a
+# node-started row is terminal-failed as ``harness.worker_lost`` by the
+# dead-heartbeat reap (policy-independent) before ``resume_run`` ever claims
+# it, destroying the override resume. Defaults are safe (1800 > 510);
 # ``_immediately_claimable_heartbeat`` WARNs when a deployed config breaks the
 # invariant, and this module owns the stamp — the invariant is documented here
 # rather than as a Settings validator.

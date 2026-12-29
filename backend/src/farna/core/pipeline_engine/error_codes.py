@@ -74,21 +74,23 @@ class ErrorCodeSpec:
 _CODE_HARNESS_UNKNOWN = "harness.unknown"
 _CODE_HARNESS_EXECUTOR_FAILED = "harness.executor_failed"
 _CODE_HARNESS_DISPATCH_FAILED = "harness.dispatch_failed"
-# FAR-604 P1: the heartbeat-stale slot-reconciliation sweep (run_admission)
-# terminalizes a run whose heartbeat froze past the stale threshold. A DISTINCT
-# code from ``harness.dispatch_failed`` (the legacy ``worker_lost`` alias) so
-# analytics can tell "never dispatched" from "dispatched, then the heartbeat
-# went silent and the slot was force-released".
+# FAR-604 P1: the registered class for a run whose heartbeat froze past the
+# stale threshold. A DISTINCT code from ``harness.dispatch_failed`` (the legacy
+# ``worker_lost`` alias) so analytics can tell "never dispatched" from
+# "dispatched, then the heartbeat went silent and the slot was force-released".
+# FAR-1626: the slot-reconciliation sweep, the worker-shutdown handback and the
+# stale-run worker-lost arms now write the truthful ``harness.worker_lost``
+# instead; this code stays registered so historical rows still resolve and
+# never collapse to harness.unknown.
 _CODE_HARNESS_HEARTBEAT_STALE = "harness.heartbeat_stale"
-# FAR-1627: the graceful worker-shutdown handoff (core.worker_handoff) releases
-# an in-flight run the instant its executing worker is shut down (deploy /
-# restart) and stamps THIS code — a distinct class from both
-# ``harness.dispatch_failed`` ("never dispatched") and
-# ``harness.heartbeat_stale`` (30-min TTL sweep). The raw legacy spelling
-# ``worker_lost`` keeps its historical ``harness.dispatch_failed`` alias (the
-# pre-FAR-1627 sweeps wrote it for a different class); the handback writes the
-# dotted registry key directly so it never resolves through that alias and
-# never resurrects the misattribution this ticket removes.
+# FAR-1627/FAR-1626: the canonical worker-loss code. The graceful shutdown
+# handoff, the stale-heartbeat slot-reconciliation sweep, the dead-heartbeat
+# reap and the stale-run worker-lost orphan arm stamp THIS code with a detail
+# naming the lost worker. The raw legacy spelling ``worker_lost`` keeps its
+# historical ``harness.dispatch_failed`` alias (the pre-FAR-1627 sweeps wrote
+# it for a different class); every new writer stamps the dotted registry key
+# directly so it never resolves through that alias and never resurrects the
+# misattribution this ticket removes.
 _CODE_HARNESS_WORKER_LOST = "harness.worker_lost"
 # FAR-2076: the ``dispatcher_reconcile`` re-enqueue backstop is the LAST gate
 # before the enqueue, so it bounds every producer that can hand back a pending
@@ -346,7 +348,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         error_class="agent",
         retryable=False,
         alert_severity="warning",
-        guidance="Run claimed by a worker but never dispatched a node (wedged worker); recovered by re-dispatch.",
+        guidance="Run claimed by a worker but never dispatched a node (wedged worker); re-dispatched only when the pipeline's lost_run_policy is requeue.",
         max_attempts=2,
     ),
     # --- contract (output) codes ----------------------------------------
@@ -473,7 +475,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         error_class="harness",
         retryable=True,
         alert_severity="warning",
-        guidance=("Worker executing the run was shut down (deploy or restart); claim released and run handed back for re-dispatch."),
+        guidance=("Worker executing the run was lost (worker shutdown, dead or stale heartbeat, or claimed with no node dispatched); the run is requeued or terminal-failed according to the pipeline's lost_run_policy (default fail)."),
         max_attempts=2,
     ),
     # FAR-2076: the reconcile re-enqueue backstop found a pending run whose

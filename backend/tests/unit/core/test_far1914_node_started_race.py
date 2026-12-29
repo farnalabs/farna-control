@@ -60,6 +60,9 @@ def _nodeless_snapshot(*, phase: Any, claim_count: int, execution_attempt_count:
         claim_count=claim_count,
         execution_attempt_count=claim_count if execution_attempt_count is None else execution_attempt_count,
         retry_policy=None,
+        lost_run_policy="requeue",
+        lost_run_requeue_limit=4,
+        saq_job_id="job-1",
     )
 
 
@@ -237,12 +240,13 @@ async def test_control_fresh_still_nodeless_row_with_budget_is_redispatched() ->
     budget.
 
     FAR-2076: this is why the terminal control pins ``execution_attempt_count``
-    at 5 — a row with only ONE executed attempt (2 <= default budget 4) is
-    healthy and must be re-dispatched, not terminalised."""
+    at 5 — a row with only ONE executed attempt is healthy and must be
+    re-dispatched, not terminalised. Its claim count stays within the pipeline's
+    lost-run requeue limit (FAR-1626)."""
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(ch, "get_settings", _settings)
     try:
-        snapshot = _nodeless_snapshot(phase="claimed", claim_count=30, execution_attempt_count=1)
+        snapshot = _nodeless_snapshot(phase="claimed", claim_count=2, execution_attempt_count=1)
         fresh = SimpleNamespace(status="running", dispatch_phase="claimed", node_token_usage=None)
         summary = _summary()
         fail = AsyncMock()

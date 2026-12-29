@@ -78,6 +78,8 @@ class TestUpdatePipeline(_AuthContext):
         predicate lets the write reach the CRUD layer."""
         pipeline = MagicMock()
         pipeline.environment_profile_id = _PROFILE_ID
+        pipeline.lost_run_policy = "fail"
+        pipeline.lost_run_requeue_limit = 1
         with (
             patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=_TEAM_A)),
             patch(_PREDICATE, new=AsyncMock(return_value=None)) as predicate,
@@ -88,6 +90,8 @@ class TestUpdatePipeline(_AuthContext):
         assert result == {
             "pipeline_id": str(_PIPELINE_ID),
             "environment_profile_id": str(_PROFILE_ID),
+            "lost_run_policy": "fail",
+            "lost_run_requeue_limit": 1,
         }
         assert predicate.await_count == 1
         assert predicate.await_args.kwargs["org_id"] == _ORG_ID
@@ -114,6 +118,8 @@ class TestUpdatePipeline(_AuthContext):
         so the existence/team check must NOT run (REST clear-path parity)."""
         pipeline = MagicMock()
         pipeline.environment_profile_id = None
+        pipeline.lost_run_policy = "fail"
+        pipeline.lost_run_requeue_limit = 1
         with (
             patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=None)),
             patch(_PREDICATE, new=AsyncMock(return_value=None)) as predicate,
@@ -121,7 +127,12 @@ class TestUpdatePipeline(_AuthContext):
         ):
             result = await ms.update_pipeline(pipeline_id=str(_PIPELINE_ID), environment_profile_id=None)
 
-        assert result == {"pipeline_id": str(_PIPELINE_ID), "environment_profile_id": None}
+        assert result == {
+            "pipeline_id": str(_PIPELINE_ID),
+            "environment_profile_id": None,
+            "lost_run_policy": "fail",
+            "lost_run_requeue_limit": 1,
+        }
         assert predicate.await_count == 0
         assert update.await_args.args[2] == {"environment_profile_id": None}
 
@@ -196,3 +207,46 @@ class TestUpdatePipeline(_AuthContext):
         ):
             result = await ms.update_pipeline(pipeline_id=str(_PIPELINE_ID), environment_profile_id=None)
         assert result["error"] == "server_error"
+
+
+class TestUpdatePipelineLostRunPolicy(_AuthContext):
+    """FAR-1626: update_pipeline accepts and validates the lost-run policy."""
+
+    @pytest.fixture(autouse=True)
+    def _auth_ok(self):
+        with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
+            yield
+
+    async def test_invalid_policy_returns_validation_failed(self) -> None:
+        result = await ms.update_pipeline(pipeline_id=str(_PIPELINE_ID), environment_profile_id=None, lost_run_policy="retry")
+        assert result["error"] == "validation_failed"
+        assert result["field"] == "lost_run_policy"
+
+    async def test_invalid_limit_returns_validation_failed(self) -> None:
+        result = await ms.update_pipeline(pipeline_id=str(_PIPELINE_ID), environment_profile_id=None, lost_run_requeue_limit=9)
+        assert result["error"] == "validation_failed"
+        assert result["field"] == "lost_run_requeue_limit"
+
+    async def test_valid_lost_policy_is_written_and_returned(self) -> None:
+        pipeline = MagicMock()
+        pipeline.environment_profile_id = None
+        pipeline.lost_run_policy = "requeue"
+        pipeline.lost_run_requeue_limit = 4
+        with (
+            patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=None)),
+            patch(_PREDICATE, new=AsyncMock(return_value=None)),
+            patch(_CRUD_UPDATE, new=AsyncMock(return_value=pipeline)) as update,
+        ):
+            result = await ms.update_pipeline(
+                pipeline_id=str(_PIPELINE_ID),
+                environment_profile_id=None,
+                lost_run_policy="requeue",
+                lost_run_requeue_limit=4,
+            )
+        assert result["lost_run_policy"] == "requeue"
+        assert result["lost_run_requeue_limit"] == 4
+        assert update.await_args.args[2] == {
+            "environment_profile_id": None,
+            "lost_run_policy": "requeue",
+            "lost_run_requeue_limit": 4,
+        }

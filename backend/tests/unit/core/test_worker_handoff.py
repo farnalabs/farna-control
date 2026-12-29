@@ -255,6 +255,10 @@ def _row(**overrides: object) -> SimpleNamespace:
         "sandbox_dispatch_state": None,
         "observed_activity": False,
         "retry_policy": {},
+        "lost_run_policy": "requeue",
+        "lost_run_requeue_limit": 5,
+        "dispatcher": "saq",
+        "saq_job_id": "job-1",
         "outputs_absent": True,
         "checkpoints_absent": True,
     }
@@ -804,6 +808,8 @@ async def test_load_handback_row_builds_row_and_graph() -> None:
         "status": "running",
         "dispatch_phase": "first_node_dispatched",
         "claim_count": 2,
+        "dispatcher": "saq",
+        "saq_job_id": "job-1",
         "node_attempt_count": 1,
         "execution_attempt_count": 2,
         "node_token_usage": 5,
@@ -812,6 +818,8 @@ async def test_load_handback_row_builds_row_and_graph() -> None:
         "sandbox_dispatch_state": None,
         "observed_activity": 1,
         "retry_policy": {},
+        "lost_run_policy": "requeue",
+        "lost_run_requeue_limit": 2,
         "graph_json": {"nodes": []},
         "outputs_absent": 0,
         "checkpoints_absent": 1,
@@ -820,6 +828,9 @@ async def test_load_handback_row_builds_row_and_graph() -> None:
     conn.execute = AsyncMock(return_value=_row_load_result(mapping))
     row, graph = await wh._load_handback_row(conn, run_id=uuid.uuid4(), org_id=uuid.uuid4())
     assert row.status == "running"
+    assert row.lost_run_policy == "requeue"
+    assert row.lost_run_requeue_limit == 2
+    assert row.claim_count == 2
     assert row.outputs_absent is False
     assert row.checkpoints_absent is True
     assert graph == {"nodes": []}
