@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
@@ -28,6 +28,7 @@ from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.detection_only import (
     DETECTION_ONLY_DISCLOSURE,
+    DETECTION_ONLY_LABEL,
     DetectionOnlyContractError,
     assert_detection_only_evidence,
 )
@@ -35,7 +36,7 @@ from farna.provenance_classes import ProvenanceClass
 
 router = APIRouter(prefix="/api/v1", tags=["workspace-rules"])
 DetectionOnlyLabel = Literal["detection-only"]
-_DETECTION_ONLY_LABEL: DetectionOnlyLabel = "detection-only"
+_DETECTION_ONLY_LABEL: DetectionOnlyLabel = cast(DetectionOnlyLabel, DETECTION_ONLY_LABEL)
 
 WORKSPACE_RULES_READ_PERMISSION = "workspace_rules.read"
 _MSG_DETECTION_ONLY_CONTRACT = "Detection-only output contract violated"
