@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "59e58c4a35fa59f0d1f2d2cf5e8b02055c93b965",
+  "batch_head_sha": "64a383a314660e6821c13c25a8ae0e6f225e58fd",
   "batch_id": "1798542035-4ac3b843",
   "branch": "batch/1798542035-4ac3b843",
   "checkpointed_at": "2026-12-29T11:00:48Z",
@@ -173,13 +173,7 @@
       ],
       "number": 4926,
       "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
-    }
-  ],
-  "options": {
-    "batch_size": 14,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-1397-run-frozen-authored-values",
       "head_sha": "4d93ed979c42693aa828765e7dfa42c9440f2c45",
@@ -193,7 +187,13 @@
       ],
       "number": 4936,
       "title": "feat(FAR-1397): expose run-frozen authored values to checks"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 14,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "prompt-pr-6bc0b13a-79ca-4c11-b785-5a1fdba4ee23",
       "head_sha": "c48e15ec413b70c39159b207aeb6223376df245e",
@@ -255,6 +255,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T12:27:21Z",
+  "updated_at": "2026-12-29T12:33:06Z",
   "version": 1
 }
