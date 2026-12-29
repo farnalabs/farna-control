@@ -95,7 +95,6 @@ _REVIEW_DECISION_DESCRIPTION = "Review decision with optional comments."
 _PREREQ_MODEL_BACKEND_LABEL = "One model backend"
 _PREREQ_GITHUB_RW_LABEL = "GitHub token with read and write access"
 
-
 # FAR-2941: buyer-facing catalogue copy for the builder entries. The content
 # modules keep their internal names (which tests and manifests refer to); the
 # seed row and its copied ``content_json`` carry the public name and

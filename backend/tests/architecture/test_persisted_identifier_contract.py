@@ -72,14 +72,7 @@ def test_builtin_trust_header_source_is_frozen() -> None:
     headers = [primitive.content_json.get("trust_header") for primitive in _BUILTIN_BY_SLUG.values()]
     headers = [header for header in headers if isinstance(header, dict)]
     # Freeze counter: bump only when a builtin primitive legitimately gains a
-    # trust_header. 8 covers the risk-tiered review library_collection
-    # (slug "risk-tiered-review"), added in FAR-2933 / PR #3818; 9 adds the
-    # branch-fixer collection (slug "branch-fixer"), FAR-2934; 10 adds the
-    # licence-and-dependency-gate collection (slug "licence-dependency-gate"),
-    # FAR-2935; 12 adds the improve-codebase and bug-hunter collections
-    # (slugs "improve-codebase" / "bug-hunter"), FAR-2939; 13 adds the
-    # find-and-fix onboarding collection (slug "onboarding-find-fix"),
-    # FAR-3562.
+    # trust_header.
     assert len(headers) == 13
     for header in headers:
         assert header == {"source": _KEPT_TRUST_SOURCE, "verified": True}

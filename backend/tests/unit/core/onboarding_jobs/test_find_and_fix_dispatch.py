@@ -47,12 +47,7 @@ from farna.core.onboarding_jobs.idempotency import OperationRecord, operation_ke
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.runtime_provider import ExecResult, RuntimeProviderError
-from farna.core.runtime_provider.process_sandbox import (
-    COMMAND_TIMEOUT_STDERR_PREFIX,
-    ProcessSandbox,
-    SandboxPolicy,
-    build_sandbox_request,
-)
+from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxPolicy, build_sandbox_request
 from farna.core.workspace_paths import WorkspacePathValidationError
 
 _VALID_32 = "a" * 32
@@ -555,7 +550,7 @@ async def test_local_git_sandbox_timeout_branches(tmp_path: Path, monkeypatch: p
     with pytest.raises(FindFixError, match="timed out"):
         await git_sandbox._git("status", wait_seconds=0.01)
 
-    timed_out = _RecordingSandbox(result=ExecResult(exit_code=-1, stdout="partial", stderr=f"{COMMAND_TIMEOUT_STDERR_PREFIX}5s (sandbox torn down)", duration_ms=1))
+    timed_out = _RecordingSandbox(result=ExecResult(exit_code=-1, stdout="partial", stderr="Command timed out after 5s (sandbox torn down)", duration_ms=1, timed_out=True))
     sandboxed_timeout = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, timed_out))
     observation = await sandboxed_timeout.run_command("pytest", timeout_seconds=5)
     assert observation.exit_code == 124
@@ -753,9 +748,9 @@ async def test_local_git_sandbox_hardens_host_git_against_repo_config(tmp_path: 
     assert "core.fsmonitor=false" in argv
     assert "commit.gpgsign=false" in argv
     assert "tag.gpgsign=false" in argv
-    assert "filter.lfs.clean=false" in argv
-    assert "filter.lfs.smudge=false" in argv
-    assert "filter.lfs.process=false" in argv
+    assert "filter.lfs.clean=" in argv
+    assert "filter.lfs.smudge=" in argv
+    assert "filter.lfs.process=" in argv
     env = captured["env"]
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_CONFIG_GLOBAL"] == os.devnull
@@ -767,7 +762,7 @@ def test_local_git_sandbox_git_dir_resolution_and_filter_variants(tmp_path: Path
     root.mkdir()
     sandbox = _LocalGitSandbox(root, timeout_seconds=5)
     assert sandbox._git_dir() is None
-    assert sandbox._git_metadata_snapshot() == {str(root / ".gitattributes"): None}
+    assert sandbox._git_metadata_snapshot() == {str(root / ".git"): None, str(root / ".gitattributes"): None}
     marker = root / ".git"
     marker.write_text("", encoding="utf-8")
     assert sandbox._git_dir() is None
@@ -783,8 +778,66 @@ def test_local_git_sandbox_git_dir_resolution_and_filter_variants(tmp_path: Path
     assert "core.fsmonitor=false" in base_args
     (git_dir / "config").write_text("[filter.lfs]\n\tclean = touch /tmp/evil\n\trequired = true\n", encoding="utf-8")
     filter_args = sandbox._git_safety_args()
-    assert "filter.lfs.clean=false" in filter_args
+    assert "filter.lfs.clean=" in filter_args
     assert "core.fsmonitor=false" in filter_args
+
+
+async def test_local_git_sandbox_disables_repo_filter_with_real_git(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    marker = tmp_path / "filter-ran"
+    _run_git(tmp_path, "config", "filter.lfs.clean", f"touch {marker}")
+    (tmp_path / ".gitattributes").write_text("*.dat filter=lfs\n", encoding="utf-8")
+    (tmp_path / "a.dat").write_text("hello\n", encoding="utf-8")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    status_code, _status_out, _status_err = await sandbox._git("status", "--porcelain")
+    assert status_code == 0
+    add_code, _add_out, add_err = await sandbox._git("add", "--", "a.dat")
+    assert add_code == 0, add_err
+    assert not await asyncio.to_thread(marker.exists)
+
+
+async def test_local_git_sandbox_uses_linked_worktree_common_config(tmp_path: Path) -> None:
+    main = tmp_path / "main"
+    main.mkdir()
+    _run_git(main, "init", "-q")
+    _run_git(main, "config", "user.email", "test@example.com")
+    _run_git(main, "config", "user.name", "Test")
+    (main / "README.md").write_text("main\n", encoding="utf-8")
+    _run_git(main, "add", ".")
+    _run_git(main, "commit", "-q", "-m", "initial")
+    _run_git(main, "config", "filter.lfs.clean", "touch /tmp/evil")
+    worktree = tmp_path / "linked-wt"
+    _run_git(main, "worktree", "add", "-q", "-b", "wt-branch", str(worktree))
+    sandbox = _LocalGitSandbox(worktree, timeout_seconds=5)
+    git_dir = sandbox._git_dir()
+    assert git_dir is not None
+    assert sandbox._git_common_dir(git_dir) == (main / ".git").resolve()
+    args = sandbox._git_safety_args()
+    assert "filter.lfs.clean=" in args
+    (worktree / "sub").mkdir()
+    (worktree / "sub" / ".gitattributes").write_text("*.dat filter=lfs\n", encoding="utf-8")
+    snapshot = sandbox._git_metadata_snapshot()
+    assert str((main / ".git" / "config").resolve()) in snapshot
+    assert str(worktree / "sub" / ".gitattributes") in snapshot
+
+
+async def test_local_git_sandbox_rejects_nested_gitattributes_tampering(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    nested = tmp_path / "sub" / ".gitattributes"
+
+    class _TamperingSandbox(_RecordingSandbox):
+        async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+            await asyncio.to_thread(nested.parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(nested.write_text, "*.py filter=evil\n", "utf-8")
+            return await super().run(policy, command, container_id=container_id, abort_event=abort_event)
+
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _TamperingSandbox()))
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.run_command("python3 --version")
+    assert exc_info.value.error_code == "find_fix_sandbox_violation"
 
 
 def test_local_git_sandbox_rejects_unsafe_git_config(tmp_path: Path) -> None:
@@ -878,10 +931,10 @@ async def test_run_job_passes_stored_context_to_non_replay_execution() -> None:
         )
     assert execute_mock.await_args.kwargs["stored_input_sha256"] == "d" * 64
     assert execute_mock.await_args.kwargs["stored_agent_reported"] == {"summary": "prior claim"}
-    assert result.agent_reported == {"summary": "prior claim"}
-    assert result.input_sha256 == "d" * 64
-    assert result.observed["test_runs"] == [{"phase": "post_fix_test", "exit_code": 0}]
-    assert result.observed["changed_files"] == ["src/calc.py"]
+    assert execute_mock.await_args.kwargs["stored_changed_files"] == ("src/calc.py",)
+    assert not result.agent_reported
+    assert result.input_sha256 == "e" * 64
+    assert result.observed["test_runs"] == []
     assert result.observed["branch"] == "onboarding/x"
 
 

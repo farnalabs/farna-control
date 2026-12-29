@@ -120,10 +120,11 @@ subprocesses. An unavailable or unusable OS-sandbox executor fails closed with
 `find_fix_sandbox_unavailable` — there is no unsandboxed host fallback. Trusted
 fixed workspace mechanics operate directly on the host workspace: git plumbing
 runs with hooks, fsmonitor, repository-configured filters and gpg signing
-disabled, refuses repository config that includes another config file or sets
-`core.worktree`, and rejects any sandboxed command that modifies git config or
-attributes; file writes refuse symbolic-link path components and paths escaping
-the workspace root.
+disabled, refuses repository config (including a linked worktree's common git
+config) that includes another config file or sets `core.worktree`, and rejects
+any sandboxed command that modifies git config or `.gitattributes` at any depth
+in the workspace; file writes refuse symbolic-link path components and paths
+escaping the workspace root.
 
 The job verifies the fix with observed commands: the failing test must exit
 non-zero before the change, then exit zero after the change, followed by the

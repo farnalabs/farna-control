@@ -1665,7 +1665,8 @@ async def _ensure_branch_pushed(
             observed["commit_sha"] = remote_sha
             return True, "", tuple(records), remote_sha
         if branch_record is not None:
-            trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_record_reconciled", "branch": branch})
+            trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
+            return False, "recorded_branch_mismatch", tuple(records), branch_record.identifier or commit_sha
         if remote_branch is None:
             await adapter.create_branch(
                 branch,
@@ -2151,9 +2152,10 @@ async def _deliver_recorded_branch(
     observed: dict[str, Any],
     budget: _BudgetTracker,
     trail: _AuditTrail,
+    stored_changed_files: Sequence[str] | None = None,
 ) -> FindFixOutcome:
     _assert_proposal_paths_in_scope(proposal, request)
-    changed_files = tuple(change.path for change in proposal.changes)
+    changed_files = _validate_observed_changed_paths(list(stored_changed_files), request) if stored_changed_files else ()
     observed["changed_files"] = list(changed_files)
     observed["commit_sha"] = branch_record.identifier
     observed["budget"] = budget.snapshot()
@@ -2281,6 +2283,7 @@ async def execute_find_and_fix_job(
     records: Sequence[OperationRecord] = (),
     stored_input_sha256: str | None = None,
     stored_agent_reported: Mapping[str, str] | None = None,
+    stored_changed_files: Sequence[str] | None = None,
 ) -> FindFixOutcome:
     """Run one find-and-fix job with safety, evidence and idempotency guards."""
     provider, branch, keys, trail = _validate_execution_contract(adapter, request)
@@ -2369,6 +2372,7 @@ async def execute_find_and_fix_job(
             observed=observed,
             budget=budget,
             trail=trail,
+            stored_changed_files=stored_changed_files,
         )
     return await _deliver_verified_change(
         adapter,

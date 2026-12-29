@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import configparser
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -55,7 +56,6 @@ from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pricing import get_pricing
 from farna.core.runtime_provider import RuntimeProviderError
 from farna.core.runtime_provider.process_sandbox import (
-    COMMAND_TIMEOUT_STDERR_PREFIX,
     ProcessSandbox,
     SandboxExecutorUnavailableError,
     SandboxPolicy,
@@ -184,7 +184,7 @@ class _LocalGitSandbox:
             return None
         try:
             first_line = marker.read_text(encoding="utf-8").splitlines()[0]
-        except (OSError, IndexError):
+        except (OSError, IndexError, UnicodeDecodeError):
             return None
         if not first_line.startswith("gitdir:"):
             return None
@@ -195,6 +195,29 @@ class _LocalGitSandbox:
         if not target.is_absolute():
             target = self._root / target
         return target.resolve()
+
+    def _git_common_dir(self, git_dir: Path) -> Path:
+        commondir = git_dir / "commondir"
+        if not commondir.is_file():
+            return git_dir
+        try:
+            raw_target = commondir.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise FindFixError(f"could not inspect git common directory: {exc}", error_code="find_fix_sandbox_violation") from exc
+        if not raw_target:
+            raise FindFixError("git common directory pointer is empty", error_code="find_fix_sandbox_violation")
+        target = Path(raw_target)
+        return target.resolve() if target.is_absolute() else (git_dir / target).resolve()
+
+    def _git_config_paths(self, git_dir: Path) -> list[Path]:
+        common_dir = self._git_common_dir(git_dir)
+        paths: list[Path] = []
+        for directory in (git_dir, common_dir):
+            for name in ("config", "config.worktree"):
+                candidate = directory / name
+                if candidate not in paths:
+                    paths.append(candidate)
+        return paths
 
     def _git_safety_args(self) -> list[str]:
         args = [
@@ -210,14 +233,14 @@ class _LocalGitSandbox:
         git_dir = self._git_dir()
         if git_dir is None:
             return args
-        config_path = git_dir / "config"
-        if not config_path.is_file():
-            return args
-        parser = configparser.RawConfigParser(strict=False, interpolation=None)
-        try:
-            parser.read(config_path, encoding="utf-8")
-        except (OSError, configparser.Error) as exc:
-            raise FindFixError(f"could not inspect repository git config: {exc}", error_code="find_fix_sandbox_violation") from exc
+        parser = configparser.RawConfigParser(strict=False, interpolation=None, allow_no_value=True)
+        for config_path in self._git_config_paths(git_dir):
+            if not config_path.is_file():
+                continue
+            try:
+                parser.read(config_path, encoding="utf-8")
+            except (OSError, UnicodeDecodeError, configparser.Error) as exc:
+                raise FindFixError(f"could not inspect repository git config: {exc}", error_code="find_fix_sandbox_violation") from exc
         for section in parser.sections():
             normalized = section.strip()
             lowered = normalized.lower()
@@ -235,20 +258,39 @@ class _LocalGitSandbox:
                 continue
             for option in parser.options(section):
                 if option.lower() in {"clean", "smudge", "process"}:
-                    args.extend(["-c", f"filter.{driver}.{option.lower()}=false"])
+                    args.extend(["-c", f"filter.{driver}.{option.lower()}="])
         return args
 
-    def _git_metadata_snapshot(self) -> dict[str, bytes | None]:
-        snapshot: dict[str, bytes | None] = {}
-        paths: list[Path] = [self._root / ".gitattributes"]
+    def _snapshot_file(self, path: Path) -> str | None:
+        try:
+            if not path.is_file():
+                return None
+            digest = hashlib.sha256()
+            size = 0
+            with path.open("rb") as handle:
+                while chunk := handle.read(65536):
+                    size += len(chunk)
+                    digest.update(chunk)
+            return f"{size}:{digest.hexdigest()}"
+        except OSError:
+            return "unreadable"
+
+    def _git_metadata_snapshot(self) -> dict[str, str | None]:
+        paths: list[Path] = [self._root / ".git", self._root / ".gitattributes"]
         git_dir = self._git_dir()
         if git_dir is not None:
-            paths.extend([git_dir / "config", git_dir / "info" / "attributes"])
+            common_dir = self._git_common_dir(git_dir)
+            for directory in (git_dir, common_dir):
+                paths.extend([directory / "config", directory / "config.worktree", directory / "info" / "attributes"])
+        for dirpath, dirnames, filenames in os.walk(self._root, followlinks=False):
+            dirnames[:] = sorted(name for name in dirnames if name != ".git")
+            if ".gitattributes" in filenames:
+                paths.append(Path(dirpath) / ".gitattributes")
+        snapshot: dict[str, str | None] = {}
         for path in paths:
-            try:
-                snapshot[str(path)] = path.read_bytes() if path.is_file() else None
-            except OSError:
-                snapshot[str(path)] = b"<unreadable>"
+            key = str(path)
+            if key not in snapshot:
+                snapshot[key] = self._snapshot_file(path)
         return snapshot
 
     async def _git(self, *args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
@@ -362,8 +404,13 @@ class _LocalGitSandbox:
                     f"the OS sandbox for find-and-fix commands failed: {exc}",
                     error_code="find_fix_sandbox_unavailable",
                 ) from exc
+            if self._git_metadata_snapshot() != metadata_before:
+                raise FindFixError(
+                    "the sandboxed command modified git metadata; refusing to continue",
+                    error_code="find_fix_sandbox_violation",
+                )
             stderr = result.stderr or ""
-            if result.exit_code == -1 and COMMAND_TIMEOUT_STDERR_PREFIX in stderr:
+            if result.timed_out:
                 exit_code = 124
                 output = "command timed out"
             else:
@@ -371,11 +418,6 @@ class _LocalGitSandbox:
                 output = (result.stdout or "") + stderr
         finally:
             await asyncio.to_thread(shutil.rmtree, scratch_dir, True)
-            if self._git_metadata_snapshot() != metadata_before:
-                raise FindFixError(
-                    "the sandboxed command modified git metadata; refusing to continue",
-                    error_code="find_fix_sandbox_violation",
-                )
         return CommandObservation(
             exit_code=exit_code,
             output=output[-_MAX_COMMAND_OUTPUT_BYTES:],
@@ -848,31 +890,31 @@ def _merge_stored_audits(current: Sequence[AuditEvent], stored_events: Sequence[
     return tuple(merged)
 
 
-def _merge_stored_observed(current: Mapping[str, Any], stored: Mapping[str, Any], *, replay: bool) -> dict[str, Any]:
-    if replay and stored:
-        merged = {key: value for key, value in stored.items() if key != "failure_code"}
-        for key in ("branch", "commit_sha", "pull_request", "existing_branch", "provider", "target", "base_branch"):
-            value = current.get(key)
-            if value not in (None, [], {}):
-                merged[key] = value
-        return merged
-    merged = dict(current)
-    for key in ("test_runs", "checks", "changed_files", "inspected_files", "model_usage", "worktree_path", "commit_sha", "branch", "pull_request", "existing_branch"):
-        value = stored.get(key)
-        if value in (None, [], {}):
-            continue
-        if key not in merged or merged[key] in (None, [], {}):
+def _merge_replay_observed(current: Mapping[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
+    if not stored:
+        return dict(current)
+    merged = {key: value for key, value in stored.items() if key != "failure_code"}
+    for key in ("branch", "commit_sha", "pull_request", "existing_branch", "provider", "target", "base_branch"):
+        value = current.get(key)
+        if value not in (None, [], {}):
             merged[key] = value
     return merged
 
 
-def _with_stored_outcome_evidence(outcome: FindFixOutcome, stored: StoredFindFixOutcome, *, replay: bool) -> FindFixOutcome:
+def _stored_changed_files(stored: StoredFindFixOutcome) -> tuple[str, ...] | None:
+    raw_paths = stored.observed.get("changed_files")
+    if not isinstance(raw_paths, Sequence) or isinstance(raw_paths, (str, bytes)):
+        return None
+    return tuple(str(path) for path in raw_paths if isinstance(path, str))
+
+
+def _with_stored_outcome_evidence(outcome: FindFixOutcome, stored: StoredFindFixOutcome) -> FindFixOutcome:
     if stored.input_sha256 is None and not stored.agent_reported and not stored.observed and not stored.audit_events:
         return outcome
     return FindFixOutcome(
         status=outcome.status,
         summary=outcome.summary,
-        observed=_merge_stored_observed(outcome.observed, stored.observed, replay=replay),
+        observed=_merge_replay_observed(outcome.observed, stored.observed),
         agent_reported=stored.agent_reported or outcome.agent_reported,
         input_sha256=stored.input_sha256 or outcome.input_sha256,
         operation_key=outcome.operation_key,
@@ -902,7 +944,7 @@ async def _replay_recorded_outcome(
         stored_input_sha256=stored.input_sha256,
         stored_agent_reported=stored.agent_reported,
     )
-    return _with_stored_outcome_evidence(outcome, stored, replay=True)
+    return _with_stored_outcome_evidence(outcome, stored)
 
 
 async def run_find_and_fix_onboarding_job(
@@ -947,7 +989,7 @@ async def run_find_and_fix_onboarding_job(
         graph_json=graph_json,
         pipeline_owner_team_id=pipeline_owner_team_id,
     )
-    outcome = await execute_find_and_fix_job(
+    return await execute_find_and_fix_job(
         adapter,
         sandbox,
         request=request,
@@ -955,8 +997,8 @@ async def run_find_and_fix_onboarding_job(
         records=effective_records,
         stored_input_sha256=stored_outcome.input_sha256,
         stored_agent_reported=stored_outcome.agent_reported,
+        stored_changed_files=_stored_changed_files(stored_outcome),
     )
-    return _with_stored_outcome_evidence(outcome, stored_outcome, replay=False)
 
 
 __all__ = [

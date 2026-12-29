@@ -59,6 +59,7 @@ FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "required": ["provider", "run_id", "credential_scopes", "workspace"],
     "properties": {
+        "run_id": {"type": "string", "minLength": 1, "description": "The run identifier for this job; the runtime injects it when omitted from the raw input."},
         "provider": {
             "type": "string",
             "enum": _PROVIDER_VALUES,
@@ -189,7 +190,7 @@ _OBSERVED_OBJECT_SCHEMA: dict[str, Any] = {
 FIND_FIX_PROPOSAL_SCHEMA: dict[str, Any] = {
     "type": "object",
     "title": "Onboarding Find and Fix Agent Proposal",
-    "description": "The structured proposal the sandbox agent writes to output.json: a defect with a failing test and fix, or a no-confident-bug result.",
+    "description": "The structured proposal the sandbox agent returns in its chat reply: a defect with a failing test and fix, or a no-confident-bug result.",
     "required": ["found", "summary"],
     "additionalProperties": False,
     "properties": {
@@ -333,14 +334,7 @@ FIND_FIX_AGENT: dict[str, Any] = {
     "required_environment_capabilities": list(REQUIRED_RUNNER_CAPABILITIES),
 }
 
-_EMBEDDED_AGENT: dict[str, Any] = {
-    "name": FIND_FIX_AGENT["name"],
-    "description": FIND_FIX_AGENT["description"],
-    "prompt_template": FIND_FIX_AGENT["prompt_template"],
-    "connector_type_refs": FIND_FIX_AGENT["connector_type_refs"],
-    "output_schema": SCHEMA_SLUG,
-    "required_environment_capabilities": list(REQUIRED_RUNNER_CAPABILITIES),
-}
+_EMBEDDED_AGENT: dict[str, Any] = dict(FIND_FIX_AGENT)
 
 FIND_FIX_PIPELINE: dict[str, Any] = {
     "name": COLLECTION_NAME,

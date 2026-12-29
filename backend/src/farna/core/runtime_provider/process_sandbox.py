@@ -982,6 +982,7 @@ class ProcessSandbox:
                     stdout=stdout,
                     stderr=(stderr + "\n" if stderr else "") + f"{COMMAND_TIMEOUT_STDERR_PREFIX}{policy.command_timeout_seconds:.0f}s (sandbox torn down)",
                     duration_ms=duration_ms,
+                    timed_out=True,
                 )
             if aborted:
                 return ExecResult(

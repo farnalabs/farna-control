@@ -551,17 +551,63 @@ async def test_branch_push_record_prevents_duplicate_branch_and_push_on_retry() 
     for change in VALID_PROPOSAL["changes"]:
         adapter.remote_files[(branch, change["path"])] = change["content"]
     sandbox = FakeSandbox(script=_valid_script())
-    outcome = await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=_proposal_callback(VALID_PROPOSAL), records=records)
+    outcome = await execute_find_and_fix_job(
+        adapter,
+        sandbox,
+        request=request,
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+        records=records,
+        stored_changed_files=["src/calc.py", "tests/test_calc.py"],
+    )
     assert outcome.status == STATUS_PR_OPENED
     names = _call_names(adapter)
     assert "create_branch" not in names
     assert "push_branch" not in names
     assert names.count("create_pull_request") == 1
     assert outcome.observed["commit_sha"] == "abc123def456"
+    assert outcome.observed["changed_files"] == ["src/calc.py", "tests/test_calc.py"]
     audit_types = {audit.event_type.value for audit in outcome.audits}
     assert "recovery" in audit_types
     assert not sandbox.calls
     _assert_schema_valid(outcome)
+
+
+async def test_recorded_branch_retry_refuses_drifted_proposal() -> None:
+    adapter = FakeAdapter()
+    request = _input()
+    branch = _branch_for(request)
+    target = "github:acme/repo"
+    records = (
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="run.create", run_id="run-1"),
+            operation="run.create",
+            identifier="run-1",
+        ),
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="branch.push", run_id="run-1"),
+            operation="branch.push",
+            identifier="abc123def456",
+        ),
+    )
+    adapter.branches.append({"name": branch, "commit_sha": "abc123def456"})
+    for change in VALID_PROPOSAL["changes"]:
+        adapter.remote_files[(branch, change["path"])] = "different verified content\n"
+    sandbox = FakeSandbox(script=_valid_script())
+    outcome = await execute_find_and_fix_job(
+        adapter,
+        sandbox,
+        request=request,
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+        records=records,
+        stored_changed_files=["src/calc.py", "tests/test_calc.py"],
+    )
+    assert outcome.status == STATUS_FAILED
+    assert outcome.failure_code == FAILURE_PUBLISH_FAILED
+    names = _call_names(adapter)
+    assert "push_branch" not in names
+    assert "create_pull_request" not in names
+    audit_types = {audit.event_type.value for audit in outcome.audits}
+    assert "refusal" in audit_types
 
 
 async def test_existing_matching_branch_is_reused_without_duplicate_push() -> None:
@@ -1407,8 +1453,9 @@ async def test_retry_after_pr_failure_reports_the_actual_remote_commit() -> None
     adapter.remote_files.pop((_branch_for(request), "src/calc.py"))
     adapter.pull_requests.clear()
     third = await execute_find_and_fix_job(adapter, FakeSandbox(script=_valid_script()), request=request, run_agent=_proposal_callback(VALID_PROPOSAL), records=first.operation_records)
-    assert third.status == STATUS_PR_OPENED
-    assert _call_names(adapter).count("push_branch") == pushes_before + len(VALID_PROPOSAL["changes"])
+    assert third.status == STATUS_FAILED
+    assert third.failure_code == FAILURE_PUBLISH_FAILED
+    assert _call_names(adapter).count("push_branch") == pushes_before
     _assert_schema_valid(third)
 
 
