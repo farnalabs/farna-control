@@ -1,3 +1,5 @@
+import os
+
 """Shared reader for agent ``connector_type_refs`` entries."""
 
 from __future__ import annotations
