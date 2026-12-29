@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "e202b9581e842848b748cbce0d726b3b8f3dcd68",
-  "batch_head_sha": "e202b9581e842848b748cbce0d726b3b8f3dcd68",
+  "batch_head_sha": "095c103969c7e96351b9d4d15655aa2928126449",
   "batch_id": "1798522470-9a1b07f2",
   "branch": "batch/1798522470-9a1b07f2",
   "checkpointed_at": "2026-12-29T05:34:43Z",
@@ -119,12 +119,7 @@
       "title": "feat(FAR-3566): onboarding source step with forge connection and source picker"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "feat/far-3656-scim-rejected-writes",
       "head_sha": "341e8acdf17a00d1a9e5d86558b8cb2eaba2f29d",
@@ -140,7 +135,13 @@
       ],
       "number": 4890,
       "title": "feat(FAR-3656) [partial]: show admins which SCIM changes were rejected"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3693-sso-provider-binding",
       "head_sha": "8b726096c40eca71f0a4adfc41a9db87a78872e7",
@@ -172,6 +173,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T05:34:47Z",
+  "updated_at": "2026-12-29T05:40:23Z",
   "version": 1
 }
