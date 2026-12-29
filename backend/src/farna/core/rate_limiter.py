@@ -9,13 +9,23 @@ paths that must keep working without Redis (e.g. MCP tool-level limits).
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
+
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 WINDOW_SECONDS = 60
+
+_log = logging.getLogger(__name__)
+
+#: Client backoff (seconds) suggested when the auth rate limiter's Redis is
+#: unreachable and the gate fails CLOSED. Short and bounded so clients do not
+#: hammer a recovering Redis.
+AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER: Final = 5
 
 _REDIS_SLIDING_WINDOW_SCRIPT = """
 local now = tonumber(ARGV[1])
@@ -189,6 +199,13 @@ class AuthRateLimiter:
     Backoff formula (only applies when failures >= max_attempts):
       tier = floor(failures / max_attempts)
       backoff = min(2^(tier - 1) * 60, 3600) seconds
+
+    Redis-outage asymmetry (deliberate, not an inconsistency): the GATE
+    (``check_login``) is a security control, so an unreachable Redis must DENY
+    — it raises the connection error and the caller maps it to a fail-closed
+    503. The BOOKKEEPING (``record_failure`` / ``record_success``) is an audit
+    nicety, so it fails OPEN with a log — an unavailable counter must never
+    turn a genuine authentication outcome into a 500.
     """
 
     def __init__(
@@ -232,20 +249,41 @@ class AuthRateLimiter:
         return (True, 0)
 
     async def record_failure(self, ip: str) -> None:
-        """Record a failed login attempt for *ip*."""
+        """Record a failed login attempt for *ip*.
+
+        Best-effort bookkeeping: an unreachable Redis is logged and swallowed so
+        a genuine authentication outcome is never turned into a 500. The GATE
+        (``check_login``) fails CLOSED instead — see the class docstring.
+        """
         now = time.time()
         key = f"{self._prefix}{ip}"
-        await self._redis.zadd(key, {f"{now}:{uuid.uuid4().hex}": now})
-        await self._redis.expire(key, self._window_s * 2)
+        try:
+            await self._redis.zadd(key, {f"{now}:{uuid.uuid4().hex}": now})
+            await self._redis.expire(key, self._window_s * 2)
+        except RedisConnectionError:
+            _log.warning(
+                "auth_ratelimit.unavailable",
+                extra={"dependency": "redis", "operation": "record_failure"},
+            )
 
     async def record_success(self, ip: str) -> None:
-        """Reset all failure counters for *ip* on successful login."""
+        """Reset all failure counters for *ip* on successful login.
+
+        Best-effort bookkeeping: an unreachable Redis is logged and swallowed
+        (see ``record_failure`` for the deliberate gate/bookkeeping asymmetry).
+        """
         key = f"{self._prefix}{ip}"
         lockout_key = f"{self._prefix}lockout:{ip}"
-        pipe = self._redis.pipeline(transaction=True)
-        pipe.delete(key)
-        pipe.delete(lockout_key)
-        await pipe.execute()
+        try:
+            pipe = self._redis.pipeline(transaction=True)
+            pipe.delete(key)
+            pipe.delete(lockout_key)
+            await pipe.execute()
+        except RedisConnectionError:
+            _log.warning(
+                "auth_ratelimit.unavailable",
+                extra={"dependency": "redis", "operation": "record_success"},
+            )
 
     def _compute_backoff(self, count: int) -> int:
         tier = count // max(self._max_attempts, 1)

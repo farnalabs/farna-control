@@ -18,11 +18,12 @@ from typing import Any, ClassVar, Final
 
 import jwt
 from fastapi import FastAPI, Request, Response
+from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from farna.api.models.problem import ProblemDetail, ProblemType
+from farna.core.rate_limiter import AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER, RateLimiterRegistry, RateLimitRule, TokenBucket
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
-from farna.core.rate_limiter import RateLimiterRegistry, RateLimitRule, TokenBucket
 from farna.core.runtime_config.key_bridge import override_or
 from farna.settings import Settings, get_settings
 
@@ -588,6 +589,8 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
 
     Returns 429 with ``Retry-After`` header when the IP has exceeded
     the allowed number of failed attempts within the sliding window.
+    If the limiter's Redis is unreachable the gate fails CLOSED with a 503
+    ``service_unavailable`` problem (and ``Retry-After``), never a passthrough.
     FAR-535: the demo auto-login path (/api/v1/auth/demo) is exempt —
     the demo path never touches the shared AuthRateLimiter at any layer.
     """
@@ -611,7 +614,22 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         ip = self._client_ip(request)
-        allowed, retry_after = await self._rate_limiter.check_login(ip)
+        try:
+            allowed, retry_after = await self._rate_limiter.check_login(ip)
+        except RedisConnectionError:
+            # The login gate is a security control: fail CLOSED. An unreachable
+            # Redis must DENY the request (503), never pass it through. This is
+            # deliberately asymmetric with the bookkeeping calls
+            # (record_failure/record_success), which are best-effort and fail
+            # OPEN with a log so they cannot turn a real auth outcome into a 500.
+            _log.error(
+                "auth_ratelimit.unavailable",
+                extra={"dependency": "redis", "operation": "check_login", "ip": ip},
+            )
+            return ProblemDetail.from_type(
+                ProblemType.SERVICE_UNAVAILABLE,
+                detail="Authentication is temporarily unavailable. Please try again.",
+            ).to_response(headers={"Retry-After": str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)})
         if not allowed:
             _log.warning("auth_ratelimit.exceeded", extra={"ip": ip, "retry_after": retry_after})
             return ProblemDetail.from_type(

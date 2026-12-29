@@ -9,11 +9,15 @@ Covers:
 """
 
 import asyncio
+import json
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ResponseError
 from tests.unit.rate_limiter.helpers import make_auth_limiter, make_mock_request, make_settings
 
 from farna.api.middleware.rate_limiter import (
@@ -22,6 +26,8 @@ from farna.api.middleware.rate_limiter import (
     get_auth_rate_limiter,
     shutdown_rate_limiters,
 )
+from farna.api.models.problem import ProblemException
+from farna.api.routes.auth import _check_invite_validate_rate_limit
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
 from farna.settings import Settings
 
@@ -443,6 +449,99 @@ class TestAuthRateLimiterCore:
         assert limiter._compute_backoff(0) == 30
         assert limiter._compute_backoff(1) == 60
         assert limiter._compute_backoff(10) == 3600
+
+
+class TestAuthRateLimitRedisUnavailable:
+    """FAR-3748: unreachable Redis fails CLOSED at the gate, OPEN at bookkeeping."""
+
+    async def test_check_login_connection_error_is_not_swallowed(self, auth_redis):
+        """The gate call itself never turns an outage into an 'allow'."""
+        auth_redis.ttl = AsyncMock(side_effect=RedisConnectionError("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with pytest.raises(RedisConnectionError):
+            await limiter.check_login("203.0.113.5")
+
+    async def test_gate_never_passes_through_when_check_login_cannot_reach_redis(self, auth_redis, caplog):
+        """An unreachable Redis denies the request and never runs the wrapped app."""
+        auth_redis.ttl = AsyncMock(side_effect=RedisConnectionError("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        mw = AuthRateLimitMiddleware(
+            app=FastAPI(),
+            settings=make_settings(auth_rate_limit_enabled=True),
+            rate_limiter=limiter,
+        )
+        request = make_mock_request(
+            path="/api/v1/auth/login",
+            headers={},
+            client=MagicMock(host="203.0.113.5"),
+        )
+        call_next = AsyncMock()
+        with caplog.at_level(logging.INFO, logger="farna.api.middleware.rate_limiter"):
+            response = await mw.dispatch(request, call_next)
+        call_next.assert_not_awaited()
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "5"
+        body = json.loads(response.body)
+        assert body["type"] == "urn:problem:modulo:service_unavailable"
+        unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
+        assert len(unavailable) == 1
+        assert unavailable[0].dependency == "redis"
+
+    @pytest.mark.parametrize("operation", ["record_failure", "record_success"])
+    async def test_bookkeeping_connection_error_is_swallowed_and_logged(self, auth_redis, operation, caplog):
+        """Bookkeeping fails OPEN with a log so a real outcome is never a 500."""
+        auth_redis.zadd = AsyncMock(side_effect=RedisConnectionError("Error 111. Connection refused."))
+        auth_redis.pipeline.return_value.execute = AsyncMock(side_effect=RedisConnectionError("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with caplog.at_level(logging.INFO, logger="farna.core.rate_limiter"):
+            await getattr(limiter, operation)("203.0.113.5")
+        unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
+        assert len(unavailable) == 1
+        assert unavailable[0].dependency == "redis"
+        assert unavailable[0].operation == operation
+
+    async def test_bookkeeping_does_not_swallow_other_redis_errors(self, auth_redis):
+        """Only a Redis CONNECTION failure is swallowed — a command error propagates."""
+        auth_redis.zadd = AsyncMock(side_effect=ResponseError("WRONGTYPE Operation against a key"))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with pytest.raises(ResponseError):
+            await limiter.record_failure("203.0.113.5")
+
+    @pytest.mark.parametrize("gate", ["middleware", "invite_validate"])
+    async def test_each_gate_maps_unreachable_redis_to_503(self, gate, auth_redis, caplog):
+        """Every auth gate that calls check_login denies with the 503 problem type."""
+        auth_redis.ttl = AsyncMock(side_effect=RedisConnectionError("Error 111. Connection refused."))
+        limiter = make_auth_limiter(auth_redis, max_attempts=10)
+        with caplog.at_level(logging.INFO):
+            if gate == "middleware":
+                mw = AuthRateLimitMiddleware(
+                    app=FastAPI(),
+                    settings=make_settings(auth_rate_limit_enabled=True),
+                    rate_limiter=limiter,
+                )
+                response = await mw.dispatch(
+                    make_mock_request(
+                        path="/api/v1/auth/login",
+                        headers={},
+                        client=MagicMock(host="203.0.113.5"),
+                    ),
+                    AsyncMock(),
+                )
+                status_code = response.status_code
+                problem_type = json.loads(response.body)["type"]
+                retry_after = response.headers.get("Retry-After")
+            else:
+                with pytest.raises(ProblemException) as excinfo:
+                    await _check_invite_validate_rate_limit(limiter, "203.0.113.5")
+                status_code = excinfo.value.status_code
+                problem_type = excinfo.value.problem.type
+                retry_after = excinfo.value.headers.get("Retry-After")
+        unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
+        assert len(unavailable) == 1
+        assert unavailable[0].dependency == "redis"
+        assert status_code == 503
+        assert problem_type == "urn:problem:modulo:service_unavailable"
+        assert retry_after is not None
 
 
 class TestShutdownRateLimiters:

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from jwt import InvalidTokenError as JWTError
 from pydantic import BaseModel, Field
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +26,7 @@ from farna.api.db_error_handling import (
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.middleware.csrf import CsrfMiddleware
 from farna.api.middleware.rate_limiter import _request_client_ip, get_auth_rate_limiter, get_invite_validate_rate_limiter
+from farna.api.models.problem import ProblemException, ProblemType
 from farna.auth.dependencies import (
     OrganisationMembershipNotFound,
     get_current_tenant_user,
@@ -60,7 +62,7 @@ from farna.core.audit_coverage import audited, audited_system, bind_audit_org
 from farna.core.audit_logger import append_audit_event
 from farna.core.demo import DEMO_ORG_ROLE, DEMO_ORG_SLUG, demo_login_config
 from farna.core.principals import is_service_account
-from farna.core.rate_limiter import AuthRateLimiter
+from farna.core.rate_limiter import AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER, AuthRateLimiter
 from farna.db.crud.account import (
     create_account,
     get_account_by_email,
@@ -1383,11 +1385,27 @@ async def _check_invite_validate_rate_limit(limiter: AuthRateLimiter | None, ip:
 
     Mirrors the ``AuthRateLimitMiddleware`` verdict — 429 with ``Retry-After`` —
     against the probe's separate namespace, so an unbounded hammer of unusable
-    tokens is still throttled without ever touching the login budget.
+    tokens is still throttled without ever touching the login budget. If the
+    limiter's Redis is unreachable the gate fails CLOSED with a 503
+    ``service_unavailable`` problem (and ``Retry-After``), never a passthrough.
     """
     if limiter is None:
         return
-    allowed, retry_after = await limiter.check_login(ip)
+    try:
+        allowed, retry_after = await limiter.check_login(ip)
+    except RedisConnectionError:
+        # The gate is a security control: fail CLOSED. An unreachable Redis
+        # denies the probe rather than passing it through (asymmetric with the
+        # best-effort record_failure/record_success bookkeeping, which fails open).
+        _log.error(
+            "auth_ratelimit.unavailable",
+            extra={"dependency": "redis", "operation": "check_login", "ip": ip},
+        )
+        raise ProblemException(
+            ProblemType.SERVICE_UNAVAILABLE,
+            detail="Invitation check is temporarily unavailable. Please try again.",
+            headers={RETRY_AFTER_HEADER: str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)},
+        ) from None
     if not allowed:
         _log.warning("auth.accept_invite_validate.rate_limited", extra={"ip": ip})
         raise HTTPException(
