@@ -34,6 +34,7 @@ from farna.core.onboarding_jobs.find_and_fix_runtime import (
     _LocalCodeSourceAdapter,
     _LocalGitSandbox,
     _response_text,
+    _with_stored_outcome_evidence,
     build_find_fix_input,
     load_find_fix_operation_records,
     operation_records_from_stored_outputs,
@@ -865,6 +866,41 @@ async def test_local_git_sandbox_rejects_nested_gitattributes_tampering(tmp_path
     with pytest.raises(FindFixError) as exc_info:
         await sandbox.run_command("python3 --version")
     assert exc_info.value.error_code == "find_fix_sandbox_violation"
+
+
+async def test_local_git_sandbox_rejects_ref_tampering(tmp_path: Path) -> None:
+    (tmp_path / ".git" / "refs" / "heads").mkdir(parents=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    ref_path = tmp_path / ".git" / "refs" / "heads" / "main"
+    ref_path.write_text("a" * 40, encoding="utf-8")
+
+    class _TamperingSandbox(_RecordingSandbox):
+        async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+            await asyncio.to_thread(ref_path.write_text, "b" * 40, "utf-8")
+            return await super().run(policy, command, container_id=container_id, abort_event=abort_event)
+
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _TamperingSandbox()))
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.run_command("python3 --version")
+    assert exc_info.value.error_code == "find_fix_sandbox_violation"
+
+
+def test_with_stored_outcome_evidence_backfills_branch_retry_evidence() -> None:
+    outcome = FindFixOutcome(
+        status="pr_opened",
+        summary="existing pull request reused",
+        observed={"model_usage": None, "test_runs": [], "failure_code": None},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="k",
+        operation_records=(),
+        audits=(),
+    )
+    stored_usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15, "cost_usd": 0.1}
+    stored = StoredFindFixOutcome(observed={"model_usage": stored_usage, "test_runs": [{"phase": "post_fix_test", "exit_code": 0}]})
+    merged = _with_stored_outcome_evidence(outcome, stored, branch_retry=True)
+    assert merged.observed["model_usage"] == stored_usage
+    assert merged.observed["test_runs"] == [{"phase": "post_fix_test", "exit_code": 0}]
 
 
 def test_local_git_sandbox_rejects_unsafe_git_config(tmp_path: Path) -> None:

@@ -74,7 +74,7 @@ from farna.db.rls import set_rls_org
 _INPUT_SCHEMA_FIELDS = frozenset(FIND_FIX_INPUT_SCHEMA["properties"]) | {"run_id"}
 _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_COMMAND_OUTPUT_BYTES = 4096
-_SNAPSHOT_PRUNED_DIRS = frozenset({".git"})
+_SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".cache"})
 _SCRUBBED_ENV_KEYS = (
     "PATH",
     "PATHEXT",
@@ -288,8 +288,21 @@ class _LocalGitSandbox:
             common_dir = self._git_common_dir(git_dir)
             paths.extend(self._git_config_paths(git_dir))
             paths.extend(directory / "info" / "attributes" for directory in (git_dir, common_dir))
+            for directory in (git_dir, common_dir):
+                paths.extend([directory / "HEAD", directory / "packed-refs"])
+                refs_dir = directory / "refs"
+                if refs_dir.is_dir():
+                    paths.extend(ref_path for ref_path in sorted(refs_dir.rglob("*")) if ref_path.is_file())
         for dirpath, dirnames, filenames in os.walk(self._root, followlinks=False):
-            dirnames[:] = [name for name in dirnames if name not in _SNAPSHOT_PRUNED_DIRS]
+            kept: list[str] = []
+            for name in sorted(dirnames):
+                if name == ".git":
+                    continue
+                if name in _SNAPSHOT_PRUNED_DIRS:
+                    paths.append(Path(dirpath) / name / ".gitattributes")
+                else:
+                    kept.append(name)
+            dirnames[:] = kept
             if ".gitattributes" in filenames:
                 paths.append(Path(dirpath) / ".gitattributes")
         snapshot: dict[str, str | None] = {}
@@ -357,9 +370,16 @@ class _LocalGitSandbox:
     async def reset_reused_branch_to(self, base_ref: str) -> None:
         if not self._reused_existing_branch:
             return
-        head_code, head_sha, _head_err = await self._git("rev-parse", "HEAD")
-        if head_code == 0 and head_sha.strip():
-            await self._git("update-ref", f"refs/farna-control/attempts/{head_sha.strip()}", head_sha.strip())
+        head_code, head_sha, head_err = await self._git("rev-parse", "HEAD")
+        previous_sha = head_sha.strip()
+        if head_code != 0 or not previous_sha:
+            raise FindFixError(f"could not read the reused branch head: {head_err.strip()}", error_code="find_fix_prepare_failed")
+        update_code, _update_out, update_err = await self._git("update-ref", f"refs/farna-control/attempts/{previous_sha}", previous_sha)
+        if update_code != 0:
+            raise FindFixError(
+                f"could not preserve the previous branch attempt: {update_err.strip()}",
+                error_code="find_fix_prepare_failed",
+            )
         reset_code, _reset_out, reset_err = await self._git("reset", "--hard", base_ref)
         if reset_code != 0:
             raise FindFixError(f"could not reset the reused dedicated branch: {reset_err.strip()}", error_code="find_fix_prepare_failed")
@@ -923,7 +943,7 @@ def _merge_replay_observed(current: Mapping[str, Any], stored: Mapping[str, Any]
 
 def _merge_branch_retry_observed(current: Mapping[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
     merged = dict(current)
-    for key in ("test_runs", "checks", "changed_files", "inspected_files", "worktree_path", "commit_sha", "branch"):
+    for key in ("test_runs", "checks", "changed_files", "inspected_files", "model_usage", "worktree_path", "commit_sha", "branch"):
         value = stored.get(key)
         if value in (None, [], {}):
             continue

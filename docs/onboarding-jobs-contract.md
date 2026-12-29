@@ -104,8 +104,10 @@ the built-in default branch names and the configured policy `default_branch`
 (including its `origin/` form), rejects `-b`/`-B` branch creation/switching
 flags, and `_LocalGitSandbox.commit` verifies the workspace `HEAD` is still on
 the prepared dedicated branch before staging or committing. `prepare` reuses
-an existing dedicated branch (so a retry preserves a previously committed
-change) instead of force-resetting it. An empty `allowed_paths` list is refused
+an existing dedicated branch; before verification `_deliver_verified_change`
+resets a reused dedicated branch back to the source ref so the failing-test
+check runs against the base tree, preserving the previous attempt commit under
+`refs/farna-control/attempts/<sha>`. An empty `allowed_paths` list is refused
 when the policy declares a `changed_path_scope`. The local sandbox
 runner executes agent-proposed test and check commands from a validated argv
 list (no user-supplied shell wrapper; tokens are serialised with shell-safe
@@ -122,9 +124,10 @@ fixed workspace mechanics operate directly on the host workspace: git plumbing
 runs with hooks, fsmonitor, repository-configured filters and gpg signing
 disabled, refuses repository config (including a linked worktree's common git
 config) that includes another config file or sets `core.worktree`, and rejects
-any sandboxed command that modifies git config or `.gitattributes` at any depth
-in the workspace; file writes refuse symbolic-link path components and paths
-escaping the workspace root.
+any sandboxed command that modifies git config, `HEAD`, `refs`, `packed-refs`,
+or `.gitattributes` in the workspace (at any depth outside dependency/cache
+directories, whose top-level `.gitattributes` is still checked); file writes
+refuse symbolic-link path components and paths escaping the workspace root.
 
 The job verifies the fix with observed commands: the failing test must exit
 non-zero before the change, then exit zero after the change, followed by the
@@ -158,9 +161,12 @@ re-executed, and existing operation records and existing branches/pull requests
 are detected and reused instead of duplicated. A recorded-PR replay preserves
 the stored outcome's context hash, agent claims, observed facts and audit events
 instead of replacing them with the request hash, empty claims and an empty
-observation. A valid no-confident-bug proposal
-returns `no_defect_found` with the inspected files and input hash; it is not a
-failure.
+observation, and a recorded-branch retry preserves the stored verification
+evidence and refuses a proposal whose changed paths or claims drifted. A valid
+no-confident-bug proposal returns `no_defect_found` with the inspected files and
+input hash when no recorded branch/push conflict exists; on a recorded-branch
+retry a no-defect proposal is refused as a recorded-branch mismatch failure
+(`publish_failed`).
 
 A run of an installed pipeline whose snapshot `config_json` declares
 `onboarding_job.job == "find-and-fix"` routes through

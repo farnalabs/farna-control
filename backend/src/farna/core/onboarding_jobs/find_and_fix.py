@@ -2412,6 +2412,7 @@ async def execute_find_and_fix_job(
     agent_reported = _agent_report(proposal)
     if not proposal.found:
         if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
+            observed["budget"] = budget.snapshot()
             return _recorded_branch_mismatch_outcome(
                 proposal=proposal,
                 branch=branch,
