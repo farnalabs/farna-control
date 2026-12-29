@@ -2886,9 +2886,12 @@ _BUILTIN_PRIMITIVES.extend(
 )
 
 _REVIEWER_STARTER_COLLECTION_SLUG = "reviewer-starter"
+_REVIEWER_STARTER_TAG = _REVIEWER_STARTER_COLLECTION_SLUG
 _REVIEWER_STARTER_TEMPLATE_SLUG = "reviewer-starter-review-pipeline"
 _REVIEWER_STARTER_COLLECTION_NAME = "Reviewer Starter"
 _REVIEWER_STARTER_TEMPLATE_NAME = "Reviewer Starter Review Pipeline"
+_REVIEWER_STARTER_PYTHON_SLUG = next(prim.slug for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.name == "Python Reviewer")
+_REVIEWER_STARTER_VUE_SLUG = next(prim.slug for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.name == "TypeScript/Vue Reviewer")
 _REVIEWER_STARTER_COLLECTION_DESCRIPTION = (
     "Reviewer Starter installs the two review specialists and a ready review pipeline: a Python reviewer and a "
     "TypeScript/Vue reviewer built on one shared Reviewer contract with the work, evidence, scope and safety rules, "
@@ -2906,10 +2909,10 @@ _REVIEWER_STARTER_TEMPLATE_DESCRIPTION = (
 
 def _reviewer_starter_picker() -> dict[str, Any]:
     return {
-        "default": {"agent_slug": "python-reviewer", "agent_version": 1},
+        "default": {"agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
         "choices": [
-            {"stack": "python", "agent_slug": "python-reviewer", "agent_version": 1},
-            {"stack": "typescript-vue", "agent_slug": "vue-typescript-reviewer", "agent_version": 1},
+            {"stack": "python", "agent_slug": _REVIEWER_STARTER_PYTHON_SLUG, "agent_version": 1},
+            {"stack": "typescript-vue", "agent_slug": _REVIEWER_STARTER_VUE_SLUG, "agent_version": 1},
         ],
         "note": ("Both reviewer agents are installed by this bundle. The review node is bound to python-reviewer by default; choose vue-typescript-reviewer in the node's agent picker for a TypeScript/Vue repository."),
     }
@@ -2926,11 +2929,10 @@ def _reviewer_starter_pipeline() -> dict[str, Any]:
         "name": _REVIEWER_STARTER_TEMPLATE_NAME,
         "description": _REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
         "version": "1.0.0",
-        "author": "Farna Control",
-        "tags": ["pipeline_template", "review", "reviewer-starter", "code-review"],
+        "tags": ["pipeline_template", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW],
         "agents": [
-            _reviewer_template_agent("python-reviewer"),
-            _reviewer_template_agent("vue-typescript-reviewer"),
+            _reviewer_template_agent(_REVIEWER_STARTER_PYTHON_SLUG),
+            _reviewer_template_agent(_REVIEWER_STARTER_VUE_SLUG),
         ],
         "graph_nodes": [
             {
@@ -2950,7 +2952,7 @@ def _reviewer_starter_pipeline() -> dict[str, Any]:
         "edges": [],
         "connector_type_refs": [],
         "schema_refs": [],
-        "category": "code-review",
+        "category": _SEED_CODE_REVIEW,
         "reviewer_picker": _reviewer_starter_picker(),
     }
 
@@ -2966,7 +2968,7 @@ _BUILTIN_PRIMITIVES.extend(
             slug=_REVIEWER_STARTER_TEMPLATE_SLUG,
             description=_REVIEWER_STARTER_TEMPLATE_DESCRIPTION,
             content_json=_REVIEWER_STARTER_PIPELINE,
-            tags=["pipeline_template", "review", "reviewer-starter", "code-review"],
+            tags=["pipeline_template", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW],
         ),
         _make_native(
             pid="00000000-0000-0000-0000-000000000101",
@@ -2978,8 +2980,7 @@ _BUILTIN_PRIMITIVES.extend(
                 "name": _REVIEWER_STARTER_COLLECTION_NAME,
                 "description": _REVIEWER_STARTER_COLLECTION_DESCRIPTION,
                 "version": "1.0.0",
-                "author": "Farna Control",
-                "tags": ["library_collection", "review", "reviewer-starter", "code-review", "python", "typescript", "vue"],
+                "tags": ["library_collection", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW, "python", "typescript", "vue"],
                 "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
                 "manifest_pins": [
                     {"slug": _SEED_REVIEWER_BASE, "version": "1.0"},
@@ -2987,8 +2988,8 @@ _BUILTIN_PRIMITIVES.extend(
                 ],
                 "base_blueprint": {"slug": _SEED_REVIEWER_BASE, "version": 1, "executable": False},
                 "reviewers": [
-                    {"slug": "python-reviewer", "version": 1},
-                    {"slug": "vue-typescript-reviewer", "version": 1},
+                    {"slug": _REVIEWER_STARTER_PYTHON_SLUG, "version": 1},
+                    {"slug": _REVIEWER_STARTER_VUE_SLUG, "version": 1},
                 ],
                 "reviewer_picker": _reviewer_starter_picker(),
                 "slice": "reviewer-only",
@@ -2997,7 +2998,7 @@ _BUILTIN_PRIMITIVES.extend(
                     {"kind": "sandbox_runner", "label": "A sandbox runner for the review step (Bundled Runner or E2B)"},
                 ],
             },
-            tags=["library_collection", "review", "reviewer-starter", "code-review", "python", "typescript", "vue"],
+            tags=["library_collection", "review", _REVIEWER_STARTER_TAG, _SEED_CODE_REVIEW, "python", "typescript", "vue"],
         ),
     ]
 )
