@@ -1,15 +1,3 @@
-"""Record metadata for every model call that crosses the egress broker.
-
-The observer reads a copy of the provider's response as it streams past. It
-keeps three things and nothing else: the model the provider says it served, the
-token counts the provider returned, and how the call ended. Prompts, responses
-and reasoning are parsed only far enough to find those fields and are never
-stored or logged.
-
-A value is recorded as ``observed`` only when the provider returned it. A
-missing model or token count is left out, never estimated.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +5,7 @@ import json
 import logging
 import time
 import uuid
+import weakref
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -32,11 +21,10 @@ STATUS_INTERRUPTED = "interrupted"
 
 _PROVENANCE_OBSERVED = "observed"
 _FIRST_ERROR_STATUS = 400
-#: Side-buffer bounds. Beyond them the metadata is left out; the response the
-#: job receives is never delayed or shortened.
 _MAX_JSON_BYTES = 2 * 1024 * 1024
 _MAX_EVENT_LINE_BYTES = 512 * 1024
 _MAX_MODEL_ID_LENGTH = 200
+_MAX_CONCURRENT_PERSISTS = 16
 _TOKEN_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("input_tokens", ("input_tokens", "prompt_tokens")),
     ("output_tokens", ("output_tokens", "completion_tokens")),
@@ -44,11 +32,10 @@ _TOKEN_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 _pending: set[asyncio.Task[None]] = set()
+_persist_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
 
 
 class ModelResponseObserver:
-    """Find the served model and token usage in a provider response."""
-
     def __init__(self, content_type: str | None) -> None:
         self._is_event_stream = "text/event-stream" in (content_type or "").lower()
         self._buffer = bytearray()
@@ -57,7 +44,6 @@ class ModelResponseObserver:
         self.tokens: dict[str, int] = {}
 
     def feed(self, chunk: bytes) -> None:
-        """Look at one raw response chunk."""
         if self._is_event_stream:
             self._feed_events(chunk)
         elif not self._skipping:
@@ -67,7 +53,6 @@ class ModelResponseObserver:
                 self._skipping = True
 
     def finish(self) -> None:
-        """Look at whatever is still buffered once the response has ended."""
         remainder = bytes(self._buffer)
         self._buffer.clear()
         if self._skipping or not remainder:
@@ -104,8 +89,6 @@ class ModelResponseObserver:
         if not isinstance(document, dict):
             return
         self._absorb(document)
-        # Anthropic opens a stream with the message envelope, and the OpenAI
-        # Responses API wraps its events in a response envelope.
         event_type = str(document.get("type") or "")
         envelope = document.get("message") if event_type == "message_start" else document.get("response") if event_type.startswith("response.") else None
         if isinstance(envelope, dict):
@@ -121,13 +104,10 @@ class ModelResponseObserver:
         for field_name, source_names in _TOKEN_FIELDS:
             count = next((usage[name] for name in source_names if name in usage), None)
             if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
-                # Streamed usage is cumulative, so the latest value is the total.
                 self.tokens[field_name] = count
 
 
 class ModelCallRecorder:
-    """One model call, from the moment it is sent to the moment it ends."""
-
     def __init__(self, *, run_id: str, org_id: str | None, node_id: str | None) -> None:
         self._run_id = run_id
         self._org_id = org_id
@@ -140,12 +120,10 @@ class ModelCallRecorder:
         self._finished = False
 
     def response_started(self, status_code: int, content_type: str | None) -> None:
-        """The provider answered; start observing its body."""
         self._status_code = status_code
         self._observer = ModelResponseObserver(content_type)
 
     def feed(self, chunk: bytes) -> None:
-        """Observe one chunk. A parsing fault never reaches the response."""
         if self._observer is None:
             return
         try:
@@ -155,7 +133,6 @@ class ModelCallRecorder:
             self._observer = None
 
     def finish(self, *, completed: bool) -> None:
-        """Record the call once. ``completed`` means the whole body was relayed."""
         if self._finished:
             return
         self._finished = True
@@ -190,13 +167,39 @@ class ModelCallRecorder:
         return payload
 
 
-async def _persist(org_id: str | None, run_id: str, payload: Mapping[str, Any]) -> None:
-    """Write one record in a session scoped to the token's organisation."""
+def _persist_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    semaphore = _persist_semaphores.get(loop)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(_MAX_CONCURRENT_PERSISTS)
+        _persist_semaphores[loop] = semaphore
+    return semaphore
+
+
+def _valid_scope_ids(org_id: str | None, run_id: str) -> tuple[uuid.UUID, uuid.UUID] | None:
     try:
-        async with background_session(org_id) as session:
-            capture_record(session, run_id=uuid.UUID(run_id), record_class="model_call_metadata", payload=payload)
+        org_uuid = uuid.UUID(org_id) if org_id is not None else None
+        run_uuid = uuid.UUID(run_id)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if org_uuid is None:
+        return None
+    return org_uuid, run_uuid
+
+
+async def _persist(org_id: str | None, run_id: str, payload: Mapping[str, Any]) -> None:
+    scope = _valid_scope_ids(org_id, run_id)
+    if scope is None:
+        _log.error(
+            "model_call_capture.persist_skipped_invalid_scope",
+            extra={"run_id": run_id, "org_id": org_id, "call_id": payload["call_id"]},
+        )
+        return
+    org_uuid, run_uuid = scope
+    try:
+        async with _persist_semaphore(), background_session(str(org_uuid)) as session:
+            capture_record(session, run_id=run_uuid, record_class="model_call_metadata", payload=payload)
     except Exception:
-        # The response has already been sent, so the loss can only be reported.
         _log.exception(
             "model_call_capture.persist_failed",
             extra={"run_id": run_id, "org_id": org_id, "call_id": payload["call_id"]},
@@ -204,7 +207,6 @@ async def _persist(org_id: str | None, run_id: str, payload: Mapping[str, Any]) 
 
 
 async def drain_model_call_captures(timeout_seconds: float = 10.0) -> None:
-    """Wait for records still being written, so a shutdown does not lose them."""
     if not _pending:
         return
     _done, unfinished = await asyncio.wait(set(_pending), timeout=timeout_seconds)

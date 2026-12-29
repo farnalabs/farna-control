@@ -683,9 +683,8 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
     return fields, frozen_backends, backend_ids
 
 
-def freeze_egress_mediation(provider_type: Any) -> dict[str, Any]:
-    """Capture the deployment's egress-mediation settings for a run snapshot."""
-    resolved_provider = getattr(provider_type, "provider_type", provider_type)
+def freeze_egress_mediation(provider_type: FrozenEnvironmentProfile | None) -> dict[str, Any]:
+    resolved_provider = getattr(provider_type, "provider_type", provider_type) if provider_type is not None else None
     return {
         "provider_type": resolved_provider,
         "mode": os.environ.get("FARNA_CONTROL_EGRESS_MEDIATION", "").strip().lower() or None,

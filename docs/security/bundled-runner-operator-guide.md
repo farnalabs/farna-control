@@ -37,6 +37,19 @@ The overlay is OFF by default (the `runner` compose profile). Enabling it:
 3. Declares + references the dedicated `modulo-runner-workspace` bridge
    network (compose does not create unreferenced networks under `--profile`,
    so the holder service must exist – phase-0 spike finding).
+4. Starts the `egress-mediator` service on the backend image with the wrapper
+   entrypoint (`python -m farna.core.egress_mediator_entrypoint`), deriving
+   only the purpose-separated general-egress token key and stripping the master
+   `FERNET_KEY` before execing the mediator.
+5. Declares the private `farna-egress-control` network and the internal
+   `farna-runner-mediated` network with explicit engine-side names. The mediator
+   joins only those two; `backend`, `saq-runner` and `saq-system` join both the
+   compose default network and `farna-egress-control` so they can probe the
+   mediator. The mediator never joins the compose default network.
+6. Sets `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER=http://backend:8000` on
+   `backend`, `saq-runner` and `saq-system` (all-in-one:
+   `http://farna-control:80`, through nginx) and
+   `FARNA_CONTROL_EGRESS_BROKER_URL` on the mediator to the same origin.
 
 **Docker endpoint env chain** (documented precedence everywhere the backend
 touches Docker): constructor arg → `FARNA_CONTROL_DOCKER_HOST` → `DOCKER_HOST` →
@@ -258,7 +271,9 @@ image reference in another repository survives and is not reported as drift.
 
 ## 5. What runs where (network shape)
 
-- Backend + SAQ + proxy: the compose default network.
+- Backend + SAQ + proxy: the compose default network, plus `backend`,
+  `saq-runner` and `saq-system` on the private `farna-egress-control` network
+  so they can reach the mediator health endpoint.
 - Egress mediator: only the dedicated `farna-egress-control` network (shared
   with the broker API) and the internal `farna-runner-mediated` network, never
   the compose default network (so it cannot reach the Docker proxy or data
@@ -299,9 +314,10 @@ image reference in another repository survives and is not reported as drift.
   bridge is unreachable through the mediator; disable `loop_intercept` or use
   an unmediated tier.
 - **Running the mediator.** On a single-host compose stack the runner overlay
-  starts `egress-mediator` on the same release image, derives a
-  domain-separated token-signing key from `FERNET_KEY` in its entrypoint
-  wrapper (stripping `FERNET_KEY` before exec), and creates the internal
+  starts `egress-mediator` on the same release image, derives the
+  purpose-separated general-egress token key from `FERNET_KEY` in its entrypoint
+  wrapper (stripping `FERNET_KEY` before exec and never passing the model-egress
+  token key), and creates the internal
   `farna-runner-mediated` network plus the private `farna-egress-control`
   network. The wrapper execs `python -m farna.core.egress_mediator`. The app
   and workers set the Docker-specific
@@ -347,9 +363,10 @@ image reference in another repository survives and is not reported as drift.
   (FAR-1053) but does not exercise workload identity or NetworkPolicy
   enforcement, and the scheduled managed-cluster leg has not run yet
   (`docs/deployment/k8s-conformance-parity.md`). The managed-sandbox tier
-  (T2a / E2B) accepts node-level `egress_policy: selected` + `egress_allowlist`,
-  but on E2B `selected` sets `allow_internet_access=False` and denies all
-  egress; the allowlist is metadata-only there, not an enforced allowlist.
+  (T2a / E2B) accepts node-level `egress_policy: selected` + `egress_allowlist`
+  and applies the in-sandbox fail-closed allowlist script
+  (`build_egress_selected_script`) inside the E2B sandbox; Kubernetes and local
+  runners refuse `selected`.
 - Host-published ports (DB/Redis in the default compose) are reachable from
   egress-permitted workspaces – see the trust-boundary doc for the
   hardening criterion and operator mitigations.
@@ -372,8 +389,8 @@ compute lives; T4 swaps in the customer's agent image.
 T1's bounded path is the mediated egress mediator (default required). For
 bounded egress enforced by your own cluster controls choose T3 (the provider
 ships on main, FAR-1051); on the managed-sandbox tier (T2a / E2B) node-level
-`egress_policy: selected` currently denies all egress and carries the allowlist
-as metadata only.
+`egress_policy: selected` is enforced in-sandbox by the fail-closed allowlist
+script.
 
 ## 6. Reconciler (leak repair)
 

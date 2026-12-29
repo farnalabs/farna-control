@@ -317,6 +317,42 @@ async def test_create_workspace_mediated_does_not_misclassify_image_404_as_missi
     assert not provider._workspaces
 
 
+async def test_create_workspace_mediated_404_non_network_error_is_not_misclassified(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.setattr("farna.core.runtime_provider.docker.assert_mediator_available", AsyncMock())
+    mock_docker_client.containers.create = AsyncMock(
+        side_effect=_RealDockerError(404, "network farna-runner-mediated driver busy"),
+    )
+    spec = _make_spec(egress_policy="outbound", egress_broker_enabled=True)
+
+    with pytest.raises(_RealDockerError):
+        await provider.create_workspace(spec)
+
+    assert not provider._workspaces
+
+
+async def test_create_workspace_mediated_non_404_network_message_is_not_misclassified(
+    provider: DockerRuntimeProvider,
+    mock_docker_client: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.setattr("farna.core.runtime_provider.docker.assert_mediator_available", AsyncMock())
+    mock_docker_client.containers.create = AsyncMock(
+        side_effect=_RealDockerError(500, "network farna-runner-mediated not found"),
+    )
+    spec = _make_spec(egress_policy="outbound", egress_broker_enabled=True)
+
+    with pytest.raises(_RealDockerError):
+        await provider.create_workspace(spec)
+
+    assert not provider._workspaces
+
+
 async def test_create_workspace_mediated_refuses_custom_workspace_network(
     provider: DockerRuntimeProvider,
     mock_docker_client: MagicMock,

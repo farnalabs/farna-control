@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import uuid
+import weakref
 from datetime import datetime
 from typing import Any
 
@@ -30,6 +31,7 @@ _ORG_ID = "11111111-1111-1111-1111-111111111111"
 def _isolated_pending(monkeypatch: pytest.MonkeyPatch) -> set[asyncio.Task[None]]:
     pending: set[asyncio.Task[None]] = set()
     monkeypatch.setattr(model_call_capture, "_pending", pending)
+    monkeypatch.setattr(model_call_capture, "_persist_semaphores", weakref.WeakKeyDictionary())
     return pending
 
 
@@ -382,24 +384,75 @@ async def test_persist_writes_model_call_metadata_through_capture_record(monkeyp
     assert context.exited is True
 
 
+async def test_persist_failures_are_logged_and_never_raised(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    context = _FakeSessionContext(object(), fail=True)
+
+    monkeypatch.setattr(model_call_capture, "background_session", lambda _org: context)
+    monkeypatch.setattr(model_call_capture, "capture_record", lambda *_a, **_k: None)
+    with caplog.at_level(logging.ERROR, logger="farna.core.model_call_capture"):
+        await model_call_capture._persist(_ORG_ID, _RUN_ID, {"call_id": "abc"})
+    assert "model_call_capture.persist_failed" in caplog.text
+
+
 @pytest.mark.parametrize(
     ("org_id", "run_id"),
-    [(_ORG_ID, "not-a-uuid"), (_ORG_ID, _RUN_ID)],
-    ids=["invalid-run-id", "database-failure"],
+    [(None, _RUN_ID), ("not-a-uuid", _RUN_ID), (_ORG_ID, "not-a-uuid")],
+    ids=["missing-org", "invalid-org", "invalid-run"],
 )
-async def test_persist_failures_are_logged_and_never_raised(
+async def test_persist_skips_invalid_scope_explicitly(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     org_id: str | None,
     run_id: str,
 ) -> None:
-    context = _FakeSessionContext(object(), fail=run_id == _RUN_ID)
+    called: list[object] = []
 
-    monkeypatch.setattr(model_call_capture, "background_session", lambda _org: context)
-    monkeypatch.setattr(model_call_capture, "capture_record", lambda *_a, **_k: None)
+    def _should_not_open(_org: object) -> object:
+        called.append(_org)
+        raise AssertionError("background session must not open for an invalid scope")
+
+    monkeypatch.setattr(model_call_capture, "background_session", _should_not_open)
     with caplog.at_level(logging.ERROR, logger="farna.core.model_call_capture"):
         await model_call_capture._persist(org_id, run_id, {"call_id": "abc"})
-    assert "model_call_capture.persist_failed" in caplog.text
+    assert "model_call_capture.persist_skipped_invalid_scope" in caplog.text
+    assert not called
+
+
+async def test_persist_bounds_concurrent_database_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = asyncio.Event()
+    two_active = asyncio.Event()
+    active = 0
+    peak = 0
+
+    class _HoldingSession:
+        async def __aenter__(self) -> object:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if active == 2:
+                two_active.set()
+            await release.wait()
+            return object()
+
+        async def __aexit__(self, *args: object) -> None:
+            nonlocal active
+            active -= 1
+
+    monkeypatch.setattr(model_call_capture, "_MAX_CONCURRENT_PERSISTS", 2)
+    monkeypatch.setattr(model_call_capture, "background_session", lambda _org: _HoldingSession())
+    monkeypatch.setattr(model_call_capture, "capture_record", lambda *_a, **_k: None)
+    tasks = [asyncio.create_task(model_call_capture._persist(_ORG_ID, _RUN_ID, {"call_id": str(i)})) for i in range(4)]
+    try:
+        await asyncio.wait_for(two_active.wait(), timeout=1)
+        assert active == 2
+        assert peak == 2
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+    assert peak == 2
 
 
 def test_register_shutdown_manager_registers_model_call_capture_drain(monkeypatch: pytest.MonkeyPatch) -> None:

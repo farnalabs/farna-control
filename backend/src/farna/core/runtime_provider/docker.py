@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import os
+import re
 import socket
 import time
 import uuid
@@ -116,9 +117,6 @@ _SECURITY_OPT = [
 _RUNNER_USER = "1001:1001"
 # Dedicated workspace bridge network default (compose overlay-declared).
 _DEFAULT_WORKSPACE_NETWORK = "modulo-runner-workspace"
-# Workspace-metadata key of the selected-mode allowlist. Mirrors
-# ``pipeline_engine.egress.WORKSPACE_METADATA_EGRESS_ALLOWLIST_KEY``: importing
-# that package here would pull in the whole engine. A test keeps the two equal.
 _EGRESS_ALLOWLIST_KEY = "egress_allowlist"
 # Deployment-identity label (reconciler machine scoping, ADR 029): sourced
 # from this env var with a hostname fallback — two Farna Control deployments
@@ -375,7 +373,6 @@ class DockerRuntimeProvider(RuntimeProvider):
         return resolved
 
     def _mediated_egress(self, spec: WorkspaceSpec) -> MediatedEgress | None:
-        """Decide whether this workspace is mediated, refusing any silent bypass."""
         return mediated_egress_for_workspace(
             broker_enabled=spec.egress_broker_enabled,
             egress_policy=spec.egress_policy,
@@ -385,7 +382,6 @@ class DockerRuntimeProvider(RuntimeProvider):
         )
 
     async def _verify_mediated_attachment(self, ref: str, container: Any, mediated: MediatedEgress) -> None:
-        """Destroy the workspace unless the engine shows no path around the mediator."""
         try:
             inspected = await asyncio.wait_for(container.show(), timeout=self._start_timeout)
             assert_container_only_on_mediated_network(inspected, mediated)
@@ -444,9 +440,6 @@ class DockerRuntimeProvider(RuntimeProvider):
             "NetworkMode": network_mode,
         }
         if egress_broker_enabled:
-            # Unmediated broker-enabled dispatches may route model calls to the
-            # control-plane egress broker on the host, so map its gateway name.
-            # Requires Docker 20.10+ (host-gateway ExtraHosts support).
             host_config["ExtraHosts"] = ["host.docker.internal:host-gateway"]
         config_env = list(env)
         config: dict[str, Any] = {
@@ -550,8 +543,6 @@ class DockerRuntimeProvider(RuntimeProvider):
         profile), structured labels from ``spec.workspace_metadata`` + the
         machine deployment-identity label.
         """
-        # Fail closed before anything exists: no container is created unless the
-        # mediator that carries its traffic is healthy.
         mediated = self._mediated_egress(spec)
         if mediated is not None:
             await assert_mediator_available(mediated)
@@ -584,8 +575,6 @@ class DockerRuntimeProvider(RuntimeProvider):
             network_mode,
             workspace_labels,
             allow_root_user=spec.allow_root_user,
-            # A mediated job reaches the broker through the mediator; mapping the
-            # host gateway would open a second path.
             egress_broker_enabled=spec.egress_broker_enabled and mediated is None,
             host_workspace_path=spec.host_workspace_path,
             host_workspace_read_only=spec.host_workspace_read_only,
@@ -600,8 +589,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             await self._verify_mediated_attachment(ref, container, mediated)
         return ref
 
-    async def _launch_workspace_container(self, client: aiodocker.Docker, config: dict[str, Any], container_name: str, ref: str, mediated: Any) -> Any:
-        """Start a workspace container and map the daemon failure modes."""
+    async def _launch_workspace_container(self, client: aiodocker.Docker, config: dict[str, Any], container_name: str, ref: str, mediated: MediatedEgress | None) -> Any:
         try:
             await self._ensure_image_best_effort(client, config["Image"])
             return await self._create_and_start_container(client, config, container_name)
@@ -611,8 +599,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             _log.exception("Failed to reach Docker daemon for workspace %s", ref)
             raise RuntimeError(f"Unable to reach the Docker daemon (is it running?): {exc}") from exc
         except Exception as exc:
-            detail = str(exc).lower()
-            if mediated is not None and getattr(exc, "status", None) == 404 and "network" in detail and (mediated.network.lower() in detail or "not found" in detail):
+            if mediated is not None and self._is_missing_mediated_network_error(exc, mediated.network):
                 _log.error(
                     "Mediated network %s is missing for workspace %s - refusing the dispatch",
                     mediated.network,
@@ -621,6 +608,14 @@ class DockerRuntimeProvider(RuntimeProvider):
                 raise EgressMediationMisconfiguredError(f"the internal mediated network '{mediated.network}' is missing; create it before dispatching (farna-control doctor checks the mediated network)") from exc
             _log.exception("Failed to create container for workspace %s", ref)
             raise
+
+    @staticmethod
+    def _is_missing_mediated_network_error(exc: Exception, network: str) -> bool:
+        if not isinstance(exc, aiodocker.exceptions.DockerError) or getattr(exc, "status", None) != 404:
+            return False
+        message = str(getattr(exc, "message", "") or exc).lower()
+        name = re.escape(network.lower())
+        return bool(re.search(rf"\bnetwork\b[^\n]*{name}[^\n]*(?:not found|does not exist|no such)", message))
 
     @staticmethod
     def _deployment_identity() -> str:

@@ -137,7 +137,7 @@ def test_repo_overlay_declares_pinned_mediated_and_workspace_networks() -> None:
     for name in ("backend", "saq-runner", "saq-system"):
         assert services[name]["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"] == "http://backend:8000"
         assert "FARNA_CONTROL_EGRESS_BROKER_URL" not in services[name]["environment"]
-    assert "farna-egress-control" in (services["backend"].get("networks") or [])
+        assert set(services[name].get("networks") or []) == {"default", "farna-egress-control"}
     assert mediator["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://backend:8000"
     mediated = overlay["networks"]["farna-runner-mediated"]
     assert mediated["name"] == "farna-runner-mediated"

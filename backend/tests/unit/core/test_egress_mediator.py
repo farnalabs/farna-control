@@ -40,6 +40,7 @@ from farna.core.egress_mediator import (
     MediatorLimits,
     MediatorRefusal,
     _connect_destination,
+    _copy,
     _http_destination,
     _origin_key,
     _parse_head,
@@ -138,16 +139,20 @@ async def _start_upstream(handler: Callable[[asyncio.StreamReader, asyncio.Strea
 
 
 class _FakeWriter:
-    def __init__(self) -> None:
+    def __init__(self, *, can_write_eof: bool = True) -> None:
         self.data = bytearray()
         self.closed = False
         self.eof_written = False
+        self._can_write_eof = can_write_eof
 
     def write(self, data: bytes) -> None:
         self.data.extend(data)
 
     async def drain(self) -> None:
         return None
+
+    def can_write_eof(self) -> bool:
+        return self._can_write_eof
 
     def write_eof(self) -> None:
         self.eof_written = True
@@ -166,6 +171,21 @@ class _BlockingReader:
     async def read(self, _size: int = -1) -> bytes:
         await self._event.wait()
         return b""
+
+
+class _EmptyReader:
+    async def read(self, _size: int = -1) -> bytes:
+        return b""
+
+
+class _FailingReader:
+    async def read(self, _size: int = -1) -> bytes:
+        raise OSError("client reset")
+
+
+class _CancellingReader:
+    async def read(self, _size: int = -1) -> bytes:
+        raise asyncio.CancelledError
 
 
 # ---------------------------------------------------------------------------
@@ -218,9 +238,9 @@ def test_is_public_address_refuses_private_embedded_and_malformed(address: str, 
     ("url", "expected"),
     [
         ("http://broker.internal:8000", "broker.internal:8000"),
-        ("https://broker.example.com", "broker.example.com:443"),
+        ("https://broker.example.com", None),
         ("http://broker.example.com/", "broker.example.com:80"),
-        ("https://broker.example.com:8443/path", "broker.example.com:8443"),
+        ("https://broker.example.com:8443/path", None),
         ("ftp://broker.example.com:21", None),
         ("http:///no-host", None),
         ("http://broker.example.com:notaport", None),
@@ -229,9 +249,9 @@ def test_is_public_address_refuses_private_embedded_and_malformed(address: str, 
     ],
     ids=[
         "http-default-port",
-        "https-default-port",
+        "https-rejected",
         "http-explicit-root",
-        "https-custom-port-path",
+        "https-custom-port-rejected",
         "ftp-scheme",
         "missing-host",
         "invalid-port",
@@ -1061,6 +1081,56 @@ async def test_relay_closes_idle_tunnel_pair(caplog: pytest.LogCaptureFixture) -
     assert "egress_mediator.idle_closed" in caplog.text
 
 
+async def test_relay_exits_when_idle_budget_already_spent(caplog: pytest.LogCaptureFixture) -> None:
+    mediator = EgressMediator(broker=_broker(), broker_origin=_BROKER_ORIGIN, limits=MediatorLimits(idle_seconds=-1.0))
+    client = (_BlockingReader(), _FakeWriter())
+    upstream = (_BlockingReader(), _FakeWriter())
+    with caplog.at_level(logging.INFO, logger="farna.core.egress_mediator"):
+        await asyncio.wait_for(mediator._relay(client, upstream), timeout=1)  # type: ignore[arg-type]
+    assert "egress_mediator.idle_closed" in caplog.text
+
+
+async def test_relay_finishes_when_both_directions_are_cancelled() -> None:
+    mediator = EgressMediator(broker=_broker(), broker_origin=_BROKER_ORIGIN)
+    client_writer = _FakeWriter()
+    upstream_writer = _FakeWriter()
+    client = (_CancellingReader(), client_writer)
+    upstream = (_CancellingReader(), upstream_writer)
+    await asyncio.wait_for(mediator._relay(client, upstream), timeout=1)  # type: ignore[arg-type]
+    assert not client_writer.data
+    assert not upstream_writer.data
+    assert client_writer.eof_written is False
+    assert upstream_writer.eof_written is False
+
+
+async def test_relay_logs_both_directions_when_both_fail(caplog: pytest.LogCaptureFixture) -> None:
+    mediator = EgressMediator(broker=_broker(), broker_origin=_BROKER_ORIGIN)
+    client = (_FailingReader(), _FakeWriter())
+    upstream = (_FailingReader(), _FakeWriter())
+    with caplog.at_level(logging.WARNING, logger="farna.core.egress_mediator"):
+        await asyncio.wait_for(mediator._relay(client, upstream), timeout=1)  # type: ignore[arg-type]
+    records = [record for record in caplog.records if record.message == "egress_mediator.relay_failed"]
+    assert {record.direction for record in records} == {"upload", "download"}
+
+
+async def test_copy_skips_write_eof_when_transport_cannot() -> None:
+    writer = _FakeWriter(can_write_eof=False)
+    await _copy(_EmptyReader(), writer, lambda: None)  # type: ignore[arg-type]
+    assert writer.eof_written is False
+
+
+async def test_relay_tears_down_and_logs_when_upload_fails(caplog: pytest.LogCaptureFixture) -> None:
+    mediator = EgressMediator(broker=_broker(), broker_origin=_BROKER_ORIGIN)
+    client = (_FailingReader(), _FakeWriter())
+    upstream = (_BlockingReader(), _FakeWriter())
+    with caplog.at_level(logging.WARNING, logger="farna.core.egress_mediator"):
+        await asyncio.wait_for(mediator._relay(client, upstream), timeout=1)  # type: ignore[arg-type]
+    records = [record for record in caplog.records if record.message == "egress_mediator.relay_failed"]
+    assert len(records) == 1
+    assert records[0].direction == "upload"
+    assert records[0].error == "OSError"
+
+
 # ---------------------------------------------------------------------------
 # Process entry points
 # ---------------------------------------------------------------------------
@@ -1084,6 +1154,7 @@ async def test_run_mediator_serves_configured_host_and_port(monkeypatch: pytest.
     class _FakeMediator:
         def __init__(self, *, broker_origin: str = "") -> None:
             captured["broker_origin"] = broker_origin
+            self._health_reason = "startup check detail"
 
         async def serve(self, host: str, port: int) -> _FakeServer:
             captured["host"] = host
@@ -1097,7 +1168,9 @@ async def test_run_mediator_serves_configured_host_and_port(monkeypatch: pytest.
     with caplog.at_level(logging.INFO, logger="farna.core.egress_mediator"), pytest.raises(asyncio.CancelledError):
         await run_mediator()
     assert captured == {"broker_origin": _BROKER_ORIGIN, "host": "127.0.0.1", "port": LISTEN_PORT}
-    assert "egress_mediator.started" in caplog.text
+    started_records = [record for record in caplog.records if record.message == "egress_mediator.started"]
+    assert len(started_records) == 1
+    assert started_records[0].reason == "startup check detail"
 
     resolved_providers: list[str] = []
 

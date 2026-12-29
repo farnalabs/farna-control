@@ -2373,7 +2373,7 @@ def test_mediated_egress_would_apply_rejects_unmediated_tier(monkeypatch: pytest
     assert runner_dispatch._mediated_egress_would_apply(route, {}) is False
 
 
-def test_mediated_egress_would_apply_fails_closed_on_resolve_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mediated_egress_would_apply_propagates_resolve_error(monkeypatch: pytest.MonkeyPatch) -> None:
     from farna.core.pipeline_engine import egress as egress_module
 
     monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
@@ -2384,7 +2384,8 @@ def test_mediated_egress_would_apply_fails_closed_on_resolve_error(monkeypatch: 
     monkeypatch.setattr(egress_module, "resolve_egress", _explode)
     route = SimpleNamespace(profile=SimpleNamespace(network_policy="outbound"), provider_type="local_docker")
 
-    assert runner_dispatch._mediated_egress_would_apply(route, {}) is False
+    with pytest.raises(RuntimeError, match="bad policy"):
+        runner_dispatch._mediated_egress_would_apply(route, {})
 
 
 def test_mediated_egress_would_apply_rejects_refused_policy(monkeypatch: pytest.MonkeyPatch) -> None:

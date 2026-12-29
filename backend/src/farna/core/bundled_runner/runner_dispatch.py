@@ -1011,9 +1011,6 @@ def _workspace_spec_for_dispatch(
     stamp(metadata, ORG_ID, _LEGACY_ORG_ID, str(org_id) if org_id else "")
     stamp(metadata, NODE_ID, _LEGACY_NODE_ID, node_id)
 
-    # FAR-1085: canonical egress resolution — node -> profile -> provider default,
-    # with tier capability check (e.g. Docker enforces "selected" only when the
-    # dispatch is mediated).
     #
     # FAR-1051: the TIER follows the profile's RESOLVED provider instead of the
     # historical hardcoded "docker", so a kubernetes-bound profile resolves —
@@ -1040,25 +1037,13 @@ def _workspace_spec_for_dispatch(
 
         raise SandboxTierRefusedError(f"Node '{node_id}' egress refused on {_tier.capitalize()} tier: {egress_resolved.refusal}")
 
-    # FAR-1690: record the TYPED egress posture on the workspace, never a
-    # boolean. On this route the reachable tiers (docker, kubernetes) yield
-    # ``enforced_by_substrate`` for a restrictive or mediated docker policy and
-    # ``none`` for the unmediated default; the value names HOW the posture is
-    # established so a permissive tier is never read as an enforcement it
-    # does not perform. FAR-2693 dual-write: both the current and legacy key.
     stamp(metadata, EGRESS_POSTURE, _LEGACY_EGRESS_POSTURE, egress_resolved.posture.value)
 
     # Map canonical policy to WorkspaceSpec egress_policy vocabulary
     # LOSSLESSLY (FAR-1050): the shared helper is the single owner of this
     # mapping — identical to the profile-path mapper in
     # api/routes/environment_profiles.py, so the two cannot drift (ADR 040).
-    # "selected" is reachable on a mediated Docker dispatch; every other tier
-    # this mapper runs on refuses it above.
     spec_egress = spec_egress_for_canonical(egress_resolved.policy)
-    # FAR-1050 R5 parity: carry the selected-mode allowlist in the same
-    # metadata key the legacy E2B create path stamps and the E2B provider
-    # reads. A mediated Docker dispatch reads it to seal the approved
-    # destinations into the job's general egress token.
     if egress_resolved.policy == "selected" and egress_resolved.allowlist:
         metadata[WORKSPACE_METADATA_EGRESS_ALLOWLIST_KEY] = json.dumps(egress_resolved.allowlist)
 
@@ -1643,7 +1628,6 @@ def _render_agent_template(
 
 
 def _mediated_egress_would_apply(route: Any, node_def: dict[str, Any]) -> bool:
-    """Whether a Docker dispatch on this route will attach the mediated network."""
     profile = getattr(route, "profile", None)
     if profile is None:
         return False
@@ -1653,16 +1637,13 @@ def _mediated_egress_would_apply(route: Any, node_def: dict[str, Any]) -> bool:
         return False
     from farna.core.pipeline_engine.egress import resolve_egress, spec_egress_for_canonical
 
-    try:
-        resolved = resolve_egress(
-            node_egress_policy=node_def.get("egress_policy"),
-            node_egress_allowlist=node_def.get("egress_allowlist"),
-            profile_network_policy=getattr(profile, "network_policy", None),
-            tier=tier,
-            mediated=True,
-        )
-    except Exception:
-        return False
+    resolved = resolve_egress(
+        node_egress_policy=node_def.get("egress_policy"),
+        node_egress_allowlist=node_def.get("egress_allowlist"),
+        profile_network_policy=getattr(profile, "network_policy", None),
+        tier=tier,
+        mediated=True,
+    )
     if resolved.refusal is not None:
         return False
     return spec_egress_for_canonical(resolved.policy) != "none"
@@ -1841,9 +1822,6 @@ async def _provision_workspace(
         secret_values=request.secret_values,
         workspace_folder=selected_workspace,
     )
-    # The provider makes the same decision before it creates the container; this
-    # copy carries the sealed policy forward to the token mint. Only a Docker
-    # dispatch is mediated — every other tier keeps its own egress path.
     _provider_type = (request.route.provider_type or "").strip().lower()
     _tier = egress_tier_for_provider_type(_provider_type) or (_provider_type or "docker")
     mediated_egress = (
@@ -2007,8 +1985,6 @@ async def _resolve_sandbox_envs_with_script_setup(
     allowed_tools = node_scope.get("allowed_tools")
     if allowed_tools:
         env_vars_extra["FARNA_CONTROL_ALLOWED_TOOLS"] = ",".join(str(t) for t in allowed_tools)
-    # The mediator may have gone away since the container was created, so check
-    # again before any token exists.
     if request.mediated_egress is not None:
         await assert_mediator_available(request.mediated_egress)
     # KEYS-04: a revoked run credential (or a revoked owner state / grant
@@ -2089,8 +2065,6 @@ async def _resolve_sandbox_envs_with_script_setup(
         request.bootstrap_sink.append(bootstrap)
     if bootstrap is not None:
         sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
-        # The isolated fetch has its own environment, so it needs the mediated
-        # route as well to reach this deployment.
         if request.mediated_egress is not None:
             bootstrap.fetch_env.update({name: sandbox_envs[name] for name in PROXY_ENV_NAMES})
     assert_no_provider_credentials_in_container(environment=sandbox_envs)

@@ -29,7 +29,9 @@ unit-tests:
   - backend/tests/integration/test_key_lifecycle_snapshot.py
 bdd: []
 depends-on: []
-status: covered
+deferrals:
+  - "E2B selected egress is enforced in-sandbox by the fail-closed policy script rather than by the Docker egress mediator; Kubernetes and local runners refuse selected egress."
+status: partial
 ---
 
 # Egress Broker Tokens
@@ -55,6 +57,9 @@ credential.
 
 Mediation (EGRESS-02 / EGRESS-04) routes broker-enabled Docker jobs through a
 self-hosted egress mediator by default (`FARNA_CONTROL_EGRESS_MEDIATION=required`).
+Only the Docker tier uses this mediator: E2B enforces node-level selected
+egress in-sandbox with the fail-closed policy script, while Kubernetes and local
+runners refuse `selected`.
 The job attaches only to the internal mediated network, receives proxy variables
 carrying a separate general-egress token, and fails closed before a container is
 created or a token is minted when the mediator is missing or unhealthy
@@ -89,14 +94,15 @@ and token counts, never prompt or response content.
       propagates the typed `egress.broker_token_denied` denial before any
       script or LLM command runs
       <!-- behaviour: egress-broker-05 | tests: backend/tests/unit/core/test_egress_broker.py::test_assert_run_broker_token_mintable_denies_revoked_key_before_mint, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_owner_state_and_grant_deny_broker_token_minting, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_sandbox_command, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_llm_sandbox_command -->
-- [x] Broker-enabled Docker job egress is mediated by default: proxy traffic
-      carries a per-run general-egress token whose sealed policy the mediator
-      enforces, every proxied model call records observed `model_call_metadata`
-      (served model identity and token counts, never prompt or response
-      content), disallowed destinations and unmediated network paths are refused
-      with named codes, and a missing or unhealthy mediator fails closed before
-      a container is created or a token is minted
-      <!-- behaviour: egress-broker-04 | tests: backend/tests/integration/test_egress_broker_mediation.py::test_mediation_model_call_traverses_broker_with_observed_metadata, backend/tests/integration/test_egress_broker_mediation.py::test_disallowed_destination_is_denied_with_destination_denied_code, backend/tests/integration/test_egress_broker_mediation.py::test_unmediated_path_is_refused_with_named_code, backend/tests/integration/test_egress_broker_mediation.py::test_mediator_removal_fails_closed_at_mint_and_dispatch -->
+- [x] Broker-enabled Docker job egress is mediated by default (Docker tier
+      only; E2B enforces selected egress in-sandbox, Kubernetes/local refuse it):
+      proxy traffic carries a per-run general-egress token whose sealed policy
+      the mediator enforces, every proxied model call records observed
+      `model_call_metadata` (served model identity and token counts, never
+      prompt or response content), disallowed destinations and unmediated
+      network paths are refused with named codes, and a missing or unhealthy
+      mediator fails closed before a container is created or a token is minted
+      <!-- behaviour: egress-broker-04 | tests: backend/tests/integration/test_egress_broker_mediation.py::test_mediation_model_call_traverses_broker_with_observed_metadata, backend/tests/integration/test_egress_broker_mediation.py::test_model_call_traverses_real_mediator_into_broker_and_postgres, backend/tests/unit/core/test_egress_mediator.py::test_socket_disallowed_destination_is_denied_without_resolving, backend/tests/unit/core/test_egress_mediation.py::test_assert_mediator_available_retries_then_fails_closed, backend/tests/unit/runtime_provider/test_docker_provider.py::test_create_workspace_mediated_refuses_custom_workspace_network -->
 
 ## QA History
 

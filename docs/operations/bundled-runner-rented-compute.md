@@ -341,49 +341,57 @@ So a reader can choose between T2a and T2b knowingly:
 | Busy cost | Same flat rate up to the VM's capacity; over capacity = resize (a bigger flat rate) | Scales linearly with concurrent sandbox-seconds |
 | Setup cost | One-off: VM, Docker, proxy, TLS, patching cadence | Zero infra setup |
 | Ops cost | Ongoing: OS/Docker updates, TLS cert renewal, proxy image bumps, engine-version monitoring (see §3, bridge-isolation caveat) | None – the vendor operates the fleet |
-| When it wins | Steady, heavy, predictable usage where a flat VM is cheaper than metered seconds; data-residency requirements that pin compute to a chosen provider | Bursty/light usage; spiky concurrency; when you need an **egress allowlist today** (T2a supports it, T2b does not – §5); when you don't want to operate a VM |
+| When it wins | Steady, heavy, predictable usage where a flat VM is cheaper than metered seconds; data-residency requirements that pin compute to a chosen provider; bounded Docker egress when you operate the mediator on that engine (§5) | Bursty/light usage; spiky concurrency; in-sandbox E2B allowlisting without operating a VM; when you don't want to operate a VM |
 
 Rule of thumb: at low or bursty utilization the metered T2a sandbox is
 cheaper *and* lower-effort; at sustained high utilization a modest flat VM
-is usually cheaper – but T2b then carries the whole ops surface and the
-accepted egress gap below. The egress-allowlist requirement is a
-hard discriminator: if you need bounded egress now, T2b cannot provide it
-(choose T2a, or T3 – its provider ships on main, FAR-1051).
+is usually cheaper, while T2b carries the mediator, network and broader ops
+surface described in §5. Bounded egress is available on both: T2b through
+the mediated Docker egress path when you run the mediator on the rented
+engine, T2a through the in-sandbox selected allowlist, and T3 through the
+customer's cluster controls.
 
 ## 5. What a remote engine does NOT give you
 
 **A remote engine is placement, not policy.** Moving T1 to a rented VM
-changes *where* the workspace runs; it does not change *what the workspace
-can reach*:
+changes *where* the workspace runs; it does not by itself configure egress
+mediation on that engine:
 
-- **No per-workspace network policy.** The same accepted gap as T1: **there
-  is no egress allowlist in the Docker tier.** Workspace egress is permitted
-  by design (the tier's purpose is an agent with network access – git,
-  package registries, model APIs); the per-profile opt-out is only
-  `network_policy: none` → `--network=none` (loopback only).
-- This is a **decision, not an omission**: a vendor-built egress gateway
-  would own a control the operator should own. The bounded answer for
-  self-hosted compute is the **Kubernetes tier (T3 – provider shipped,
-  FAR-1051)**: run Farna Control's runner on your cluster and bound the workspace
-  with *your* NetworkPolicy, RBAC (role-based access control), and admission policy. Its kind
-  conformance gate is green (FAR-1053) but does not exercise workload
-  identity or NetworkPolicy enforcement, and the scheduled managed-cluster
-  leg has not run yet (`docs/deployment/k8s-conformance-parity.md`). There
-  will be no bespoke egress gateway (this supersedes FAR-1039 – dropped,
-  not deferred).
-- The managed-sandbox tier (**T2a / E2B**) is the separate case that
-  *does* support bounded egress today: node-level `egress_policy:
-  selected` + `egress_allowlist`, an enforced fail-closed allowlist inside
-  the sandbox.
-- Everything else in the trust boundary carries over unchanged: the
-  accepted no-bounded-egress gap, the bridge-isolation caveat (§3 of this
-  doc), the socket proxy's accident-prevention-not-containment position,
-  and the hardening defaults – see
+- **Mediated Docker egress is available on a remote engine, but the operator
+  must run the mediator on that engine.** With the default
+  `FARNA_CONTROL_EGRESS_MEDIATION=required`, broker-enabled Docker workspaces
+  attach only to the internal `farna-runner-mediated` network and reach public
+  destinations only through the egress mediator (`python -m
+  farna.core.egress_mediator`), which enforces the sealed `selected` allowlist
+  or `outbound` policy and refuses private and metadata destinations. The
+  compose overlay starts the mediator and creates `farna-egress-control` and
+  `farna-runner-mediated` for a single-host stack; a rented VM running its own
+  Docker engine needs the same mediator and internal network reachable from
+  that engine, with the broker origin reachable from the mediator. A missing or
+  unhealthy mediator fails closed with `egress.mediator_unavailable`; the
+  explicit `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` opt-out restores
+  unmediated `modulo-runner-workspace` bridging and is not bounded egress.
+  The per-profile `network_policy: none` opt-in remains `--network=none`.
+- The **Kubernetes tier (T3 — provider shipped, FAR-1051)** remains the
+  cluster-native bounded answer: run Farna Control's runner on your cluster and
+  bound the workspace with your NetworkPolicy, RBAC (role-based access
+  control), and admission policy. Its kind conformance gate is green
+  (FAR-1053) but does not exercise workload identity or NetworkPolicy
+  enforcement, and the scheduled managed-cluster leg has not run yet
+  (`docs/deployment/k8s-conformance-parity.md`).
+- The managed-sandbox tier (**T2a / E2B**) enforces node-level `egress_policy:
+  selected` with its `egress_allowlist` inside the sandbox using the
+  fail-closed policy script; it is not mediated by this Docker egress
+  mediator.
+- The bridge-isolation caveat (§3 of this doc), the socket proxy's
+  accident-prevention-not-containment position, and the hardening defaults
+  carry over unchanged — see
   `docs/security/bundled-runner-trust-boundary.md`.
 
 **In one line:** T2b gives you T1's convenience on metal you rent, with
-T1's deliberately permissive networking – bounded egress remains T3's job
-(cluster controls) or T2a's (managed sandbox allowlist), never T2b's.
+mediated Docker egress once the mediator and internal network run on that
+engine; cluster controls remain T3's job and in-sandbox allowlisting remains
+T2a's.
 
 ## 6. References
 
@@ -396,5 +404,6 @@ T1's deliberately permissive networking – bounded egress remains T3's job
   table, FAR-1038 TLS matrix.
 - `docs/operations/network-egress.md` – Farna Control's own outbound-egress
   audit (components, not sandbox workspaces).
-- `deploy/compose/runner.yml` – the shipped socket-proxy overlay and the
-  `modulo-runner-workspace` network declaration.
+- `deploy/compose/runner.yml` – the shipped socket-proxy and egress-mediator
+  overlay: `modulo-runner-workspace`, `farna-egress-control` and the internal
+  `farna-runner-mediated` network declarations.

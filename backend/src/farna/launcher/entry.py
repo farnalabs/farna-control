@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
     from farna.launcher.supervisor import ProbeOutcome
 
 from farna.launcher import env_safety
@@ -945,9 +946,6 @@ def _run_foreground(
             _report_database_alignment()
             settings = _build_settings()
             _add_saq_children(supervisor, settings, composed)
-            # FAR-3050: a native install owns its Docker engine, so it must own
-            # the runner workspace and mediated networks too (compose declares
-            # them in the overlay). Best-effort and idempotent - see the helper.
             mediated_report = _ensure_runner_workspace_network()
             _add_egress_mediator_child(supervisor, composed, launcher_state, mediated_report)
             supervisor.start_monitor()
@@ -1078,22 +1076,7 @@ def _establish_docker_endpoint() -> None:
         _log.debug("entry.docker_endpoint_announce_failed", exc_info=True)
 
 
-def _ensure_runner_workspace_network() -> Any:
-    """Ensure the Bundled Runner networks exist (FAR-3050, FAR-3369).
-
-    Compose installs declare the workspace bridge and the internal mediated
-    job network in ``deploy/compose/runner.yml``; a NATIVE launcher install
-    owns the engine directly and nothing created them, so the first
-    ``sandbox_agent`` run against the seeded Bundled Runner profile failed at
-    container create with a ``network not found`` error.
-
-    Idempotent and best-effort by design: each ensure is a no-op when its
-    network already exists with the required shape, and NEITHER raises, so a
-    missing or stopped Docker engine cannot stop the launcher booting
-    Postgres, Redis and the API. Outcomes are logged here and reported by
-    ``farna-control doctor``. Returns the mediated-network report so the boot
-    can start the host-side mediator bound to that internal network's gateway.
-    """
+def _ensure_runner_workspace_network() -> WorkspaceNetworkReport:
     from farna.core.bundled_runner.workspace_network import (
         ensure_mediated_network_at_boot,
         ensure_workspace_network_at_boot,
@@ -1125,7 +1108,6 @@ _MEDIATOR_ENV_SYSTEM_KEYS = frozenset(
 
 
 def _host_can_bind_mediator_gateway(gateway: str) -> bool:
-    """Whether this host can bind a listener on the Docker bridge gateway."""
     import socket
 
     try:
@@ -1137,17 +1119,12 @@ def _host_can_bind_mediator_gateway(gateway: str) -> bool:
     return True
 
 
-def _add_egress_mediator_child(supervisor: Any, composed: dict[str, str], launcher_state: Any, mediated_report: Any) -> None:
-    """Register the native host-side egress mediator.
-
-    The internal job network has no default gateway, so a host process must
-    bind to that network's on-link bridge gateway for job containers to reach
-    it. The mediator reaches the control-plane API on loopback via the broker
-    connect-host override; the job reaches the broker through the mediator
-    using a synthetic Docker broker origin that is never resolved by the job.
-    Compose deployments configure the equivalent service themselves and never
-    run this launcher path.
-    """
+def _add_egress_mediator_child(
+    supervisor: Any,
+    composed: dict[str, str],
+    launcher_state: Any,
+    mediated_report: WorkspaceNetworkReport | None,
+) -> None:
     from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV, EGRESS_BROKER_URL_ENV, EGRESS_TOKEN_KEY_ENV, EGRESS_TOKEN_KEY_OLD_ENV, derive_egress_token_key
     from farna.core.egress_mediation import (
         EGRESS_MEDIATOR_PROBE_URL_ENV,
@@ -1188,7 +1165,8 @@ def _add_egress_mediator_child(supervisor: Any, composed: dict[str, str], launch
         )
         return
     broker_url = f"http://host.docker.internal:{api_port}"
-    mediator_url = f"http://{gateway}:{LISTEN_PORT}"
+    gateway_host = f"[{gateway}]" if ":" in gateway else gateway
+    mediator_url = f"http://{gateway_host}:{LISTEN_PORT}"
     os.environ[EGRESS_BROKER_URL_DOCKER_ENV] = broker_url
     os.environ[EGRESS_MEDIATOR_URL_ENV] = mediator_url
     os.environ[EGRESS_MEDIATOR_PROBE_URL_ENV] = mediator_url

@@ -508,7 +508,6 @@ def _runtime_tier(provider_type: str | None) -> str | None:
 
 
 def _frozen_mediation_state(parsed: _ParsedBindingSnapshot) -> tuple[bool, str | None, str | None, bool, str | None, str | None]:
-    """Return ``(ok, mode, network, mediated, error, reason)`` from the frozen decision."""
     if parsed.egress_mediation_malformed:
         return False, None, None, False, None, REASON_MALFORMED_EGRESS_MEDIATION
     if parsed.egress_mediation is None:

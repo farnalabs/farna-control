@@ -1,19 +1,3 @@
-"""Job egress mediation: mode, network, proxy routing and fail-closed checks.
-
-A mediated Docker dispatch attaches to one deployment-owned *internal* network.
-That network has no route out, so the only thing a job container can reach is
-the egress mediator (:mod:`farna.core.egress_mediator`), which applies the
-destination policy sealed in the job's token. The internal network is the
-enforcement; the proxy variables handed to the job are only routing.
-
-``FARNA_CONTROL_EGRESS_MEDIATION`` selects the mode. ``required`` is the
-default. ``unmediated`` is an explicit opt-out for installs that have no
-mediator. Any other value is refused, so a typo can never switch mediation off.
-
-Values are read when they are needed, never cached at import, so one process
-cannot hold a stale mode.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -68,40 +52,28 @@ _NO_PROXY = "localhost,127.0.0.1,::1"
 
 
 class EgressMediationMode(StrEnum):
-    """Whether broker-enabled Docker jobs must go through the mediator."""
-
     REQUIRED = "required"
     UNMEDIATED = "unmediated"
 
 
 class EgressMediationMisconfiguredError(EgressBrokerError):
-    """The mediation settings are unusable, so no job may start."""
-
     error_code = ERROR_CODE_MEDIATION_MISCONFIGURED
 
 
 class EgressMediatorUnavailableError(EgressBrokerError):
-    """The mediator did not answer as healthy, so no job may start."""
-
     error_code = ERROR_CODE_MEDIATOR_UNAVAILABLE
 
 
 class EgressWorkspaceNetworkRefusedError(EgressBrokerError):
-    """A profile names a custom network that would bypass the mediator."""
-
     error_code = ERROR_CODE_WORKSPACE_NETWORK_UNMEDIATED
 
 
 class EgressUnmediatedPathError(EgressBrokerError):
-    """A job container has, or would have, a network path around the mediator."""
-
     error_code = ERROR_CODE_UNMEDIATED_PATH
 
 
 @dataclass(frozen=True)
 class MediatedEgress:
-    """How one mediated dispatch is routed and what it may reach."""
-
     policy: SealedEgressPolicy
     network: str
     mediator_url: str
@@ -109,7 +81,6 @@ class MediatedEgress:
 
 
 def egress_mediation_mode() -> EgressMediationMode:
-    """Return the configured mode; an unrecognised value is refused."""
     raw = os.environ.get(EGRESS_MEDIATION_ENV, "").strip().lower()
     if not raw:
         return EgressMediationMode.REQUIRED
@@ -120,12 +91,10 @@ def egress_mediation_mode() -> EgressMediationMode:
 
 
 def docker_tier_is_mediated(tier: str) -> bool:
-    """Whether dispatches on ``tier`` are mediated under the current mode."""
     return tier == "docker" and egress_mediation_mode() is EgressMediationMode.REQUIRED
 
 
 def mediated_network_name() -> str:
-    """Return the validated name of the deployment-owned internal job network."""
     from farna.util import WorkspaceNetworkValidationError, validate_workspace_network
 
     try:
@@ -147,7 +116,6 @@ def _mediator_base_url(env_name: str, default: str) -> str:
 
 
 def destination_key(host: str, port: int) -> str:
-    """Return the canonical ``host:port`` form used for exact allowlist matching."""
     name = host.strip().lower().strip("[]").rstrip(".")
     try:
         address = ip_address(name)
@@ -184,12 +152,6 @@ def mediated_egress_for_workspace(
     workspace_network: str | None,
     default_workspace_network: str,
 ) -> MediatedEgress | None:
-    """Decide how a Docker workspace is mediated.
-
-    Returns ``None`` when the workspace is not mediated: it has no network, it
-    is not broker-enabled, or the operator opted out. Raises a typed refusal
-    whenever mediation is required but cannot be applied.
-    """
     policy = (egress_policy or SEALED_EGRESS_OUTBOUND).strip().lower()
     if policy == "none":
         return None
@@ -211,14 +173,6 @@ def mediated_egress_for_workspace(
 
 
 async def _probe_allow_networks(url: str) -> tuple[str, ...]:
-    """Allow exactly the addresses the configured mediator URL resolves to.
-
-    The mediator URL is operator-set deployment configuration, not tenant
-    input, and it usually resolves to an internal Docker address that the
-    default SSRF policy blocks. Pinning it still runs through the shared
-    validated transport, with the exact addresses resolved here as the only
-    private-network allowance.
-    """
     parsed = urlsplit(url)
     host = parsed.hostname
     if not host:
@@ -248,7 +202,6 @@ async def _probe_allow_networks(url: str) -> tuple[str, ...]:
 
 
 async def _probe_once(url: str) -> str | None:
-    """Return why the mediator is not usable, or ``None`` when it is healthy."""
     allow_networks = await _probe_allow_networks(url)
     if not allow_networks:
         return "the mediator host could not be resolved"
@@ -278,7 +231,6 @@ async def _probe_once(url: str) -> str | None:
 
 
 async def assert_mediator_available(mediated: MediatedEgress) -> None:
-    """Fail closed unless the mediator answers its health check."""
     problem: str | None = None
     for _attempt in range(_PROBE_ATTEMPTS):
         problem = await _probe_once(f"{mediated.probe_url}{MEDIATOR_HEALTH_PATH}")
@@ -289,11 +241,6 @@ async def assert_mediator_available(mediated: MediatedEgress) -> None:
 
 
 def assert_container_only_on_mediated_network(inspected: Mapping[str, Any], mediated: MediatedEgress) -> None:
-    """Refuse a container whose attached networks offer any other way out.
-
-    The engine reports a gateway for an ordinary bridge and none for an
-    internal one, so a same-named network that is not internal is refused too.
-    """
     settings = inspected.get("NetworkSettings")
     networks = settings.get("Networks") if isinstance(settings, Mapping) else None
     if not isinstance(networks, Mapping) or set(networks) != {mediated.network}:
@@ -312,7 +259,6 @@ def build_mediated_proxy_env(
     ttl_seconds: int,
     broker: EgressTokenBroker | None = None,
 ) -> dict[str, str]:
-    """Mint the general egress token and return the job's proxy variables."""
     issued = (broker or default_egress_broker()).mint_token(
         run_id=run_id,
         audience=EGRESS_AUDIENCE_GENERAL,

@@ -1397,7 +1397,8 @@ async def test_sandbox_egress_selected_with_allowlist_passes():
     assert result.is_valid
     assert any(i.code == "SANDBOX_EGRESS_SELECTED_METADATA_ONLY" for i in result.issues)
     warning = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_SELECTED_METADATA_ONLY")
-    assert "only on the Docker runner with the egress mediator" in warning.message
+    assert "through the egress mediator on the Docker runner" in warning.message
+    assert "in-sandbox" in warning.message
     assert "E2B" in warning.message
     assert not any(i.code.startswith("SANDBOX_EGRESS_") and i.severity == "error" for i in result.issues)
 

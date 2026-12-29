@@ -139,7 +139,6 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-# Repeated check names (S1192).
 _CHECK_DATA_DIR = "data-dir"
 _CHECK_ENV_INFLUENCE = "env-influence"
 _CHECK_SECRETS_PERMISSIONS = "secrets-permissions"
@@ -325,11 +324,7 @@ class DoctorProbes:
     # an honest skip — test doubles and a not-yet-bootstrapped launcher have
     # no Docker engine to ask).
     runner_workspace_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
-    # READ-ONLY inspect of the internal mediated job network.
     runner_mediated_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
-    # Native launcher: health of the host-side mediator bound to the internal
-    # network's bridge gateway. Called only while the launcher is running and
-    # the mediated network reported a gateway address.
     runner_mediator_health: Callable[[str], bool] | None = field(default=None)
     # The OS-sandboxed local runner status, or None when not wired.
     local_runner_status: Callable[[], Any] | None = field(default=None)
@@ -1071,7 +1066,7 @@ def _summarise_provider_results(results: list[dict[str, Any]]) -> CheckResult:
     return CheckResult(_CHECK_PROVIDER_REACHABILITY, True, detail, warning=any_warning)
 
 
-def _runner_network_probes(probes: DoctorProbes) -> list[tuple[str, Any]]:
+def _runner_network_probes(probes: DoctorProbes) -> list[tuple[str, Callable[[], "WorkspaceNetworkReport"]]]:
     configured = [
         ("workspace", probes.runner_workspace_network),
         ("mediated", probes.runner_mediated_network),
@@ -1079,15 +1074,13 @@ def _runner_network_probes(probes: DoctorProbes) -> list[tuple[str, Any]]:
     return [(label, probe) for label, probe in configured if probe is not None]
 
 
-def _probe_runner_network(label: str, probe: Any) -> tuple[CheckResult, "WorkspaceNetworkReport | None"]:
+def _probe_runner_network(label: str, probe: Callable[[], "WorkspaceNetworkReport"]) -> tuple[CheckResult, "WorkspaceNetworkReport | None"]:
     try:
         report = probe()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         _log.warning("runner_%s_network probe failed", label, exc_info=True)
-        # Never a silent pass. Only the exception type is safe to echo:
-        # the engine URL can carry credentials.
         phrase = "workspace-network" if label == "workspace" else "mediated-network"
         return CheckResult(_CHECK_RUNNER_NETWORK, False, f"runner {phrase} probe failed: {type(exc).__name__}"), None
     return _runner_network_result(report), report if label == "mediated" else None
@@ -1136,22 +1129,6 @@ def _combine_runner_network_results(results: list[tuple[str, CheckResult]]) -> C
 
 
 def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
-    """Check 23 (FAR-3050) - the Bundled Runner networks exist.
-
-    Verifies both the workspace bridge and the internal mediated job network
-    (which must report ``Internal: true``). Compose overlays declare both; a
-    native launcher install ensures them at boot
-    (``farna.core.bundled_runner.workspace_network``). This check is the
-    operator-facing verdict on the same facts, and it is READ-ONLY - a doctor
-    run never creates a network.
-
-    Never a silent pass: a reachable engine that has no such network FAILS the
-    check (that is precisely the state where every ``sandbox_agent`` run dies
-    at container create with ``network ... not found``); an engine that cannot
-    be inspected, or one that is not configured at all, is an explicit
-    WARNING naming the reason instead of a green row. Only an unwired probe (test
-    doubles, a not-yet-bootstrapped launcher) reports an honest skip.
-    """
     active = _runner_network_probes(probes)
     if not active:
         return CheckResult(_CHECK_RUNNER_NETWORK, True, "runner workspace-network probe not wired - check skipped")
@@ -1199,14 +1176,12 @@ def _runner_workspace_network_probe() -> "WorkspaceNetworkReport":
 
 
 def _runner_mediated_network_probe() -> "WorkspaceNetworkReport":
-    """Synchronous read-only probe for the internal mediated job network."""
     from farna.core.bundled_runner.workspace_network import inspect_mediated_network
 
     return inspect_mediated_network()
 
 
 def _runner_mediator_health_probe(gateway: str) -> bool:
-    """Probe the native host-side mediator bound to the internal bridge gateway."""
     import http.client
     import json
     from ipaddress import ip_address

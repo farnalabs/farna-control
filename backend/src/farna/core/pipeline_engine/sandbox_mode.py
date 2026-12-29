@@ -249,7 +249,6 @@ def _derive_egress_capability(
     try:
         mediated = docker_tier_is_mediated(tier)
     except EgressMediationMisconfiguredError:
-        # The dispatch itself refuses with a named code; the capability is unknown.
         return None
     resolution = resolve_egress(
         node_egress_policy=raw_egress,
@@ -428,21 +427,6 @@ def validate_sandbox_agent_command_jinja(node_def: dict[str, Any]) -> str | None
 
 
 def _validate_sandbox_egress_config(node_def: dict[str, Any]) -> None:
-    """Validate a sandbox_agent node's ``egress_policy`` (FAR-296 Phase 3).
-
-    Allowed values: ``None`` (default), ``"default"``, ``"deny_all"``,
-    ``"selected"`` (FAR-296 Phase 3b-3). Any other value raises
-    ``ValueError`` — this is the single shared gate so save-time (Pydantic,
-    GraphValidator, MCP) and run-time (node runner) agree on what an egress
-    policy means.
-
-    IMPORTANT: on mediated Docker dispatch the egress mediator enforces
-    ``selected`` by sealing the host:port allowlist into the job's egress token.
-    On E2B ``selected`` is accepted but currently sets
-    ``allow_internet_access=False`` (denying all egress) and carries the
-    allowlist as metadata only — it must not be advertised as opening specific
-    hosts there. Kubernetes and the local runner refuse ``selected``.
-    """
     node_id = node_def.get("id")
     egress_policy = node_def.get("egress_policy")
     if egress_policy is None:
@@ -452,19 +436,6 @@ def _validate_sandbox_egress_config(node_def: dict[str, Any]) -> None:
 
 
 def _validate_sandbox_egress_allowlist_config(egress_policy: str | None, egress_allowlist: Any, node_id: str) -> None:
-    """Validate the host:port egress allowlist (FAR-296 Phase 3b-3).
-
-    Fail-closed: ``selected`` REQUIRES a non-empty allowlist; any other
-    policy must NOT carry an allowlist (a control that would silently
-    no-op is rejected at save-time).
-
-    Each entry must be a dict with exactly ``host`` (non-empty str) and
-    ``port`` (int, 1-65535); unknown keys raise ``ValueError``.
-
-    Where it is honoured: a mediated Docker dispatch applies the allowlist in
-    the egress mediator. On E2B ``selected`` still denies all egress and the
-    allowlist is carried as sandbox metadata only.
-    """
     if egress_policy != "selected":
         if egress_allowlist is not None:
             raise ValueError(f"sandbox_agent node '{node_id}' egress_allowlist is only valid with egress_policy='selected' — a non-selected policy has no allowlist enforcement point and would silently no-op")

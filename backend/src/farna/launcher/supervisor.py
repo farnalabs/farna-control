@@ -2765,7 +2765,6 @@ class Supervisor:
             self.start_monitor()
 
     def start_monitor(self) -> None:
-        """Start the monitor thread if it is not already running."""
         if self._monitor_thread is not None:
             return
         thread = threading.Thread(target=self.monitor_loop, name="modulo-supervisor", daemon=True)

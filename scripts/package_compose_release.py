@@ -116,12 +116,6 @@ def transform_compose_content(content: str, tag: str) -> str:
 
 
 def transform_runner_overlay_content(content: str, tag: str) -> str:
-    """Hard-pin every Farna Control image in the all-in-one overlay to *tag*.
-
-    The overlay's ``egress-mediator`` runs the same release image as the
-    application; leaving ``${TAG}`` in the shipped overlay would let a mutable
-    value from the operator's environment select a different image.
-    """
     valid_tag = validate_release_tag(tag)
     image_pattern = re.compile(
         r"(^\s*image:\s*ghcr\.io/farnalabs/farna-control:)[^\r\n]+",

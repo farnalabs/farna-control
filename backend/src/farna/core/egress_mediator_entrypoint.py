@@ -1,11 +1,3 @@
-"""Entrypoint wrapper for the egress mediator.
-
-The wrapper derives a domain-separated egress-token signing key from the
-deployment's Fernet master key, replaces FERNET_KEY/FERNET_KEY_OLD with the
-derived values, and then execs the mediator. The mediator process therefore
-never receives the master credential-encryption key.
-"""
-
 from __future__ import annotations
 
 import os
@@ -20,7 +12,6 @@ from farna.core.egress_broker import (
 
 
 def prepare_mediator_env(base: Mapping[str, str]) -> dict[str, str]:
-    """Return the mediator environment with only derived token keys."""
     env = dict(base)
     if not env.get(EGRESS_TOKEN_KEY_ENV, "").strip():
         master = env.get("FERNET_KEY", "").strip()

@@ -1090,19 +1090,50 @@ def test_assert_signing_key_available_reports_missing_key() -> None:
     assert exc_info.value.error_code == ERROR_CODE_BROKER_UNAVAILABLE
 
 
-def test_env_token_key_and_master_key_derive_to_the_same_fernet(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(egress_broker.EGRESS_TOKEN_KEY_ENV, egress_broker.derive_egress_token_key("master-key"))
+def test_derive_egress_token_key_refuses_unknown_purpose() -> None:
+    with pytest.raises(ValueError, match="unknown egress token key purpose"):
+        egress_broker.derive_egress_token_key("master-key", purpose="unexpected")
+
+
+def test_general_key_env_broker_verifies_general_and_cannot_decrypt_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        egress_broker.EGRESS_TOKEN_KEY_ENV,
+        egress_broker.derive_egress_token_key("master-key", purpose=egress_broker.EGRESS_TOKEN_KEY_PURPOSE_GENERAL),
+    )
     monkeypatch.delenv(egress_broker.EGRESS_TOKEN_KEY_OLD_ENV, raising=False)
     env_broker = EgressTokenBroker(clock=lambda: _NOW)
-    issued = env_broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+    issued = env_broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_GENERAL,
+        egress_policy=SealedEgressPolicy(mode=SEALED_EGRESS_OUTBOUND),
+    )
+    with pytest.raises(EgressBrokerUnavailableError):
+        env_broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
     monkeypatch.delenv(egress_broker.EGRESS_TOKEN_KEY_ENV, raising=False)
     with (
         patch.dict(os.environ, {"FERNET_KEY": "master-key"}, clear=False),
         patch("farna.settings.get_settings", return_value=SimpleNamespace(fernet_key="master-key", fernet_key_old="")),
     ):
         master_broker = EgressTokenBroker(clock=lambda: _NOW)
-        claims = master_broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW)
+        claims = master_broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_GENERAL, now=_NOW)
+        model_token = master_broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        )
     assert claims.run_id == _RUN_ID
+    exc = _deny(env_broker, model_token.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_GENERAL)
+    assert exc.reason == DENIAL_INVALID_TOKEN
+
+
+def test_general_audience_refuses_host_credentials() -> None:
+    broker = _broker()
+    with pytest.raises(ValueError, match="general egress tokens cannot carry host credentials"):
+        broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_GENERAL,
+            host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        )
 
 
 def test_build_container_egress_env_binds_node_id_claim() -> None:

@@ -208,7 +208,7 @@ def test_replayed_wrong_audience_and_expired_tokens_are_denied_and_recorded(
         audience=token_audience,
         org_id=_ORG_ID,
         ttl_seconds=ttl,
-        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        host_credentials=({"OPENCODE_API_KEY": _PROVIDER_SECRET} if token_audience == EGRESS_AUDIENCE_MODEL else None),
         now=_NOW,
     )
     clock[0] = _NOW + timedelta(seconds=now_offset)

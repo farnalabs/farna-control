@@ -1111,7 +1111,6 @@ def _build_workspace_spec(profile: EnvironmentProfile, *, workspace_folder: Any 
         host_workspace_path=host_workspace_path,
         host_workspace_read_only=host_workspace_read_only,
         host_workspace_daemon_mapped=host_workspace_daemon_mapped,
-        # The test container follows the same egress route as a real job.
         workspace_network=cfg.get("workspace_network"),
         egress_broker_enabled=_tier == "docker",
     )

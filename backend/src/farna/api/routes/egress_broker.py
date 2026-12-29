@@ -159,12 +159,6 @@ async def _send_upstream_request(
 
 
 class _ObservedStreamingResponse(StreamingResponse):
-    """A streaming response that always reports its end.
-
-    A generator's ``finally`` does not run when the client leaves before the
-    first chunk, so the hook sits on the response itself.
-    """
-
     def __init__(self, *args: Any, on_close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._on_close = on_close
@@ -238,7 +232,6 @@ async def proxy_model_egress(
         recorder.finish(completed=True)
 
     async def _on_close() -> None:
-        # A no-op after a complete stream; otherwise the call was cut short.
         recorder.finish(completed=False)
         try:
             await upstream_response.aclose()

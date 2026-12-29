@@ -1,59 +1,3 @@
-"""Ensure the Bundled Runner job networks exist (FAR-3050, FAR-3369).
-
-Every workspace container is attached at create-time to a dedicated job
-network (``NetworkingConfig.NetworkMode``), never to the compose/backend
-network (ADR 029, FAR-1020): the internal ``farna-runner-mediated`` network by
-default, or the ``modulo-runner-workspace`` bridge for the explicit unmediated
-opt-out. Compose overlays declare both; native installs need this module to
-ensure them. The mediated network must be created with ``Internal: true`` and
-an existing same-named non-internal network is reported ``misconfigured``.
-
-Two install shapes exist and only one of them used to create the networks:
-
-- **Compose installs** declare the network in ``deploy/compose/runner.yml`` (and
-  ``deploy/compose/runner-all-in-one.yml``) and reference it from a holder
-  service, because ``--profile`` never creates an unreferenced network.
-- **Native launcher installs** (the macOS/Linux desktop bundle; the Windows
-  launcher is not landed yet) own the engine directly and had nothing that
-  created it. A freshly seeded "Bundled
-  Runner (Docker)" profile therefore points at a network that does not exist,
-  and the FIRST ``sandbox_agent`` run fails at container create with
-  ``DockerError: [404] failed to set up container networking: network
-  modulo-runner-workspace not found`` — recorded against the run as an opaque
-  ``harness.unknown`` failure.
-
-This module closes that gap for the native launcher: :func:`ensure_workspace_network`
-inspects the engine and creates the bridge when it is genuinely absent, and is
-an idempotent no-op when it is already there — which is also why it cannot
-duplicate the compose path: a compose deployment never runs the launcher at
-all, and on an install where the network already exists the inspect returns
-present and nothing is created.
-
-Typed calls only: the engine's ``networks`` API (inspect -> 404 = absent,
-create) through **aiodocker**, the same client the runner health probe and the
-orphan reconciler already use. Never a ``docker network create`` subprocess
-whose English output would have to be parsed.
-
-Failure posture (principle: no silent failure paths, but boot must not depend
-on Docker):
-
-- the engine being ABSENT (Docker not installed, no local socket) is
-  ``not_applicable`` — a native install without Docker simply has no Bundled
-  Runner tier; nothing to create and nothing broken;
-- an endpoint that cannot be reached, or one that refuses ``/networks/*`` (the
-  compose filtered socket proxy denies that category by design), is
-  ``unreachable`` — reported, never treated as "absent", so we never try to
-  create a network through an endpoint that cannot manage networks;
-- a create that the engine rejects is ``failed``.
-
-All three are RETURNED and LOGGED, never raised at boot: a Docker problem must
-never prevent the launcher from starting Postgres, Redis and the API. The
-operator-facing surface is ``farna-control doctor``
-(:func:`farna.launcher.doctor.check_runner_workspace_network`), which reports
-the same states and fails the check when the engine is reachable and the
-network is genuinely missing — the exact condition that breaks every run.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -93,9 +37,6 @@ class WorkspaceNetworkReport:
     network: str
     state: WorkspaceNetworkState
     detail: str
-    #: Engine bridge gateway address (``IPAM.Config[].Gateway``) when known.
-    #: Native launcher installs bind the host-side mediator to this on-link
-    #: address on the internal job network.
     gateway: str = ""
 
     @property
@@ -133,13 +74,6 @@ class _EngineNetworkBoundary(DockerEngineBoundary):
     _client_timeout = ClientTimeout(total=_NETWORK_API_TIMEOUT_S, connect=_NETWORK_CONNECT_TIMEOUT_S)
 
     async def network_inspect(self, name: str) -> dict[str, Any] | None:
-        """Return the network inspect payload, or None when the engine answered 404.
-
-        Any other failure RAISES: "could not tell" must never be reported as
-        "absent", or an endpoint that cannot list networks (the filtered
-        socket proxy denies ``/networks/*``) would be treated as a missing
-        network and drive a create the same endpoint also refuses.
-        """
         client = self._get_client()
         try:
             info = await client.networks.get(name)
@@ -158,11 +92,9 @@ class _EngineNetworkBoundary(DockerEngineBoundary):
         return {}
 
     async def network_exists(self, name: str) -> bool:
-        """True when *name* exists; False when the engine answered 404."""
         return await self.network_inspect(name) is not None
 
     async def create_network(self, name: str, *, internal: bool = False) -> None:
-        """Create the deployment-owned bridge network (optionally internal)."""
         client = self._get_client()
         config: dict[str, Any] = {"Name": name, "Driver": "bridge", "CheckDuplicate": True}
         if internal:
@@ -192,7 +124,6 @@ class _NetworkObservation:
 
 
 def _network_gateway(info: Any) -> str:
-    """Return the first non-empty ``IPAM.Config[].Gateway`` address, if any."""
     if not isinstance(info, Mapping):
         return ""
     ipam = info.get("IPAM")
@@ -211,11 +142,6 @@ def _network_gateway(info: Any) -> str:
 
 
 async def _observe_network(engine: Any, network: str, *, internal: bool) -> _NetworkObservation:
-    """Inspect existence and, for a mediated network, engine-side ``Internal``.
-
-    A boundary that cannot report the inspect payload cannot prove an internal
-    network, so asking it for one is an error rather than an assumption.
-    """
     inspector = getattr(engine, "network_inspect", None)
     if inspector is None:
         if internal:
@@ -258,9 +184,6 @@ async def inspect_workspace_network(
     try:
         engine, owns_engine = _open_boundary(boundary)
     except Exception as exc:
-        # No usable engine client at all (an endpoint that cannot be resolved,
-        # a TLS gate refusal): the same class as an unreachable engine, and NOT
-        # "absent" - we never create on the strength of a guess.
         return WorkspaceNetworkReport(network=network, state="unreachable", detail=f"could not build a Docker client: {type(exc).__name__}: {exc}")
     try:
         observation = await _observe_network(engine, network, internal=internal)
@@ -321,9 +244,6 @@ async def ensure_workspace_network(
     try:
         engine, owns_engine = _open_boundary(boundary)
     except Exception as exc:
-        # No usable engine client at all (an endpoint that cannot be resolved,
-        # a TLS gate refusal): the same class as an unreachable engine, and NOT
-        # "absent" - we never create on the strength of a guess.
         return WorkspaceNetworkReport(network=network, state="unreachable", detail=f"could not build a Docker client: {type(exc).__name__}: {exc}")
     try:
         try:
@@ -409,18 +329,11 @@ def ensure_workspace_network_at_boot(
     boundary: Any | None = None,
     internal: bool = False,
 ) -> WorkspaceNetworkReport:
-    """Best-effort boot-time ensure; logs the outcome and never raises.
-
-    Called from the native launcher boot. A boot must never fail because
-    Docker is absent, stopped, or answers late - the report is logged and the
-    operator-facing verdict is ``farna-control doctor``'s.
-    """
     report = run_workspace_network(ensure_workspace_network, network, boundary=boundary, internal=internal)
     return _log_boot_report(report)
 
 
 def _mediated_network_setting() -> tuple[str, str | None]:
-    """Resolve the mediated network name, capturing a configuration refusal."""
     from farna.core.egress_mediation import (
         DEFAULT_MEDIATED_NETWORK,
         EgressMediationMisconfiguredError,
@@ -436,7 +349,6 @@ def _mediated_network_setting() -> tuple[str, str | None]:
 
 
 def inspect_mediated_network(*, boundary: Any | None = None) -> WorkspaceNetworkReport:
-    """READ-ONLY doctor probe for the internal mediated job network."""
     network, config_error = _mediated_network_setting()
     if config_error is not None:
         return WorkspaceNetworkReport(network=network, state="misconfigured", detail=config_error)
@@ -444,7 +356,6 @@ def inspect_mediated_network(*, boundary: Any | None = None) -> WorkspaceNetwork
 
 
 def ensure_mediated_network_at_boot(*, boundary: Any | None = None) -> WorkspaceNetworkReport:
-    """Best-effort boot-time ensure for the internal mediated job network."""
     network, config_error = _mediated_network_setting()
     report = WorkspaceNetworkReport(network=network, state="misconfigured", detail=config_error) if config_error is not None else run_workspace_network(ensure_workspace_network, network, boundary=boundary, internal=True)
     return _log_boot_report(report)

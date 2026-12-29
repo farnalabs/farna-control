@@ -816,8 +816,6 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance=("A runner binding cannot be mediated through the egress broker (script mode or an unsupported provider endpoint). Bind a supported provider credential or remove the binding."),
     ),
-    # Egress mediation refusals are deterministic: the job never started, and a
-    # retry meets the same deployment state, so none of them is retried.
     _CODE_EGRESS_MEDIATION_MISCONFIGURED: ErrorCodeSpec(
         error_class="config",
         retryable=False,

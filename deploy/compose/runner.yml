@@ -120,12 +120,18 @@ services:
       FERNET_KEY_OLD: ${FERNET_KEY_OLD:-}
 
   saq-runner:
+    networks:
+      - default
+      - farna-egress-control
     environment:
       FARNA_CONTROL_DOCKER_HOST: tcp://docker-socket-proxy:2375
       FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER: http://backend:8000
       FERNET_KEY_OLD: ${FERNET_KEY_OLD:-}
 
   saq-system:
+    networks:
+      - default
+      - farna-egress-control
     environment:
       FARNA_CONTROL_DOCKER_HOST: tcp://docker-socket-proxy:2375
       FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER: http://backend:8000

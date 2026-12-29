@@ -1296,7 +1296,6 @@ def _register_shutdown_manager(settings: Settings) -> None:
         _shutdown_manager.register("db_engine", db_engine.dispose)
         _shutdown_manager.register("di_engine", di_engine.dispose)
         _shutdown_manager.register("rate_limiter_redis", shutdown_rate_limiters)
-        # Registered after the engines so it runs before they are disposed.
         _shutdown_manager.register("model_call_captures", drain_model_call_captures)
     except Exception:
         logger.warning("startup.shutdown_manager_init_failed", exc_info=True)

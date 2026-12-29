@@ -1,24 +1,3 @@
-"""General egress mediator: the only way out of the internal job network.
-
-Run as its own process from the backend image::
-
-    python -m farna.core.egress_mediator
-
-It is a small forward proxy: HTTPS (and any other TCP) through ``CONNECT``, and
-plain HTTP through absolute-form requests. A job presents its per-run general
-egress token as proxy credentials (user name = run id, password = token). The
-approved destinations are sealed inside that token, so a job cannot widen them.
-
-Every destination is resolved once, checked, and connected to at the checked
-address. Private, loopback, link-local and metadata addresses are refused in
-every mode, including when ``SSRF_ALLOW_PRIVATE_RANGES`` would allow them
-elsewhere. The single exception is the exact configured origin of this
-deployment's model-call broker.
-
-The process needs the token signing key and the broker origin. It needs no
-database, no Docker access and no provider credential.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -55,17 +34,9 @@ _log = logging.getLogger(__name__)
 _LATIN1_ENCODING = "latin-1"
 
 EGRESS_MEDIATOR_LISTEN_HOST_ENV = "FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST"
-#: Optional host override for reaching the broker origin from the mediator
-#: process (native launcher: the compose-internal broker name is mapped to
-#: loopback; compose leaves this unset and resolves the service name normally).
 EGRESS_BROKER_CONNECT_HOST_ENV = "FARNA_CONTROL_EGRESS_BROKER_CONNECT_HOST"
 DEFAULT_LISTEN_HOST = "0.0.0.0"  # noqa: S104 # nosec B104 - reachable only on the networks the deployment attaches
 LISTEN_PORT = 3128
-#: Only the two job-facing control-plane routes may bypass the
-#: public-destination and allowlist checks on the broker origin: the model
-#: broker proxy POST and the pinned agent-bundle GET. CONNECT is deliberately
-#: not exempt: an opaque tunnel to the control-plane API would let a job reach
-#: any API route on the shared origin.
 _BROKER_PROXY_PATH_RE = re.compile(r"^/api/v1/egress/broker/(?P<run_id>[0-9A-Za-z._-]+)/proxy/[A-Za-z0-9_.-]+/[A-Za-z0-9._~:/-]+$")
 _AGENT_BUNDLE_PATH_RE = re.compile(r"^/api/v1/agent-versions/[0-9a-fA-F-]{36}/bundle$")
 
@@ -80,15 +51,12 @@ REASON_NOT_PUBLIC = "not_public"
 
 _NAT64_PREFIX = IPv6Network("64:ff9b::/96")
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-#: Never forwarded upstream: proxy credentials and per-connection headers.
 _DROPPED_REQUEST_HEADERS = frozenset({"proxy-authorization", "proxy-connection", "connection", "keep-alive", "host", "upgrade", "te"})
 _CHUNK_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
 class MediatorLimits:
-    """Bounds on one client connection and on the whole process."""
-
     head_bytes: int = 64 * 1024
     head_seconds: float = 15.0
     connect_seconds: float = 15.0
@@ -99,8 +67,6 @@ class MediatorLimits:
 
 
 class MediatorRefusal(Exception):  # noqa: N818 - a refusal is an expected answer, not a fault
-    """One named answer sent back to the job instead of a connection."""
-
     def __init__(self, status: HTTPStatus, code: str, message: str, *, reason: str = "") -> None:
         super().__init__(code)
         self.status = status
@@ -123,7 +89,6 @@ class _Request:
 class _Destination:
     host: str
     port: int
-    #: Rewritten request head for plain HTTP; empty for ``CONNECT``.
     head: bytes = field(default=b"", repr=False)
     method: str = ""
     path: str = ""
@@ -134,7 +99,6 @@ class _Destination:
 
 
 def _embedded_addresses(address: IPv4Address | IPv6Address) -> list[IPv4Address | IPv6Address]:
-    """Return the address plus any IPv4 address it carries inside it."""
     found: list[IPv4Address | IPv6Address] = [address]
     if isinstance(address, IPv6Address):
         found.extend(inner for inner in (address.ipv4_mapped, address.sixtofour) if inner is not None)
@@ -146,7 +110,6 @@ def _embedded_addresses(address: IPv4Address | IPv6Address) -> list[IPv4Address 
 
 
 def is_public_address(value: str) -> bool:
-    """Whether an address is public. No operator allowlist applies here."""
     try:
         address = ip_address(value)
     except ValueError:
@@ -157,13 +120,12 @@ def is_public_address(value: str) -> bool:
 
 
 def _origin_key(url: str) -> str | None:
-    """Return the ``host:port`` of an http(s) origin, or ``None`` when unusable."""
     try:
         parsed = urlsplit(url.strip())
-        port = parsed.port or _DEFAULT_PORTS.get(parsed.scheme)
+        port = parsed.port or _DEFAULT_PORTS["http"]
     except ValueError:
         return None
-    if not parsed.hostname or port is None or parsed.scheme not in _DEFAULT_PORTS:
+    if not parsed.hostname or port is None or parsed.scheme != "http":
         return None
     return destination_key(parsed.hostname, port)
 
@@ -252,8 +214,6 @@ async def _close(writer: asyncio.StreamWriter) -> None:
 
 
 class EgressMediator:
-    """Authenticate, check and relay one job connection at a time."""
-
     def __init__(
         self,
         *,
@@ -265,13 +225,12 @@ class EgressMediator:
         self._broker_origin = _origin_key(broker_origin)
         self._limits = limits or MediatorLimits()
         self._active = 0
+        self._health_reason = ""
 
     async def serve(self, host: str, port: int) -> asyncio.Server:
-        """Start listening and return the server."""
         return await asyncio.start_server(self.handle, host, port, limit=self._limits.head_bytes)
 
     def health(self) -> tuple[HTTPStatus, dict[str, str]]:
-        """Report healthy only when tokens can be checked and model calls routed."""
         reason = ""
         try:
             self._broker.assert_signing_key_available()
@@ -279,13 +238,13 @@ class EgressMediator:
             reason = "signing key is not configured"
         if not reason and self._broker_origin is None:
             reason = f"{EGRESS_BROKER_URL_ENV} is not configured"
+        self._health_reason = reason
         if reason:
             _log.warning("egress_mediator.unhealthy reason=%s", reason)
             return HTTPStatus.SERVICE_UNAVAILABLE, {"service": MEDIATOR_SERVICE_NAME, "status": "unhealthy"}
         return HTTPStatus.OK, {"service": MEDIATOR_SERVICE_NAME, "status": "ok"}
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        """Serve one client connection and always close it."""
         total_cap = self._limits.connections + self._limits.overflow_connections
         if self._active >= total_cap:
             writer.write(_response(HTTPStatus.SERVICE_UNAVAILABLE, {"error_code": ERROR_CODE_OVERLOADED, "message": "The egress mediator has too many open connections."}))
@@ -363,7 +322,6 @@ class EgressMediator:
             await _close(upstream_writer)
 
     def _is_broker_origin_exempt(self, destination: _Destination, claims: EgressTokenClaims) -> bool:
-        """Whether a request may use the broker-origin private-address exemption."""
         if destination.key != self._broker_origin:
             return False
         if destination.method == "POST":
@@ -416,7 +374,6 @@ class EgressMediator:
         client: tuple[asyncio.StreamReader, asyncio.StreamWriter],
         upstream: tuple[asyncio.StreamReader, asyncio.StreamWriter],
     ) -> None:
-        """Copy both directions until the destination finishes or the pair goes idle."""
         loop = asyncio.get_running_loop()
         last_activity = loop.time()
 
@@ -426,35 +383,62 @@ class EgressMediator:
 
         upload = asyncio.create_task(_copy(client[0], upstream[1], _touch))
         download = asyncio.create_task(_copy(upstream[0], client[1], _touch))
+        pending: set[asyncio.Task[None]] = {upload, download}
+        reported: set[asyncio.Task[None]] = set()
         try:
-            while not download.done():
+            while pending:
                 remaining = last_activity + self._limits.idle_seconds - loop.time()
                 if remaining <= 0:
                     _log.info("egress_mediator.idle_closed")
                     return
-                await asyncio.wait({download}, timeout=remaining)
+                done, _ = await asyncio.wait(pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    _log.info("egress_mediator.idle_closed")
+                    return
+                for task in done:
+                    pending.discard(task)
+                    if task.cancelled():
+                        continue
+                    exc = task.exception()
+                    if exc is not None:
+                        reported.add(task)
+                        _log_relay_failure(task, upload, exc)
+                        return
+                    if task is download:
+                        return
         finally:
-            upload.cancel()
-            download.cancel()
-            await asyncio.gather(upload, download, return_exceptions=True)
+            await _finish_relay(upload, download, reported)
+
+
+def _log_relay_failure(task: asyncio.Task[None], upload: asyncio.Task[None], exc: BaseException) -> None:
+    direction = "upload" if task is upload else "download"
+    _log.warning("egress_mediator.relay_failed", extra={"direction": direction, "error": type(exc).__name__})
+
+
+async def _finish_relay(
+    upload: asyncio.Task[None],
+    download: asyncio.Task[None],
+    reported: set[asyncio.Task[None]],
+) -> None:
+    for task in (upload, download):
+        if not task.done():
+            task.cancel()
+    results = await asyncio.gather(upload, download, return_exceptions=True)
+    for task, result in zip((upload, download), results, strict=True):
+        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError) and task not in reported:
+            _log_relay_failure(task, upload, result)
 
 
 async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, touch: Callable[[], None]) -> None:
-    """Copy one direction, then pass the end of stream on."""
     while data := await reader.read(_CHUNK_BYTES):
         touch()
         writer.write(data)
         await writer.drain()
-    writer.write_eof()
+    if writer.can_write_eof():
+        writer.write_eof()
 
 
 def _configured_broker_origin() -> str:
-    """Return the job-facing broker origin, using the shared resolver fallback.
-
-    ``FARNA_CONTROL_EGRESS_BROKER_URL`` wins when set. Otherwise resolve the
-    same way the Docker job side does (public URL, loopback rewritten to the
-    Docker host gateway) so the mediator exempts the origin jobs actually call.
-    """
     explicit = os.environ.get(EGRESS_BROKER_URL_ENV, "").strip()
     if explicit:
         return explicit
@@ -465,17 +449,15 @@ def _configured_broker_origin() -> str:
 
 
 async def run_mediator() -> None:
-    """Serve until cancelled, using this process's environment."""
     mediator = EgressMediator(broker_origin=_configured_broker_origin())
     server = await mediator.serve(os.environ.get(EGRESS_MEDIATOR_LISTEN_HOST_ENV) or DEFAULT_LISTEN_HOST, LISTEN_PORT)
-    status, body = mediator.health()
-    _log.info("egress_mediator.started", extra={"health": status.value, "reason": body.get("reason", "")})
+    status, _body = mediator.health()
+    _log.info("egress_mediator.started", extra={"health": status.value, "reason": getattr(mediator, "_health_reason", "")})
     async with server:
         await server.serve_forever()
 
 
 def main() -> None:
-    """Process entry point."""
     from farna.core.logging_config import configure_logging
 
     configure_logging()

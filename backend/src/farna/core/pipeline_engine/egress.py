@@ -181,9 +181,6 @@ def workspace_network_policy_deployed() -> bool:
 # and will return a ``refusal`` instead.
 _TIER_ENFORCEMENT: dict[str, dict[str, bool]] = {
     "e2b": {"default": True, "deny_all": True, "selected": True},
-    # Docker alone cannot express a host:port allowlist. A mediated dispatch can
-    # (see ``mediated`` on ``resolve_egress``), because the job network is
-    # internal and the mediator applies the allowlist.
     "docker": {"default": True, "deny_all": True, "selected": False},
     "t3": {"default": True, "deny_all": True, "selected": True},
     # The OS-sandboxed local tier runs in a Microsoft Execution Container. It
@@ -205,7 +202,6 @@ _TIER_ENFORCEMENT: dict[str, dict[str, bool]] = {
     "kubernetes": {"default": True, "deny_all": True, "selected": False},
 }
 
-# The one tier whose dispatches can be mediated, and what mediation enforces.
 _MEDIATED_TIER = "docker"
 _MEDIATED_POLICIES: frozenset[str] = frozenset({"default", "deny_all", "selected"})
 
@@ -454,8 +450,5 @@ def resolve_egress(
         policy=effective,
         allowlist=effective_allowlist,
         refusal=None,
-        # A restrictive resolved policy carries the tier's establishment
-        # posture; the unrestricted provider default asserts no posture unless
-        # the substrate forces its traffic through the mediator.
         posture=(EgressPosture.NONE if effective is None and not mediated_here else _restrictive_posture_for_tier(tier)),
     )
