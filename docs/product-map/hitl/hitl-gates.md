@@ -402,14 +402,29 @@ capacity projection is never exceeded.
       and the in-loop node restarts in a fresh sandbox); rejecting fails
       closed as `check_failed` / `check.blocked`; an undecided gate expires
       through the standard review-window deadline and the run is cancelled at
-      it (`hitl_timeout`). The escalation review id is not topology-derived
+      it (`hitl_timeout`). A snapshot-pinned policy-gate `escalate` stays
+      governing: the pin resolver accepts `escalate` in the policy-gate action
+      vocabulary (`warn` / `escalate` / `block`) instead of degrading it to the
+      ungoverned warn fallback. The escalation review id is not topology-derived
       (`guardrail_escalation_*`, `policy_gate_escalation_node_*`,
       `policy_gate_escalation_post_*`), so no edge/node `hitl_review_config`
-      resolves for it (`human_only`, `required_team_id` and `on_reject` do not
-      apply; a rejection always fails closed). Claim-token, pending-queue,
-      review-window and `hitl_awaiting` notification rules apply through the
-      normal gate row (`backend/src/farna/core/pipeline_engine/executor_parts/hitl.py`)
-      <!-- behaviour: hitl-gates-30 | tests: backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_host_recorded_escalation_suspends_node, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_approved_escalation_resumes_with_exemption, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_rejected_escalation_fails_closed_without_sandbox, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_failed_escalate_check_suspends_gate_node, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_resume_records_exemption_and_fires_the_gate, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_resume_fails_closed, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_chain_end_suspends_post_node_escalation, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_returns_exemption_state_update, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_terminalises_and_records -->
+      resolves for it, but escalation reviews are gate-like
+      (`is_escalation_review_id` / `is_gate_like_review_id`) and obey the
+      default `human_only` rule: the executor stamps `human_only: true` on the
+      escalation claim's `gate_config_json` at fire time (defaulted only when
+      no explicit value is supplied), an unresolvable fired escalation review
+      fails closed for non-browser credentials, and a non-browser credential
+      cannot claim or approve an escalation review (REST and MCP share the
+      resolver; MCP denies reject outright and REST reject requires a claim
+      token a non-browser credential cannot obtain), while a browser JWT stays
+      allowed. `required_team_id` still does not apply (no edge/node gate
+      config and no team binding - escalation reviews are org-scoped) and
+      `on_reject` does not apply (a rejection always fails closed). Claim-token,
+      pending-queue, review-window and `hitl_awaiting` notification rules apply
+      through the normal gate row
+      (`backend/src/farna/core/pipeline_engine/executor_parts/hitl.py`,
+      `backend/src/farna/db/crud/hitl_review_config.py`)
+      <!-- behaviour: hitl-gates-30 | tests: backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_host_recorded_escalation_suspends_node, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_approved_escalation_resumes_with_exemption, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_rejected_escalation_fails_closed_without_sandbox, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_failed_escalate_check_suspends_gate_node, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_resume_records_exemption_and_fires_the_gate, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_resume_fails_closed, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_chain_end_suspends_post_node_escalation, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_returns_exemption_state_update, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_terminalises_and_records, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_guardrail_escalation_stamps_human_only_without_policy_context, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_guardrail_escalation_review_id_stamps_human_only_without_payload, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_escalation_stamp_fills_missing_human_only_and_preserves_explicit, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_escalation_interrupt_creates_claim_row_with_human_only_stamp, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py::test_snapshot_pin_resolver_preserves_escalate, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py::test_pinned_escalate_reaches_escalation_suspend_and_writes_decision_row, backend/tests/unit/api/test_hitl_resilience.py::test_claim_stamped_escalation_api_key_denied, backend/tests/unit/api/test_hitl_resilience.py::test_claim_escalation_stamp_without_human_only_defaults_true_denied, backend/tests/unit/api/test_hitl_resilience.py::test_claim_unresolved_fired_escalation_api_key_denied, backend/tests/unit/api/test_hitl_resilience.py::test_approve_stamped_escalation_api_key_denied, backend/tests/unit/api/test_hitl_resilience.py::test_approve_unresolved_fired_escalation_api_key_denied, backend/tests/unit/api/test_hitl_resilience.py::test_claim_stamped_escalation_browser_jwt_allowed, backend/tests/unit/api/test_hitl_resilience.py::test_approve_stamped_escalation_browser_jwt_allowed, backend/tests/unit/db/test_hitl_review_config.py::test_recognizes_guardrail_escalation_ids, backend/tests/unit/db/test_hitl_review_config.py::test_recognizes_policy_gate_escalation_ids, backend/tests/unit/db/test_hitl_review_config.py::test_stamped_escalation_config_is_returned_for_both_families, backend/tests/unit/db/test_hitl_review_config.py::test_unstamped_escalation_config_resolves_none, backend/tests/unit/db/test_hitl_review_config.py::test_true_when_escalation_claim_row_exists, backend/tests/unit/db/test_hitl_review_config.py::test_false_when_escalation_claim_row_absent -->
 
 ## Known Gaps
 
