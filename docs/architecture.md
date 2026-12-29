@@ -460,10 +460,22 @@ The reference-integrity guard test (`tests/architecture/test_feature_flag_refere
    machinery is reused for versioning beyond run-start freezes. The editor's
    save action creates a new snapshot tagged `version_kind='edit'` (the live-edit
    chain), leaving prior rows immutable so rollback is a pointer swap to a prior
-   snapshot. A snapshot also carries a `release_channel` (`none` | `stable` |
-   `canary`); a trigger bound to a `stable`/`canary` channel resolves to the
-   latest snapshot of that channel (`TriggerEngine.resolve_snapshot_id_for_trigger`),
-   while an unbound trigger pins the live graph (current behavior).
+   snapshot. A snapshot also carries a `channel` column (`none` | `stable` |
+   `canary`, CHECK-constrained in `db/models/pipeline_snapshot.py`), which the
+   explicit save-edit endpoint (`POST /{pipeline_id}/snapshots`,
+   `save_edit_snapshot_endpoint`) tags from an optional `channel` field, so the
+   channel is a tag only today. `TriggerEngine.resolve_snapshot_id_for_trigger`
+   is a release-channel resolver hook (a trigger bound to `stable`/`canary`
+   would resolve to the latest non-draft snapshot under that channel), but no
+   trigger fire path calls it and `release_channel` is not a recognised trigger
+   `config_json` key, so the write gate rejects it and a trigger cannot carry a
+   channel binding through the API. What triggers do today is pin a concrete
+   `snapshot_id` in `config_json` (the recognised `snapshot_id` key, read by the
+   cron, polling, ongoing and agent_signal fire paths). Unpinned, cron and
+   polling freeze the live graph at fire time, ongoing and agent_signal use the
+   pipeline's newest existing snapshot (ongoing auto-creates one from the live
+   graph only when none exists), and the other run paths freeze the live graph
+   at run start; no fire path consults `channel`.
    `diff_snapshots` surfaces port-signature deltas + a deterministic downstream
    impact oracle (`compute_port_change_impact`), and a save-time check
    (`check_port_change_breaking`) flags port changes that would drop/alter data
