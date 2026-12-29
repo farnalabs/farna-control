@@ -31,7 +31,17 @@ from farna.core.check_engine.suite_run_judge import (
     build_org_model_backend_hub,
     build_suite_run_model_judge_callable,
 )
-from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
+from farna.core.check_engine.typed_judge import (
+    JudgeConfidenceKind,
+    JudgeErrorCode,
+    JudgeExecutionError,
+    JudgeOutcome,
+    JudgeVerdict,
+)
+from farna.core.check_engine.typed_judge_backends import (
+    DecisionModelBackendRow,
+    ResolvedDecisionModelBacking,
+)
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.db.models import Base
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
@@ -401,6 +411,82 @@ def test_judge_callable_typed_uses_only_the_backing_backend() -> None:
 
     assert result["outcome"] == "pass"
     assert result["detail"] == "B"
+
+
+def test_judge_callable_dispatches_a_decision_model_definition_with_its_org_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typed decision_model backing bypasses the hub and resolves by org."""
+    org = uuid.uuid4()
+    other_org = uuid.uuid4()
+    row_id = uuid.uuid4()
+    loader_calls: list[tuple[uuid.UUID, dict[str, Any]]] = []
+
+    async def _loader(org_id: uuid.UUID, backing: dict[str, Any]) -> ResolvedDecisionModelBacking:
+        loader_calls.append((org_id, dict(backing)))
+        return ResolvedDecisionModelBacking(
+            row=DecisionModelBackendRow(
+                id=row_id,
+                vendor="jev",
+                model_class="system_one",
+                base_url="https://jev.example.test",
+            ),
+            api_key="sk-suite-secret",
+        )
+
+    captured: list[dict[str, Any]] = []
+
+    async def _jev(**kwargs: Any) -> JudgeVerdict:
+        captured.append(kwargs)
+        return JudgeVerdict(
+            outcome=JudgeOutcome.PASS,
+            score=0.8,
+            detail="",
+            confidence=0.9,
+            confidence_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+            judge=kwargs["identity"],
+        )
+
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_backends.load_decision_model_credentials", _loader)
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_jev.judge_questions_with_jev", _jev)
+
+    config = {
+        "field": "output",
+        "answer_contract": "typed_questions",
+        "backing": {"kind": "decision_model", "vendor": "jev"},
+        "questions": [{"id": "q", "type": "noul", "weight": 1.0, "required": True}],
+        "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+    }
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    first_def = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=org,
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config=config,
+    )
+    second_def = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=other_org,
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config=config,
+    )
+
+    first = judge({"output": "x"}, first_def)
+    second = judge({"output": "x"}, first_def)
+    third = judge({"output": "x"}, second_def)
+
+    assert first["outcome"] == "pass"
+    assert second["outcome"] == "pass"
+    assert third["outcome"] == "pass"
+    assert loader_calls[0][0] == org
+    assert loader_calls[1][0] == org
+    assert loader_calls[2][0] == other_org
+    assert captured[0]["api_key"] == "sk-suite-secret"
+    assert captured[0]["identity"].mechanism == "decision_model"
+    assert captured[0]["identity"].judge_backend_id == str(row_id)
+    assert captured[0]["identity"].vendor == "jev"
 
 
 def test_judge_callable_caches_each_built_backend_across_calls() -> None:

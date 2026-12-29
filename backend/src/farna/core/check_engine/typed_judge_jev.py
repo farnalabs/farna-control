@@ -118,33 +118,55 @@ def _status_of(exc: BaseException) -> int | None:
     return None
 
 
+#: SDK exception class names mapped to a code in precedence order. Each entry
+#: groups names that share one classification so the mapping stays a table.
+_SDK_CLASS_FAILURE_CODES: tuple[tuple[tuple[str, ...], JudgeErrorCode], ...] = (
+    (("TypeSafeAPITimeoutError",), JudgeErrorCode.JUDGE_TIMEOUT),
+    (
+        ("TypeSafeAuthenticationError", "TypeSafePermissionDeniedError"),
+        JudgeErrorCode.PROVIDER_AUTHENTICATION,
+    ),
+    (
+        (
+            "TypeSafeAPIResponseValidationError",
+            "TypeSafeBadRequestError",
+            "TypeSafeUnprocessableEntityError",
+        ),
+        JudgeErrorCode.JUDGE_MALFORMED_RESPONSE,
+    ),
+    (("TypeSafeRateLimitError",), JudgeErrorCode.JUDGE_UNAVAILABLE),
+    (
+        ("TypeSafeInternalServerError", "TypeSafeAPIConnectionError"),
+        JudgeErrorCode.PROVIDER_UNAVAILABLE,
+    ),
+)
+
+
+def _classify_http_status(status: int) -> JudgeErrorCode:
+    """Map an HTTP status carried by a generic SDK error onto a judge code."""
+    if status in (401, 403):
+        return JudgeErrorCode.PROVIDER_AUTHENTICATION
+    if status == 408:
+        return JudgeErrorCode.JUDGE_TIMEOUT
+    if status == 429:
+        return JudgeErrorCode.JUDGE_UNAVAILABLE
+    if status in (400, 422):
+        return JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
+    if status >= 500:
+        return JudgeErrorCode.PROVIDER_UNAVAILABLE
+    return JudgeErrorCode.JUDGE_UNAVAILABLE
+
+
 def _classify_jev_failure(sdk: Any, exc: BaseException) -> JudgeErrorCode:
     """Map an SDK or transport failure onto the judge error vocabulary."""
-    if isinstance(exc, TimeoutError) or _class_named(sdk, exc, "TypeSafeAPITimeoutError"):
+    if isinstance(exc, TimeoutError):
         return JudgeErrorCode.JUDGE_TIMEOUT
-    if _class_named(sdk, exc, "TypeSafeAuthenticationError") or _class_named(sdk, exc, "TypeSafePermissionDeniedError"):
-        return JudgeErrorCode.PROVIDER_AUTHENTICATION
-    if _class_named(sdk, exc, "TypeSafeAPIResponseValidationError") or _class_named(sdk, exc, "TypeSafeBadRequestError") or _class_named(sdk, exc, "TypeSafeUnprocessableEntityError"):
-        return JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
-    if _class_named(sdk, exc, "TypeSafeRateLimitError"):
-        return JudgeErrorCode.JUDGE_UNAVAILABLE
-    if _class_named(sdk, exc, "TypeSafeInternalServerError"):
-        return JudgeErrorCode.PROVIDER_UNAVAILABLE
-    if _class_named(sdk, exc, "TypeSafeAPIConnectionError"):
-        return JudgeErrorCode.PROVIDER_UNAVAILABLE
+    for class_names, code in _SDK_CLASS_FAILURE_CODES:
+        if any(_class_named(sdk, exc, name) for name in class_names):
+            return code
     status = _status_of(exc)
     if status is not None:
-        if status in (401, 403):
-            return JudgeErrorCode.PROVIDER_AUTHENTICATION
-        if status == 408:
-            return JudgeErrorCode.JUDGE_TIMEOUT
-        if status == 429:
-            return JudgeErrorCode.JUDGE_UNAVAILABLE
-        if status in (400, 422):
-            return JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
-        if status >= 500:
-            return JudgeErrorCode.PROVIDER_UNAVAILABLE
-        return JudgeErrorCode.JUDGE_UNAVAILABLE
+        return _classify_http_status(status)
     if _class_named(sdk, exc, "TypeSafeError"):
         # Base SDK error: client-side configuration/validation (bad key shape,
         # invalid timeout), not an upstream outage.

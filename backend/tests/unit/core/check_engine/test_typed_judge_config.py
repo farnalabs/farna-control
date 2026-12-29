@@ -38,6 +38,7 @@ from farna.core.check_engine.typed_judge.config import (
 from farna.db.models import Base
 from farna.db.models.check import Check
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.typed_judge_backend import TypedJudgeBackend
 
 BACKEND_ID = str(uuid.uuid4())
 
@@ -95,7 +96,10 @@ def _score(**overrides: Any) -> dict[str, Any]:
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all, tables=[Check.__table__, ModelBackend.__table__])
+        await conn.run_sync(
+            Base.metadata.create_all,
+            tables=[Check.__table__, ModelBackend.__table__, TypedJudgeBackend.__table__],
+        )
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as s:
         yield s
@@ -439,3 +443,122 @@ class TestBackendResolutionAtTheChokepoint:
             )
 
         assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_ORG_OWNED
+
+
+async def _seed_judge_backend(
+    session,
+    *,
+    org_id: uuid.UUID,
+    name: str = "jev-judge",
+    kind: str = "decision_model",
+    vendor: str | None = "jev",
+    model_class: str | None = "system_one",
+    credential_secret_key: str | None = "secretref://jev-key",
+    status: str = "active",
+    organisation_id: uuid.UUID | None = None,
+) -> TypedJudgeBackend:
+    row = TypedJudgeBackend(
+        organisation_id=organisation_id or org_id,
+        name=name,
+        kind=kind,
+        vendor=vendor,
+        model_class=model_class,
+        model_backend_id=None if kind == "decision_model" else uuid.uuid4(),
+        credential_secret_key=credential_secret_key,
+        base_url=None,
+        cost_per_call_usd=None,
+        status=status,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+class TestDecisionModelBackingResolutionAtTheChokepoint:
+    async def _write(self, session, org: uuid.UUID, config: dict[str, Any]) -> Any:
+        return await create_or_update_check(
+            session,
+            org_id=org,
+            account_id=org,
+            pipeline_id=uuid.uuid4(),
+            node_id=None,
+            name="judge",
+            check_type="model_judge",
+            config_json=config,
+            failure_behaviour="warn",
+            pass_threshold=None,
+            suite_id=None,
+        )
+
+    def _dm_config(self, **backing: Any) -> dict[str, Any]:
+        return _config(backing={"kind": "decision_model", **backing})
+
+    async def test_an_active_registry_row_is_accepted_without_a_model_backend_id(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        row = await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert row.check_type == "model_judge"
+
+    async def test_the_default_model_class_resolves_an_active_row(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        row = await self._write(session, org, self._dm_config(vendor="JEV"))
+
+        assert row.check_type == "model_judge"
+
+    async def test_a_missing_registry_row_is_a_typed_422_naming_the_registry(self, session) -> None:
+        org = uuid.uuid4()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_FOUND
+        assert "registry" in exc_info.value.detail["detail"]
+
+    async def test_an_inactive_registry_row_is_a_typed_422(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org, status="inactive")
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_ACTIVE
+
+    async def test_another_orgs_active_row_does_not_satisfy_the_backing(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org, organisation_id=uuid.uuid4())
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_FOUND
+
+    @pytest.mark.parametrize(
+        "backing",
+        [
+            {"vendor": "acme"},
+            {"vendor": "jev", "model_class": "other_class"},
+        ],
+        ids=["unsupported-vendor", "unsupported-model-class"],
+    )
+    async def test_an_unsupported_decision_model_vendor_or_class_is_rejected(self, session, backing: dict[str, Any]) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(**backing))
+
+        assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_FOUND
+
+    async def test_a_confidence_kind_is_never_accepted_on_a_judge_config(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, _config(confidence_kind="vendor_claimed_calibrated"))
+
+        assert exc_info.value.detail["error"] == CODE_INVALID

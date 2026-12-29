@@ -237,6 +237,60 @@ def _backend_not_active(backend_id: Any) -> JudgeConfigWriteError:
     )
 
 
+def _decision_model_backing_config(config_json: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the typed config's decision-model backing, when it selects one."""
+    backing = config_json.get("backing")
+    if isinstance(backing, dict) and backing.get("kind") == "decision_model":
+        return backing
+    return None
+
+
+async def _resolve_decision_model_backing(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    backing: dict[str, Any],
+) -> None:
+    """Verify an active org registry row exists for a decision-model backing."""
+    from farna.db.models.typed_judge_backend import TypedJudgeBackend
+
+    raw_vendor = backing.get("vendor")
+    raw_class = backing.get("model_class")
+    vendor = raw_vendor.strip().lower() if isinstance(raw_vendor, str) and raw_vendor.strip() else "jev"
+    model_class = raw_class.strip().lower() if isinstance(raw_class, str) and raw_class.strip() else "system_one"
+    if vendor != "jev" or model_class != "system_one":
+        raise JudgeConfigWriteError(
+            CODE_BACKEND_NOT_FOUND,
+            f"unsupported decision-model judge backing (vendor={vendor!r}, model_class={model_class!r}); the judge backend registry supports vendor 'jev' with model class 'system_one'",
+            hint="Create an active decision-model judge backend in the registry for vendor 'jev' and model class 'system_one'.",
+        )
+    rows = list(
+        (
+            await session.execute(
+                select(TypedJudgeBackend).where(
+                    TypedJudgeBackend.organisation_id == org_id,
+                    TypedJudgeBackend.kind == "decision_model",
+                    TypedJudgeBackend.vendor == vendor,
+                    TypedJudgeBackend.model_class == model_class,
+                )
+            )
+        ).scalars()
+    )
+    if any(row.status == "active" for row in rows):
+        return
+    if rows:
+        raise JudgeConfigWriteError(
+            CODE_BACKEND_NOT_ACTIVE,
+            f"the decision-model judge backend for vendor {vendor!r} and model class {model_class!r} is not active",
+            hint="Activate the decision-model judge backend in the registry before using it as a judge backing.",
+        )
+    raise JudgeConfigWriteError(
+        CODE_BACKEND_NOT_FOUND,
+        f"no decision-model judge backend is registered for vendor {vendor!r} and model class {model_class!r}; a decision-model backing requires an active registry row (not a model_backend_id)",
+        hint="Create and activate a decision-model judge backend in the registry, then retry.",
+    )
+
+
 async def _resolve_typed_backings(
     session: AsyncSession,
     *,
@@ -246,6 +300,9 @@ async def _resolve_typed_backings(
     """Verify every referenced judge backend exists, is org-owned and active."""
     from farna.db.models.model_backend import ModelBackend
 
+    dm_backing = _decision_model_backing_config(config_json)
+    if dm_backing is not None:
+        await _resolve_decision_model_backing(session, org_id=org_id, backing=dm_backing)
     for raw_id in _typed_backend_refs(config_json):
         try:
             backend_id = uuid.UUID(str(raw_id))
