@@ -9158,7 +9158,7 @@ async def _record_lost_terminal_audits(entries: list[tuple[uuid.UUID, uuid.UUID]
             if row is None or row.status not in TERMINAL_STATUSES:
                 continue
             canonical = map_legacy_code(row.error_code)
-            if canonical not in {"harness.worker_lost", "agent.stall"}:
+            if canonical not in {"harness.worker_lost", _NODELESS_ZOMBIE_ERROR_CODE}:
                 continue
             payload = lost_run_event_payload(
                 run_id=run_id,
@@ -12124,7 +12124,7 @@ async def _record_nodeless_requeued_audit(row: Any, org_id: uuid.UUID) -> None:
         requeue_limit=limit,
         claim_count=claim_count,
         action="requeued",
-        error_code="agent.stall",
+        error_code=_NODELESS_ZOMBIE_ERROR_CODE,
         error_detail=detail,
         actor_source="dispatcher_reconcile",
     )

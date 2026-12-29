@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
+from typing import Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -243,3 +244,144 @@ class TestLostRunHistoryLoader:
         factory = MagicMock(side_effect=__import__("asyncio").CancelledError())
         with pytest.raises(__import__("asyncio").CancelledError):
             await runs_module._do_get_lost_run_history(factory, SimpleNamespace(organisation_id=uuid.uuid4()), uuid.uuid4())
+
+
+class _FakeSession:
+    def __init__(self, row: object = None, *, fail: Exception | None = None) -> None:
+        self._row = row
+        self._fail = fail
+        self.execute = AsyncMock(return_value=SimpleNamespace(one_or_none=lambda: self._row))
+
+    async def __aenter__(self) -> Self:
+        if self._fail is not None:
+            raise self._fail
+        return self
+
+    async def __aexit__(self, *args: object) -> bool:
+        return False
+
+    def begin(self) -> _FakeSession:
+        return self
+
+
+def _result_row(*, status: str = "failed", error_code: str | None = "harness.worker_lost") -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        claim_count=2,
+        error_code=error_code,
+        error_detail="Worker lost",
+        status=status,
+    )
+
+
+class TestLostTerminalAuditHelpers:
+    async def test_cron_audit_records_worker_loss_and_skips_other_codes(self) -> None:
+        import farna.core.cron_helpers as ch
+        from farna.core.audit_logger import background as bg
+
+        run_loss = _result_row()
+        other = _result_row(error_code="agent.failed")
+        sessions = [_FakeSession(run_loss), _FakeSession(other), _FakeSession(None), _FakeSession(_result_row(status="running"))]
+        factory = MagicMock(side_effect=sessions)
+        append = AsyncMock(return_value=True)
+        with (
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new=AsyncMock()),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await ch._record_lost_terminal_audits([(run_loss.id, uuid.uuid4()), (other.id, uuid.uuid4()), (uuid.uuid4(), uuid.uuid4()), (uuid.uuid4(), uuid.uuid4())])
+
+        assert append.await_count == 1
+        assert append.await_args.kwargs["event_type"] == RUN_WORKER_LOST_EVENT
+        assert append.await_args.kwargs["resource_id"] == run_loss.id
+
+    async def test_cron_audit_cancellation_propagates(self) -> None:
+        import asyncio
+
+        import farna.core.cron_helpers as ch
+        from farna.core.audit_logger import background as bg
+
+        factory = MagicMock(side_effect=[_FakeSession(fail=asyncio.CancelledError())])
+        with (
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new=AsyncMock()),
+            patch.object(bg, "append_background_audit_event", new=AsyncMock()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await ch._record_lost_terminal_audits([(uuid.uuid4(), uuid.uuid4())])
+
+    async def test_cron_audit_error_is_fail_open(self) -> None:
+        import farna.core.cron_helpers as ch
+        from farna.core.audit_logger import background as bg
+
+        factory = MagicMock(side_effect=[_FakeSession(fail=RuntimeError("boom"))])
+        append = AsyncMock(return_value=True)
+        with (
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new=AsyncMock()),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await ch._record_lost_terminal_audits([(uuid.uuid4(), uuid.uuid4())])
+
+        assert append.await_count == 0
+
+    async def test_sweep_audit_records_worker_loss(self) -> None:
+        import farna.core.pipeline_execution as pe
+        from farna.core.audit_logger import background as bg
+
+        row = SimpleNamespace(id=uuid.uuid4(), pipeline_id=uuid.uuid4(), claim_count=1, error_code="harness.worker_lost", error_detail=None)
+        factory = MagicMock(side_effect=[_FakeSession(row), _FakeSession(None)])
+        append = AsyncMock(return_value=True)
+        with (
+            patch("sqlalchemy.ext.asyncio.async_sessionmaker", return_value=factory),
+            patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await pe._record_swept_worker_lost_audits(object(), [(row.id, uuid.uuid4()), (uuid.uuid4(), uuid.uuid4())])
+
+        assert append.await_count == 1
+        assert append.await_args.kwargs["payload_json"]["error_detail"] == "Worker lost."
+
+    async def test_sweep_audit_cancellation_propagates(self) -> None:
+        import asyncio
+
+        import farna.core.pipeline_execution as pe
+        from farna.core.audit_logger import background as bg
+
+        factory = MagicMock(side_effect=[_FakeSession(fail=asyncio.CancelledError())])
+        with (
+            patch("sqlalchemy.ext.asyncio.async_sessionmaker", return_value=factory),
+            patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+            patch.object(bg, "append_background_audit_event", new=AsyncMock()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await pe._record_swept_worker_lost_audits(object(), [(uuid.uuid4(), uuid.uuid4())])
+
+    async def test_handback_audit_returns_when_row_missing(self) -> None:
+        import farna.core.worker_handoff as wh
+        from farna.core.audit_logger import background as bg
+
+        factory = MagicMock(return_value=_FakeSession(None))
+        append = AsyncMock(return_value=True)
+        with (
+            patch("farna.core.pipeline_execution.engine_session_factory", return_value=factory),
+            patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await wh._record_handback_lost_event(None, uuid.uuid4(), uuid.uuid4(), action="failed", error_detail="Worker lost")
+
+        assert append.await_count == 0
+
+    async def test_handback_audit_cancellation_propagates(self) -> None:
+        import asyncio
+
+        import farna.core.worker_handoff as wh
+
+        factory = MagicMock(side_effect=[_FakeSession(fail=asyncio.CancelledError())])
+        with (
+            patch("farna.core.pipeline_execution.engine_session_factory", return_value=factory),
+            patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await wh._record_handback_lost_event(None, uuid.uuid4(), uuid.uuid4(), action="failed", error_detail="Worker lost")

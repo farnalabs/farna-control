@@ -1133,6 +1133,47 @@ async def set_resource_owner_team(
         return _tool_exception_error("Failed to set owner team", exc, "mcp.set_resource_owner_team")
 
 
+def _lost_run_policy_update_payload(
+    lost_run_policy: str | None,
+    lost_run_requeue_limit: int | None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
+
+    updates: dict[str, Any] = {}
+    if lost_run_policy is not None:
+        try:
+            updates["lost_run_policy"] = normalize_lost_run_policy(lost_run_policy)
+        except ValueError as exc:
+            return {}, {"error": "validation_failed", "field": "lost_run_policy", "detail": str(exc)}
+    if lost_run_requeue_limit is not None:
+        try:
+            updates["lost_run_requeue_limit"] = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
+        except ValueError as exc:
+            return {}, {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
+    return updates, None
+
+
+def _parse_update_pipeline_args(
+    pipeline_id: str,
+    environment_profile_id: str | None,
+    lost_run_policy: str | None,
+    lost_run_requeue_limit: int | None,
+) -> tuple[uuid.UUID | None, uuid.UUID | None, dict[str, Any], dict[str, Any] | None]:
+    pid, pid_err = _parse_uuid_param(pipeline_id, "pipeline_id")
+    if pid_err:
+        return None, None, {}, pid_err
+    if pid is None:
+        return None, None, {}, {"error": "invalid_id", "detail": _MSG_UUID_PARSE_FAILED}
+    parsed_profile, profile_err = _parse_optional_uuid(environment_profile_id, "environment_profile_id")
+    if profile_err is not None:
+        return None, None, {}, profile_err
+    lost_updates, lost_err = _lost_run_policy_update_payload(lost_run_policy, lost_run_requeue_limit)
+    if lost_err is not None:
+        return None, None, {}, lost_err
+    updates: dict[str, Any] = {"environment_profile_id": parsed_profile, **lost_updates}
+    return pid, parsed_profile, updates, None
+
+
 @mcp.tool(
     description=(
         "Update a pipeline's environment_profile_id binding (FAR-1599) — the environment "
@@ -1176,29 +1217,12 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("update_pipeline")
 
-        pid, pid_err = _parse_uuid_param(pipeline_id, "pipeline_id")
-        if pid_err:
-            return pid_err
-        if pid is None:
-            return {"error": "invalid_id", "detail": _MSG_UUID_PARSE_FAILED}
         # Required + nullable: None CLEARS the binding (mirrors the REST
         # explicit-null clear, which likewise runs no profile lookup).
-        parsed_profile, profile_err = _parse_optional_uuid(environment_profile_id, "environment_profile_id")
-        if profile_err is not None:
-            return profile_err
-        from farna.lost_run_policy import normalize_lost_run_policy, normalize_lost_run_requeue_limit
-
-        updates: dict[str, Any] = {"environment_profile_id": parsed_profile}
-        if lost_run_policy is not None:
-            try:
-                updates["lost_run_policy"] = normalize_lost_run_policy(lost_run_policy)
-            except ValueError as exc:
-                return {"error": "validation_failed", "field": "lost_run_policy", "detail": str(exc)}
-        if lost_run_requeue_limit is not None:
-            try:
-                updates["lost_run_requeue_limit"] = normalize_lost_run_requeue_limit(lost_run_requeue_limit)
-            except ValueError as exc:
-                return {"error": "validation_failed", "field": "lost_run_requeue_limit", "detail": str(exc)}
+        pid, parsed_profile, updates, args_err = _parse_update_pipeline_args(pipeline_id, environment_profile_id, lost_run_policy, lost_run_requeue_limit)
+        if args_err is not None:
+            return args_err
+        assert pid is not None
 
         from farna.db.crud.pipeline import update_pipeline as update_pipeline_row
 

@@ -322,6 +322,9 @@ def _canonicalise_init_field_names(settings_cls: type[BaseSettings], values: dic
     return resolved
 
 
+_SELF_REPORTED_COST_FLOOR_USD = Decimal("0.000001")
+
+
 class Settings(BaseSettings):
     # pydantic-settings v2: field names are uppercased to derive env var names,
     # so `secret_key` → SECRET_KEY automatically. No `env=` kwarg needed.
@@ -1103,9 +1106,9 @@ class Settings(BaseSettings):
     # estimate). ge-bounded so a sub-floor knob cannot silently disable the
     # floor.
     max_reportable_usd_min: Decimal = Field(
-        default=Decimal("0.000001"),
+        default=_SELF_REPORTED_COST_FLOOR_USD,
         alias="FARNA_CONTROL_MAX_REPORTABLE_USD_MIN",
-        ge=Decimal("0.000001"),
+        ge=_SELF_REPORTED_COST_FLOOR_USD,
     )
     # The per-node clamp: an absurd single-node report is clamped here. The
     # WRITE-PATH effective value is min(knob, Decimal("99999999.999999")) —
@@ -1115,7 +1118,7 @@ class Settings(BaseSettings):
     max_self_reported_usd: Decimal = Field(
         default=Decimal("10000.0"),
         alias="FARNA_CONTROL_MAX_SELF_REPORTED_USD",
-        ge=Decimal("0.000001"),
+        ge=_SELF_REPORTED_COST_FLOOR_USD,
     )
     # The band ceiling — the TOP OF THE SANITY BAND, the trust boundary for
     # self-reported model cost at the backend extraction boundary. Any
@@ -1124,7 +1127,7 @@ class Settings(BaseSettings):
     max_reportable_band_usd: Decimal = Field(
         default=Decimal("50.0"),
         alias="FARNA_CONTROL_MAX_REPORTABLE_BAND_USD",
-        ge=Decimal("0.000001"),
+        ge=_SELF_REPORTED_COST_FLOOR_USD,
     )
     # Dynamic rate_usd bound for cost_components writes: a rate above this is
     # rejected 422. The WRITE-PATH effective value is
