@@ -2,7 +2,9 @@
   <div class="min-h-screen min-h-screen-dvh flex items-center justify-center bg-background px-4 py-10">
     <div class="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-sm">
       <h1 class="text-xl font-semibold">{{ $t('views.AcceptInviteView.title') }}</h1>
-      <p class="mt-1 text-sm text-muted-foreground">{{ $t('views.AcceptInviteView.subtitle') }}</p>
+      <p class="mt-1 text-sm text-muted-foreground">
+        {{ existingAccount ? $t('views.AcceptInviteView.existing_subtitle') : $t('views.AcceptInviteView.subtitle') }}
+      </p>
 
       <!--
         No invite token in the URL fragment: nothing to retry — the user must
@@ -94,13 +96,13 @@
         </p>
         <Field
           id="accept-invite-password"
-          :label="$t('views.AcceptInviteView.password_label')"
+          :label="existingAccount ? $t('views.AcceptInviteView.current_password_label') : $t('views.AcceptInviteView.password_label')"
           label-class="block text-sm font-medium mb-1"
         >
           <Input
             v-model="password"
             type="password"
-            autocomplete="new-password"
+            :autocomplete="existingAccount ? 'current-password' : 'new-password'"
             required
             :aria-invalid="!!error"
             data-testid="accept-invite-password"
@@ -108,6 +110,7 @@
           />
         </Field>
         <Field
+          v-if="!existingAccount"
           id="accept-invite-confirm"
           :label="$t('views.AcceptInviteView.confirm_label')"
           label-class="block text-sm font-medium mb-1"
@@ -122,7 +125,7 @@
             class="w-full px-3 py-2 border border-input bg-background rounded-lg text-sm"
           />
         </Field>
-        <ul id="accept-invite-requirements" class="space-y-1 text-xs text-muted-foreground list-disc pl-4">
+        <ul v-if="!existingAccount" id="accept-invite-requirements" class="space-y-1 text-xs text-muted-foreground list-disc pl-4">
           <li>{{ $t('views.AcceptInviteView.requirement_length') }}</li>
           <li>{{ $t('views.AcceptInviteView.requirement_mixed') }}</li>
         </ul>
@@ -144,7 +147,17 @@
           data-testid="accept-invite-submit"
           class="w-full px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50 transition-colors hover:bg-primary/90"
         >
-          {{ loading ? $t('views.AcceptInviteView.submitting_button') : $t('views.AcceptInviteView.submit_button') }}
+          {{ submitLabel }}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          :disabled="loading"
+          data-testid="accept-invite-toggle-existing"
+          class="w-full text-sm underline"
+          @click="toggleExistingAccount"
+        >
+          {{ existingAccount ? $t('views.AcceptInviteView.new_account_toggle') : $t('views.AcceptInviteView.existing_account_toggle') }}
         </Button>
       </form>
     </div>
@@ -162,6 +175,7 @@ import Notice from '../components/shared/Notice.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import Button from '../components/ui/Button.vue'
+import { ApiError } from '../lib/api/apiError'
 import { passwordRuleKey, validatePasswordClient } from '../lib/passwordRules'
 
 const { t } = useI18n()
@@ -175,6 +189,24 @@ const loading = ref(false)
 const success = ref(false)
 // Branch (d): the invited email already has a local account with a password.
 const usedExistingAccount = ref(false)
+// The holder already has an account: ask for its current password instead of a
+// new one. Chosen by the user, or switched on when the server refuses to enroll
+// an existing account without that proof.
+const existingAccount = ref(false)
+
+const submitLabel = computed(() => {
+  if (existingAccount.value) {
+    return loading.value ? t('views.AcceptInviteView.joining_button') : t('views.AcceptInviteView.join_button')
+  }
+  return loading.value ? t('views.AcceptInviteView.submitting_button') : t('views.AcceptInviteView.submit_button')
+})
+
+function toggleExistingAccount() {
+  existingAccount.value = !existingAccount.value
+  password.value = ''
+  confirmPassword.value = ''
+  error.value = ''
+}
 
 // The one-time invite token is delivered in the URL FRAGMENT (#token=...) —
 // never the query string — so it is not sent to the server nor leaked via
@@ -255,6 +287,10 @@ const successMessage = computed(() =>
 )
 
 function clientValidation(): string {
+  // A current password is checked by the server only: it may predate today's rules.
+  if (existingAccount.value) {
+    return password.value ? '' : t('views.AcceptInviteView.current_password_required')
+  }
   const ruleCode = validatePasswordClient(password.value)
   if (ruleCode) {
     return t(passwordRuleKey(ruleCode))
@@ -289,6 +325,13 @@ async function submit() {
       void router.replace('/login')
     }, 1600)
   } catch (e: unknown) {
+    if (e instanceof ApiError && e.status === 403) {
+      existingAccount.value = true
+      password.value = ''
+      confirmPassword.value = ''
+      error.value = t('views.AcceptInviteView.proof_required')
+      return
+    }
     error.value = e instanceof Error && e.message ? e.message : t('views.AcceptInviteView.invalid_token_error')
   } finally {
     loading.value = false

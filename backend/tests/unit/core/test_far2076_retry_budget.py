@@ -555,7 +555,7 @@ async def _watchdog_attempt_count(execution_attempt_count: int, *, retry_budget:
         claim_token="tok",
         retry_budget=retry_budget,
         final_status="failed",
-        error_code=WORKER_LOST_ERROR_CODE,
+        error_code="agent.failed",
     )
 
 
@@ -564,7 +564,8 @@ async def test_watchdog_allows_execution_two_and_refuses_execution_three() -> No
     may re-dispatch after execution 1 and 2, and must refuse after 3 (which is
     already the ceiling). This REPLACES the old
     ``test_watchdog_allows_exactly_ceiling_executions``, which encoded
-    ``claim_count - 1`` and therefore permitted a fourth execution."""
+    ``claim_count - 1`` and therefore permitted a fourth execution. The
+    uncapped error class isolates the budget boundary from the class cap."""
     assert await _watchdog_attempt_count(1) == 1
     assert await _watchdog_attempt_count(2) == 2
     assert await _watchdog_attempt_count(3) is None

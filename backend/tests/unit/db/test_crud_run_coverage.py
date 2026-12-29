@@ -205,6 +205,11 @@ class TestMergeRankGuardedRefs:
     def test_empty_dicts_ignored(self):
         assert _merge_rank_guarded_refs([{}], [{}]) is None
 
+    def test_legacy_reported_source_is_normalised_to_agent(self):
+        existing = [{"kind": "issue", "ref": "FAR-1", "source": "reported"}]
+        result = _merge_rank_guarded_refs(existing, None)
+        assert result == [{"kind": "issue", "ref": "FAR-1", "source": "agent"}]
+
 
 # ---------------------------------------------------------------------------
 # _canonicalise_ref_entries

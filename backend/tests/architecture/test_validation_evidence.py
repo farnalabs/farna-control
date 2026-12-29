@@ -170,3 +170,79 @@ def test_merge_diagnose_preserves_context_and_stays_read_only() -> None:
         if forbidden in raw:
             violations.append(f"  merge-diagnose.yml: gained a write surface {forbidden!r}")
     assert not violations, "merge-diagnose.yml no longer carries the bounded repair context:\n" + "\n".join(violations)
+
+
+# ---------------------------------------------------------------------------
+# FAR-3672: cut failed-validation runner waste
+# ---------------------------------------------------------------------------
+
+EXPENSIVE_VALIDATION_JOBS = (
+    "backend-unit",
+    "backend-non-unit",
+    "integration",
+    "tier1b",
+    "frontend",
+    "frontend-checks",
+    "frontend-e2e",
+    "frontend-unit-parity",
+    "runner-ci-harness",
+    "docker-build",
+    "bdd",
+)
+
+
+def test_validation_shard_matrices_fail_fast() -> None:
+    """A failing shard cancels its in-flight siblings instead of billing them to completion."""
+    validate = _load(MERGE_VALIDATE)
+    jobs = validate.get("jobs") or {}
+    expected = {
+        "backend-unit": [1, 2, 3, 4, 5, 6],
+        "integration": [1, 2, 3, 4],
+        "frontend": [1, 2],
+    }
+    violations: list[str] = []
+    for job_name, shards in expected.items():
+        job = jobs.get(job_name)
+        if not isinstance(job, dict):
+            violations.append(f"  merge-validate.yml: job {job_name!r} is missing")
+            continue
+        strategy = job.get("strategy") or {}
+        if strategy.get("fail-fast") is not True:
+            violations.append(f"  merge-validate.yml/{job_name}: strategy.fail-fast is {strategy.get('fail-fast')!r}, expected true so a failing shard cancels its siblings (FAR-3672)")
+        matrix = strategy.get("matrix") or {}
+        if matrix.get("shard") != shards:
+            violations.append(f"  merge-validate.yml/{job_name}: shard matrix changed to {matrix.get('shard')!r}, expected {shards!r}")
+    assert not violations, "merge-validate.yml shard matrices no longer fail fast:\n" + "\n".join(violations)
+
+
+def test_expensive_validation_jobs_wait_for_the_lint_preflight() -> None:
+    """A cheap backend-lint/brand failure must stop the expensive suites from starting."""
+    validate = _load(MERGE_VALIDATE)
+    jobs = validate.get("jobs") or {}
+    violations: list[str] = []
+    for job_name in EXPENSIVE_VALIDATION_JOBS:
+        job = jobs.get(job_name)
+        if not isinstance(job, dict):
+            violations.append(f"  merge-validate.yml: job {job_name!r} is missing")
+            continue
+        needs = job.get("needs") or []
+        if isinstance(needs, str):
+            needs = [needs]
+        if "backend-lint" not in needs:
+            violations.append(f"  merge-validate.yml/{job_name}: needs does not include backend-lint, so a lint/brand failure still pays for this suite (FAR-3672)")
+    assert not violations, "merge-validate.yml no longer gates its expensive jobs on the lint preflight:\n" + "\n".join(violations)
+
+
+def test_validation_lint_preflight_runs_the_whole_tree_brand_scan() -> None:
+    """The cheap preflight includes the documented dominant brand-drift check."""
+    validate = _load(MERGE_VALIDATE)
+    jobs = validate.get("jobs") or {}
+    job = jobs.get("backend-lint")
+    assert isinstance(job, dict), "merge-validate.yml: `backend-lint` job missing"
+    steps = _steps(job)
+    brand_steps = [step for step in steps if "test_brand_consistency.py" in str(step.get("run") or "")]
+    assert len(brand_steps) == 1, "merge-validate.yml/backend-lint: expected exactly one brand-consistency preflight step"
+    run = str(brand_steps[0].get("run") or "")
+    assert "error::pytest.PytestUnraisableExceptionWarning" in run
+    assert "--disable-warnings" in run
+    assert "-k" not in run.split()

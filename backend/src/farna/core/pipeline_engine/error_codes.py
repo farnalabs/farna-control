@@ -36,22 +36,28 @@ class ErrorCodeSpec:
     executions of a run's graph this failure class may consume, the attempt that
     just failed included (so ``2`` means exactly one retry). ``None`` — the
     default — means no class-specific cap: the run's retry budgets alone bound
-    the attempts. The capped entries are ``sandbox.no_output_json`` and the
+    the attempts. The capped entries are ``sandbox.no_output_json``, the
     harness infrastructure classes ``harness.executor_failed``,
     ``harness.dispatch_failed``, ``harness.heartbeat_stale`` and
-    ``harness.worker_lost``, each capped at two executions.
+    ``harness.worker_lost``, and ``agent.stall`` (the stall failure class
+    written by both the in-execute stalled outcome and the zombie watchdog
+    kill, so its cap applies to in-execute stall re-dispatch through the
+    executor retry-policy path as well), each capped at two executions.
 
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
-    non-retryable is never re-enabled by also carrying a cap. Presentation,
-    notification and analytics code continue to read ``retryable`` alone. The
-    executor retry paths enforce the cap directly through
-    ``pipeline_engine.retry_policy`` (``_failure_class_attempt_cap`` /
-    ``_attempt_cap_reached``); the worker handoff re-run gate, the
-    heartbeat-stale slot-reconciliation reset and the dispatcher-reconcile
-    re-enqueue backstop enforce it through the shared rule
-    ``cron_helpers._spent_class_attempt_cap``. The watchdog retry path
-    (``_can_retry_after_policy``) does not consult it; direct terminalisation
-    writers grant no retry, so the cap does not apply to them.
+    non-retryable is never re-enabled by also carrying a cap (``agent.stall``
+    stays registry non-retryable while the pipeline ``stall`` retry policy
+    covers its re-dispatch). Presentation, notification and analytics code
+    continue to read ``retryable`` alone. The executor retry paths enforce the
+    cap directly through ``pipeline_engine.retry_policy``
+    (``_failure_class_attempt_cap`` / ``_attempt_cap_reached``); the worker
+    handoff re-run gate, the heartbeat-stale slot-reconciliation reset, the
+    dispatcher-reconcile re-enqueue backstop and the watchdog retry path
+    enforce it through the shared rule ``cron_helpers._spent_class_attempt_cap``.
+    The watchdog retry path reads the kill's error code, so it bounds
+    ``agent.stall`` while the other watchdog kill code
+    (``node.deadline_exceeded``) carries no cap. Direct terminalisation writers
+    grant no retry, so the cap does not apply to them.
     """
 
     error_class: str
@@ -341,6 +347,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="warning",
         guidance="Run claimed by a worker but never dispatched a node (wedged worker); recovered by re-dispatch.",
+        max_attempts=2,
     ),
     # --- contract (output) codes ----------------------------------------
     _CODE_CONTRACT_SCHEMA: ErrorCodeSpec(

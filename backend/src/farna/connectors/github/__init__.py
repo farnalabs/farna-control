@@ -42,6 +42,15 @@ from farna.connectors.base import (
     validate_code_source_number,
     validate_code_source_ref,
 )
+from farna.connectors.required_check import (
+    COMMIT_SHA_RE,
+    REQUIRED_CHECK_CONTEXT,
+    VERDICT_STATES,
+    build_enforcement_record,
+    unreadable_protection_record,
+    validate_commit_sha,
+    validate_owner_repo,
+)
 from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.core.ssrf import pinned_async_client_sync
@@ -106,31 +115,21 @@ _COMMIT_ACTIONS = frozenset({"create", "update", "delete", "move"})
 # Review events accepted by the PR review resource (write("pr_review"))
 _REVIEW_EVENTS = frozenset({"APPROVE", "REQUEST_CHANGES", "COMMENT"})
 
-# The stable commit-status context Farna Control publishes its delivery verdict
-# under, and the exact name a customer adds to a branch-protection rule to make
-# that verdict a REQUIRED status check. Namespaced under ``farna-control/`` so it
-# cannot collide with a CI job's check name. Documented in
+# ``REQUIRED_CHECK_CONTEXT`` is imported from the shared required-check module;
+# it stays re-exported here for callers that import it from
+# ``farna.connectors.github``. Documented in
 # ``docs/github-required-status-check.md``: changing it is a breaking change for
 # every repository that has marked it required (the branch block silently stops
 # matching), so treat it as a contract, not an implementation detail.
-REQUIRED_CHECK_CONTEXT = "farna-control/verdict"
-
-# A Farna Control verdict is binary: the delivery passed or it did not. The
-# GitHub commit-status API also accepts ``pending``/``error``, but those are not
-# verdicts (``pending`` is not a decision, ``error`` is a transport/plumbing
-# failure), so they are rejected here to keep the published check honest.
-_VERDICT_STATES = frozenset({"success", "failure"})
+_VERDICT_STATES = VERDICT_STATES
 
 # Marker GitHub returns in a 404 body when a branch exists but carries no
 # protection rule (``{"message": "Branch not protected"}``). Distinct from a
 # genuinely missing repo/branch, which must surface as an error.
 _BRANCH_NOT_PROTECTED_MARKER = "branch not protected"
 
-# A full Git object id: 40 hex characters (SHA-1) or 64 (SHA-256). The commit
-# status endpoint interpolates the sha into the request path, so only a complete
-# object id is accepted — a short, relative or slash-bearing value could add a
-# path segment and reach a different endpoint.
-_COMMIT_SHA_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
+# Alias for the shared pattern used by ``_validate_git_ref``.
+_COMMIT_SHA_RE = COMMIT_SHA_RE
 
 # Retry/backoff configuration (canonical values live in _retry_headers)
 _RETRYABLE_STATUSES = RETRYABLE_STATUSES
@@ -297,24 +296,13 @@ def _validate_path(path: Any, resource: str) -> str:
 def _validate_owner_repo(repo: str, resource: str) -> str:
     """Validate an ``owner/name`` repository id before it enters a URL path.
 
-    A repo value is interpolated into ``/repos/{owner_repo}/...``, so anything
-    other than exactly two non-empty, non-traversal segments could add path
-    segments (``owner/repo/../../x``) and reach a different endpoint. The value
-    is already known to be a string: the ``_require_*`` helpers checked that
-    before handing it here.
+    Thin wrapper around the shared validator; the ``forge="GitHub"`` label keeps
+    the error wording every call site and test relies on.
     """
-    if any(char.isspace() for char in repo):
-        raise ValueError(f"GitHub {resource}: 'repo' must not contain whitespace: {repo!r}")
-    segments = repo.split("/")
-    if len(segments) != 2 or any(segment in {"", ".", ".."} for segment in segments):
-        raise ValueError(f"GitHub {resource}: 'repo' must be exactly 'owner/name' with no traversal segments: {repo!r}")
-    if any(_REPO_SEGMENT_RE.fullmatch(segment) is None for segment in segments):
-        raise ValueError(f"GitHub {resource}: 'repo' must be exactly 'owner/name' with safe characters: {repo!r}")
-    return repo
+    return validate_owner_repo(repo, forge="GitHub", resource=resource)
 
 
 _SAFE_GIT_REF_RE = re.compile(r"[A-Za-z0-9._/-]+")
-_REPO_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def _validate_git_ref(ref: Any, resource: str) -> str:
@@ -340,16 +328,10 @@ def _validate_branch_ref(branch: Any, resource: str) -> str:
 def _validate_commit_sha(sha: str, resource: str) -> str:
     """Validate a full Git object id before it enters a URL path.
 
-    The commit-status endpoint interpolates the sha into
-    ``/repos/{owner}/{repo}/statuses/{sha}``, so only a complete 40- or
-    64-character hex object id is accepted; a short, relative or slash-bearing
-    value could add a path segment and reach a different endpoint. The value is
-    already known to be a string: the ``_require_write_filter`` helper checked
-    that before handing it here.
+    Thin wrapper around the shared validator; the ``forge="GitHub"`` label keeps
+    the error wording every call site and test relies on.
     """
-    if _COMMIT_SHA_RE.fullmatch(sha) is None:
-        raise ValueError(f"GitHub {resource}: 'sha' must be a full 40- or 64-character hex object id: {sha!r}")
-    return sha
+    return validate_commit_sha(sha, forge="GitHub", resource=resource)
 
 
 def _encode_write_content(data: dict[str, Any], resource: str) -> str:
@@ -461,76 +443,6 @@ def _required_status_check_contexts(
     return contexts, checks, satisfiable
 
 
-def _required_check_enforcement(
-    *,
-    context: str,
-    branch: str,
-    protected: bool,
-    status_checks_required: bool,
-    required_contexts: list[str],
-    required_checks: list[dict[str, Any]],
-    satisfiable_contexts: list[str],
-) -> dict[str, Any]:
-    """Build the structured enforced-versus-advisory result for one check.
-
-    A published status that is not marked required blocks nothing, so the
-    distinction this dict carries is the whole point of the read: ``enforced``
-    is True only when our context is one a plain commit status can satisfy (see
-    :func:`_required_status_check_contexts`). A context pinned to a GitHub App
-    is *not* enforced — a plain status can never satisfy it, and the pin wins
-    even when the same context also appears in the legacy ``contexts`` list
-    (which real GitHub always does). Such a context is reported with the
-    distinct reason ``required_by_app_only``. ``state`` is the display form and
-    ``reason`` names why it is not enforced, so a caller can render a precise
-    message instead of a bare boolean.
-    """
-    enforced = context in satisfiable_contexts
-    app_pinned = context in required_contexts and not enforced
-    if not protected:
-        reason = "branch_not_protected"
-    elif not status_checks_required:
-        reason = "status_checks_not_required"
-    elif enforced:
-        reason = "required"
-    elif app_pinned:
-        reason = "required_by_app_only"
-    else:
-        reason = "not_required"
-    return {
-        "context": context,
-        "branch": branch,
-        "protected": protected,
-        "status_checks_required": status_checks_required,
-        "enforced": enforced,
-        "state": "enforced" if enforced else "advisory",
-        "required_contexts": required_contexts,
-        "required_checks": required_checks,
-        "reason": reason,
-    }
-
-
-def _unreadable_protection(context: str, branch: str) -> dict[str, Any]:
-    """Build the explicit "config could not be read" result for one check.
-
-    A 200 response whose shape we cannot interpret must never be presented as
-    advisory: "advisory" claims the check is genuinely not enforced, whereas an
-    unreadable config is unknown. This records ``state="unknown"`` (reason
-    ``protection_unreadable``) with ``status_checks_required=None`` so a caller
-    can fail closed instead of treating silence as a clean answer.
-    """
-    return {
-        "context": context,
-        "branch": branch,
-        "protected": True,
-        "status_checks_required": None,
-        "enforced": False,
-        "state": "unknown",
-        "required_contexts": [],
-        "required_checks": [],
-        "reason": "protection_unreadable",
-    }
-
-
 class GitHubConnector(ConnectorBase):
     """Read/write GitHub via the REST API.
 
@@ -566,9 +478,10 @@ class GitHubConnector(ConnectorBase):
       "branch_protection" — read a branch's protection and report whether the Farna required
                           check context is in its required status checks; filters: {"repo": ...,
                           "branch": ...} and optional "context" (default
-                          REQUIRED_CHECK_CONTEXT). Returns ONE record: {context, branch, protected,
-                          status_checks_required, enforced, state, required_contexts,
-                          required_checks, reason}. A context pinned to a GitHub App counts as
+                          REQUIRED_CHECK_CONTEXT). Returns ONE record: {context, branch,
+                          connector_type, protected, status_checks_required, enforced, state,
+                          required_contexts, required_checks, reason}. A context pinned to a
+                          GitHub App counts as
                           required but is NOT enforced by a plain status — the pin decides even
                           when the legacy ``contexts`` list also names the context — so it is
                           reported with reason "required_by_app_only". A branch with no protection rule returns
@@ -1558,7 +1471,7 @@ class GitHubConnector(ConnectorBase):
         """Read a branch's protection; report whether our check is required.
 
         The result record is the structured enforced-versus-advisory dict built
-        by :func:`_required_check_enforcement`. A branch with no protection rule
+        by :func:`farna.connectors.required_check.build_enforcement_record`. A branch with no protection rule
         (GitHub's ``404 {"message": "Branch not protected"}``) is a legitimate
         "advisory" answer, not an error; any other 404, or a 403 from a token
         without branch-protection read permission, propagates so the caller
@@ -1597,6 +1510,7 @@ class GitHubConnector(ConnectorBase):
         — an unreadable config is unknown, never "not enforced".
         """
         encoded_branch = quote(branch, safe="")
+        connector_type = self.connector_type.value
         try:
             response = await self._call_api(
                 "GET",
@@ -1606,9 +1520,10 @@ class GitHubConnector(ConnectorBase):
             if _BRANCH_NOT_PROTECTED_MARKER not in str(exc).lower():
                 raise
             return (
-                _required_check_enforcement(
+                build_enforcement_record(
                     context=context,
                     branch=branch,
+                    connector_type=connector_type,
                     protected=False,
                     status_checks_required=False,
                     required_contexts=[],
@@ -1619,15 +1534,16 @@ class GitHubConnector(ConnectorBase):
             )
         body = self._parse_json(response)
         if not isinstance(body, dict):
-            return _unreadable_protection(context, branch), response
+            return unreadable_protection_record(context, branch, connector_type=connector_type), response
         required_checks = body.get("required_status_checks")
         if required_checks is not None and not isinstance(required_checks, dict):
-            return _unreadable_protection(context, branch), response
+            return unreadable_protection_record(context, branch, connector_type=connector_type), response
         required_contexts, raw_checks, satisfiable = _required_status_check_contexts(required_checks)
         return (
-            _required_check_enforcement(
+            build_enforcement_record(
                 context=context,
                 branch=branch,
+                connector_type=connector_type,
                 protected=True,
                 status_checks_required=isinstance(required_checks, dict),
                 required_contexts=required_contexts,

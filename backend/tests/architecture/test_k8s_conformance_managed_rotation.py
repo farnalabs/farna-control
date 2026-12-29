@@ -29,12 +29,12 @@ def _parity_doc() -> str:
     return PARITY_DOC_PATH.read_text(encoding="utf-8")
 
 
-def test_pick_script_rotates_weekly_arms_over_four_clouds() -> None:
+def test_pick_script_rotates_weekly_arms_over_three_clouds() -> None:
     script = _pick_script()
-    assert "case $(( 10#$WEEK % 4 )) in" in script
-    assert "% 3" not in script
+    assert "case $(( 10#$WEEK % 3 )) in" in script
+    assert "% 4" not in script
     arms = {int(week): cloud for week, cloud in _WEEK_ARM_RE.findall(script)}
-    assert arms == {0: "eks", 1: "aks", 2: "gke", 3: "doks"}
+    assert arms == {0: "eks", 1: "aks", 2: "gke"}
 
 
 def test_secret_arms_map_each_cloud_to_its_kubeconfig_secret() -> None:
@@ -44,7 +44,6 @@ def test_secret_arms_map_each_cloud_to_its_kubeconfig_secret() -> None:
         "eks": "K8S_CONFORMANCE_EKS_KUBECONFIG",
         "aks": "K8S_CONFORMANCE_AKS_KUBECONFIG",
         "gke": "K8S_CONFORMANCE_GKE_KUBECONFIG",
-        "doks": "K8S_CONFORMANCE_DOKS_KUBECONFIG",
     }
 
 
@@ -57,5 +56,16 @@ def test_parity_doc_names_every_rotated_cloud_and_secret() -> None:
         assert cloud.upper() in doc
         assert secrets[cloud] == f"K8S_CONFORMANCE_{cloud.upper()}_KUBECONFIG"
         assert secrets[cloud] in doc
-    assert "three weeks" not in doc
-    assert "all three" not in doc
+    assert "three weeks" in doc
+    assert "all three" in doc
+    assert "four weeks" not in doc
+    assert "all four" not in doc
+
+
+def test_doks_is_absent_from_rotation_and_parity_doc() -> None:
+    script = _pick_script()
+    doc = _parity_doc()
+    assert "doks" not in script
+    assert "K8S_CONFORMANCE_DOKS_KUBECONFIG" not in script
+    assert "DOKS" not in doc
+    assert "K8S_CONFORMANCE_DOKS_KUBECONFIG" not in doc

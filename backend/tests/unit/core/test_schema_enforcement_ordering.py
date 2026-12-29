@@ -152,7 +152,7 @@ class TestPersistEnforcementRecord:
         async with engine.begin() as conn:
             # ADR 070 Phase 1A: every run_node_outputs write stamps the parent
             # run team, so runs must exist in this minimal schema.
-            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32))")
+            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32), owner_unresolved BOOLEAN)")
             await conn.run_sync(RunNodeOutput.__table__.create)
 
         sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -193,7 +193,7 @@ class TestPersistEnforcementRecord:
         async with engine.begin() as conn:
             # ADR 070 Phase 1A: every run_node_outputs write stamps the parent
             # run team, so runs must exist in this minimal schema.
-            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32))")
+            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32), owner_unresolved BOOLEAN)")
             await conn.run_sync(RunNodeOutput.__table__.create)
 
         sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -295,7 +295,7 @@ class TestEnforcementWriteOrdering:
         async with engine.begin() as conn:
             # ADR 070 Phase 1A: every run_node_outputs write stamps the parent
             # run team, so runs must exist in this minimal schema.
-            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32))")
+            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32), owner_unresolved BOOLEAN)")
             await conn.run_sync(RunNodeOutput.__table__.create)
         sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
@@ -355,7 +355,7 @@ class TestPersistSchemaEnforcementRecordCrud:
         async with engine.begin() as conn:
             # ADR 070 Phase 1A: every run_node_outputs write stamps the parent
             # run team, so runs must exist in this minimal schema.
-            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32))")
+            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32), owner_unresolved BOOLEAN)")
             await conn.run_sync(RunNodeOutput.__table__.create)
         sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
@@ -513,7 +513,7 @@ class TestTerminalFailureEnforcementRecord:
         async with engine.begin() as conn:
             # ADR 070 Phase 1A: every run_node_outputs write stamps the parent
             # run team, so runs must exist in this minimal schema.
-            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32))")
+            await conn.exec_driver_sql("CREATE TABLE runs (id VARCHAR(32) PRIMARY KEY, owner_team_id VARCHAR(32), owner_unresolved BOOLEAN)")
             await conn.run_sync(RunNodeOutput.__table__.create)
         sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
         run_id = uuid.uuid4()

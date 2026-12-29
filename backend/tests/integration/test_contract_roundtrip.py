@@ -437,6 +437,13 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
+        "path": "/api/v1/variant-groups/{group_id}/restore",
+        "method": "post",
+        "operation_id": "restore_group_api_v1_variant_groups__group_id__restore_post",
+        "seed": "deleted_variant_group",
+        "no_request_body": True,
+    },
+    {
         # FAR-2934 changed ``receive_webhook`` (push_mode validation + audit).
         # The route declares no requestBody (it parses ``Request`` manually) and
         # an inline 202 response, so this live case seeds a real webhook trigger
@@ -1874,6 +1881,23 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "clone_pipeline_endpoint_api_v1_pipelines__pipeline_id__clone_post",
         "status": "201",
     },
+    {
+        # FAR-3656 rejected SCIM writes. A live call needs a warning seeded by a
+        # failed SCIM request, so the wire shapes are pinned deterministically.
+        "path": "/api/v1/admin/scim/rejected-writes",
+        "method": "get",
+        "operation_id": "list_scim_rejected_writes_api_v1_admin_scim_rejected_writes_get",
+    },
+    {
+        "path": "/api/v1/admin/scim/rejected-writes/acknowledge",
+        "method": "post",
+        "operation_id": "acknowledge_scim_rejected_writes_api_v1_admin_scim_rejected_writes_acknowledge_post",
+    },
+    {
+        "path": "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge",
+        "method": "post",
+        "operation_id": "acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post",
+    },
 )
 
 
@@ -1942,7 +1966,30 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "advisories": [],
 }
 
+_SCIM_REJECTED_WRITE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-000000000051",
+    "resource_type": "Group",
+    "kind": "resource",
+    "resource_id": "00000000-0000-0000-0000-000000000052",
+    "resource_name": "Platform",
+    "user_name": None,
+    "external_id": None,
+    "display_name": None,
+    "method": "PATCH",
+    "status_code": 400,
+    "scim_type": "invalidValue",
+    "detail": "Invalid member value",
+    "failure_count": 1,
+    "revision": 1,
+    "first_failed_at": "2026-01-02T03:04:05Z",
+    "last_failed_at": "2026-01-02T03:04:05Z",
+    "acknowledged_at": None,
+}
+
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    "/api/v1/admin/scim/rejected-writes": {"items": [_SCIM_REJECTED_WRITE_SAMPLE], "total": 1, "open_count": 1, "acknowledged_count": 0},
+    "/api/v1/admin/scim/rejected-writes/acknowledge": {"acknowledged": 1, "skipped": 0},
+    "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": _SCIM_REJECTED_WRITE_SAMPLE,
     # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
     # the sample carries every required ``ReadinessResponse`` key.
     "/healthz/ready": {
@@ -2429,6 +2476,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+        "execution_attempt_count": 0,
     },
     "/api/v1/pipelines/{pipeline_id}/triggers": {
         "id": "00000000-0000-0000-0000-000000000010",
@@ -2503,6 +2551,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+        "execution_attempt_count": 0,
         "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report": {
@@ -2693,6 +2742,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "feedback_handler_type": "human",
         "check_gap": None,
         "correction_run_id": None,
+    },
+    "/api/v1/variant-groups/{group_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000034",
+        "pipeline_id": "00000000-0000-0000-0000-000000000033",
+        "name": "baseline comparison",
+        "description": None,
+        "variants": [{"snapshot_id": "00000000-0000-0000-0000-000000000022", "name": "baseline"}],
+        "selection_strategy": "weighted",
+        "run_count": 0,
+        "max_concurrent_runs": 5,
+        "degraded_checks": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/variant-groups/{group_id}/run": {
         "run_id": "00000000-0000-0000-0000-000000000030",
@@ -2944,6 +3006,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dispatch_phase": None,
         "claim_count": None,
         "enqueue_failed_at": None,
+        "execution_attempt_count": 1,
         "work_item_refs": [],
         "child_runs": [],
         "capacity": None,
@@ -6518,7 +6581,10 @@ async def _seed_run_start(
     )
     assert group.status_code == 201, f"seed POST /api/v1/variant-groups -> {group.status_code}: {group.text}"
     group_id = group.json()["id"]
-    if seed == "variant_group":
+    if seed == "deleted_variant_group":
+        deleted = await client.delete(f"/api/v1/variant-groups/{group_id}", headers=headers)
+        assert deleted.status_code == 204, f"seed DELETE variant group -> {deleted.status_code}: {deleted.text}"
+    if seed in {"variant_group", "deleted_variant_group"}:
         return url.replace("{group_id}", group_id)
 
     assert seed == "variant_batch", f"unknown seed {seed!r}"

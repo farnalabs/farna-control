@@ -16,15 +16,20 @@ Proves, against a real database and the REAL Alembic chain:
 * **0365 downgrade** removes every column it added (data loss by design);
 * **0366** makes ``onboarding_progress``' policy fail CLOSED on an unset org
   context (zero rows, not a ``current_setting`` error), and its downgrade
-  restores the raising shape.
+  restores the raising shape;
+* **0407** adds the legacy-unowned marker to the three child tables and
+  backfills it only for children of legacy-unowned runs, leaving proven
+  org-level and team-owned parents' children NULL.
 
 The fixture builds its own container and applies the chain up to 0364, i.e. the
-state a real install is in immediately before this change.
+state a real install is in immediately before this change (the 0407 test
+upgrades from there to the 0407 head).
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -470,4 +475,81 @@ def test_0366_onboarding_progress_policy_fails_closed(head_db) -> None:
             conn.execute(sa.text("SELECT count(*) FROM onboarding_progress")).scalar_one()
     finally:
         app_engine.dispose()
+        engine.dispose()
+
+
+_CHILD_MARKER_TABLES = ("run_attempts", "run_node_outputs", "run_evidence")
+_CHILD_MARKER_HEAD = "0407_runs_family_child_owner_unresolved"
+_CHILD_MARKER_SQL = {
+    "run_attempts": "SELECT owner_unresolved FROM run_attempts WHERE run_id = :r",
+    "run_node_outputs": "SELECT owner_unresolved FROM run_node_outputs WHERE run_id = :r",
+    "run_evidence": "SELECT owner_unresolved FROM run_evidence WHERE run_id = :r",
+}
+_CHILD_TEAM_SQL = {
+    "run_attempts": "SELECT owner_team_id FROM run_attempts WHERE run_id = :r",
+    "run_node_outputs": "SELECT owner_team_id FROM run_node_outputs WHERE run_id = :r",
+    "run_evidence": "SELECT owner_team_id FROM run_evidence WHERE run_id = :r",
+}
+
+
+def _seed_child_rows(engine: sa.Engine, org: uuid.UUID, run_id: uuid.UUID, *, attempt_index: int = 0) -> None:
+    """Insert one row per runs-family child table for *run_id*."""
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text("INSERT INTO run_attempts (id, organisation_id, run_id, attempt_index) VALUES (:id, :org, :run, :index)"),
+            {"id": uuid.uuid4(), "org": org, "run": run_id, "index": attempt_index},
+        )
+        conn.execute(
+            sa.text("INSERT INTO run_node_outputs (run_id, node_id, attempt_key, organisation_id) VALUES (:run, :node, '__final__', :org)"),
+            {"run": run_id, "node": f"marker-{uuid.uuid4()}", "org": org},
+        )
+        conn.execute(
+            sa.text("INSERT INTO run_evidence (run_id, node_id, organisation_id, evidence_state) VALUES (:run, :node, :org, 'has_work')"),
+            {"run": run_id, "node": uuid.uuid4(), "org": org},
+        )
+
+
+def test_0407_marks_children_of_legacy_runs_only(pre_change_db) -> None:
+    """0407 backfills ``owner_unresolved`` on the child tables of LEGACY runs only.
+
+    A legacy-unowned parent (``runs.owner_unresolved = TRUE``, owner NULL) marks
+    its children TRUE; a proven org-level parent and a team-owned parent leave
+    the child marker NULL. The team-owned child still carries the parent's team.
+    """
+    sync_url, _config = pre_change_db
+    engine = sa.create_engine(sync_url)
+    try:
+        seed = _seed(engine)
+        for name in ("broken", "org_then_team", "org_level"):
+            _seed_child_rows(engine, seed.org, seed.runs[name])
+
+        command.upgrade(_alembic_config(sync_url), _CHILD_MARKER_HEAD)
+        engine.dispose()
+        engine = sa.create_engine(sync_url)
+
+        for table in _CHILD_MARKER_TABLES:
+            assert "owner_unresolved" in _column_names(engine, table), table
+
+        for name in ("broken", "org_then_team"):
+            for table in _CHILD_MARKER_TABLES:
+                value = _scalar(engine, _CHILD_MARKER_SQL[table], r=seed.runs[name])
+                assert value is True, (name, table)
+
+        for table in _CHILD_MARKER_TABLES:
+            assert _scalar(engine, _CHILD_MARKER_SQL[table], r=seed.runs["org_level"]) is None, table
+
+        for table in _CHILD_MARKER_TABLES:
+            assert _scalar(engine, _CHILD_MARKER_SQL[table], r=seed.runs["never_moved"]) is None, table
+            assert _scalar(engine, _CHILD_TEAM_SQL[table], r=seed.runs["never_moved"]) == seed.team_a, table
+
+        module_path = BACKEND_ROOT / "src" / "farna" / "db" / "migrations" / "versions" / f"{_CHILD_MARKER_HEAD}.py"
+        spec = importlib.util.spec_from_file_location("migration_0407_child_marker", module_path)
+        assert spec is not None
+        assert spec.loader is not None
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        with engine.connect() as conn:
+            for table in _CHILD_MARKER_TABLES:
+                assert migration._backfill_table(conn, table) == 0, table
+    finally:
         engine.dispose()
