@@ -154,6 +154,20 @@ def test_metadata_not_matching_the_published_digest_drops_only_mcp_details() -> 
     assert "published digest" in server["tool_definitions_provenance"]["reason"]
 
 
+def test_metadata_the_bundle_form_rejects_is_checked_in_the_inline_form() -> None:
+    version = _versioned(None)
+    version.resolved_json["weight"] = 0.5
+    version.resolved_digest = sha256_hex(canonical_json_text(version.resolved_json))
+    matching = _only_node(version)["mcp_servers"][0]
+    version.resolved_digest = "a" * 64
+
+    node = _only_node(version)
+
+    assert matching["mcp_server_id"] == "server-1"
+    assert node["status"] == "recorded"
+    assert node["mcp_servers"][0]["mcp_server_id"] is None
+
+
 def _config_digest(server: dict[str, Any]) -> str:
     return _only_node(_version(server=server))["mcp_servers"][0]["redacted_client_config_digest"]
 
@@ -180,6 +194,9 @@ def _stdio(*args: str) -> dict[str, Any]:
         (_stdio("--url=https://mcp.example/rpc?k=one"), _stdio("--url=https://mcp.example/rpc?k=two")),
         (_http("https://h:80a?k=@fake-one"), _http("https://h:80a?k=@fake-two")),
         (_http("x://h:a,b?password=p@fake-one"), _http("x://h:a,b?password=p@fake-two")),
+        (_http("https://h:80a#k=@fake-one"), _http("https://h:80a#k=@fake-two")),
+        (_http("x://h:a,b#password=p@fake-one"), _http("x://h:a,b#password=p@fake-two")),
+        (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:one#x@other.example/rpc")),
     ],
 )
 def test_config_digest_ignores_secret_bearing_parts(first: dict[str, Any], second: dict[str, Any]) -> None:
@@ -255,7 +272,6 @@ def test_config_digest_ignores_further_secret_forms(first: dict[str, Any], secon
         (_stdio("npm:package-one@1.0.0"), _stdio("npm:package-two@1.0.0")),
         (_stdio("registry:5000/one@sha256:abc"), _stdio("registry:5000/two@sha256:abc")),
         (_stdio("image:1@sha256:abc"), _stdio("other:1@sha256:abc")),
-        (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:one#x@other.example/rpc")),
     ],
     ids=[
         "no-auth",
@@ -268,7 +284,6 @@ def test_config_digest_ignores_further_secret_forms(first: dict[str, Any], secon
         "npm-unscoped",
         "image-port",
         "image-tag",
-        "url-host",
     ],
 )
 def test_config_digest_keeps_non_secret_parts(first: dict[str, Any], second: dict[str, Any]) -> None:

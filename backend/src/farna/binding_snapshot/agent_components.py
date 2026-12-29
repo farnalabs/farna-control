@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -8,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from farna.canonical_json import canonical_json_bytes
+from farna.canonical_json import CanonicalJsonError, canonical_json_bytes, utf16_canonical_json
 from farna.credential_redaction import is_sensitive_key, mask_secret_values_in_text
 from farna.db.crud.agent_version import canonical_json_text
 from farna.db.models.snapshot_agent_pin import RESOLVED_AGENT_VERSION_FIELD
@@ -30,7 +31,6 @@ _ASSIGNMENT_RE = re.compile(r"([^=:\s/]++)\s*+[=:](?!//)\s*+(?=.)", re.DOTALL)
 _PACKAGE_VERSION_RE = re.compile(r":\d++(?:\.\d++){2}")
 _VERSION_HOST_RE = re.compile(r"latest|\d++(?:\.\d++){2}")
 _URL_DELIMITER_RE = re.compile(r"[/?#]")
-_HOST_PORT_RE = re.compile(r"(?:\[[0-9A-Fa-f:.]*+\]|[^:\[\]]*+)(?::(?:\d*+|\$?\{\w++\}))?")
 _PORT_MAPPING_RE = re.compile(r"(?:\d{1,3}(?:\.\d{1,3}){3}:)?\d{1,5}:\d{1,5}(?:/(?:tcp|udp))?")
 _SCRIPT_PATH_RE = re.compile(r"[^\s:@=]++(?<=\.py|\.js|\.sh|\.ts)")
 _PACKAGE_SPEC_RE = re.compile(r"(?:@[\w.-]++/)?[\w.-]++(?:@[\w.^~*-]++)?")
@@ -75,11 +75,6 @@ def _strip_url(match: re.Match[str]) -> str:
     scheme, _, rest = match.group(0).partition("://")
     head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
     tail = rest[len(head) :]
-    host = head.rpartition("@")[2]
-    if ":" in host and not _HOST_PORT_RE.fullmatch(host) and tail.startswith("#") and "@" in tail:
-        rest = tail.partition("@")[2]
-        head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
-        tail = rest[len(head) :]
     path = tail if tail.startswith("/") else ""
     try:
         parts = urlsplit(f"{scheme}://{head.rpartition('@')[2]}{path}")
@@ -261,19 +256,16 @@ def _resolved_entries(version: Any, key: str) -> list[Mapping[str, Any]]:
     return [entry for entry in entries if isinstance(entry, Mapping)]
 
 
-def _in_utf16_key_order(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {key: _in_utf16_key_order(value[key]) for key in sorted(value, key=lambda name: name.encode("utf-16-be"))}
-    return [_in_utf16_key_order(item) for item in value] if isinstance(value, list) else value
-
-
 def _matches_resolved_digest(version: Any) -> bool:
     expected: str | None = getattr(version, "resolved_digest", None)
     if not expected:
         return True
     resolved = getattr(version, "resolved_json", None)
-    bundle_order = json.dumps(_in_utf16_key_order(resolved), ensure_ascii=False, separators=(",", ":"))
-    return any(hashlib.sha256(text.encode("utf-8")).hexdigest() == expected for text in (bundle_order, canonical_json_text(resolved)))
+    published = f"sha256:{expected}"
+    with contextlib.suppress(CanonicalJsonError):
+        if _sha256(utf16_canonical_json(resolved).encode("utf-8")) == published:
+            return True
+    return _sha256(canonical_json_text(resolved).encode("utf-8")) == published
 
 
 def _skill_records(version: Any, files: Mapping[str, str]) -> list[dict[str, Any]]:
