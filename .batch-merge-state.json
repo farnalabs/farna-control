@@ -134,6 +134,37 @@
       "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
     }
   ],
+  "failed_at": "2026-12-29T04:17:06Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 162244650151,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162244810260,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 162244650151,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162244810260,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52443738943
+  },
   "included": [
     {
       "head_ref": "renovate/major-fontsource-monorepo",
@@ -177,7 +208,7 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52439913076
   ],
@@ -213,7 +244,8 @@
   ],
   "repair_commit": "41f40e8b9e4f3d4a4bc184bf0bbb5cfd27cd7927",
   "run_id": 52443738943,
-  "updated_at": "2026-12-29T03:48:32Z",
+  "updated_at": "2026-12-29T04:17:06Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4933,
   "version": 1
 }
