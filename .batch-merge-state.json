@@ -1,7 +1,7 @@
 {
   "attempt": 4,
   "base_sha": "142197716f7d6af9fd5a205039aaafe9f3f1c250",
-  "batch_head_sha": "b799072009f029964ef7c8ae4d78e4362fb96efc",
+  "batch_head_sha": "f6945066ef8bcede1d6ca29a25fff509013bc511",
   "batch_id": "1798529431-9c6c00ed",
   "branch": "batch/1798529431-9c6c00ed",
   "checkpointed_at": "2026-12-29T07:30:57Z",
@@ -32,14 +32,150 @@
   "continuation_run_id": "edc735bf-ab0b-452b-8607-1841d9a0ebea",
   "created_at": "2026-12-29T07:30:32Z",
   "deterministic_repair": {
-    "at": "2026-12-29T09:40:44Z",
-    "attempt": 3,
-    "attempted_transforms": [],
+    "at": "2026-12-29T09:50:22Z",
+    "attempt": 4,
+    "attempted_transforms": [
+      "ruff"
+    ],
     "changed_paths": [],
-    "commands": [],
-    "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: new issues gate (SonarCloud)')",
-    "run_id": 52484354045,
+    "commands": [
+      {
+        "args": [
+          "ruff",
+          "--version"
+        ],
+        "detail": "ruff: not found",
+        "returncode": 127,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "python3",
+          "-m",
+          "ruff",
+          "--version"
+        ],
+        "detail": "/usr/local/bin/python3: No module named ruff",
+        "returncode": 1,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "--version"
+        ],
+        "detail": "uvx 0.12.21 (x86_64-unknown-linux-gnu)",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "--version"
+        ],
+        "detail": "ruff 0.15.18\nDownloading ruff (11.0MiB)\n Downloaded ruff\nInstalled 1 package in 1ms",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "check",
+          "--fix",
+          "backend/src/farna/api/mcp_tools/triggers.py",
+          "backend/src/farna/api/routes/triggers.py",
+          "backend/src/farna/core/cron_helpers.py",
+          "backend/src/farna/core/library_service/__init__.py",
+          "backend/src/farna/core/library_service/_seed_data.py",
+          "backend/src/farna/core/library_service/install.py",
+          "backend/src/farna/core/library_service/onboarding_deliver_ticket.py",
+          "backend/src/farna/core/library_service/preflight.py",
+          "backend/src/farna/core/library_service/runnability.py",
+          "backend/src/farna/core/onboarding_jobs/__init__.py",
+          "backend/src/farna/core/onboarding_jobs/branch_safety.py",
+          "backend/src/farna/core/onboarding_jobs/contracts.py",
+          "backend/src/farna/core/onboarding_jobs/deliver_ticket.py",
+          "backend/src/farna/core/onboarding_jobs/deliver_ticket_runtime.py",
+          "backend/src/farna/core/onboarding_jobs/untrusted.py",
+          "backend/src/farna/core/pipeline_engine/error_codes.py",
+          "backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py",
+          "backend/src/farna/core/trigger_engine/agent_signal.py",
+          "backend/src/farna/core/trigger_validation.py",
+          "backend/tests/architecture/test_persisted_identifier_contract.py",
+          "backend/tests/architecture/test_product_map_consistency.py",
+          "backend/tests/unit/api/test_triggers_routes_coverage.py",
+          "backend/tests/unit/core/library_service/test_install_field_spec.py",
+          "backend/tests/unit/core/library_service/test_preflight.py",
+          "backend/tests/unit/core/onboarding_jobs/test_branch_safety.py",
+          "backend/tests/unit/core/onboarding_jobs/test_contracts.py",
+          "backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py",
+          "backend/tests/unit/core/onboarding_jobs/test_deliver_ticket_runtime.py",
+          "backend/tests/unit/core/onboarding_jobs/test_untrusted.py",
+          "backend/tests/unit/cron_helpers/test_trigger_snapshot_pins.py",
+          "backend/tests/unit/db/test_pipeline_state_gate.py",
+          "backend/tests/unit/hitl_manager/test_hitl_manager.py",
+          "backend/tests/unit/library_service/test_catalogue_naming.py",
+          "backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py",
+          "backend/tests/unit/library_service/test_runnability.py",
+          "backend/tests/unit/mcp/test_trigger_crud_tools.py"
+        ],
+        "detail": "All checks passed!\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "format",
+          "backend/src/farna/api/mcp_tools/triggers.py",
+          "backend/src/farna/api/routes/triggers.py",
+          "backend/src/farna/core/cron_helpers.py",
+          "backend/src/farna/core/library_service/__init__.py",
+          "backend/src/farna/core/library_service/_seed_data.py",
+          "backend/src/farna/core/library_service/install.py",
+          "backend/src/farna/core/library_service/onboarding_deliver_ticket.py",
+          "backend/src/farna/core/library_service/preflight.py",
+          "backend/src/farna/core/library_service/runnability.py",
+          "backend/src/farna/core/onboarding_jobs/__init__.py",
+          "backend/src/farna/core/onboarding_jobs/branch_safety.py",
+          "backend/src/farna/core/onboarding_jobs/contracts.py",
+          "backend/src/farna/core/onboarding_jobs/deliver_ticket.py",
+          "backend/src/farna/core/onboarding_jobs/deliver_ticket_runtime.py",
+          "backend/src/farna/core/onboarding_jobs/untrusted.py",
+          "backend/src/farna/core/pipeline_engine/error_codes.py",
+          "backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py",
+          "backend/src/farna/core/trigger_engine/agent_signal.py",
+          "backend/src/farna/core/trigger_validation.py",
+          "backend/tests/architecture/test_persisted_identifier_contract.py",
+          "backend/tests/architecture/test_product_map_consistency.py",
+          "backend/tests/unit/api/test_triggers_routes_coverage.py",
+          "backend/tests/unit/core/library_service/test_install_field_spec.py",
+          "backend/tests/unit/core/library_service/test_preflight.py",
+          "backend/tests/unit/core/onboarding_jobs/test_branch_safety.py",
+          "backend/tests/unit/core/onboarding_jobs/test_contracts.py",
+          "backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py",
+          "backend/tests/unit/core/onboarding_jobs/test_deliver_ticket_runtime.py",
+          "backend/tests/unit/core/onboarding_jobs/test_untrusted.py",
+          "backend/tests/unit/cron_helpers/test_trigger_snapshot_pins.py",
+          "backend/tests/unit/db/test_pipeline_state_gate.py",
+          "backend/tests/unit/hitl_manager/test_hitl_manager.py",
+          "backend/tests/unit/library_service/test_catalogue_naming.py",
+          "backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py",
+          "backend/tests/unit/library_service/test_runnability.py",
+          "backend/tests/unit/mcp/test_trigger_crud_tools.py",
+          "backend/tests/unit/pipeline_engine/test_conditional_transitions_audit_events.py"
+        ],
+        "detail": "47 files left unchanged\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+        "returncode": 0,
+        "timed_out": false
+      }
+    ],
+    "outcome": "unchanged",
+    "reason": "deterministic transforms produced no changes",
+    "run_id": 52494397580,
     "status": "fallback",
     "transforms": []
   },
@@ -312,11 +448,36 @@
       "group_total": 1,
       "partial": false,
       "sha": "b799072009f029964ef7c8ae4d78e4362fb96efc"
+    },
+    {
+      "attempt": 4,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend lint",
+      "group_total": 1,
+      "partial": false,
+      "sha": "f6945066ef8bcede1d6ca29a25fff509013bc511"
     }
   ],
-  "repair_commit": "b799072009f029964ef7c8ae4d78e4362fb96efc",
+  "repair_commit": "f6945066ef8bcede1d6ca29a25fff509013bc511",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend lint"
+        ],
+        "key": "job:Validation: backend lint",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend lint"
+    ],
+    "run_id": 52494397580
+  },
   "run_id": 52494397580,
-  "updated_at": "2026-12-29T09:49:48Z",
+  "updated_at": "2026-12-29T09:54:22Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4941,
   "version": 1
