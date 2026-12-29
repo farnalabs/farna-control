@@ -1,3 +1,11 @@
+"""Canonical action descriptor for the loop guardrail seam.
+
+One descriptor is produced at the loop edge per tool event (seam, runtime,
+tool, kind, subject, bounded args, direction). Command tools are split into
+top-level, unquoted segments for per-segment rule matching; detection resolves
+regex/json_schema ``field`` paths against the descriptor payload.
+"""
+
 from __future__ import annotations
 
 import json

@@ -164,7 +164,7 @@ def validate_guardrail_request(
 ) -> None:
     """Graph-save validation for guardrail definitions (FAR-208 item 5).
 
-    Five checks.  The ``failure_behaviour`` parameter was retired from the
+    Six checks.  The ``failure_behaviour`` parameter was retired from the
     public surface in FAR-1103 chunk 5a.
 
     1. ``config_json.action`` not in ``("observe", "warn", "block", "redact")`` → reject.
@@ -174,7 +174,9 @@ def validate_guardrail_request(
        ``("input", "output", "loop")`` → reject (an unknown seam value must
        never silently bind — the engine's input-passthrough/output-strict
        split would strand it).
-    5. A ``destroy`` redaction rule with no configured deployment pepper
+    5. ``config_json.selector`` malformed, containing unknown keys, or paired
+       with a non-``loop`` interception point → reject.
+    6. A ``destroy`` redaction rule with no configured deployment pepper
        (FAR-209 Track B) → reject, mirroring the config-as-code propose path
        (``_validate_config_item``) so the graph-save authoring paths fail
        closed at authoring time too.

@@ -9,8 +9,9 @@ This module adds a Modulo-hosted tool_call-dispatch interception bridge INSIDE
 the sandbox agent loop:
 
   * each tool invocation is reported to the Modulo side BEFORE execution
-    (the sandbox-side bridge client POSTs ``{tool_name, args, direction}`` to
-    a local callback server the Modulo sandbox-agent process hosts);
+    (the sandbox-side bridge client POSTs ``{tool_name, args, direction,
+    runtime}`` to a local callback server the Modulo sandbox-agent process
+    hosts);
   * each tool result is reported BEFORE it re-enters the model context
     (``direction="after"`` with ``result_summary``).
 
@@ -176,7 +177,7 @@ class LoopInterceptOutcome:
     ``blocked`` is
     True only when the bridge client must REFUSE the call (a ``before`` block
     with ``block_on_guardrail``) — an ``after`` block is recorded but cannot
-    refuse an already-executed call.     ``masked_args`` carries the post-redaction
+    refuse an already-executed call. ``masked_args`` carries the post-redaction
     args when ``action == "redact"``. ``bridge_failed`` is True when the
     evaluation itself failed (timeout / mechanism error) and the call was
     ALLOWED (fail-open with audit).
@@ -328,17 +329,46 @@ class _EventEvaluation:
     mechanism_error: str | None
 
 
-def _guardrail_in_scope(check_def: CheckDefinition, descriptor: ActionDescriptor) -> bool:
-    if not is_loop_interception(check_def):
-        return False
-    selector = check_def.config.get("selector")
+def _selector_error(selector: Any) -> str | None:
+    if selector is None:
+        return None
     if not isinstance(selector, dict):
-        return True
+        return f"selector must be an object (got {type(selector).__name__})"
+    unknown = sorted(set(selector) - {"kind", "tool"})
+    if unknown:
+        return f"selector has unknown keys: {', '.join(unknown)}"
+    kind = selector.get("kind")
+    if kind is not None and kind not in ("command", "tool"):
+        return f"selector kind must be command|tool (got {kind!r})"
+    tool = selector.get("tool")
+    if tool is not None and (not isinstance(tool, str) or not tool):
+        return "selector tool must be a non-empty string"
+    return None
+
+
+def _loop_scope_status(check_def: CheckDefinition, descriptor: ActionDescriptor) -> str:
+    if not is_loop_interception(check_def):
+        return "out_of_scope"
+    selector = check_def.config.get("selector")
+    if _selector_error(selector) is not None:
+        return "errored"
+    if not isinstance(selector, dict):
+        return "in_scope"
     kind = selector.get("kind")
     if kind is not None and str(kind) != str(descriptor.kind):
-        return False
+        return "out_of_scope"
     tool = selector.get("tool")
-    return not (tool is not None and str(tool) != descriptor.tool)
+    if tool is not None and str(tool) != descriptor.tool:
+        return "out_of_scope"
+    return "in_scope"
+
+
+def _guardrail_in_scope(check_def: CheckDefinition, descriptor: ActionDescriptor) -> bool:
+    return _loop_scope_status(check_def, descriptor) == "in_scope"
+
+
+def _out_of_scope_reason(descriptor: ActionDescriptor) -> str:
+    return f"guardrail does not cover {descriptor.kind} tool {descriptor.tool!r}"
 
 
 async def _evaluate_definition(
@@ -381,9 +411,21 @@ async def _evaluate_event(
     results: list[CheckResult] = []
     mechanism_error: str | None = None
     for check_def in definitions:
-        if not _guardrail_in_scope(check_def, descriptor):
+        scope = _loop_scope_status(check_def, descriptor)
+        if scope == "out_of_scope":
             outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.OUT_OF_SCOPE))
-            results.append(_out_of_scope_result(check_def, f"guardrail does not cover {descriptor.kind} tool {descriptor.tool!r}"))
+            results.append(_out_of_scope_result(check_def, _out_of_scope_reason(descriptor)))
+            continue
+        if scope == "errored":
+            reason = f"malformed selector on guardrail {check_def.name!r}: {_selector_error(check_def.config.get('selector'))}"
+            _log.warning(
+                "guardrail.loop_selector_malformed",
+                extra={"guardrail": check_def.name, "reason": reason},
+            )
+            if mechanism_error is None:
+                mechanism_error = reason
+            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.ERRORED))
+            results.append(_mechanism_fail_result(check_def, reason))
             continue
         try:
             result = await _evaluate_definition(engine, check_def, descriptor, result_summary, timeout_seconds)
@@ -410,10 +452,21 @@ async def _evaluate_event(
     return _EventEvaluation(tuple(fired), tuple(outcomes), tuple(results), mechanism_error)
 
 
-def _all_errored(definitions: Sequence[CheckDefinition], reason: str) -> _EventEvaluation:
-    outcomes = tuple(GuardrailOutcomeRecord(d.id, d.name, GuardrailEventOutcome.ERRORED) for d in definitions)
-    results = tuple(_mechanism_fail_result(d, reason) for d in definitions)
-    return _EventEvaluation((), outcomes, results, reason)
+def _all_errored(
+    definitions: Sequence[CheckDefinition],
+    descriptor: ActionDescriptor,
+    reason: str,
+) -> _EventEvaluation:
+    outcomes: list[GuardrailOutcomeRecord] = []
+    results: list[CheckResult] = []
+    for check_def in definitions:
+        if _loop_scope_status(check_def, descriptor) == "out_of_scope":
+            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.OUT_OF_SCOPE))
+            results.append(_out_of_scope_result(check_def, _out_of_scope_reason(descriptor)))
+        else:
+            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.ERRORED))
+            results.append(_mechanism_fail_result(check_def, reason))
+    return _EventEvaluation((), tuple(outcomes), tuple(results), reason)
 
 
 def _redaction_policies(definitions: Sequence[CheckDefinition]) -> tuple[list[Any], str]:
@@ -459,9 +512,9 @@ async def _evaluate_within_budget(
     except asyncio.CancelledError:
         raise
     except TimeoutError:
-        return _all_errored(definitions, "latency budget exceeded")
+        return _all_errored(definitions, descriptor, "latency budget exceeded")
     except Exception as exc:
-        return _all_errored(definitions, f"bridge error: {type(exc).__name__}")
+        return _all_errored(definitions, descriptor, f"bridge error: {type(exc).__name__}")
 
 
 def _blocking_definitions(fired: Sequence[tuple[CheckDefinition, CheckResult]]) -> list[CheckDefinition]:
@@ -514,6 +567,37 @@ def _decide_outcome(
     return pass_outcome, muted_records
 
 
+LOOP_OUTCOME_AUDIT_EVENT = "guardrail.loop_outcomes"
+
+
+def _outcome_audit_record(
+    tool_name: str,
+    direction: str,
+    descriptor: ActionDescriptor,
+    evaluation: _EventEvaluation,
+    summary: GuardrailSummary,
+) -> LoopInterceptAuditRecord:
+    counts = {outcome.value: 0 for outcome in GuardrailEventOutcome}
+    for record in evaluation.outcomes:
+        counts[record.outcome.value] += 1
+    payload: dict[str, Any] = {
+        "actor": SYSTEM_ACTOR,
+        "summary": (f'Loop outcomes for tool "{tool_name}" ({direction}): {summary.bound} bound, {summary.out_of_scope} out of scope, {counts["evaluated_no_match"]} evaluated no match, {counts["evaluated_match"]} evaluated match, {summary.errored} errored'),
+        "tool": tool_name,
+        "direction": direction,
+        "descriptor_kind": str(descriptor.kind),
+        "descriptor_runtime": descriptor.runtime,
+        "bound": summary.bound,
+        "evaluated": summary.evaluated,
+        "out_of_scope": summary.out_of_scope,
+        "evaluated_no_match": counts["evaluated_no_match"],
+        "evaluated_match": counts["evaluated_match"],
+        "errored": summary.errored,
+        "skipped": summary.skipped,
+    }
+    return LoopInterceptAuditRecord(LOOP_OUTCOME_AUDIT_EVENT, payload)
+
+
 async def run_loop_interception(
     engine: CheckEngine,
     definitions: Sequence[CheckDefinition],
@@ -537,8 +621,12 @@ async def run_loop_interception(
         (``out_of_scope`` / ``evaluated_no_match`` / ``evaluated_match`` /
         ``errored``); out-of-scope rows are counted in the summary, never
         silently skipped.
-      * Audit records are summary-only (tool, guardrail, direction, reason) —
-        NEVER raw args/payloads.
+      * Audit records are summary-only (tool, guardrail, direction, reason,
+        outcome counts) — NEVER raw args/payloads. Every evaluated event emits
+        a ``guardrail.loop_outcomes`` record carrying the per-outcome counts
+        (bound / evaluated / out_of_scope / evaluated_no_match /
+        evaluated_match / errored / skipped) so ``out_of_scope`` is surfaced
+        and counted separately.
     """
     tool_name = str(event.get("tool_name") or "")
     direction: Literal["before", "after"] = "after" if event.get("direction") == "after" else "before"
@@ -578,6 +666,7 @@ async def run_loop_interception(
         config=config,
         payload=payload,
     )
+    outcome_records = [*records, _outcome_audit_record(tool_name, direction, descriptor, evaluation, summary)]
     return (
         replace(
             outcome,
@@ -585,7 +674,7 @@ async def run_loop_interception(
             guardrail_outcomes=evaluation.outcomes,
             guardrail_summary=summary,
         ),
-        records,
+        outcome_records,
     )
 
 
@@ -899,10 +988,12 @@ class LoopInterceptCallbackServer:
 
     Binds a loopback (or configured) host/port in a daemon thread. The
     sandbox-side bridge client POSTs ``{tool_name, args, direction,
-    result_summary}`` to ``/intercept``; each event is evaluated against the
-    bound guardrails and a decision ``{action, blocked, masked_args, guardrail,
-    reason}`` is returned. Audit records are persisted best-effort via
-    *audit_sink* (a callable ``(records) -> Awaitable[None]``), fail-open.
+    result_summary, runtime}`` to ``/intercept``; each event is evaluated
+    against the bound guardrails and a decision ``{action, blocked,
+    masked_args, guardrail, reason}`` is returned. Audit records (including
+    the per-event ``guardrail.loop_outcomes`` count record) are persisted
+    best-effort via *audit_sink* (a callable ``(records) -> Awaitable[None]``),
+    fail-open.
 
     The endpoint the sandbox bridge reaches must be reachable FROM the sandbox
     (in production this is the Modulo sandbox-agent process's loopback, exposed
@@ -1122,6 +1213,7 @@ __all__ = [
     "BRIDGE_ESCALATED_MARKER",
     "DEFAULT_LOOP_INTERCEPT_LATENCY_BUDGET_MS",
     "DEFAULT_LOOP_RUNTIME",
+    "LOOP_OUTCOME_AUDIT_EVENT",
     "MAX_LOOP_INTERCEPT_ARGS_BYTES",
     "BridgeEscalation",
     "GuardrailOutcomeRecord",

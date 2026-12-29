@@ -1167,3 +1167,16 @@ def test_engine_rejects_selector_on_non_loop_guardrail():
     guardrail.config["selector"] = {"kind": "command"}
     with pytest.raises(GuardrailConfigError, match="selector"):
         evaluate_guardrails(CheckEngine(), [guardrail], {"body": "value"})
+
+
+def test_block_redaction_policy_on_none_value_is_field_absent():
+    redacted, entries = apply_redaction_masks(
+        {"body": None},
+        [{"path": "body", "mode": "block"}],
+        raise_on_block=True,
+        guardrail_name="gr",
+    )
+    assert redacted == {"body": None}
+    assert len(entries) == 1
+    assert entries[0].applied is False
+    assert entries[0].reason == "field-absent"

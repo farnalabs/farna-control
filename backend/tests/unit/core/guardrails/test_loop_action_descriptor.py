@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import time
 import uuid
 
@@ -133,7 +135,7 @@ async def test_out_of_scope_and_evaluated_no_match_are_counted_separately():
     command_rule = _rule(name="command-rule", selector={"kind": "command"})
     no_match_rule = _rule(name="no-match", field="tool", pattern=r"^never_matches$", selector={"kind": "tool"})
     event = _event("webfetch", {"url": "https://example.com"})
-    outcome, _ = await run_loop_interception(CheckEngine(), [command_rule, no_match_rule], event, config=_cfg())
+    outcome, audit = await run_loop_interception(CheckEngine(), [command_rule, no_match_rule], event, config=_cfg())
     outcomes = {record.name: record.outcome for record in outcome.guardrail_outcomes}
     assert outcomes["command-rule"] is GuardrailEventOutcome.OUT_OF_SCOPE
     assert outcomes["no-match"] is GuardrailEventOutcome.EVALUATED_NO_MATCH
@@ -147,6 +149,17 @@ async def test_out_of_scope_and_evaluated_no_match_are_counted_separately():
     assert summary.errored == 0
     assert summary.skipped == 0
     assert summary.evaluated + summary.errored + summary.skipped == summary.bound
+    record = audit[-1]
+    assert record.event_type == "guardrail.loop_outcomes"
+    assert record.payload["bound"] == 2
+    assert record.payload["out_of_scope"] == 1
+    assert record.payload["evaluated_no_match"] == 1
+    assert record.payload["evaluated_match"] == 0
+    assert record.payload["errored"] == 0
+    assert record.payload["skipped"] == 0
+    assert record.payload["evaluated"] == record.payload["out_of_scope"] + record.payload["evaluated_no_match"] + record.payload["evaluated_match"]
+    assert record.payload["evaluated"] + record.payload["errored"] + record.payload["skipped"] == record.payload["bound"]
+    assert "https://example.com" not in json.dumps(record.payload)
 
 
 async def test_json_schema_field_resolves_against_descriptor_subject():
@@ -219,7 +232,8 @@ async def test_in_scope_no_match_returns_pass_with_evaluated_no_match():
     event = _event("bash", {"command": "git status"})
     outcome, audit = await run_loop_interception(CheckEngine(), [rule], event, config=_cfg())
     assert outcome.action == "pass"
-    assert not audit
+    assert audit[-1].event_type == "guardrail.loop_outcomes"
+    assert audit[-1].payload["evaluated_no_match"] == 1
     assert outcome.guardrail_outcomes[0].outcome is GuardrailEventOutcome.EVALUATED_NO_MATCH
     summary = outcome.guardrail_summary
     assert summary is not None
@@ -371,6 +385,96 @@ async def test_multiple_errored_guardrails_keep_first_reason(monkeypatch):
     monkeypatch.setattr(li, "_detect_one_bounded", _timeout)
     first = _rule(name="first", selector={"kind": "command"})
     second = _rule(name="second", selector={"kind": "command"})
+    event = _event("bash", {"command": "git push origin main"})
+    outcome, _ = await run_loop_interception(CheckEngine(), [first, second], event, config=_cfg())
+    assert outcome.bridge_failed is True
+    assert [record.outcome for record in outcome.guardrail_outcomes] == [
+        GuardrailEventOutcome.ERRORED,
+        GuardrailEventOutcome.ERRORED,
+    ]
+    summary = outcome.guardrail_summary
+    assert summary is not None
+    assert summary.errored == 2
+    assert summary.evaluated + summary.errored + summary.skipped == summary.bound
+
+
+async def test_callback_server_audit_sink_receives_loop_outcome_counts():
+    command_rule = _rule(name="command-rule", selector={"kind": "command"})
+    tool_rule = _rule(name="tool-rule", field="tool", pattern=r"^webfetch$", selector={"kind": "tool"})
+    captured: list[li.LoopInterceptAuditRecord] = []
+
+    async def _sink(records):
+        captured.extend(records)
+
+    server = li.LoopInterceptCallbackServer(CheckEngine(), [command_rule, tool_rule], _cfg(), audit_sink=_sink)
+    await server.start()
+    try:
+        decision = await server.evaluate(_event("webfetch", {"url": "https://example.com"}))
+        await asyncio.sleep(0.1)
+    finally:
+        await server.close()
+    assert decision["action"] == "block"
+    records = [record for record in captured if record.event_type == "guardrail.loop_outcomes"]
+    assert len(records) == 1
+    payload = records[0].payload
+    assert payload["bound"] == 2
+    assert payload["out_of_scope"] == 1
+    assert payload["evaluated_match"] == 1
+    assert payload["evaluated"] + payload["errored"] + payload["skipped"] == payload["bound"]
+
+
+async def test_timeout_failure_path_keeps_out_of_scope_distinct(monkeypatch):
+    async def _timeout(*_args, **_kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(li, "_evaluate_event", _timeout)
+    command_rule = _rule(name="command-rule", selector={"kind": "command"})
+    tool_rule = _rule(name="tool-rule", field="tool", pattern=r"^webfetch$", selector={"kind": "tool"})
+    event = _event("webfetch", {"url": "https://example.com"})
+    outcome, audit = await run_loop_interception(CheckEngine(), [command_rule, tool_rule], event, config=_cfg())
+    outcomes = {record.name: record.outcome for record in outcome.guardrail_outcomes}
+    assert outcomes["command-rule"] is GuardrailEventOutcome.OUT_OF_SCOPE
+    assert outcomes["tool-rule"] is GuardrailEventOutcome.ERRORED
+    summary = outcome.guardrail_summary
+    assert summary is not None
+    assert summary.bound == 2
+    assert summary.evaluated == 1
+    assert summary.out_of_scope == 1
+    assert summary.errored == 1
+    assert summary.evaluated + summary.errored + summary.skipped == summary.bound
+    record = audit[-1]
+    assert record.payload["out_of_scope"] == 1
+    assert record.payload["errored"] == 1
+
+
+async def test_malformed_selector_counts_as_errored_not_out_of_scope():
+    rule = _rule(name="bad-selector", selector={"kind": "shell"})
+    event = _event("bash", {"command": "git push origin main"})
+    outcome, audit = await run_loop_interception(CheckEngine(), [rule], event, config=_cfg())
+    assert outcome.bridge_failed is True
+    assert outcome.guardrail_outcomes[0].outcome is GuardrailEventOutcome.ERRORED
+    summary = outcome.guardrail_summary
+    assert summary is not None
+    assert summary.errored == 1
+    assert summary.out_of_scope == 0
+    assert summary.evaluated + summary.errored + summary.skipped == summary.bound
+    assert any(record.event_type == "guardrail.loop_bridge_timeout" for record in audit)
+
+
+async def test_malformed_selector_tool_counts_as_errored():
+    rule = _rule(name="bad-tool-selector", selector={"tool": "bash"})
+    rule.config["selector"] = {"tool": 42}
+    event = _event("webfetch", {"url": "https://example.com"})
+    outcome, _ = await run_loop_interception(CheckEngine(), [rule], event, config=_cfg())
+    assert outcome.bridge_failed is True
+    assert outcome.guardrail_outcomes[0].outcome is GuardrailEventOutcome.ERRORED
+
+
+async def test_malformed_selector_unknown_keys_counts_as_errored():
+    first = _rule(name="unknown-key")
+    first.config["selector"] = {"kind": "command", "extra": 1}
+    second = _rule(name="second-bad")
+    second.config["selector"] = {"kind": "shell"}
     event = _event("bash", {"command": "git push origin main"})
     outcome, _ = await run_loop_interception(CheckEngine(), [first, second], event, config=_cfg())
     assert outcome.bridge_failed is True

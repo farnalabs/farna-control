@@ -276,6 +276,7 @@ def test_split_command_segments_top_level_separators():
     assert split_command_segments("echo 'a || b'") == ["echo 'a || b'"]
     assert split_command_segments("echo `a && b`") == ["echo `a && b`"]
     assert split_command_segments("a &&") == ["a"]
+    assert split_command_segments("echo \\") == ["echo \\"]
     assert not split_command_segments("   ")
 
 
@@ -349,7 +350,7 @@ async def test_muted_block_records_evidence_without_enforcing():
     outcome, audit = await run_loop_interception(CheckEngine(), [definition], _event(), config=cfg)
     assert outcome.action == "pass"
     assert outcome.blocked is False
-    assert [record.event_type for record in audit] == ["guardrail.loop_detected"]
+    assert [record.event_type for record in audit] == ["guardrail.loop_detected", "guardrail.loop_outcomes"]
     assert audit[0].payload["guardrail"] == "muted-block"
 
 
@@ -392,7 +393,8 @@ async def test_redact_guardrail_with_no_valid_policy_passes():
     gr = _guardrail(name="bad-redact", action="redact", redaction=[])
     outcome, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     assert outcome.action == "pass"
-    assert audit == []
+    assert audit[-1].event_type == "guardrail.loop_outcomes"
+    assert audit[-1].payload["evaluated_match"] == 1
 
 
 async def test_redact_policy_that_does_not_match_passes():
@@ -402,7 +404,8 @@ async def test_redact_policy_that_does_not_match_passes():
     gr = _guardrail(name="redact-miss", action="redact", redaction=[policy.model_dump()])
     outcome, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     assert outcome.action == "pass"
-    assert audit == []
+    assert audit[-1].event_type == "guardrail.loop_outcomes"
+    assert audit[-1].payload["evaluated_match"] == 1
 
 
 async def test_block_mode_redaction_policy_blocks_before():
@@ -424,7 +427,8 @@ async def test_out_of_scope_tool_passes_without_firing():
     outcome, audit = await run_loop_interception(CheckEngine(), [command_rule], event, config=cfg)
     assert outcome.action == "pass"
     assert outcome.blocked is False
-    assert audit == []
+    assert audit[-1].event_type == "guardrail.loop_outcomes"
+    assert audit[-1].payload["out_of_scope"] == 1
     assert outcome.guardrail_outcomes == (li.GuardrailOutcomeRecord(command_rule.id, "command-rule", GuardrailEventOutcome.OUT_OF_SCOPE),)
     assert outcome.guardrail_summary is not None
     assert outcome.guardrail_summary.out_of_scope == 1
@@ -506,11 +510,12 @@ async def test_audit_payloads_never_carry_raw_values():
         assert _SECRET not in serialized
         assert "x-access-token" not in serialized
         assert record.payload["tool"] == "bash"
-        assert record.payload["guardrail"] == "block-token"
         assert record.payload["direction"] == "before"
         assert record.payload["actor"] == "system"
-        assert "blocked" in record.payload["summary"]
-        assert "block-token" in record.payload["summary"]
+    assert audit[0].payload["guardrail"] == "block-token"
+    assert "blocked" in audit[0].payload["summary"]
+    assert "block-token" in audit[0].payload["summary"]
+    assert audit[-1].event_type == "guardrail.loop_outcomes"
 
 
 async def test_redact_audit_payload_summary_only():
@@ -1211,7 +1216,8 @@ async def test_pass_when_no_guardrail_fires():
     cfg = _cfg()
     outcome, audit = await run_loop_interception(CheckEngine(), [gr], _event(), config=cfg)
     assert outcome.action == "pass"
-    assert audit == []
+    assert audit[-1].event_type == "guardrail.loop_outcomes"
+    assert audit[-1].payload["evaluated_no_match"] == 1
 
 
 # ---------------------------------------------------------------------------

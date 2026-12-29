@@ -1,3 +1,11 @@
+"""Modulo-owned runtime-adapter table for the loop action descriptor.
+
+Maps a runtime family (the text before ``@`` in ``opencode@<version>``) to a
+table of tool ids that carry a shell command. A tool id present here yields
+``kind=command`` with the named arg field as the descriptor subject; an
+unknown runtime or tool falls back to ``kind=tool`` with the verbatim tool id.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping

@@ -213,11 +213,13 @@ class GuardrailEventOutcome(StrEnum):
 class GuardrailConfig(BaseModel):
     """The ``config_json`` shape of an check_type='guardrail' definition.
 
-    ``interception_point`` is always ``"input"`` in T1 (the ingestion edge).
-    ``redaction`` is a list of static field-path policies applied by
-    redact-action guardrails. ``required_capabilities`` optionally declares a
-    conformance claim (see :func:`derive_conformance_state`); empty means no
-    conformance claim.
+    ``interception_point`` selects the seam: ``"input"`` (the run-creation
+    ingestion edge, the default), ``"output"`` (the node-output seam), or
+    ``"loop"`` (the agent-loop action-descriptor seam, optionally narrowed by
+    ``selector``). ``redaction`` is a list of static field-path policies
+    applied by redact-action guardrails. ``required_capabilities`` optionally
+    declares a conformance claim (see :func:`derive_conformance_state`);
+    empty means no conformance claim.
     """
 
     interception_point: Literal["input", "output", "loop"] = "input"
@@ -1661,6 +1663,10 @@ class GuardrailSummary:
     raw ``passed`` column): for a regex guardrail ``passed=True`` means the
     pattern MATCHED — which is a violation. ``passed`` counts clean detections
     that found NO violation; ``violated`` counts clean detections that fired.
+    ``out_of_scope`` counts bound loop guardrails whose seam/selector did not
+    cover the action descriptor; those rows count INSIDE ``evaluated`` (they
+    are clean, non-errored, non-skipped outcomes) and are excluded from
+    ``passed`` and ``violated``.
     """
 
     bound: int
@@ -1750,7 +1756,10 @@ def build_guardrail_summary(
     *bound* is ``len(definitions) + len(skipped)`` — every bound guardrail plus
     every skipped pin. Mechanism-error result rows (the
     ``_mechanism_fail_result`` detail marker) are split OUT of ``evaluated``
-    into ``errored``; ``errored`` additionally absorbs any bound guardrail that
+    into ``errored``; out-of-scope result rows (the
+    ``GUARDRAIL_OUT_OF_SCOPE_MARKER`` prefix) stay INSIDE ``evaluated`` and are
+    counted separately in ``out_of_scope``, excluded from ``passed`` and
+    ``violated``; ``errored`` additionally absorbs any bound guardrail that
     produced no clean detection (blocked pre-pass / blocked mechanism error),
     guaranteeing ``evaluated + errored + skipped == bound``.
     """

@@ -7,6 +7,8 @@ code:
   - backend/src/farna/core/guardrails/output_intercept.py
   - backend/src/farna/core/guardrails/redaction_mode.py
   - backend/src/farna/core/guardrails/config.py
+  - backend/src/farna/core/guardrails/action_descriptor.py
+  - backend/src/farna/core/guardrails/runtime_adapters.py
   - backend/src/farna/core/guardrails/loop_intercept.py
   - backend/src/farna/core/guardrails/compensation.py
   - backend/src/farna/core/guardrails/correction.py
@@ -17,6 +19,7 @@ unit-tests:
   - backend/tests/unit/core/test_guardrails_output_intercept.py
   - backend/tests/unit/core/test_guardrails_contract.py
   - backend/tests/unit/test_guardrail_loop_intercept.py
+  - backend/tests/unit/core/guardrails/test_loop_action_descriptor.py
   - backend/tests/unit/pipeline_engine/test_node_runner_residual.py
   - backend/tests/unit/test_guardrail_compensation.py
   - backend/tests/unit/test_guardrail_correction.py
@@ -137,8 +140,14 @@ compensation, and single-node self-correction. Built on the check engine
       tool-pattern list. Each bound loop guardrail gets one of four per-event
       outcomes – `out_of_scope`, `evaluated_no_match`, `evaluated_match` or
       `errored` – and the guardrail summary carries an `out_of_scope` bucket
-      with `evaluated + errored + skipped == bound`. Rows authored against the
-      removed shell globs must be re-expressed as anchored regexes (for example
+      with `evaluated + errored + skipped == bound`. Every evaluated loop
+      event emits a summary-only `guardrail.loop_outcomes` audit record
+      carrying the per-outcome counts (bound, evaluated, out_of_scope,
+      evaluated_no_match, evaluated_match, errored, skipped) so `out_of_scope`
+      is surfaced and counted separately in production; a malformed selector
+      counts as `errored`, and out-of-scope rows stay `out_of_scope` on a
+      timeout or bridge-error failure path. Rows authored against the removed
+      shell globs must be re-expressed as anchored regexes (for example
       `^git\s+push\b` on `field: subject`)
       (`backend/tests/unit/core/guardrails/test_loop_action_descriptor.py`)
       <!-- behaviour: guardrails-19 | tests: backend/tests/unit/core/guardrails/test_loop_action_descriptor.py -->

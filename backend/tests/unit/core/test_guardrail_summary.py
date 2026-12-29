@@ -17,6 +17,7 @@ import pytest
 from farna.core import guardrails as guardrails_module
 from farna.core.check_engine import CheckDefinition, CheckResult, CheckType
 from farna.core.guardrails import (
+    GUARDRAIL_OUT_OF_SCOPE_MARKER,
     GuardrailSkip,
     GuardrailSummary,
     RedactionEntry,
@@ -164,7 +165,7 @@ def test_build_summary_counts_out_of_scope_inside_evaluated_and_holds_invariant(
         node_id="",
         check_id=command_def.id,
         passed=False,
-        detail="out of scope: guardrail does not cover tool webfetch",
+        detail=f"{GUARDRAIL_OUT_OF_SCOPE_MARKER}guardrail does not cover tool webfetch",
     )
     results = [
         out_of_scope_result,
