@@ -927,7 +927,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         )
         if unsupported is not None:
             raise ProviderCapabilityUnsupportedError(
-                f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. The workspace is read-write and network control is capability-based deny/outbound only. Use Docker or E2B for read-only, selected-allowlist or git-credential-scoped controls."
+                f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. Run directories are read-write and network control is capability-based deny/outbound only. Use Docker or E2B for read-only, selected-allowlist or git-credential-scoped controls."
             )
         return None
 

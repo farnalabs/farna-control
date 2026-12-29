@@ -26,9 +26,11 @@ it; an existing folder is never recreated, emptied or overwritten on upgrade.
 
 On first allowlist read for an organisation that has never had a run directory
 block, the backend automatically adds the default folder to the
-organisation allowlist (deterministic id, labelled "Default run directory"), so it
-is selectable out of the box. Removing every entry persists (the block exists
-with an empty object), so an explicit removal is not silently undone.
+organisation allowlist (deterministic id, labelled "Default run directory"; an
+existing stored default entry still named "Default workspace" is normalised to
+the new label on read), so it is selectable out of the box. Removing every entry
+persists (the block exists with an empty object), so an explicit removal is not
+silently undone.
 
 ### Compose: host/container path mapping and ownership
 
@@ -65,9 +67,9 @@ uid/gid), and mode `2770` (setgid, no world access).
 
 | Stack | Owner uid | Group | Mode | Why |
 |---|---|---|---|---|
-| Dev stack (`docker-compose.yml`) | `10001` (`appuser`) | `1001` | `2770` | app local runner writes as owner; `runner_docker` workspaces run as `1001:1001` |
+| Dev stack (`docker-compose.yml`) | `10001` (`appuser`) | `1001` | `2770` | app local runner writes as owner; `runner_docker` sandboxes run as `1001:1001` |
 | Local dev compose (`docker-compose.local.yml`) | host user (preserved) | `1001` | `2770` | the API runs on the host and the workers in containers; both use the same `~/.farna-control/workspace` path |
-| All-in-one prod compose (`deploy/compose/docker-compose.prod.yml`) | `33` (`www-data`) | `1001` | `2770` | app runs as `www-data`; `runner_docker` workspaces run as `1001:1001` |
+| All-in-one prod compose (`deploy/compose/docker-compose.prod.yml`) | `33` (`www-data`) | `1001` | `2770` | app runs as `www-data`; `runner_docker` sandboxes run as `1001:1001` |
 
 `docker-compose.local.yml` is the exception where the API runs on the host: its
 workers mount the host's `${HOME}/.farna-control/workspace` at the SAME
@@ -202,13 +204,13 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   `/home/user` control tmpfs is private to the container run (`0700`, owned by
   the runner uid/gid), so the agent still writes its prompt/output without
   touching the selected folder. The OS-sandboxed local runner grants its
-  workspace read-write and cannot enforce a read-only mount; dispatching a
+  run directory read-write and cannot enforce a read-only mount; dispatching a
   read-only folder on a `local` profile is refused with
-  `workspace_read_only_unsupported` before any workspace is created, and the
+  `workspace_read_only_unsupported` before any sandbox is created, and the
   Runners UI disables the read-only option when no Docker engine (or capable
   local runner) is configured.
 - **Docker runner**: only the selected folder is bind-mounted at `/workspace`
-  inside the workspace container (`rw`, or `ro`). `FARNA_CONTROL_WORKSPACE_DIR=/workspace`
+  inside the sandbox container (`rw`, or `ro`). `FARNA_CONTROL_WORKSPACE_DIR=/workspace`
   is exported in the container and the working directory is `/workspace`. No
   host root or sibling folder is mounted; `/home/user` is the container's
   private per-run control tmpfs, never a bind mount. A cwd-relative
@@ -303,7 +305,7 @@ Adding/removing entries writes `runner_workspace_folder_added` /
 `runner_workspace_folder_removed` audit events carrying the folder id (the
 audit `resource_id`), display name and flags — never a host path. A dispatch
 that selects a folder writes `runner_workspace_mounted` (only after the
-workspace was successfully created) or `runner_workspace_mount_refused` with
+sandbox was successfully created) or `runner_workspace_mount_refused` with
 the folder id, default / read-only flags, provider type, outcome code and
 run/node/profile identifiers — never a host path or path-bearing exception
 text. A refusal raised before a run/node exists (the unsupported-provider

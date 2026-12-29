@@ -831,7 +831,7 @@ describe('EnvironmentProfileForm — BYO image path and digest pinning (FAR-1779
   })
 })
 
-describe('EnvironmentProfileForm — workspace folder selector', () => {
+describe('EnvironmentProfileForm — run directory selector', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -936,7 +936,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     expect(wrapper.find('[data-testid="workspace-folder-selected"]').text()).toContain('Project folder')
   })
 
-  it('edit: preserves stored config keys and the selected workspace folder on local save', async () => {
+  it('edit: preserves stored config keys and the selected run directory on local save', async () => {
     putMock.mockResolvedValue(fullProfile({ provider_type: 'local' }))
     const wrapper = await mountEditProfile({
       provider_type: 'local',

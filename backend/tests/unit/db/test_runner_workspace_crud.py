@@ -183,6 +183,39 @@ def test_parse_non_mapping_settings_is_absent() -> None:
     assert not folders
 
 
+async def test_list_normalises_legacy_default_folder_name_for_existing_entry(maker: async_sessionmaker[AsyncSession]) -> None:
+    legacy_default_id = uuid.uuid4()
+    custom_id = uuid.uuid4()
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG)
+        org = (await session.execute(select(Organisation).where(Organisation.id == _ORG))).scalar_one()
+        org.settings_json = {
+            RUNNER_WORKSPACE_FOLDERS_KEY: {
+                str(legacy_default_id): {
+                    "name": "Default workspace",
+                    "path": "/srv/legacy-default",
+                    "read_only": False,
+                    "is_default": True,
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                },
+                str(custom_id): {
+                    "name": "Default workspace",
+                    "path": "/srv/custom",
+                    "read_only": False,
+                    "is_default": False,
+                    "created_at": "2026-01-02T00:00:00+00:00",
+                },
+            }
+        }
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG)
+        folders = await list_runner_workspace_folders(session, _ORG)
+    by_id = {folder.id: folder for folder in folders}
+    assert by_id[legacy_default_id].name == "Default run directory"
+    assert by_id[legacy_default_id].is_default is True
+    assert by_id[custom_id].name == "Default workspace"
+
+
 async def test_revalidate_selected_folder_refuses_missing_directory(maker: async_sessionmaker[AsyncSession], tmp_path: Path) -> None:
     folder = tmp_path / "gone-soon"
     folder.mkdir()
