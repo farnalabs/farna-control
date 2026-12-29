@@ -196,7 +196,7 @@ async def test_resolve_priority_raises_when_parent_row_is_missing() -> None:
 
     with pytest.raises(QueuePriorityError, match=r"parent run .* was not found"):
         await _resolve_run_queue_priority(
-            _ResolveSession(None),  # type: ignore[arg-type]
+            cast(AsyncSession, _ResolveSession(None)),
             org_id=_ORG,
             pipeline_id=_PIPELINE,
             parent_run_id=uuid.uuid4(),
@@ -210,7 +210,7 @@ async def test_resolve_priority_defaults_when_pipeline_row_is_missing(caplog: py
 
     caplog.set_level("WARNING")
     result = await _resolve_run_queue_priority(
-        _ResolveSession(None),  # type: ignore[arg-type]
+        cast(AsyncSession, _ResolveSession(None)),
         org_id=_ORG,
         pipeline_id=_PIPELINE,
         parent_run_id=None,
@@ -228,7 +228,7 @@ async def test_resolve_priority_rejects_invalid_stored_pipeline_priority() -> No
     row = type("Row", (), {"id": pipeline_id, "queue_priority": 10})()
     with pytest.raises(QueuePriorityError, match="pipeline"):
         await _resolve_run_queue_priority(
-            _ResolveSession(row),  # type: ignore[arg-type]
+            cast(AsyncSession, _ResolveSession(row)),
             org_id=_ORG,
             pipeline_id=pipeline_id,
             parent_run_id=None,

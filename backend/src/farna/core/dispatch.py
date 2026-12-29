@@ -336,9 +336,6 @@ async def _higher_priority_queue_ahead(
     )
     target_all = getattr(target_result, "all", None)
     target_rows = target_all() if callable(target_all) else None
-    # A result without ``.all()`` / a non-list result is a synthetic session
-    # double with no rows to compare; a real driver returns a list, so the
-    # guard is simply not triggered.
     if not isinstance(target_rows, list) or not target_rows:
         return None
     target_id, target_priority, target_created_at = target_rows[0]
@@ -1037,10 +1034,7 @@ async def dispatch_run(
             if await _slot_saturated(session, rid):
                 _log.info("dispatch_run: run %s slot-saturated (no enqueue)", rid)
                 return ("deferred", None)
-            # FAR-3739 leapfrog guard: a new run never jumps ahead of a
-            # better-key capacity-queued row whose pipeline has free capacity.
-            # resume_run is exempt because it continues an already admitted run.
-            if job_type != "resume_run":
+            if job_type != "resume_run" and getattr(run, "status", None) == "pending":
                 ahead_run_id = await _higher_priority_queue_ahead(session, rid, oid)
                 if ahead_run_id is not None:
                     await _park_behind_higher_priority(session, rid, run, ahead_run_id)

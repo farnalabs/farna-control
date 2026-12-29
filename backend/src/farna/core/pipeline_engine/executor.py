@@ -221,7 +221,6 @@ from farna.db.models.run_attempt import ATTEMPT_TERMINAL_REASON_RESET  # noqa: F
 from farna.db.rls import set_rls_execution_context, set_rls_org  # noqa: F401
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, is_lock_abort, sqlstate_of  # noqa: F401
 from farna.otel_bridge import LangGraphOtelBridge, trace_id_for_thread  # noqa: F401
-from farna.queue_priority import read_run_queue_priority  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Module-level helpers, value objects and private exceptions extracted into the

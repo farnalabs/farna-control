@@ -10637,8 +10637,6 @@ def _reconcile_row_candidate_page(
     ).where(
         Run.organisation_id == org_id,
         Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
-        # FAR-3739: admission predicates live in the candidate-page WHERE so a
-        # row that cannot be re-dispatched never consumes a page slot.
         re_dispatch_predicate,
         capacity_admissible,
     )
@@ -11164,9 +11162,6 @@ async def _reconcile_org(
                 age_gate_run_ids,
                 _mark,
             )
-            # FAR-3739: expire queue-timed-out rows FIRST, in this transaction,
-            # before row selection, so a reconcile tick can never dispatch a
-            # pending capacity row past its pipeline's queue_timeout.
             _mark("queue_expire")
             expired_queue_ids = await expire_timed_out_queue_runs(session, org_id)
             if expired_queue_ids:

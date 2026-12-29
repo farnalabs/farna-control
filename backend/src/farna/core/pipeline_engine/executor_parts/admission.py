@@ -40,6 +40,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.sqlstates import DEADLOCK_DETECTED_SQLSTATE
+from farna.queue_priority import read_run_queue_priority
 
 from .support import (
     AdmissionLockTimeoutError,
@@ -923,9 +924,7 @@ class AdmissionMixin(_ExecutorHost):
                 # the API layer, which is exactly why the serializer lives here
                 # in core and serves both layers.
                 **_ref("run_provenance_fields")(running_run),
-                # FAR-3739: the run's resolved queue_priority snapshot rides the
-                # run_started audit payload alongside provenance.
-                "queue_priority": _ref("read_run_queue_priority")(running_run),
+                "queue_priority": read_run_queue_priority(running_run),
                 "summary": _ref("compose_run_started_summary")(
                     pipeline_name,
                     pipeline_id,

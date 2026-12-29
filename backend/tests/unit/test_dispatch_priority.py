@@ -7,6 +7,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -199,7 +200,7 @@ class _FailOnUseSession:
 )
 async def test_parking_helper_noops_when_run_is_not_pending(run: object) -> None:
     result = await dispatch._park_behind_higher_priority(
-        _FailOnUseSession(),  # type: ignore[arg-type]
+        cast(AsyncSession, _FailOnUseSession()),
         uuid.uuid4(),
         run,
         uuid.uuid4(),

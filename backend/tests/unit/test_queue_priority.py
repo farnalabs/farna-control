@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.queue_priority import (
     QUEUE_PRIORITY_DEFAULT,
@@ -117,7 +118,7 @@ async def test_pipeline_update_rejects_invalid_queue_priority() -> None:
     pipeline = SimpleNamespace(id=uuid.uuid4())
     with patch("farna.db.crud.pipeline.get_pipeline", new=AsyncMock(return_value=pipeline)), pytest.raises(QueuePriorityError, match="queue_priority"):
         await update_pipeline(
-            object(),  # type: ignore[arg-type]
+            cast(AsyncSession, object()),
             pipeline.id,
             {"queue_priority": 10},
         )

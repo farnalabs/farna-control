@@ -53,7 +53,7 @@ from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
 from farna.db.pipeline_ownership import restamp_pipeline_children
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
-from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, validate_queue_priority
+from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, read_pipeline_queue_priority, validate_queue_priority
 from farna.settings import get_settings
 from farna.util import sanitise_log_value as _sanitise_log_value
 
@@ -1664,11 +1664,7 @@ async def _read_clone_source_snapshot(
                 visibility=source.visibility,
                 owner_team_id=source.owner_team_id,
                 max_concurrent_runs=source.max_concurrent_runs,
-                queue_priority=validate_queue_priority(
-                    getattr(source, "queue_priority", QUEUE_PRIORITY_DEFAULT),
-                    field="queue_priority",
-                    pipeline_id=pipeline_id,
-                ),
+                queue_priority=read_pipeline_queue_priority(source),
                 lock_wait_timeout_seconds=source.lock_wait_timeout_seconds,
                 node_timeout_seconds=source.node_timeout_seconds,
                 config_json=copy.deepcopy(source_config) if source_config is not None else {},

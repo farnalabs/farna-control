@@ -2624,9 +2624,8 @@ async def create_run(
         pipeline_id=pipeline_id,
         trigger_type=trigger_type,
     )
-    # FAR-3739: snapshot the queue priority ONCE here so every create_run caller
-    # (all 17+) resolves it consistently. A child inherits its parent run's
-    # value; every other run copies its pipeline row's value.
+    # Resolve the queue priority once at creation so child runs inherit the
+    # parent's stored value and every other run copies its pipeline's value.
     queue_priority = await _resolve_run_queue_priority(
         session,
         org_id=org_id,
@@ -3041,10 +3040,6 @@ async def _resolve_run_queue_priority(
         return validate_queue_priority(parent_row.queue_priority, field="queue_priority", run_id=parent_row.id)
     pipeline_row = (await session.execute(select(Pipeline.id, Pipeline.queue_priority).where(Pipeline.id == pipeline_id, Pipeline.organisation_id == org_id))).one_or_none()
     if pipeline_row is None:
-        # ``create_run`` already tolerates an absent pipeline row (the state
-        # gate logs ``create_run.pipeline_row_absent`` and leaves existence to
-        # the FK); preserve that contract with the documented default and a
-        # loud log, never a silent substitute.
         _log.warning(
             "create_run.queue_priority_pipeline_absent pipeline=%s run=%s",
             pipeline_id,

@@ -419,12 +419,11 @@ class TestReconcileRowKeysetPagination:
         finally:
             await db.engine.dispose()
 
-    async def test_higher_priority_row_inserted_between_ticks_is_not_skipped_or_duplicated(self) -> None:
-        db = await _seed_backlog(1)
+    async def test_higher_priority_row_inserted_between_ticks_is_reached_without_duplicates(self) -> None:
+        db = await _seed_backlog(2)
         try:
             redis = _FakeRedis()
             with patch.object(ch, "_reconcile_capacity_marker_exclusion", lambda _seconds: true()):
-                cursor = await ch._read_reconcile_row_cursor(redis, db.org_id)
                 async with db.factory() as session:
                     first = await ch._fetch_reconcile_org_rows(
                         session,
@@ -433,9 +432,10 @@ class TestReconcileRowKeysetPagination:
                         _tuning(),
                         1,
                         lambda _detail: None,
-                        cursor,
+                        None,
                     )
-                assert [row.id for row in first.rows] == db.seeded_ids
+                assert [row.id for row in first.rows] == db.seeded_ids[:1]
+                assert first.next_cursor is not None
                 await ch._write_reconcile_row_cursor(redis, db.org_id, first.next_cursor)
 
                 inserted_id = uuid.uuid4()
@@ -449,17 +449,18 @@ class TestReconcileRowKeysetPagination:
                                 "pipeline_id": uuid.uuid4(),
                                 "snapshot_id": uuid.uuid4(),
                                 "trigger_type": "manual",
-                                "run_number": 2,
-                                "input_hash": f"{2:064d}",
+                                "run_number": 3,
+                                "input_hash": f"{3:064d}",
                                 "langgraph_thread_id": "thread-urgent",
                                 "status": "pending",
                                 "queue_priority": 0,
-                                "created_at": datetime(2026, 1, 1, 0, 1, tzinfo=UTC),
+                                "created_at": datetime(2026, 1, 1, 0, 2, tzinfo=UTC),
                             }
                         ],
                     )
 
                 cursor = await ch._read_reconcile_row_cursor(redis, db.org_id)
+                assert cursor is not None
                 async with db.factory() as session:
                     second = await ch._fetch_reconcile_org_rows(
                         session,
@@ -470,9 +471,23 @@ class TestReconcileRowKeysetPagination:
                         lambda _detail: None,
                         cursor,
                     )
-                reached = [row.id for row in first.rows] + [row.id for row in second.rows]
-                assert reached == [db.seeded_ids[0], inserted_id]
-                assert len(set(reached)) == 2
+                assert [row.id for row in second.rows] == db.seeded_ids[1:]
+                assert second.next_cursor is None
+                await ch._write_reconcile_row_cursor(redis, db.org_id, second.next_cursor)
+
+                async with db.factory() as session:
+                    wrapped = await ch._fetch_reconcile_org_rows(
+                        session,
+                        db.org_id,
+                        Run.status == "pending",
+                        _tuning(),
+                        1,
+                        lambda _detail: None,
+                        None,
+                    )
+                reached = [row.id for row in first.rows] + [row.id for row in second.rows] + [row.id for row in wrapped.rows]
+                assert reached == [db.seeded_ids[0], db.seeded_ids[1], inserted_id]
+                assert len(set(reached)) == 3
         finally:
             await db.engine.dispose()
 
