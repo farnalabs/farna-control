@@ -45,6 +45,8 @@ _ANY_CREDENTIAL_AUTH_MARKERS = frozenset(
         "deny_break_glass_mint_any_credential",
         "get_current_tenant_user_or_api_key",
         "get_current_user_or_api_key",
+        "_require_system_admin_any_credential",
+        "_require_internal_lifecycle_map_access",
     }
 )
 _ROUTE_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "trace", "api_route", "websocket"})
@@ -363,7 +365,8 @@ def test_no_api_module_imports_the_raw_credential_scope_setter() -> None:
 
 
 def test_any_credential_markers_remain_defined_in_the_dependency_modules() -> None:
-    source = "\n".join((_SRC_DIR / relative).read_text(encoding="utf-8") for relative in ("auth/dependencies.py", "api/dependencies.py"))
+    paths = [*(_SRC_DIR / relative for relative in ("auth/dependencies.py", "api/dependencies.py")), *sorted((_SRC_DIR / "api" / "routes").glob("*.py"))]
+    source = "\n".join(path.read_text(encoding="utf-8") for path in paths)
     missing = sorted(marker for marker in _ANY_CREDENTIAL_AUTH_MARKERS if f"def {marker}" not in source and f"{marker} =" not in source)
     assert not missing, f"any-credential markers missing from dependencies: {missing}"
 

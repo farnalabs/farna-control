@@ -1228,9 +1228,11 @@ def _ctx_authenticated_principal(org_id: uuid.UUID, *, require_account: bool = T
         account_id=account_id,
         org_role=_ctx_role_val() or "",
         via_api_key=_ctx_auth_type.get(None) == "api_key",
+        key_grants=_ctx_key_grants.get(None),
         key_scope=_ctx_key_scope.get(None),
         team_id=_ctx_team_id_val(),
         run_scoped_key=_ctx_key_run_scoped.get(),
+        principal_kind=_ctx_principal_kind.get(None),
     )
 
 
