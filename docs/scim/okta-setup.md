@@ -22,7 +22,7 @@ been observed yet.
 
 - A self-hosted Farna Control install reachable at a stable HTTPS URL through
   the shipped front door. The [acceptance contract](acceptance-contract.md)
-  records PostgreSQL 16 and a recorded build SHA as part of the environment.
+  records PostgreSQL 17.11 and a recorded build SHA as part of the environment.
 - SCIM enabled with a strong token and an explicit target organisation:
 
   ```text
@@ -99,8 +99,10 @@ Group and enterprise user extension schemas; `/ResourceTypes` lists User
 - Every SCIM request carries `Authorization: Bearer <token>`. The token is the
   shared `FARNA_CONTROL_SCIM_TOKEN`, shared by all Okta operations on this
   install.
-- The token is boot-only. Rotating it is an environment change plus a restart
-  of every process; an admin UI runtime-config override is rejected. See
+- The token is hot-reloadable through the admin runtime-config API or UI: a
+  strong override rotates it without a restart (new token accepted, old refused)
+  and clearing reverts to the boot-time environment token. Update the
+  environment value too for a permanent rotation. See
   [provisioning.md](provisioning.md) and
   [`docs/configuration-reference.md`](../configuration-reference.md).
 - A missing or invalid token returns `401` with `WWW-Authenticate: Bearer` and

@@ -902,8 +902,8 @@ default. While off, its router is not mounted: the `/scim/v2/...` routes do not
 exist and the paths are absent from `/openapi.json`. Every shipped front door
 (this bundle's nginx, the Fly and Helm front doors, and the Caddy configuration)
 now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
-with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
-answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
+with a dedicated SCIM rate-limit zone and a 2 MB body cap (both paths proxy to
+the backend and answer SCIM JSON, never a redirect or the SPA), but the
 router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
 still not offered in a normal deployment. On the native single-port installer
 the SPA fallback also excludes the `/scim` path space (a first path segment
@@ -924,7 +924,7 @@ capability status and deliberate non-goals.
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_SCIM_ENABLED` | No | `false` | Mount the SCIM 2.0 router. Explicit opt-in; when false the `/scim/v2/...` routes and OpenAPI paths do not exist. |
-| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Boot-only:** an admin runtime-config override is rejected, and rotating it is an environment change plus a restart. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
+| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Hot-reloadable:** an admin runtime-config override is validated against the same entropy bar and rotates the token without a restart (new token accepted, old refused); clearing the override reverts to the boot-time value. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
@@ -934,13 +934,18 @@ capability status and deliberate non-goals.
 
 ### Rotating the SCIM token
 
-The SCIM bearer is boot-only secret material, not a hot-reloadable setting. It
-is read from the process environment at start and never from the runtime-config
-store, so an override set through the admin UI has no effect and is rejected
-with a `boot-only` reason. To rotate it — for example after a leak — set the new
-`FARNA_CONTROL_SCIM_TOKEN` in the environment and restart every process. A
-restart deliberately cannot resurrect the previous value: there is no in-memory
-override to lose and no fallback to the boot-time value.
+The SCIM bearer is hot-reloadable secret material. It is seeded from the process
+environment and read through the runtime-config store, so an override set
+through the admin runtime-config API or UI takes effect immediately on the
+handling process: the new token is accepted and the previous token is refused
+without a restart. The admin route validates an override against the same
+strength bar as startup and never echoes a rejected candidate secret. To rotate
+it — for example after a leak — set a strong `FARNA_CONTROL_SCIM_TOKEN` override
+(and update the environment value for a permanent change); clearing the override
+reverts to the boot-time token, so a rotated-away token is only permanently
+retired once the environment no longer holds it. A multi-process deployment
+applies an override per process as usual for runtime-config values, and a
+restart rolls the environment value out to every process.
 
 The value must be at least 32 characters and pass a basic entropy check (not a
 single repeated character, a short repeated block, or a long sequential run).
@@ -1011,7 +1016,11 @@ unsupported.
 Authentication and plan gates are SCIM errors: missing or invalid token `401`;
 `FARNA_CONTROL_SCIM_TOKEN` unset `501`; missing or malformed
 `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` `500`; a plan without the `scim` feature
-`402`.
+`402`. Every authenticated SCIM response with status `400` or above is audited
+with the request's `request_id` (also returned as `X-Request-ID`): an existing
+resource-specific event is reused, otherwise one `scim_request_rejected` event
+records the status for an unknown path, wrong method, malformed body or refusal
+with no resource target.
 
 ### SCIM lifecycle, `externalId` and supported attributes
 
@@ -1055,8 +1064,11 @@ case-insensitive on writes (RFC 7643 section 2.1): create, replace and PATCH
 accept mixed-case attribute keys — including nested `name` and `emails` entry
 keys, extension objects and their attributes, and `members` entry keys — and
 persist and render canonical attribute-name case while attribute values keep
-their supplied case. Pagination uses 1-based `startIndex` and `count` bounded 1
-to 100 (default 20), with exact `totalResults`.
+their supplied case. Pagination uses 1-based `startIndex` (values below 1 are
+normalized to 1) and `count` clamped to 0 through 100 (default 20; zero or
+negative returns an empty page), with exact `totalResults`. Supplying `sortBy`
+or `sortOrder` is rejected `400 invalidValue`; `If-Match` or `If-None-Match` is
+rejected `412`.
 
 Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
 `middleName`, `familyName`), `displayName`, `active`, `emails` (`value`, `type`,
@@ -1075,7 +1087,8 @@ membership is created with the role `viewer`.
 ### SCIM non-goals and supported-subset boundary
 
 Not supported and advertised as such in `ServiceProviderConfig`: bulk
-(`/Bulk`), sorting, ETag and conditional requests (`If-Match`/`If-None-Match`,
+(`/Bulk`), sorting (supplied sorting parameters return `400 invalidValue`), ETag
+and conditional requests (`If-Match`/`If-None-Match` return `412`, no
 `meta.version`), `/Me`, `POST /.search`, password change, and per-tenant tokens.
 
 The four supported-subset gaps previously recorded for SCIM are closed:

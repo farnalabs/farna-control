@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,6 +21,7 @@ import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from starlette.responses import Response
 
 from farna.auth.jwt import CLIENT_KIND_PROGRAMMATIC, TenantPrincipal
 from farna.core import audit_coverage
@@ -72,6 +73,45 @@ class TestAppendMachineAuditEvent:
         assert payload["outcome"] == "success"
         assert "actor" not in payload
 
+    async def test_carries_the_request_correlation_id(self) -> None:
+        """FAR-3661: the audit row request_id is the request's correlation id."""
+        request = _request()
+        request.state.request_id = "rid-machine-123"
+        session = AsyncMock()
+        with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock()) as append:
+            await append_machine_audit_event(
+                session,
+                request=request,
+                organisation_id=_ORG_ID,
+                event_type="scim_user_created",
+                resource_type="scim_user",
+                resource_id=_RESOURCE_ID,
+                channel="scim",
+            )
+        assert append.call_args.kwargs["request_id"] == "rid-machine-123"
+
+    async def test_refusal_outcome_and_extra_payload_are_recorded(self) -> None:
+        """FAR-3661: the same helper records a refused request's error outcome."""
+        request = _request()
+        request.state.request_id = "rid-refusal-9"
+        session = AsyncMock()
+        with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock()) as append:
+            await append_machine_audit_event(
+                session,
+                request=request,
+                organisation_id=_ORG_ID,
+                event_type="scim_request_rejected",
+                resource_type="scim_resource",
+                resource_id=None,
+                channel="scim",
+                outcome="error",
+                extra_payload={"status": "404"},
+            )
+        kwargs = append.call_args.kwargs
+        assert kwargs["payload_json"]["outcome"] == "error"
+        assert kwargs["payload_json"]["status"] == "404"
+        assert kwargs["request_id"] == "rid-refusal-9"
+
 
 class TestAuditedSuccessEventInline:
     def _machine_principal(self):
@@ -88,6 +128,12 @@ class TestAuditedSuccessEventInline:
 
     def _client(self, *, handler_raises: bool) -> tuple[TestClient, AsyncMock]:
         app = FastAPI()
+
+        @app.middleware("http")
+        async def _correlation(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+            request.state.request_id = "rid-audited-77"
+            return await call_next(request)
+
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
 
         async def _session() -> AsyncGenerator[AsyncMock, None]:
@@ -139,6 +185,7 @@ class TestAuditedSuccessEventInline:
         kwargs = append.call_args.kwargs
         assert kwargs["actor_user_id"] is None
         assert kwargs["resource_id"] == _RESOURCE_ID
+        assert kwargs["request_id"] == "rid-audited-77"
         payload = kwargs["payload_json"]
         assert payload["outcome"] == "error"
         assert payload["principal_kind"] == KIND_MACHINE

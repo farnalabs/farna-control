@@ -167,6 +167,7 @@ from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.routes.workspace_rules import router as workspace_rules_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
+from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
 from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware
 from farna.auth.sso import SsoCallbackError
 from farna.core import boot_timing
@@ -1536,6 +1537,11 @@ app.add_middleware(StrictQueryParameterMiddleware)
 # innermost-first: NUL guard, strict query parameters, authentication, then
 # correlation id.
 app.add_middleware(AuthenticationOrderMiddleware)
+# Audit refused/unknown SCIM requests that never reach a route dependency
+# (unknown path, 405, pre-dependency validation). Registered
+# before CorrelationIdMiddleware so it sits INSIDE the correlation id (whose
+# request_id it records) and outside the route/exception layers.
+app.add_middleware(ScimRefusalAuditMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]

@@ -1,14 +1,15 @@
-"""SCIM 2.0 auth — Bearer token from FARNA_CONTROL_SCIM_TOKEN env var.
+"""SCIM 2.0 auth — Bearer token from FARNA_CONTROL_SCIM_TOKEN.
 
 Separate from the JWT-based auth used by the main API. The SCIM token is a
-shared secret configured via environment variable. It is BOOT-ONLY:
-there is deliberately no runtime-config override, because an in-memory override
-would be lost on restart and the boot-time (possibly leaked) value would
-return — rotation is the environment plus a restart. The value read here has
-already cleared the minimum strength bar in the boot guard
-(``farna.settings.validate_scim_boot_config``, called from the
-``farna.api.main`` lifespan before the application serves requests), so an enabled
-surface never serves a weak token.
+shared secret configured via environment variable and overridable at runtime
+through the authenticated runtime-configuration surface: the effective token is
+resolved per request (runtime override wins over the boot-time Settings value)
+so a rotation takes effect immediately, without a restart, and the old token is
+refused immediately. The boot-time value still clears the minimum strength bar
+in the boot guard (``farna.settings.validate_scim_boot_config``,
+called from the ``farna.api.main`` lifespan before the application serves
+requests), and a runtime override is held to the same strength check by the
+admin runtime-config route, so an enabled surface never serves a weak token.
 SCIM operates on the organisation named explicitly by
 FARNA_CONTROL_SCIM_DEFAULT_ORG_ID and on no other: when SCIM is enabled without
 that setting the request fails closed rather than guessing (FAR-2956). The whole
@@ -57,10 +58,10 @@ def get_scim_principal(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # FAR-3233: the token is boot-only, so the Settings value IS the effective
-    # value — there is no runtime override to layer on top. Reading the store
-    # here is what made a rotation through the admin UI evaporate on restart.
-    scim_token = settings.scim_token
+    # The token is resolved per request so a runtime-config rotation takes
+    # effect immediately without a restart. The
+    # boot-time Settings value is the fallback; the runtime override wins.
+    scim_token = override_or("FARNA_CONTROL_SCIM_TOKEN", settings.scim_token)
     if not scim_token:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,

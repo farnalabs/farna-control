@@ -229,6 +229,21 @@ class TestRuntimeConfigRoute:
         resp = admin_client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_MAX_LOCAL_CONCURRENCY": "5"}})
         assert resp.status_code == 200
 
+    def test_put_strong_scim_token_override_returns_200(self, admin_client: TestClient) -> None:
+        """FAR-3661 (AC11 point 5): a strong token rotation is accepted at runtime."""
+        rotated = "scim-rotated-7d41c9a2f0b84e63a15c7d90e2b64f18"
+        resp = admin_client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_SCIM_TOKEN": rotated}})
+        assert resp.status_code == 200, resp.text
+        assert get_runtime_config_store().get_override("FARNA_CONTROL_SCIM_TOKEN") == rotated
+
+    @pytest.mark.parametrize("weak", ["short", "z" * 40, "abcdefghijklmnopqrstuvwxyz012345"])
+    def test_put_weak_scim_token_override_returns_400(self, admin_client: TestClient, weak: str) -> None:
+        resp = admin_client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_SCIM_TOKEN": weak}})
+        assert resp.status_code == 400, resp.text
+        assert "Invalid SCIM token" in resp.json()["detail"]
+        assert weak not in resp.json()["detail"]
+        assert get_runtime_config_store().get_override("FARNA_CONTROL_SCIM_TOKEN") is None
+
     def test_put_hot_key_runs_apply_hook(self, admin_client: TestClient) -> None:
         """FARNA_CONTROL_LOG_LEVEL override is applied to the root logger immediately."""
         import logging

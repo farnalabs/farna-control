@@ -878,7 +878,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         self._max_requests = resolved.scim_rate_limit_requests
         self._window_s = resolved.scim_rate_limit_window_seconds
         self._bypass_token = resolved.ratelimit_bypass_token
-        self._valid_token = resolved.scim_token
+        self._boot_scim_token = resolved.scim_token
         self._registry = registry or _create_registry(resolved)
         if isinstance(self._registry, _NoopRateLimiter):
             # The shared request ceiling needs Redis, exactly like the auth
@@ -946,10 +946,15 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         return None
 
     def _presented_token_is_valid(self, presented_token: str | None) -> bool:
-        """Whether *presented_token* is the configured SCIM bearer, in constant time."""
-        if not presented_token or not self._valid_token:
+        """Whether *presented_token* is the configured SCIM bearer, in constant time.
+
+        The effective token is resolved per request so a runtime-config
+        rotation takes effect immediately; the boot token is the fallback.
+        """
+        valid_token = override_or("FARNA_CONTROL_SCIM_TOKEN", self._boot_scim_token)
+        if not presented_token or not valid_token:
             return False
-        return hmac.compare_digest(presented_token.encode("utf-8"), self._valid_token.encode("utf-8"))
+        return hmac.compare_digest(presented_token.encode("utf-8"), valid_token.encode("utf-8"))
 
     def _is_limited_request(self, request: Request) -> bool:
         if not self._enabled or not _is_scim_path(request.url.path):

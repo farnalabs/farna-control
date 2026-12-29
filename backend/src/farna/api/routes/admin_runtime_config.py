@@ -20,6 +20,7 @@ from farna.core.runtime_config.store import (
     RuntimeConfigStore,
     get_runtime_config_store,
 )
+from farna.settings import SCIM_TOKEN_MIN_LENGTH, scim_token_weakness
 from farna.util import sanitise_log_value as _sanitise_log_value
 
 # WARNING: system.config.manage is currently ONLY assignable to is_system_admin
@@ -89,6 +90,14 @@ def _validate_override_value(key: str, value: str) -> None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Override value for '{key}' must be at least 1, got {value!r}",
+            )
+    if key == "FARNA_CONTROL_SCIM_TOKEN":
+        weakness = scim_token_weakness(value)
+        if weakness is not None:
+            # Never echo the candidate secret; the weakness text names the bar.
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(f"Invalid SCIM token for '{key}': {weakness}. Generate at least {SCIM_TOKEN_MIN_LENGTH} random characters and set it again."),
             )
 
 

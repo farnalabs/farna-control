@@ -13,11 +13,12 @@ What it asserts, per shipped front door:
 * nginx - exactly one ``location ^~ /scim/`` block (a ``^~`` PREFIX location,
   so neither the ``location /`` SPA catch-all nor the static-extension regex can
   capture a SCIM path), with:
-    - an exact ``location = /scim`` block that redirects the bare path (no
-      trailing slash, which a ``^~ /scim/`` prefix does NOT match) into the
-      ``/scim/`` prefix so it cannot fall through to the SPA either, with
-      ``absolute_redirect off;`` when it redirects so the Location stays
-      relative and preserves the client's scheme, host and port (FAR-3493),
+    - an exact ``location = /scim`` block that proxies the bare path (no
+      trailing slash, which a ``^~ /scim/`` prefix does NOT match) to the API so
+      it answers SCIM JSON instead of falling through to the SPA; a legacy
+      redirect into ``/scim/`` is also accepted but must set
+      ``absolute_redirect off;`` so the Location preserves the client's scheme,
+      host and port (FAR-3493),
     - an explicit ``client_max_body_size`` (its own cap, not an inherited one),
     - ``limit_req zone=scim`` backed by a file-level
       ``limit_req_zone ... zone=scim:`` (its own bucket, never ``/api``'s),
@@ -135,7 +136,7 @@ def find_nginx_scim_location(text: str) -> tuple[str, str, int, int] | None:
     """Return ``(modifier, uri, span_start, span_end)`` for the SCIM PREFIX location.
 
     Only a location whose URI starts with the ``/scim/`` prefix is returned, so
-    the exact bare-path redirect (``location = /scim``) is not mistaken for the
+    the exact bare-path block (``location = /scim``) is not mistaken for the
     prefix block. The span covers the whole ``location ... { ... }`` (keyword
     through the closing brace, end-exclusive), so a test can strip it precisely.
     ``None`` when no prefix location exists. The modifier is ``""`` when absent.
@@ -172,15 +173,16 @@ def find_nginx_scim_bare_location(text: str) -> tuple[int, int] | None:
 
 
 def _check_nginx_bare_redirect(text: str) -> list[str]:
-    """Problems with the exact ``location = /scim`` bare-path redirect (none=ok).
+    """Problems with the exact ``location = /scim`` bare-path block (none=ok).
 
     The bare ``/scim`` path (no trailing slash) is not matched by ``^~ /scim/``,
-    so it needs its own exact location or it falls through to the SPA.
+    so it needs its own exact location (proxied to the API, or a legacy
+    relative redirect) or it falls through to the SPA.
     """
     bare = SCIM_PREFIX.rstrip("/")
     bare_locations = [match for match in _NGINX_LOCATION.finditer(text) if (match.group(1) or "") == "=" and match.group(2) == bare]
     if not bare_locations:
-        return [f"no exact `location = {bare}` redirect: the bare {bare} path (no trailing slash) would fall through to the SPA"]
+        return [f"no exact `location = {bare}` proxy or redirect: the bare {bare} path (no trailing slash) would fall through to the SPA"]
 
     problems: list[str] = []
     if len(bare_locations) != 1:

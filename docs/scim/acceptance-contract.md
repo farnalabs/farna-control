@@ -39,7 +39,7 @@ evidence alone never passes a criterion.
 Conformance is judged only on a **real self-hosted install** reached through
 **the shipped front door**:
 
-- PostgreSQL 16 (not SQLite; the test-only SQLite backend is not a valid target).
+- PostgreSQL 17.11 (the verified target install; not SQLite — the test-only SQLite backend is not a valid target. The product's supported range is PostgreSQL 16, 17 and 18).
 - `FARNA_CONTROL_SCIM_ENABLED=true` and a configured `FARNA_CONTROL_SCIM_TOKEN`.
 - `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` naming the target organisation.
 - HTTPS through the shipped reverse proxy (Caddy/nginx), not a direct backend
@@ -455,7 +455,7 @@ a mock.
 1. The fixture provenance records the deployed build SHA, and that SHA equals
    the install's own deployment readout at capture time.
 2. The install's health endpoint returns ready, and the database reports
-   `PostgreSQL 16` (recorded query output).
+   `PostgreSQL 17.11` (recorded query output).
 3. The Alembic revision is at head, with no pending migration reported at boot.
 4. The request path includes the shipped reverse proxy (HTTPS, expected host),
    not a direct backend port or an in-process client.

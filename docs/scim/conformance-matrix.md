@@ -23,8 +23,8 @@ checks that the matrix, its cited tests and this companion agree.
 
 
 - `bulk` (`rfc7644-bulk`): No /Bulk endpoint; bulk.supported is false.
-- `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false.
-- `etag` (`rfc7644-etag`): No ETag, meta.version or conditional request handling; etag.supported is false.
+- `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false and supplied sorting parameters are rejected 400 invalidValue.
+- `etag` (`rfc7644-etag`): No ETag or meta.version; etag.supported is false and If-Match/If-None-Match are rejected 412.
 - `me` (`rfc7644-me`): No /Me authenticated-subject alias.
 - `search` (`rfc7644-search`): POST /.search returns 501 Not Implemented; search is not implemented and GET filters remain.
 - `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
@@ -162,7 +162,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §3.4.2.3
 - **Requirement:** Sorting query parameters (sortBy, sortOrder).
 - **Proving tests:** none (capability is not supported)
-- **Note:** sort.supported is false; sortBy and sortOrder are not implemented.
+- **Note:** sort.supported is false and discovery says so; sortBy and sortOrder are not implemented, and a request that supplies either is refused 400 invalidValue rather than silently returning an unsorted list.
 
 ### rfc7644-pagination (implemented)
 
@@ -170,12 +170,17 @@ None. All previously documented known gaps are closed.
 - **Requirement:** startIndex/count pagination and truthful ListResponse totals.
 - **Proving tests:**
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestListUsers::test_list_users_returns_scim_list_response`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_count_above_max_is_clamped_to_max_results`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_non_positive_count_returns_no_resources_and_the_total`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_start_index_zero_is_treated_as_one`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_groups_count_above_max_is_clamped_to_max_results`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_groups_count_zero_is_accepted`
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_second_page_returns_empty`
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful`
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count`
-- **Note:** count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed.
+- **Note:** count is clamped to 0..100 (negative and zero return an empty page with the truthful totalResults), startIndex below 1 is normalized to 1, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed.
 
 ### rfc7644-attribute-projection (implemented)
 
@@ -321,7 +326,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §3.14
 - **Requirement:** Resource versioning with ETag and conditional requests.
 - **Proving tests:** none (capability is not supported)
-- **Note:** No ETag, If-Match or If-None-Match handling; etag.supported is false and meta.version is omitted.
+- **Note:** No ETag support and etag.supported is false; meta.version is omitted, and If-Match or If-None-Match on a User or Group resource request is refused 412 rather than silently ignored.
 
 ### rfc7644-errors (implemented)
 
@@ -375,7 +380,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §6
 - **Requirement:** Per-tenant token isolation for multi-tenant deployments.
 - **Proving tests:** none (capability is not supported)
-- **Note:** Authentication is one shared boot-configured bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- **Note:** Authentication is one shared hot-reloadable bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Deployment
 
@@ -388,7 +393,7 @@ None. All previously documented known gaps are closed.
   - `backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_registry_covers_every_real_front_door`
   - `backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_present_when_enabled`
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSurfaceLevelErrors::test_unknown_scim_path_is_a_scim_404`
-- **Note:** Every shipped nginx and Caddy front door routes the bare /scim path and the /scim/ subtree to the backend with a dedicated rate-limit zone and body cap. The compose-backed front-door e2e (FAR-3237) is not present on this stacked branch; this row cites the parity gate and router tests that are present.
+- **Note:** Every shipped nginx and Caddy front door routes the bare /scim path and the /scim/ subtree to the backend with a dedicated rate-limit zone and body cap (proxying both, never redirecting or serving the SPA); the parity gate and router tests prove the static wiring, and the compose-backed front-door e2e also asserts bare /scim and /scim/ are SCIM 404 not redirects.
 
 ### deployment-native-single-port (implemented)
 

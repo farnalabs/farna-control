@@ -22,10 +22,10 @@ non_goals:
     summary: "No /Bulk endpoint; bulk.supported is false."
   - id: sorting
     row: rfc7644-sorting
-    summary: "No sortBy or sortOrder support; sort.supported is false."
+    summary: "No sortBy or sortOrder support; sort.supported is false and supplied sorting parameters are rejected 400 invalidValue."
   - id: etag
     row: rfc7644-etag
-    summary: "No ETag, meta.version or conditional request handling; etag.supported is false."
+    summary: "No ETag or meta.version; etag.supported is false and If-Match/If-None-Match are rejected 412."
   - id: me
     row: rfc7644-me
     summary: "No /Me authenticated-subject alias."
@@ -174,7 +174,7 @@ rows:
     requirement: "Sorting query parameters (sortBy, sortOrder)."
     status: not_supported
     tests: []
-    note: "sort.supported is false; sortBy and sortOrder are not implemented."
+    note: "sort.supported is false and discovery says so; sortBy and sortOrder are not implemented, and a request that supplies either is refused 400 invalidValue rather than silently returning an unsorted list."
 
   - id: rfc7644-pagination
     standard: RFC 7644
@@ -183,12 +183,17 @@ rows:
     status: implemented
     tests:
       - backend/tests/unit/scim/test_scim_provisioning.py::TestListUsers::test_list_users_returns_scim_list_response
+      - backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_count_above_max_is_clamped_to_max_results
+      - backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_non_positive_count_returns_no_resources_and_the_total
+      - backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_start_index_zero_is_treated_as_one
+      - backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_groups_count_above_max_is_clamped_to_max_results
+      - backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_groups_count_zero_is_accepted
       - backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_second_page_returns_empty
       - backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful
       - backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted
       - backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions
       - backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count
-    note: "count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed."
+    note: "count is clamped to 0..100 (negative and zero return an empty page with the truthful totalResults), startIndex below 1 is normalized to 1, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed."
 
   - id: rfc7644-attribute-projection
     standard: RFC 7644
@@ -344,7 +349,7 @@ rows:
     requirement: "Resource versioning with ETag and conditional requests."
     status: not_supported
     tests: []
-    note: "No ETag, If-Match or If-None-Match handling; etag.supported is false and meta.version is omitted."
+    note: "No ETag support and etag.supported is false; meta.version is omitted, and If-Match or If-None-Match on a User or Group resource request is refused 412 rather than silently ignored."
 
   - id: rfc7644-errors
     standard: RFC 7644
@@ -404,7 +409,7 @@ rows:
     requirement: "Per-tenant token isolation for multi-tenant deployments."
     status: not_supported
     tests: []
-    note: "Authentication is one shared boot-configured bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
+    note: "Authentication is one shared hot-reloadable bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
 
   - id: deployment-frontdoor-routing
     standard: Deployment
@@ -416,7 +421,7 @@ rows:
       - backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_registry_covers_every_real_front_door
       - backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_present_when_enabled
       - backend/tests/unit/scim/test_scim_media_and_errors.py::TestSurfaceLevelErrors::test_unknown_scim_path_is_a_scim_404
-    note: "Every shipped nginx and Caddy front door routes the bare /scim path and the /scim/ subtree to the backend with a dedicated rate-limit zone and body cap. The compose-backed front-door e2e (FAR-3237) is not present on this stacked branch; this row cites the parity gate and router tests that are present."
+    note: "Every shipped nginx and Caddy front door routes the bare /scim path and the /scim/ subtree to the backend with a dedicated rate-limit zone and body cap (proxying both, never redirecting or serving the SPA); the parity gate and router tests prove the static wiring, and the compose-backed front-door e2e also asserts bare /scim and /scim/ are SCIM 404 not redirects."
 
   - id: deployment-native-single-port
     standard: Deployment

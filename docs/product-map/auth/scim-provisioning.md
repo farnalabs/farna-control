@@ -52,8 +52,9 @@ tested, but it is not offered: `FARNA_CONTROL_SCIM_ENABLED` defaults off, so the
 `/scim/v2/*` router is not mounted, the routes do not exist and the paths are
 absent from `/openapi.json`. Every shipped reverse-proxy front door carries a
 dedicated SCIM route (nginx `location ^~ /scim/` plus an exact `location = /scim`
-redirect, Caddy `@scim` matching both the bare path and the subtree) that proxies
-to the backend instead of the SPA, so the front door is ready for the switch-on
+proxy, Caddy `@scim` matching both the bare path and the subtree) that proxies
+to the backend instead of the SPA, so bare `/scim` and `/scim/` answer SCIM JSON
+(no redirect or HTML) and the front door is ready for the switch-on
 and an IdP SCIM request to those front doors is never answered 200 HTML; the
 backend router itself stays off until
 `FARNA_CONTROL_SCIM_ENABLED=true`; the native single-port installer's SPA
@@ -72,9 +73,11 @@ into Farna Control so team membership syncs automatically from the IdP. There is
 deliberately **no UI**: SCIM is a machine-to-machine protocol driven by the IdP,
 so it is a backend-only plan feature (`scim`, `tier: team`) and the frontend
 `teamFeatureGateParity` suite lists it as a backend-only exception. Auth is a
-shared-secret bearer token (`FARNA_CONTROL_SCIM_TOKEN`) configured at boot rather
-than a user JWT, checked against a minimum strength at boot; rotation is the
-environment plus a restart (there is no runtime-config override). The target org
+shared-secret bearer token (`FARNA_CONTROL_SCIM_TOKEN`) seeded at boot rather
+than a user JWT, checked against a minimum strength at boot; an admin
+runtime-config override (validated against the same strength bar) rotates it
+hot without a restart, and clearing the override reverts to the boot-time token.
+The target org
 must be named explicitly by `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, and an enabled
 request without it fails closed (there is no first-created-org fallback). Every
 mutation runs under org RLS and is audited fail-closed by a machine-attributed
@@ -105,16 +108,18 @@ resolution strictly org-scoped and truthful.
       <!-- behaviour: scim-provisioning-02 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_service_provider_config_returns_patch_supported, backend/tests/unit/scim/test_scim_provisioning.py::test_capability_document_declares_unsupported_features, backend/tests/unit/scim/test_scim_discovery.py::test_advertises_documentation_uri_and_meta, backend/tests/unit/scim/test_scim_discovery.py::test_uses_a_relative_location_when_public_url_is_unset, backend/tests/unit/scim/test_scim_discovery.py::test_uses_a_configured_public_url_for_absolute_locations, backend/tests/unit/scim/test_scim_discovery.py::test_service_provider_config_resource_types_then_schemas -->
 - [x] `GET /scim/v2/Users` returns a SCIM `ListResponse`
       (`totalResults` / `itemsPerPage` / `startIndex` / `Resources`), paginated
-      by `startIndex` (>= 1) and `count` (1-100, default 20), with an optional
-      SCIM `filter`; `GET /scim/v2/Groups` mirrors it for teams. Exclusion of
+      by `startIndex` (normalized to >= 1) and `count` (clamped 0-100, default
+      20; zero/negative returns an empty page), with an optional SCIM `filter`;
+      `GET /scim/v2/Groups` mirrors it for teams. Exclusion of
       SCIM-deleted memberships, service principals and break-glass accounts is
       applied in the same SQL predicate as the count, page and filter BEFORE
       paging, so `totalResults` is the exact count, `itemsPerPage` is the
       number actually returned and the list reports effective `active` (the
       global `accounts.active` flag AND a live membership, never the global ban
-      alone); a deactivated (`active=false`) membership stays listed. An
-      out-of-range `count` is 400 `invalidValue`
-      <!-- behaviour: scim-provisioning-03 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_list_users_returns_scim_list_response, backend/tests/unit/scim/test_scim_provisioning.py::test_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_count_exceeds_max_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_count_zero_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_second_page_returns_empty, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_filter_no_match, backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful, backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count -->
+      alone); a deactivated (`active=false`) membership stays listed. Sorting
+      parameters and conditional headers are advertised unsupported and are
+      rejected (`400 invalidValue` / `412`, never silently ignored)
+      <!-- behaviour: scim-provisioning-03 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_list_users_returns_scim_list_response, backend/tests/unit/scim/test_scim_provisioning.py::test_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_count_above_max_is_clamped_to_max_results, backend/tests/unit/scim/test_scim_provisioning.py::test_non_positive_count_returns_no_resources_and_the_total, backend/tests/unit/scim/test_scim_provisioning.py::test_start_index_zero_is_treated_as_one, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_count_above_max_is_clamped_to_max_results, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_count_zero_is_accepted, backend/tests/unit/scim/test_scim_provisioning.py::test_second_page_returns_empty, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_filter_no_match, backend/tests/unit/scim/test_scim_discovery.py::test_sorting_parameters_on_groups_are_scim_errors, backend/tests/unit/scim/test_scim_discovery.py::test_conditional_header_on_a_list_is_also_refused, backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful, backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count -->
 - [x] `POST /scim/v2/Users` JIT-provisions a Farna Control user: a brand-new
       account is created with `auth_provider="scim"`, a NULL `password_hash` (a
       password login on a SCIM account is 401 by design) and an org membership
@@ -189,8 +194,12 @@ resolution strictly org-scoped and truthful.
       inside the mutation's own transaction, so a forced append failure rolls
       the mutation back rather than committing membership without its audit
       event; an idempotent create/revive that changes no state writes no
-      success event, and break-glass refusals are recorded as error events
-      <!-- behaviour: scim-provisioning-08 | tests: backend/tests/unit/scim/test_scim_mutation_audit.py::test_create_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_patch_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_delete_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_create_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_put_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_replace_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_patch_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_delete_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_forced_append_failure_aborts_the_transaction, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_create_writes_one_machine_principal_event, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_forced_audit_append_failure_rolls_back_the_mutation, backend/tests/unit/scim/test_scim_break_glass.py::test_put_refusal_records_a_machine_error_event -->
+      success event, and break-glass refusals are recorded as error events.
+      Every audit event carries the request's `request_id` (the same value as
+      `X-Request-ID`), and every authenticated SCIM error response not already
+      covered writes one `scim_request_rejected` machine event for an unknown
+      path (`/Bulk`), wrong method, malformed body or targetless refusal
+      <!-- behaviour: scim-provisioning-08 | tests: backend/tests/unit/scim/test_scim_mutation_audit.py::test_create_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_patch_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_delete_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_create_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_put_user, backend/tests/unit/scim/test_scim_mutation_audit.py::test_replace_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_patch_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_delete_group, backend/tests/unit/scim/test_scim_mutation_audit.py::test_forced_append_failure_aborts_the_transaction, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_create_writes_one_machine_principal_event, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_forced_audit_append_failure_rolls_back_the_mutation, backend/tests/unit/scim/test_scim_break_glass.py::test_put_refusal_records_a_machine_error_event, backend/tests/unit/core/test_audit_coverage_machine.py::test_carries_the_request_correlation_id, backend/tests/unit/core/test_audit_coverage_machine.py::test_refusal_outcome_and_extra_payload_are_recorded, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_bulk_path_writes_a_machine_refusal_event, backend/tests/unit/scim/test_scim_media_and_errors.py::test_wrong_method_writes_a_machine_refusal_event, backend/tests/unit/scim/test_scim_media_and_errors.py::test_create_without_username_uses_the_route_audit_once, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unauthenticated_scim_error_is_not_audited -->
 - [x] Database failures on the routes map to honest SCIM status codes instead of
       a generic 500 or a false 200 empty collection: `ProgrammingError` (missing
       migration) → 501, `IntegrityError` → 409, other `SQLAlchemyError` → 503,
@@ -294,17 +303,19 @@ resolution strictly org-scoped and truthful.
       `Retry-After`, unknown SCIM paths (404) and wrong methods (405), and
       unexpected errors (500) (`test_scim_media_and_errors.py`)
       <!-- behaviour: scim-provisioning-16 | tests: backend/tests/unit/scim/test_scim_media_and_errors.py::test_status_is_a_string_and_the_schema_is_the_error_urn, backend/tests/unit/scim/test_scim_media_and_errors.py::test_scim_type_is_omitted_when_none, backend/tests/unit/scim/test_scim_media_and_errors.py::test_response_carries_the_media_type, backend/tests/unit/scim/test_scim_media_and_errors.py::test_discovery_200, backend/tests/unit/scim/test_scim_media_and_errors.py::test_list_200, backend/tests/unit/scim/test_scim_media_and_errors.py::test_create_201, backend/tests/unit/scim/test_scim_media_and_errors.py::test_delete_204, backend/tests/unit/scim/test_scim_media_and_errors.py::test_group_create_201, backend/tests/unit/scim/test_scim_media_and_errors.py::test_accepts_scim_json_body, backend/tests/unit/scim/test_scim_media_and_errors.py::test_accepts_application_json_body, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_user_is_404_no_target, backend/tests/unit/scim/test_scim_media_and_errors.py::test_duplicate_user_is_409_uniqueness, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unsupported_patch_operation_is_400_invalid_syntax, backend/tests/unit/scim/test_scim_media_and_errors.py::test_problem_exception_carries_the_status_scim_type, backend/tests/unit/scim/test_scim_media_and_errors.py::test_explicit_scim_type_is_carried, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_scim_path_is_a_scim_404, backend/tests/unit/scim/test_scim_media_and_errors.py::test_wrong_method_is_a_scim_405_with_allow, backend/tests/unit/scim/test_scim_media_and_errors.py::test_missing_token_is_a_scim_error_with_challenge, backend/tests/unit/scim/test_scim_media_and_errors.py::test_invalid_token_is_a_scim_error_with_challenge, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unconfigured_token_is_a_scim_error, backend/tests/unit/scim/test_scim_media_and_errors.py::test_plan_gate_is_a_scim_error_not_a_problem_body, backend/tests/unit/scim/test_scim_media_and_errors.py::test_a_429_carries_retry_after_and_the_scim_envelope, backend/tests/unit/scim/test_scim_media_and_errors.py::test_create_user_validation_error_is_400_invalid_value -->
-- [x] Token strength, boot-only rotation, failed-auth lockout and the `/scim`
-      rate limit: the enabled surface refuses a weak token at boot and accepts
-      a strong one (the disabled surface does not check a dormant token); the
-      token is boot-only (environment plus restart, no runtime-config
-      override); failed auth is tracked per IP and token identity, a locked
+- [x] Token strength, hot-reloadable rotation, failed-auth lockout and the
+      `/scim` rate limit: the enabled surface refuses a weak token at boot and
+      accepts a strong one (the disabled surface does not check a dormant
+      token); the token is hot-reloadable through the admin runtime-config
+      surface (validated against the same strength bar, new token accepted and
+      old token refused without a restart; clearing reverts to the boot-time
+      token); failed auth is tracked per IP and token identity, a locked
       identity is refused before the route runs with escalating backoff, a
       successful request clears its failure state, the request ceiling is keyed
       by token digest (falling back to client IP without a bearer) and a
       bypass token skips the SCIM bucket; exhaustion returns a SCIM 429 with
       `Retry-After` (`test_scim_auth.py`, `test_rate_limiter_scim.py`)
-      <!-- behaviour: scim-provisioning-17 | tests: backend/tests/unit/auth/test_scim_auth.py::test_weak_tokens_are_identified, backend/tests/unit/auth/test_scim_auth.py::test_strong_token_passes, backend/tests/unit/auth/test_scim_auth.py::test_enabled_surface_refuses_a_weak_token, backend/tests/unit/auth/test_scim_auth.py::test_enabled_surface_accepts_a_strong_token, backend/tests/unit/auth/test_scim_auth.py::test_disabled_surface_does_not_check_the_dormant_token, backend/tests/unit/auth/test_scim_auth.py::test_missing_token_is_left_to_the_not_configured_path, backend/tests/unit/api/test_rate_limiter_scim.py::test_ceiling_exhaustion_returns_scim_429_with_retry_after, backend/tests/unit/api/test_rate_limiter_scim.py::test_request_bucket_is_keyed_by_token_when_present, backend/tests/unit/api/test_rate_limiter_scim.py::test_request_bucket_falls_back_to_ip_without_a_bearer, backend/tests/unit/api/test_rate_limiter_scim.py::test_valid_token_is_not_throttled_by_another_tokens_bucket, backend/tests/unit/api/test_rate_limiter_scim.py::test_bypass_token_skips_the_scim_bucket, backend/tests/unit/api/test_rate_limiter_scim.py::test_token_fingerprint_is_never_the_raw_credential, backend/tests/unit/api/test_rate_limiter_scim.py::test_locked_identity_is_refused_before_the_route_runs, backend/tests/unit/api/test_rate_limiter_scim.py::test_401_records_failure_for_ip_and_token_identity, backend/tests/unit/api/test_rate_limiter_scim.py::test_successful_request_clears_failure_state_for_ip_and_token, backend/tests/unit/api/test_rate_limiter_scim.py::test_request_without_a_bearer_tracks_the_ip_only, backend/tests/unit/api/test_rate_limiter_scim.py::test_global_ceiling_refuses_an_identity_it_has_not_seen, backend/tests/unit/api/test_rate_limiter_scim.py::test_valid_token_bypasses_the_failed_auth_lockout, backend/tests/unit/api/test_rate_limiter_scim.py::test_valid_token_still_consumes_the_request_ceiling, backend/tests/unit/api/test_rate_limiter_scim.py::test_backoff_escalates_through_the_whole_middleware, backend/tests/unit/api/test_rate_limiter_scim.py::test_global_ceiling_bounds_rotating_tokens_through_the_middleware, backend/tests/unit/api/test_rate_limiter_scim.py::test_registry_failure_fails_open_without_a_500 -->
+      <!-- behaviour: scim-provisioning-17 | tests: backend/tests/unit/auth/test_scim_auth.py::test_weak_tokens_are_identified, backend/tests/unit/auth/test_scim_auth.py::test_strong_token_passes, backend/tests/unit/auth/test_scim_auth.py::test_enabled_surface_refuses_a_weak_token, backend/tests/unit/auth/test_scim_auth.py::test_enabled_surface_accepts_a_strong_token, backend/tests/unit/auth/test_scim_auth.py::test_disabled_surface_does_not_check_the_dormant_token, backend/tests/unit/auth/test_scim_auth.py::test_missing_token_is_left_to_the_not_configured_path, backend/tests/unit/api/test_rate_limiter_scim.py::test_ceiling_exhaustion_returns_scim_429_with_retry_after, backend/tests/unit/api/test_rate_limiter_scim.py::test_request_bucket_is_keyed_by_token_when_present, backend/tests/unit/api/test_rate_limiter_scim.py::test_request_bucket_falls_back_to_ip_without_a_bearer, backend/tests/unit/api/test_rate_limiter_scim.py::test_valid_token_is_not_throttled_by_another_tokens_bucket, backend/tests/unit/api/test_rate_limiter_scim.py::test_bypass_token_skips_the_scim_bucket, backend/tests/unit/api/test_rate_limiter_scim.py::test_token_fingerprint_is_never_the_raw_credential, backend/tests/unit/api/test_rate_limiter_scim.py::test_locked_identity_is_refused_before_the_route_runs, backend/tests/unit/api/test_rate_limiter_scim.py::test_401_records_failure_for_ip_and_token_identity, backend/tests/unit/api/test_rate_limiter_scim.py::test_successful_request_clears_failure_state_for_ip_and_token, backend/tests/unit/api/test_rate_limiter_scim.py::test_request_without_a_bearer_tracks_the_ip_only, backend/tests/unit/api/test_rate_limiter_scim.py::test_global_ceiling_refuses_an_identity_it_has_not_seen, backend/tests/unit/api/test_rate_limiter_scim.py::test_valid_token_bypasses_the_failed_auth_lockout, backend/tests/unit/api/test_rate_limiter_scim.py::test_valid_token_still_consumes_the_request_ceiling, backend/tests/unit/api/test_rate_limiter_scim.py::test_backoff_escalates_through_the_whole_middleware, backend/tests/unit/api/test_rate_limiter_scim.py::test_global_ceiling_bounds_rotating_tokens_through_the_middleware, backend/tests/unit/api/test_rate_limiter_scim.py::test_registry_failure_fails_open_without_a_500, backend/tests/unit/core/runtime_config/test_key_bridge.py::test_scim_token_override_rotates_the_bearer_without_a_restart, backend/tests/unit/core/runtime_config/test_key_bridge.py::test_scim_token_empty_override_disables_the_boot_token, backend/tests/unit/api/test_rate_limiter_scim.py::test_rotated_scim_token_is_recognised_without_a_restart, backend/tests/unit/api/test_admin_runtime_config.py::test_put_strong_scim_token_override_returns_200, backend/tests/unit/api/test_admin_runtime_config.py::test_put_weak_scim_token_override_returns_400 -->
 - [x] Front-door routing parity and the feature switch: every shipped nginx and
       Caddy front door routes the bare `/scim` path and the `/scim/` subtree to
       the backend with a dedicated rate-limit zone/body cap instead of the SPA
@@ -375,8 +386,8 @@ resolution strictly org-scoped and truthful.
 - **A per-tenant token model is a prerequisite for any shared deployment.** Auth
   is one shared secret, so anyone holding it can provision into the configured
   organisation; per-tenant tokens (hashed at rest, with create/rotate/revoke and
-  last-used) are not built. The token is boot-only (environment plus restart;
-  no runtime-config override).
+  last-used) are not built. The shared token is hot-reloadable through the admin
+  runtime-config surface; clearing an override reverts to the boot-time token.
 - **No `PATCH` role-update path** - ADR 047 phase 1 leaves the SCIM user
   role-update intentionally unwired: a SCIM user defaults to the `runner`
   grant and an IdP-driven role change is not propagated. Wiring it needs an
@@ -395,6 +406,7 @@ resolution strictly org-scoped and truthful.
   and a migration.
 
 ## QA History
+- 2026-12-29: **FAR-3661 acceptance-contract gaps** - discovery-unsupported sorting and conditional requests are now refused (`400 invalidValue` / `412`) rather than ignored; bare `/scim` is proxied by every nginx front door and answers the SCIM 404 envelope instead of a 308 HTML redirect; pagination adjusts `startIndex`/`count` per RFC 7644 (clamp 0-100, startIndex below 1 becomes 1); the SCIM token is hot-reloadable through the validated runtime-config surface; audit events carry the request correlation id and targetless authenticated refusals write one `scim_request_rejected` event; the verified install contract names PostgreSQL 17.11. Bound to the updated tests and baseline.
 - 2026-12-25: **KEYS-05 deprovisioning revocation**: IdP deprovisioning (SCIM `active=false` / `DELETE`) now revokes the account's live API keys in the same transaction with the `account_decommissioned` reason (`db/crud/api_key.py::revoke_keys_for_deprovisioned_identity`), covered by the key lifecycle integration proof and SCIM CRUD unit tests.
 
 - 2026-12-24: **FAR-3554 close the remaining SCIM supported-subset gaps** -

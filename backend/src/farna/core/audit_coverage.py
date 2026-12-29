@@ -160,7 +160,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from typing import Any, Literal
 
 from fastapi import Depends, Request
@@ -241,6 +241,7 @@ async def _append_isolated_or_raise(
     resource_type: str,
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
+    request_id: str | None = None,
 ) -> None:
     """Append one audit event in a fresh transaction, letting errors propagate.
 
@@ -266,6 +267,7 @@ async def _append_isolated_or_raise(
             resource_type=resource_type,
             resource_id=resource_id,
             payload_json=payload,
+            request_id=request_id,
         )
 
 
@@ -278,6 +280,7 @@ async def _append_machine_isolated_lenient(
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
     log_key: str,
+    request_id: str | None = None,
 ) -> None:
     """Fail-open actor-less append for a MACHINE principal.
 
@@ -298,6 +301,7 @@ async def _append_machine_isolated_lenient(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload_json=payload,
+                request_id=request_id,
             )
     except asyncio.CancelledError:
         raise
@@ -322,6 +326,7 @@ async def _emit(
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
     fail_closed: bool,
+    request_id: str | None = None,
 ) -> None:
     """Record the event, applying the caller's failure policy.
 
@@ -339,6 +344,7 @@ async def _emit(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload=payload,
+                request_id=request_id,
             )
         elif _is_machine(principal):
             await _append_machine_isolated_lenient(
@@ -349,6 +355,7 @@ async def _emit(
                 resource_id=resource_id,
                 payload=payload,
                 log_key=log_key,
+                request_id=request_id,
             )
         else:
             await append_audit_event_isolated(
@@ -359,6 +366,7 @@ async def _emit(
                 event_type=event_type,
                 payload=payload,
                 log_key=log_key,
+                request_id=request_id,
             )
     except asyncio.CancelledError:
         raise
@@ -541,6 +549,8 @@ async def append_machine_audit_event(
     resource_type: str,
     resource_id: uuid.UUID | None,
     channel: str,
+    outcome: str = "success",
+    extra_payload: Mapping[str, Any] | None = None,
 ) -> None:
     """Append a machine-principal SUCCESS event INSIDE the caller's transaction.
 
@@ -561,10 +571,12 @@ async def append_machine_audit_event(
     payload: dict[str, Any] = {
         "http_method": request.method,
         "path": request.url.path,
-        "outcome": "success",
+        "outcome": outcome,
         "principal_kind": KIND_MACHINE,
         "channel": channel,
     }
+    if extra_payload:
+        payload.update(extra_payload)
     try:
         await append_audit_event(
             session,
@@ -574,6 +586,7 @@ async def append_machine_audit_event(
             resource_type=resource_type,
             resource_id=resource_id,
             payload_json=payload,
+            request_id=_resolve_request_id(request),
         )
     except IntegrityError as exc:
         # A constraint failure INSIDE the evidence append is a server fault, not
@@ -581,6 +594,7 @@ async def append_machine_audit_event(
         # SQLAlchemyError so a route's ``except IntegrityError`` (which maps a
         # duplicate resource to 409) does not mislabel a failed audit write.
         raise SQLAlchemyError("SCIM audit evidence append failed") from exc
+    _mark_request_audited(request)
 
 
 def audited(
@@ -639,6 +653,7 @@ def audited(
         principal: TenantPrincipal = Depends(principal_dep),
     ) -> AsyncGenerator[None, None]:
         """Record ``event_type`` once the route handler has finished."""
+        request_id = _resolve_request_id(request)
         try:
             yield
         except (GeneratorExit, asyncio.CancelledError):
@@ -658,7 +673,10 @@ def audited(
                 resource_id=_resolve_audit_resource(request),
                 payload=_coarse_payload(request, "error", principal),
                 fail_closed=False,
+                request_id=request_id,
             )
+            if _is_machine(principal):
+                _mark_request_audited(request)
             raise
         else:
             # ``audit_no_change`` (see the docstring): the handler marked this
@@ -678,7 +696,10 @@ def audited(
                     resource_id=_resolve_audit_resource(request),
                     payload=_coarse_payload(request, "success", principal),
                     fail_closed=fail_closed,
+                    request_id=request_id,
                 )
+                if _is_machine(principal):
+                    _mark_request_audited(request)
 
     return dependency
 
@@ -686,6 +707,29 @@ def audited(
 # ---------------------------------------------------------------------------
 # Actor-less (system) variant
 # ---------------------------------------------------------------------------
+
+
+def _resolve_request_id(request: Request) -> str | None:
+    """The request's correlation id (``request.state.request_id``), or ``None``.
+
+    Set by ``CorrelationIdMiddleware``; a request object without it (a unit
+    double) yields ``None`` rather than a fabricated id.
+    """
+    raw = getattr(getattr(request, "state", None), "request_id", None)
+    return raw if isinstance(raw, str) and raw else None
+
+
+def _mark_request_audited(request: Request) -> None:
+    """Mark the request as already carrying an audit event (dedupes fallbacks).
+
+    The SCIM refusal-audit middleware writes an event only when a refused
+    request produced none through the route's own audit path; this flag is set
+    once that path has recorded its event.
+    """
+    try:
+        request.state.scim_audit_recorded = True
+    except AttributeError:
+        _log.debug("audit_coverage.request_state_unavailable_for_marker")
 
 
 def bind_audit_org(request: Request, org_id: uuid.UUID | str | None) -> None:
