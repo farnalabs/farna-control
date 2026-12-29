@@ -93,6 +93,14 @@ class TestReleaseRows:
         assert entry.record_count == 2
         assert entry.detail["releases_invalid"] == 0
 
+    async def test_a_ref_longer_than_the_stored_column_still_verifies(self, session: AsyncSession) -> None:
+        long_ref = "v" + "1" * 300
+        pack = release_pack(_PRIVATE, org=str(_ORG), from_ref=long_ref, to_ref="v2")
+
+        index = await _index(session, _record(pack=pack, from_ref=long_ref[:255], to_ref="v2"))
+
+        assert index.releases[0].verification_status == "verified"
+
     async def test_a_tampered_stored_pack_reads_invalid(self, session: AsyncSession) -> None:
         index = await _index(session, _record(pack=b"PK rubbish"))
 
@@ -189,8 +197,8 @@ class TestPackExport:
         assert tag is not None
         assert tag["permission"] == "audit.manage"
         assert tag["permission_kind"] == "tenant_or_api_key"
-        gates = [dependency.dependency.__qualname__ for dependency in route.dependencies]
-        assert "_require_audit_evidence_entitlement" in gates
+        entitlement_keys = {cell.cell_contents for dependency in route.dependencies for cell in getattr(dependency.dependency, "__closure__", None) or () if isinstance(cell.cell_contents, str)}
+        assert "audit_evidence" in entitlement_keys
         # A new read must accept the mk_ credential (the shrink-only JWT-only
         # allowlist cannot grow), while the admin permission keeps the role gate.
         assert get_credential_kind(route) == "any_credential"
@@ -209,22 +217,25 @@ class _PlanStub:
 
 
 class TestAuditEvidenceEntitlement:
-    async def test_an_entitled_plan_is_allowed(self) -> None:
-        result = await compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, True))
+    def _gate(self):
+        from farna.api.dependencies import require_entitlement_any_credential
 
-        assert result is None
+        return require_entitlement_any_credential("audit_evidence").dependency
 
-    async def test_a_plan_without_the_entitlement_is_refused(self) -> None:
+    def test_an_entitled_plan_is_allowed(self) -> None:
+        assert self._gate()(_PlanStub({"audit_evidence"}, True)) is None
+
+    def test_a_plan_without_the_entitlement_is_refused(self) -> None:
         with pytest.raises(ProblemException) as caught:
-            await compliance._require_audit_evidence_entitlement(_PlanStub(set(), True))
+            self._gate()(_PlanStub(set(), True))
 
         assert caught.value.status_code == 402
         assert caught.value.problem.instance == "audit_evidence"
         assert "not available on your plan" in caught.value.detail
 
-    async def test_a_plan_whose_flags_are_all_switched_off_is_refused(self) -> None:
+    def test_a_plan_whose_flags_are_all_switched_off_is_refused(self) -> None:
         with pytest.raises(ProblemException) as caught:
-            await compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, False))
+            self._gate()(_PlanStub({"audit_evidence"}, False))
 
         assert caught.value.status_code == 402
         assert caught.value.problem.instance == "audit_evidence"

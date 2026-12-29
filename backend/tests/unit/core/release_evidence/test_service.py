@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 from farna.core.crypto import generate_keypair
 from farna.core.release_evidence.pack import verify_release_pack
-from farna.core.release_evidence.range import ReleaseRange, build_release_range
+from farna.core.release_evidence.range import ReleaseRange, ReleaseRangeError, build_release_range
 from farna.core.release_evidence.records import load_signoff_history, resolve_members
 from farna.core.release_evidence.service import ReleaseBuildRequest, ReleaseBuildResult, build_and_record_release
 from farna.core.release_evidence.signoff import Approver
@@ -142,6 +142,17 @@ class TestRefusal:
         assert verify_release_pack(result.pack, public_key_pem=public_pem).valid is True
         history = _release_manifest(result.pack)["negative_evidence"]["signoff_history"]
         assert [entry["reason_code"] for entry in history] == ["signer_is_author"]
+
+
+class TestDeclaredTickets:
+    @pytest.mark.parametrize("value", ["nonsense", "FAR-1 and more"])
+    async def test_a_declared_ticket_that_is_not_a_far_id_is_rejected_before_recording(self, engine: AsyncEngine, value: str) -> None:
+        private_pem, _public = generate_keypair()
+
+        with pytest.raises(ReleaseRangeError, match="not a ticket id"):
+            await _build(engine, _request(declared_tickets=(value,)), private_pem)
+
+        assert not await _rows(engine, ReleaseEvidenceRecord)
 
 
 class TestAccepted:

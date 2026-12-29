@@ -33,8 +33,9 @@ _FAR_ID_RE = re.compile(r"\bFAR-(\d+)\b", re.IGNORECASE)
 
 #: A ``Co-authored-by:`` commit trailer line, and the addresses inside it.
 _CO_AUTHOR_LINE_RE = re.compile(r"^[ \t]*co-authored-by:(.*)$", re.IGNORECASE | re.MULTILINE)
-_BRACKETED_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
-_BARE_EMAIL_RE = re.compile(r"[^<>\s,;]+@[^<>\s,;]+")
+_BRACKETED_EMAIL_RE = re.compile(r"<([^<>\s@]+@[^<>\s@]+)>")
+_BARE_EMAIL_RE = re.compile(r"[^<>\s,;@]+@[^<>\s,;@]+")
+_EMAIL_EDGE_PUNCTUATION = ".,;:!?()[]{}'\""
 
 #: Field/record separators for ``git log``. Chosen so a commit subject or body
 #: cannot collide with the framing.
@@ -118,7 +119,7 @@ def parse_co_author_emails(message: str) -> tuple[str, ...]:
     for line in _CO_AUTHOR_LINE_RE.findall(message):
         found.update(address.lower() for address in _BRACKETED_EMAIL_RE.findall(line))
         without_bracketed = _BRACKETED_EMAIL_RE.sub(" ", line)
-        found.update(address.lower() for address in _BARE_EMAIL_RE.findall(without_bracketed))
+        found.update(address.strip(_EMAIL_EDGE_PUNCTUATION).lower() for address in _BARE_EMAIL_RE.findall(without_bracketed))
     return tuple(sorted(found))
 
 

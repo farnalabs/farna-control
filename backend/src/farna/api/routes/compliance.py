@@ -47,11 +47,10 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     get_db_session,
-    get_plan_context_any_credential,
+    require_entitlement_any_credential,
     require_permission,
     require_permission_any_credential,
 )
-from farna.api.models.problem import ProblemException, ProblemType
 from farna.auth.jwt import TenantPrincipal
 from farna.compliance.evidence_index import (
     EvidenceIndex,
@@ -63,8 +62,6 @@ from farna.compliance.evidence_index import (
 # transaction-local statement_timeout SQL fragment; the value has no shared
 # home yet and the duplicate-logic baseline is shrink-only (FAR-2055).
 from farna.core.analytics.guardrails import _SQL_SET_STATEMENT_TIMEOUT
-from farna.core.entitlements import entitlement_available, get_entitlement, plan_entitlements, validate_entitlement_key
-from farna.core.feature_flags import PlanContext
 from farna.core.release_evidence.records import OUTCOME_SIGNED
 from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -95,27 +92,6 @@ _CODE_RELEASE_PACK_EXPORT = "audit.manage"
 #: The entitlement the multi-run evidence estate is gated on (the same one the
 #: audit list/export/scan routes require).
 _ENTITLEMENT_AUDIT_EVIDENCE = "audit_evidence"
-
-
-async def _require_audit_evidence_entitlement(ctx: PlanContext = Depends(get_plan_context_any_credential)) -> None:
-    """Require the ``audit_evidence`` entitlement for a JWT OR ``mk_`` key caller.
-
-    The same decision as :func:`farna.api.dependencies.require_entitlement` but
-    resolved through ``get_plan_context_any_credential``: the JWT-only variant
-    would reject an ``mk_`` org API key with 401 before the route's
-    any-credential permission gate runs. The pack is a read download whose role
-    gate (``audit.manage``) stays admin, so widening the credential does not
-    widen who may export evidence.
-    """
-    validate_entitlement_key(_ENTITLEMENT_AUDIT_EVIDENCE)
-    entitlement = get_entitlement(_ENTITLEMENT_AUDIT_EVIDENCE)
-    if entitlement_available(ctx, _ENTITLEMENT_AUDIT_EVIDENCE):
-        return
-    if _ENTITLEMENT_AUDIT_EVIDENCE not in plan_entitlements(ctx):
-        detail = f"{entitlement.name} is not available on your plan \u2014 it requires a Team licence installed at system or organisation scope"
-    else:
-        detail = f"{entitlement.name} is not enabled for this organisation \u2014 every feature switch for this capability is turned off"
-    raise ProblemException(ProblemType.FEATURE_REQUIRED, detail=detail, instance=_ENTITLEMENT_AUDIT_EVIDENCE)
 
 
 async def _bound_statement_timeout(session: AsyncSession) -> None:
@@ -228,7 +204,7 @@ async def get_evidence_index_endpoint(
 
 @router.get(
     "/release-evidence/{release_id}/pack",
-    dependencies=[Depends(_require_audit_evidence_entitlement)],
+    dependencies=[require_entitlement_any_credential(_ENTITLEMENT_AUDIT_EVIDENCE)],
     response_class=Response,
     responses={
         200: {"description": "The signed release evidence pack.", "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}},

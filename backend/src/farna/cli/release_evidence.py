@@ -82,15 +82,13 @@ async def _run_build(db_url: str, request: ReleaseBuildRequest, signing_key: Cal
 
 
 def _parse_tickets(values: tuple[str, ...]) -> tuple[str, ...]:
-    from farna.core.release_evidence.range import parse_far_ids
+    from farna.core.release_evidence.range import ReleaseRangeError
+    from farna.core.release_evidence.service import normalise_declared_tickets
 
-    tickets: list[str] = []
-    for value in values:
-        found = parse_far_ids(value)
-        if len(found) != 1 or found[0].lower() != value.strip().lower():
-            raise click.ClickException(f"--ticket is not a ticket id: {value!r}")
-        tickets.extend(found)
-    return tuple(tickets)
+    try:
+        return normalise_declared_tickets(values)
+    except ReleaseRangeError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @click.group("release-evidence")
@@ -119,22 +117,7 @@ def release_evidence() -> None:
 @click.option("--created-at", default=None, help="ISO-8601 creation timestamp (default: now).")
 @click.option("--exporter-identity", default=None, help="Identity stamped as the exporter (default: configured or 'farna-control').")
 @click.option("--output", type=click.Path(dir_okay=False, path_type=Path), default=Path("release-evidence.zip"), show_default=True, help="Where to write the signed release pack.")
-def build(
-    repo_path: Path,
-    from_ref: str,
-    to_ref: str,
-    organisation_id: str,
-    database_url: str | None,
-    tickets: tuple[str, ...],
-    run_ids: tuple[str, ...],
-    signer: str,
-    signer_emails: tuple[str, ...],
-    second_approver: str | None,
-    second_emails: tuple[str, ...],
-    created_at: str | None,
-    exporter_identity: str | None,
-    output: Path,
-) -> None:
+def build(**params: Any) -> None:
     """Sign off a git range and build its release evidence pack."""
     from farna.core.evidence_pack.signing import EvidenceSigningError, resolve_signing_key_pem
     from farna.core.release_evidence.pack import ReleasePackError
@@ -142,6 +125,21 @@ def build(
     from farna.core.release_evidence.service import ReleaseBuildRequest
     from farna.core.release_evidence.signoff import Approver
     from farna.settings import get_settings
+
+    repo_path: Path = params["repo_path"]
+    from_ref: str = params["from_ref"]
+    to_ref: str = params["to_ref"]
+    organisation_id: str = params["organisation_id"]
+    database_url: str | None = params["database_url"]
+    tickets: tuple[str, ...] = params["tickets"]
+    run_ids: tuple[str, ...] = params["run_ids"]
+    signer: str = params["signer"]
+    signer_emails: tuple[str, ...] = params["signer_emails"]
+    second_approver: str | None = params["second_approver"]
+    second_emails: tuple[str, ...] = params["second_emails"]
+    created_at: str | None = params["created_at"]
+    exporter_identity: str | None = params["exporter_identity"]
+    output: Path = params["output"]
 
     org_id = _parse_organisation_id(organisation_id)
     explicit_run_ids = _parse_run_ids(run_ids)

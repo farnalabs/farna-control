@@ -166,6 +166,13 @@ class TestContributors:
         (commit,) = range_.commits
         assert commit.co_author_emails == ("a@x.com", "b@x.com")
 
+    def test_bare_addresses_strip_surrounding_punctuation(self) -> None:
+        message = "fix\n\nCo-authored-by: bob@example.com.\nCo-authored-by: (carol@example.com)\n"
+        range_ = build_release_range("a", "b", [{"sha": "1", "subject": "fix", "author_email": "dev@x.com", "message": message}])
+
+        (commit,) = range_.commits
+        assert commit.co_author_emails == ("bob@example.com", "carol@example.com")
+
     @pytest.mark.parametrize(("from_ref", "to_ref"), [("--output=x", "b"), ("a", "-x")])
     def test_a_ref_that_looks_like_an_option_is_refused(self, tmp_path, from_ref: str, to_ref: str) -> None:
         with pytest.raises(ReleaseRangeError, match="must not start with"):
