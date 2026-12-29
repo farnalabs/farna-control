@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from farna.provenance_classes import ProvenanceClass
 
 #: The canonical label every detection-only hook or projected-rule output carries.
-DETECTION_ONLY_LABEL: Final[str] = "detection-only"
+DETECTION_ONLY_LABEL: Final = "detection-only"
 
 #: Buyer-facing explanation rendered alongside detection-only output.
 DETECTION_ONLY_DISCLOSURE: Final[str] = "Reported by the runtime or rule projector. Detection-only data; not prevention."
