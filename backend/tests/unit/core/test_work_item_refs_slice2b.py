@@ -121,6 +121,12 @@ class TestMergeEffectiveRefs:
         assert dropped == 0
         assert refs[0]["source"] == "reported"
 
+    def test_malformed_entries_are_skipped(self) -> None:
+        refs = ["not-a-dict", {"kind": "jira"}, _ref("jira", "X-1", "caller")]
+        kept, dropped = _merge_effective_refs(refs, [], org_id=uuid.uuid4())
+        assert kept == [{"kind": "jira", "ref": "X-1", "source": "caller"}]
+        assert dropped == 0
+
     def test_cap_drop_events_are_counted(self) -> None:
         events: list[tuple[object, ...]] = []
         refs = [_ref("a", "1", "agent"), _ref("b", "2", "agent"), _ref("w", "3", "caller")]

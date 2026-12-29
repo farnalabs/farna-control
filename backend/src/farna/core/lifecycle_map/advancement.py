@@ -290,17 +290,6 @@ def _persisted_provenance(source: str | None) -> str:
     return normalised if normalised in ("caller", "derived", "agent") else "agent"
 
 
-def _mintable_source(entry: dict[str, Any]) -> bool:
-    """True for the mintable ref sources (``caller`` / ``derived``).
-
-    Agent-emitted refs are stored on the run and CONFIRMED against existing
-    journey rows but never mint a row and never upgrade provenance — unless
-    the org-scoped agent-minting flag (FAR-795) is enabled, which the caller
-    gates explicitly.
-    """
-    return entry.get("source") in ("caller", "derived")
-
-
 def _agent_source(entry: dict[str, Any]) -> bool:
     """True for agent-sourced entries (rank 0 in the provenance order)."""
     return entry.get("source") == "agent"
@@ -729,19 +718,16 @@ async def _upsert_one_provenance(
     """Validate and upsert ONE provenance entry; return counter deltas.
 
     Returns ``(considered, agent_minted, agent_suppressed, dismissed_suppressed)``.
-    ``considered`` is 1 only when the entry is written; non-mintable,
-    non-agent, invalid, or suppressed entries yield all zeros (the agent
-    deltas are reported even when the write is skipped).
+    ``considered`` is 1 only when the entry is written; invalid or suppressed
+    entries yield all zeros (the agent deltas are reported even when the write
+    is skipped).
     """
     try:
         canonical = validate_ref_entry(entry)
     except (ValueError, TypeError) as exc:
         _log.warning("upsert_ref_provenances: dropping invalid work-item ref entry: %s", exc)
         return (0, 0, 0, 0)
-    mintable = _mintable_source(canonical)
     agent = _agent_source(canonical)
-    if not mintable and not agent:
-        return (0, 0, 0, 0)
     agent_minted = 0
     agent_suppressed = 0
     dismissed_suppressed = 0
