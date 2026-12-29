@@ -342,7 +342,7 @@ async def _list_all_profiles_for_status(
 @handle_db_errors(_CODE_RUNNERS_STATUS)
 async def get_runners_status(
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission("runners.status")],
+    principal: Annotated[TenantPrincipal, require_permission(_CODE_RUNNERS_STATUS)],
 ) -> RunnersStatusResponse:
     now = datetime.now(UTC)
     try:
@@ -574,7 +574,7 @@ async def apply_template(
 #: key (the dedicated runners namespace key already classified admin) rather
 #: than inventing a near-colliding permission name.
 _WORKSPACE_READ_PERMISSION = "environment_profile.test"
-_WORKSPACE_MANAGE_PERMISSION = "runners.status"
+_WORKSPACE_MANAGE_PERMISSION = _CODE_RUNNERS_STATUS
 
 
 class WorkspaceFolderResponse(BaseModel):
