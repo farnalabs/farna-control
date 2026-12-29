@@ -1385,6 +1385,35 @@ def _suspend_gate_node_escalation(
     )
 
 
+async def _load_gate_node_escalation(
+    *,
+    session_factory: Any,
+    run_id: Any,
+    org_id: Any,
+    review_key: str,
+    gate_review_id: str,
+) -> PolicyGateEscalation:
+    """Load and validate the pending gate-node escalation from the claim row.
+
+    A missing, malformed or mismatched claim context fails closed with
+    ``CheckBlockedError`` without re-interrupting.
+    """
+    gate_config = await escalation_claims.load_escalation_gate_config(
+        session_factory,
+        run_id=run_id,
+        org_id=org_id,
+        review_id=review_key,
+    )
+    escalation = PolicyGateEscalation.from_mapping(gate_config.get(POLICY_GATE_ESCALATION_CONFIG_KEY)) if isinstance(gate_config, dict) else None
+    if escalation is None or escalation.review_id != review_key or escalation.stage != ESCALATION_STAGE_GATE_NODE:
+        _log.error(
+            "policy_gate.escalation_record_missing",
+            extra={_REVIEW_ID_KEY: review_key, "gate_review_id": gate_review_id},
+        )
+        raise CheckBlockedError("policy_gate_escalation", "policy gate escalation record is missing or malformed; failing closed")
+    return escalation
+
+
 async def _resolve_pending_gate_node_escalation(
     state: dict[str, Any],
     *,
@@ -1413,19 +1442,13 @@ async def _resolve_pending_gate_node_escalation(
         return None
     review_key = cast("str", review_id)
     run_id = state.get(_STATE_RUN_ID_KEY)
-    gate_config = await escalation_claims.load_escalation_gate_config(
-        session_factory,
+    escalation = await _load_gate_node_escalation(
+        session_factory=session_factory,
         run_id=run_id,
         org_id=org_id,
-        review_id=review_key,
+        review_key=review_key,
+        gate_review_id=gate_review_id,
     )
-    escalation = PolicyGateEscalation.from_mapping(gate_config.get(POLICY_GATE_ESCALATION_CONFIG_KEY)) if isinstance(gate_config, dict) else None
-    if escalation is None or escalation.review_id != review_key or escalation.stage != ESCALATION_STAGE_GATE_NODE:
-        _log.error(
-            "policy_gate.escalation_record_missing",
-            extra={_REVIEW_ID_KEY: review_key, "gate_review_id": gate_review_id},
-        )
-        raise CheckBlockedError("policy_gate_escalation", "policy gate escalation record is missing or malformed; failing closed")
     payload = policy_gate_escalation_interrupt_payload(escalation)
     current: dict[str, Any] = decision
     while True:

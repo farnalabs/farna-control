@@ -1012,6 +1012,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "rollback_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots__snapshot_id__rollback_post",
     },
     {
+        # FAR-1694 swapped the ``pipeline.create`` permission literal for its
+        # constant in this handler signature. A live call needs a seeded source
+        # pipeline and writes a new clone, which the fixed-sample harness cannot
+        # seed without a per-route fixture, so the 201 wire shape is pinned
+        # deterministically against ``PipelineResponse``.
+        "path": "/api/v1/pipelines/{pipeline_id}/clone",
+        "method": "post",
+        "operation_id": "clone_pipeline_endpoint_api_v1_pipelines__pipeline_id__clone_post",
+    },
+    {
         "path": "/api/v1/composite-templates",
         "method": "post",
         "operation_id": "create_composite_template_endpoint_api_v1_composite_templates_post",
@@ -2066,6 +2076,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "id": "00000000-0000-0000-0000-000000000030",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
         "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    # FAR-1694 contract-only sample: the clone 201 body is ``PipelineResponse``.
+    "/api/v1/pipelines/{pipeline_id}/clone": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Copied pipeline",
         "description": None,
         "visibility": "private",
         "max_concurrent_runs": 1,
