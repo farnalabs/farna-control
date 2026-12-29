@@ -100,7 +100,7 @@ starter registered from `onboarding_deliver_ticket.py` through
 
 The header is not the `library_primitives.source` column. That column already
 holds `farna_control` for built-ins (`_make_native` in
-`backend/src/farna/core/library_service/_seed_data.py:103-124`), and migration
+`backend/src/farna/core/library_service/_seed_data.py:226`), and migration
 `0364` rewrote every stored `modulo` value in it. The header is a separate
 nested key that no migration touched. Within the library data path it is the
 only remaining `"source": "modulo"` shape; the two stale developer scripts in
