@@ -28,7 +28,7 @@ checks that the matrix, its cited tests and this companion agree.
 - `me` (`rfc7644-me`): No /Me authenticated-subject alias.
 - `search` (`rfc7644-search`): POST /.search returns 501 Not Implemented; search is not implemented and GET filters remain.
 - `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
-- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): The static bearer and OAuth client credentials target one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Known gaps
 
@@ -375,7 +375,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §6
 - **Requirement:** Per-tenant token isolation for multi-tenant deployments.
 - **Proving tests:** none (capability is not supported)
-- **Note:** Authentication is one shared boot-configured bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- **Note:** Authentication (static bearer or OAuth client credentials) serves one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Deployment
 

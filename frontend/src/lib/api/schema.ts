@@ -1391,6 +1391,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/scim/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Clients */
+        get: operations["list_clients_api_v1_admin_scim_clients_get"];
+        put?: never;
+        /** Create Client */
+        post: operations["create_client_api_v1_admin_scim_clients_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scim/clients/{client_row_id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate Client */
+        post: operations["rotate_client_api_v1_admin_scim_clients__client_row_id__rotate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/scim/clients/{client_row_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke Client */
+        delete: operations["revoke_client_api_v1_admin_scim_clients__client_row_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/system-audit": {
         parameters: {
             query?: never;
@@ -17560,6 +17612,11 @@ export interface components {
              */
             schedule_type: string;
         };
+        /** CreateScimClientRequest */
+        CreateScimClientRequest: {
+            /** Name */
+            name: string;
+        };
         /** CreateSessionRequest */
         CreateSessionRequest: {
             /**
@@ -25650,6 +25707,54 @@ export interface components {
              */
             updated_at: string;
         };
+        /** ScimClientItem */
+        ScimClientItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Client Id */
+            client_id: string;
+            /** Name */
+            name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Secret Rotated At */
+            secret_rotated_at: string | null;
+            /** Last Token Issued At */
+            last_token_issued_at: string | null;
+            /** Revoked At */
+            revoked_at: string | null;
+            /** Minted By Email */
+            minted_by_email: string | null;
+            /** Minted By Authorised */
+            minted_by_authorised: boolean;
+        };
+        /** ScimClientSecretResponse */
+        ScimClientSecretResponse: {
+            client: components["schemas"]["ScimClientItem"];
+            /** Client Secret */
+            client_secret: string;
+        };
+        /** ScimClientsResponse */
+        ScimClientsResponse: {
+            /** Scim Enabled */
+            scim_enabled: boolean;
+            /** Is Target Organisation */
+            is_target_organisation: boolean;
+            /** Can Mint */
+            can_mint: boolean;
+            /** Token Endpoint */
+            token_endpoint: string;
+            /** Scim Base Url */
+            scim_base_url: string;
+            /** Clients */
+            clients: components["schemas"]["ScimClientItem"][];
+        };
         /** ScimRejectedWriteListResponse */
         ScimRejectedWriteListResponse: {
             /** Items */
@@ -32477,6 +32582,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GroupMappingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_clients_api_v1_admin_scim_clients_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScimClientsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_client_api_v1_admin_scim_clients_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateScimClientRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScimClientSecretResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    rotate_client_api_v1_admin_scim_clients__client_row_id__rotate_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                client_row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScimClientSecretResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    revoke_client_api_v1_admin_scim_clients__client_row_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                client_row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScimClientItem"];
                 };
             };
             /** @description Validation Error */

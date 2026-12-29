@@ -155,6 +155,8 @@ def _exemption_has_live_evidence(route: APIRoute, reason: str) -> bool:
         return "_run_admin_rls_txn" in calls or "_require_admin" in calls or "_require_org_admin" in calls or _has_org_role_comparison(tree, {"admin"})
     if "admin/operator" in reason:
         return _has_org_role_comparison(tree, {"admin", "operator"})
+    if "client-credential grant" in reason:
+        return "_issue_token" in calls
     if "SCIM" in reason:
         return "get_scim_principal" in dependencies
     if "HMAC" in reason or "Slack" in reason or "Stripe" in reason:

@@ -171,7 +171,8 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # Migration 0412 adds ``release_evidence_records``, org-scoped with RLS (128 = 127 + 1).
 # Chained on top, migration 0412_run_budget_reservations adds ``run_budget_reservations``
 # and ``daily_budget_reservations``, both org-scoped with RLS (130 = 128 + 2).
-_EXPECTED_TENANT_TABLE_COUNT = 130
+# Migration 0412_scim_oauth_clients adds ``scim_oauth_clients``, org-scoped with RLS (131 = 130 + 1).
+_EXPECTED_TENANT_TABLE_COUNT = 131
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
