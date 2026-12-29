@@ -170,6 +170,8 @@ class TestRefusalsAreAudited:
         assert kwargs["payload_json"]["status_code"] == status_code
         assert kwargs["payload_json"]["authenticated"] is True
         assert kwargs["payload_json"]["principal_kind"] == "machine"
+        assert kwargs["payload_json"]["http_method"] == method.upper()
+        assert kwargs["payload_json"]["path"] == path.split("?", 1)[0]
 
     def test_create_without_user_name_writes_exactly_one_event(self, client: TestClient) -> None:
         body = {key: value for key, value in USER_CREATE_BODY.items() if key != "userName"}
@@ -236,7 +238,16 @@ class TestRefusalsAreAudited:
         assert resp.status_code == 404
         append.assert_not_awaited()
 
-    def test_oauth_token_path_is_left_to_its_own_audit(self, client: TestClient) -> None:
-        with patch(_REFUSAL_APPEND, new=AsyncMock()) as append:
-            client.post("/scim/oauth/token")
-        append.assert_not_awaited()
+    def test_unknown_oauth_path_is_audited(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.exception_handlers.get_settings", return_value=SimpleNamespace(scim_enabled=True)),
+            patch(_REFUSAL_APPEND, new=AsyncMock()) as append,
+        ):
+            resp = client.post("/scim/oauth/token", headers=AUTH_HEADERS)
+        assert resp.status_code == 404
+        append.assert_awaited_once()
+        kwargs = append.await_args.kwargs
+        assert kwargs["event_type"] == "scim_request_refused"
+        assert kwargs["payload_json"]["status_code"] == 404
+        assert kwargs["payload_json"]["http_method"] == "POST"
+        assert kwargs["payload_json"]["path"] == "/scim/oauth/token"

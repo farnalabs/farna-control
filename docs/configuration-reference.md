@@ -902,8 +902,7 @@ default. While off, its router is not mounted: the `/scim/v2/...` routes do not
 exist and the paths are absent from `/openapi.json`. Every shipped front door
 (this bundle's nginx, the Fly and Helm front doors, and the Caddy configuration)
 now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
-with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
-answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
+with a dedicated SCIM rate-limit zone and a 2 MB body cap, but the
 router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
 still not offered in a normal deployment. On the native single-port installer
 the SPA fallback also excludes the `/scim` path space (a first path segment

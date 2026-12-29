@@ -27,7 +27,7 @@ from typing import Final
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from farna.api.scim.errors import SCIM_ROOT_PATH, is_scim_path
+from farna.api.scim.errors import is_scim_path
 from farna.api.scim.rejected_writes import _authenticated_org, _HeldErrorResponse
 from farna.core.audit_coverage import AUDIT_ATTEMPT_RECORDED, audit_session
 from farna.core.audit_logger import append_audit_event
@@ -148,8 +148,7 @@ class ScimRefusalAuditMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # The OAuth token endpoint is not a SCIM resource and audits itself.
-        if scope["type"] != "http" or not is_scim_path(scope["path"]) or scope["path"].startswith(f"{SCIM_ROOT_PATH}/oauth/"):
+        if scope["type"] != "http" or not is_scim_path(scope["path"]):
             await self.app(scope, receive, send)
             return
         # Created here so what the route writes to ``request.state`` is visible.

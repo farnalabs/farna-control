@@ -24,7 +24,7 @@ checks that the matrix, its cited tests and this companion agree.
 
 - `bulk` (`rfc7644-bulk`): No /Bulk endpoint; bulk.supported is false.
 - `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false.
-- `etag` (`rfc7644-etag`): No ETag, meta.version or conditional request handling; etag.supported is false.
+- `etag` (`rfc7644-etag`): No ETag or meta.version; etag.supported is false and a non-* If-Match is refused with 412.
 - `me` (`rfc7644-me`): No /Me authenticated-subject alias.
 - `search` (`rfc7644-search`): POST /.search returns 501 Not Implemented; search is not implemented and GET filters remain.
 - `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
@@ -162,7 +162,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §3.4.2.3
 - **Requirement:** Sorting query parameters (sortBy, sortOrder).
 - **Proving tests:** none (capability is not supported)
-- **Note:** sort.supported is false; sortBy and sortOrder are not implemented.
+- **Note:** sort.supported is false; a sortBy parameter is refused with 400 invalidValue and sortOrder is not honoured.
 
 ### rfc7644-pagination (implemented)
 
@@ -175,7 +175,7 @@ None. All previously documented known gaps are closed.
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count`
-- **Note:** count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed.
+- **Note:** count is capped at 100 (values above are clamped), count=0 is accepted (totals only, no page items), a negative count is treated as 0, a startIndex below 1 is treated as 1, and the default count is 20; totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed.
 
 ### rfc7644-attribute-projection (implemented)
 
@@ -321,7 +321,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §3.14
 - **Requirement:** Resource versioning with ETag and conditional requests.
 - **Proving tests:** none (capability is not supported)
-- **Note:** No ETag, If-Match or If-None-Match handling; etag.supported is false and meta.version is omitted.
+- **Note:** etag.supported is false and meta.version is omitted; a non-`*` If-Match is refused with 412 and `If-Match: *` is accepted.
 
 ### rfc7644-errors (implemented)
 

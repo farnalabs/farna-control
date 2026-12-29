@@ -39,9 +39,10 @@ evidence alone never passes a criterion.
 Conformance is judged only on a **real self-hosted install** reached through
 **the shipped front door**:
 
-- PostgreSQL 16 or 17 (not SQLite; the test-only SQLite backend is not a valid
-  target). CI tests PostgreSQL 16 only; 17 (17.11) is verified on a live
-  install, not by CI.
+- PostgreSQL 16, 17 or 18 (the supported range; not SQLite, the test-only
+  SQLite backend is not a valid target). The verified target install is
+  PostgreSQL 17.11; per-PR CI runs PostgreSQL 16 and the nightly
+  `.github/workflows/postgres-version-matrix.yml` covers 16, 17 and 18.
 - `FARNA_CONTROL_SCIM_ENABLED=true` and a configured `FARNA_CONTROL_SCIM_TOKEN`.
 - `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` naming the target organisation.
 - HTTPS through the shipped reverse proxy (Caddy/nginx), not a direct backend
@@ -99,11 +100,12 @@ shows, in order:
    shows `active` `false`.
 5. Okta reactivates the user (`PATCH active=true`, `200`); a following `GET`
    shows `active` `true`.
-6. Okta never sends `DELETE`. A delete on Okta deactivates the user instead
-   (a path-less `replace` with `active: false`); deactivation is the end of
-   Okta's lifecycle, so the user stays present with `active` `false`, and a
-   following `GET` returns `200` showing `active` `false`. This is the observed
-   real-Okta behaviour, recorded on 2026-12-29.
+6. Okta never sends `DELETE` for a user. Deleting a user in Okta deactivates
+   them instead (a path-less `replace` with `active: false`); the user stays
+   present with `active` `false` and a following `GET` returns `200` showing
+   `active` `false`. The absence of a user `DELETE` is operator-reported in the
+   2026-12-27 Okta recording and confirmed as the contract rule on 2026-12-29.
+   (A group `DELETE` was observed on 2026-12-28 and is expected.)
 7. Okta re-pushes the same person (`POST` with the same `externalId`) and the
    request succeeds instead of returning a duplicate conflict.
 
@@ -466,7 +468,9 @@ a mock.
 1. The fixture provenance records the deployed build SHA, and that SHA equals
    the install's own deployment readout at capture time.
 2. The install's health endpoint returns ready, and the database reports
-   `PostgreSQL 16` or `PostgreSQL 17` (recorded query output).
+   `PostgreSQL 16`, `PostgreSQL 17` or `PostgreSQL 18` (recorded query
+   output); the verified target install is PostgreSQL 17.11. Per-PR CI runs
+   PostgreSQL 16 and the nightly matrix covers 16, 17 and 18.
 3. The Alembic revision is at head, with no pending migration reported at boot.
 4. The request path includes the shipped reverse proxy (HTTPS, expected host),
    not a direct backend port or an in-process client.

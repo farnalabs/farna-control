@@ -3,8 +3,9 @@
 Each scenario records a sequence of SCIM requests; it does not assert on the
 responses. Recording a failure is the point: the acceptance contract decides
 pass or fail from the captured exchange. The scenarios create their own
-uniquely-suffixed user and group and clean them up at the end, so a capture can
-be repeated against the same install.
+uniquely-suffixed user and group and clean them up at the end (the Okta scenario
+deactivates the user instead of deleting it, because Okta never sends a user
+DELETE), so a capture can be repeated against the same install.
 """
 
 from __future__ import annotations
@@ -97,12 +98,16 @@ def okta_full_cycle(session: CaptureSession) -> None:
     else:
         session.call(USERS_GET_STEP, "GET", f"/scim/v2/Users/{user_id}")
         session.call(
-            "users.patch.update-name",
-            "PATCH",
+            "users.put.update-name",
+            "PUT",
             f"/scim/v2/Users/{user_id}",
             body={
-                "schemas": [PATCH_SCHEMA],
-                "Operations": [{"op": "replace", "path": "name.familyName", "value": "Okta-Updated"}],
+                "schemas": [USER_SCHEMA],
+                "externalId": external_id,
+                "userName": email,
+                "name": {"givenName": "Scim", "familyName": "Okta-Updated"},
+                "emails": [{"primary": True, "value": email, "type": "work"}],
+                "active": True,
             },
         )
         session.call("users.get.after-update", "GET", f"/scim/v2/Users/{user_id}")
@@ -112,7 +117,7 @@ def okta_full_cycle(session: CaptureSession) -> None:
             f"/scim/v2/Users/{user_id}",
             body={
                 "schemas": [PATCH_SCHEMA],
-                "Operations": [{"op": "replace", "path": "active", "value": False}],
+                "Operations": [{"op": "replace", "value": {"active": False}}],
             },
         )
         session.call("users.get.after-deactivate", "GET", f"/scim/v2/Users/{user_id}")
@@ -122,7 +127,7 @@ def okta_full_cycle(session: CaptureSession) -> None:
             f"/scim/v2/Users/{user_id}",
             body={
                 "schemas": [PATCH_SCHEMA],
-                "Operations": [{"op": "replace", "path": "active", "value": True}],
+                "Operations": [{"op": "replace", "value": {"active": True}}],
             },
         )
         session.call("users.get.after-reactivate", "GET", f"/scim/v2/Users/{user_id}")
@@ -185,10 +190,8 @@ def okta_full_cycle(session: CaptureSession) -> None:
         session.call("groups.get.after-remove", "GET", f"/scim/v2/Groups/{group_id}")
 
     if user_id is not None:
-        session.call("users.delete", "DELETE", f"/scim/v2/Users/{user_id}")
-        session.call("users.get.after-delete", "GET", f"/scim/v2/Users/{user_id}")
-        recreated = session.call(
-            "users.recreate-same-external-id",
+        session.call(
+            "users.repost-same-external-id",
             "POST",
             USERS_PATH,
             body={
@@ -200,10 +203,17 @@ def okta_full_cycle(session: CaptureSession) -> None:
                 "active": True,
             },
         )
-        recreated_id = _resource_id(recreated)
-        if recreated_id is not None:
-            session.call("users.get.recreated", "GET", f"/scim/v2/Users/{recreated_id}")
-            session.call("users.delete.recreated", "DELETE", f"/scim/v2/Users/{recreated_id}")
+        session.call("users.get.after-repost", "GET", f"/scim/v2/Users/{user_id}")
+        session.call(
+            "users.patch.final-deactivate",
+            "PATCH",
+            f"/scim/v2/Users/{user_id}",
+            body={
+                "schemas": [PATCH_SCHEMA],
+                "Operations": [{"op": "replace", "value": {"active": False}}],
+            },
+        )
+        session.call("users.get.final-active-state", "GET", f"/scim/v2/Users/{user_id}")
 
     if group_id is not None:
         session.call("groups.delete", "DELETE", f"/scim/v2/Groups/{group_id}")
