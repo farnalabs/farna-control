@@ -1091,3 +1091,44 @@ def test_shadow_evaluator_below_sample_minimum_and_no_raw_pass_rate() -> None:
     for signal in signals.values():
         assert "pass_rate" not in signal.details
         assert "pass_rate" not in signal.to_dict()
+
+
+def test_primary_sample_size_falls_back_when_triggering_signal_missing() -> None:
+    signals, _decision, _triggering = sig.evaluate_signal_rules(sig.SignalCounts(corrections_total=8), _policy())
+    report = _report(sig.DECISION_DEMOTION, signals, ["missing_signal"])
+    assert report.primary_sample_size() == 8
+    empty = _report(sig.DECISION_INSUFFICIENT, {}, [])
+    assert empty.primary_sample_size() == 0
+
+
+def test_autonomy_level_handles_empty_and_non_string_raw() -> None:
+    assert sig._autonomy_level("", "default") is sig.AutonomyLevel.MANUAL_APPROVAL
+    assert sig._autonomy_level(123, "default") is sig.AutonomyLevel.MANUAL_APPROVAL
+    assert sig._autonomy_level("fully_autonomous", "earned") is sig.AutonomyLevel.FULLY_AUTONOMOUS
+
+
+@pytest.mark.asyncio
+async def test_shadow_evaluation_cancellation_propagates() -> None:
+    def _cancelled_factory() -> Any:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await sig.run_autonomy_shadow_evaluation(_cancelled_factory, org_id=_ORG, pipeline_id=_PIPELINE)
+
+
+@pytest.mark.asyncio
+async def test_saq_autonomy_shadow_sweep_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import saq_worker
+    from farna.core.run_context import autonomy_signals
+
+    captured: list[Any] = []
+
+    async def _sweep(factory: Any) -> dict[str, Any]:
+        captured.append(factory)
+        return {"pipelines": 2, "demotion_shadowed": 1}
+
+    monkeypatch.setattr(saq_worker, "_make_system_session_factory", lambda: "SYSTEM_FACTORY")
+    monkeypatch.setattr(autonomy_signals, "sweep_autonomy_shadow_evaluations", _sweep)
+    stats = await saq_worker.autonomy_shadow_sweep({})
+    assert stats == {"pipelines": 2, "demotion_shadowed": 1}
+    assert captured == ["SYSTEM_FACTORY"]
