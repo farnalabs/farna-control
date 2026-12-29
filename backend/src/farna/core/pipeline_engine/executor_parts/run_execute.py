@@ -118,6 +118,140 @@ def _agent_bundle_error_code(exc: BaseException) -> str | None:
     return None
 
 
+def _record_onboarding_outcome(node_id: str | None, outcome: Any, completed_node_outputs: dict[str, Any]) -> dict[str, dict[str, int]] | None:
+    if node_id is None:
+        return None
+    completed_node_outputs[node_id] = _onboarding_outcome_envelope(node_id, outcome)
+    usage = outcome.observed.get("model_usage")
+    if not isinstance(usage, dict):
+        return None
+    tokens = {key: int(usage.get(key) or 0) for key in ("input_tokens", "output_tokens", "total_tokens")}
+    if not any(value > 0 for value in tokens.values()):
+        return None
+    return {node_id: tokens}
+
+
+def _checks_for_node(check_defs_by_node: dict[str, list[CheckDefDTO]] | None, node_id: str | None) -> bool:
+    return node_id is not None and check_defs_by_node is not None and bool(check_defs_by_node.get(node_id))
+
+
+def _register_onboarding_node_timeout(executor: Any, *, node_id: str, graph_nodes: list[dict[str, Any]], pipeline_node_timeout_seconds: int | None) -> None:
+    node_timeouts = getattr(executor, "_node_timeouts", None)
+    if not isinstance(node_timeouts, dict) or node_id in node_timeouts:
+        return
+    configured_timeout = next((node.get("timeout_seconds") for node in graph_nodes if str(node.get("id")) == node_id), None)
+    if not (isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0):
+        configured_timeout = pipeline_node_timeout_seconds
+    if isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0:
+        node_timeouts[node_id] = configured_timeout
+
+
+def _start_onboarding_node(
+    executor: Any,
+    *,
+    graph_json: dict[str, Any],
+    node_id: str | None,
+    pipeline_node_timeout_seconds: int | None,
+    progress: Any,
+    node_started: Any,
+) -> bool:
+    from farna.core.onboarding_jobs.find_and_fix import FindFixError
+
+    graph_nodes = [node for node in graph_json.get("nodes", []) if isinstance(node, dict)]
+    if len(graph_nodes) > 1 or graph_json.get("edges"):
+        raise FindFixError("the onboarding job pipeline must contain a single node and no edges", error_code="find_fix.validation_failed")
+    if callable(progress):
+        progress()
+    if node_id is None or not callable(node_started):
+        return False
+    _register_onboarding_node_timeout(executor, node_id=node_id, graph_nodes=graph_nodes, pipeline_node_timeout_seconds=pipeline_node_timeout_seconds)
+    node_started(node_id)
+    return True
+
+
+def _is_find_fix_policy(policy: Any) -> bool:
+    from farna.core.onboarding_jobs.contracts import JobKind
+
+    return policy is not None and policy.job is JobKind.FIND_AND_FIX
+
+
+async def _complete_onboarding_node(node_completed: Any, *, started: bool, node_id: str | None) -> None:
+    if not started or node_id is None or not callable(node_completed):
+        return
+    completion = node_completed(node_id)
+    if isawaitable(completion):
+        await completion
+
+
+def _attached_code(attached: Any, fallback: str) -> str:
+    return attached.failure_code if attached is not None and attached.failure_code else fallback
+
+
+def _classify_onboarding_exception(exc: Exception, *, run_id: uuid.UUID) -> tuple[str, str, Any]:
+    from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
+    from farna.core.onboarding_jobs.contracts import CredentialScopeError
+    from farna.core.onboarding_jobs.find_and_fix import FindFixError
+
+    attached = getattr(exc, "outcome", None)
+    detail = sanitize_error_text(str(exc))
+    if isinstance(exc, FindFixError):
+        error_code = _attached_code(attached, exc.error_code)
+        _log.error("pipeline.onboarding_job_failed", extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail})
+    elif isinstance(exc, BranchSafetyError):
+        error_code = _attached_code(attached, "find_fix.branch_safety_refused")
+        _log.warning("pipeline.onboarding_job_refused", extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail})
+    elif isinstance(exc, CredentialScopeError):
+        error_code = _attached_code(attached, "find_fix.credential_scope_exceeded")
+        _log.warning("pipeline.onboarding_job_refused", extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail})
+    else:
+        error_code = _attached_code(attached, exception_error_code(exc))
+        _log.error(
+            "pipeline.onboarding_job_failed",
+            extra={
+                "run_id": str(run_id),
+                "error_code": error_code,
+                "error_detail": detail,
+                "exception_type": type(exc).__name__,
+            },
+        )
+    return error_code, detail, attached
+
+
+async def _run_onboarding_checks(
+    executor: Any,
+    *,
+    node_id: str,
+    node_ids: set[str],
+    completed_node_outputs: dict[str, Any],
+    check_defs_by_node: dict[str, list[CheckDefDTO]],
+    broker: Any | None,
+    run_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    org_id: uuid.UUID,
+    node_type_map: dict[str, str],
+) -> None:
+    from .support import _StreamContext
+
+    ctx = _StreamContext(
+        node_ids=node_ids,
+        guard=None,
+        completed_node_outputs=completed_node_outputs,
+        run_trace_id=None,
+        broker=cast(Any, broker),
+        run_id=run_id,
+        pipeline_id=pipeline_id,
+        org_id=org_id,
+        node_token_budgets=None,
+        check_definitions_by_node=check_defs_by_node,
+        node_type_map=node_type_map,
+    )
+    completed_node_outputs[node_id] = await executor._intercept_node_output_and_run_checks(
+        name=node_id,
+        output=completed_node_outputs[node_id],
+        ctx=ctx,
+    )
+
+
 def _onboarding_outcome_envelope(node_id: str, outcome: Any) -> dict[str, Any]:
     result = outcome.to_dict()
     artifact_status = "failed" if outcome.status == "failed" else "completed"
@@ -1369,13 +1503,9 @@ class RunExecuteMixin(_ExecutorHost):
         pipeline_node_timeout_seconds: int | None = None,
     ) -> Run | None:
         from farna.core.check_engine import CheckBlockedError
-        from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
-        from farna.core.onboarding_jobs.contracts import CredentialScopeError, JobKind
-        from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED, FindFixError
+        from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED
         from farna.core.onboarding_jobs.find_and_fix_runtime import run_find_and_fix_onboarding_job
         from farna.core.onboarding_jobs.policy import parse_onboarding_job_policy
-
-        from .support import _StreamContext
 
         raw_config = getattr(snapshot, "config_json", None)
         if not isinstance(raw_config, dict):
@@ -1392,45 +1522,19 @@ class RunExecuteMixin(_ExecutorHost):
         progress = getattr(self, "on_first_progress", None)
         node_started = getattr(self, "on_node_started", None)
         node_completed = getattr(self, "on_node_completed", None)
-
-        def _record_outcome(outcome: Any) -> None:
-            nonlocal node_token_usage
-            if node_id is None:
-                return
-            completed_node_outputs[node_id] = _onboarding_outcome_envelope(node_id, outcome)
-            usage = outcome.observed.get("model_usage")
-            if isinstance(usage, dict):
-                tokens = {key: int(usage.get(key, 0)) for key in ("input_tokens", "output_tokens", "total_tokens")}
-                if any(value > 0 for value in tokens.values()):
-                    node_token_usage = {node_id: tokens}
-
         try:
             policy = parse_onboarding_job_policy(raw_config)
-            if policy is None or policy.job is not JobKind.FIND_AND_FIX:
+            if not _is_find_fix_policy(policy):
                 return None
-            graph_nodes = [node for node in graph_json.get("nodes", []) if isinstance(node, dict)]
-            edges = graph_json.get("edges") or []
-            if len(graph_nodes) > 1 or edges:
-                raise FindFixError(
-                    "the onboarding job pipeline must contain a single node and no edges",
-                    error_code="find_fix.validation_failed",
-                )
-            if callable(progress):
-                progress()
-            if node_id is not None:
-                node_timeouts = getattr(self, "_node_timeouts", None)
-                if isinstance(node_timeouts, dict) and node_id not in node_timeouts:
-                    configured_timeout = next(
-                        (node.get("timeout_seconds") for node in graph_nodes if str(node.get("id")) == node_id),
-                        None,
-                    )
-                    if not (isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0):
-                        configured_timeout = pipeline_node_timeout_seconds
-                    if isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0:
-                        node_timeouts[node_id] = configured_timeout
-                if callable(node_started):
-                    node_started(node_id)
-                    node_lifecycle_started = True
+            assert policy is not None
+            node_lifecycle_started = _start_onboarding_node(
+                self,
+                graph_json=graph_json,
+                node_id=node_id,
+                pipeline_node_timeout_seconds=pipeline_node_timeout_seconds,
+                progress=progress,
+                node_started=node_started,
+            )
             outcome = await run_find_and_fix_onboarding_job(
                 run_id=str(run_id),
                 org_id=org_id,
@@ -1444,97 +1548,37 @@ class RunExecuteMixin(_ExecutorHost):
                 max_duration_seconds=max_duration_seconds,
                 token_budget=token_budget,
             )
-            _record_outcome(outcome)
+            recorded_usage = _record_onboarding_outcome(node_id, outcome, completed_node_outputs)
+            if recorded_usage is not None:
+                node_token_usage = recorded_usage
             outcome_for_checks = outcome
             if outcome.status == STATUS_FAILED:
                 final_status = "failed"
                 error_code = outcome.failure_code or "find_fix.error"
                 error_detail = outcome.summary
-        except FindFixError as exc:
-            detail = sanitize_error_text(str(exc))
-            attached = getattr(exc, "outcome", None)
-            if attached is not None:
-                _record_outcome(attached)
-                outcome_for_checks = attached
-                error_code = attached.failure_code or exc.error_code
-            else:
-                error_code = exc.error_code
-            _log.error(
-                "pipeline.onboarding_job_failed",
-                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
-            )
-            final_status = "failed"
-            error_detail = detail
-        except BranchSafetyError as exc:
-            detail = sanitize_error_text(str(exc))
-            attached = getattr(exc, "outcome", None)
-            if attached is not None:
-                _record_outcome(attached)
-                outcome_for_checks = attached
-                error_code = attached.failure_code or "find_fix.branch_safety_refused"
-            else:
-                error_code = "find_fix.branch_safety_refused"
-            _log.warning(
-                "pipeline.onboarding_job_refused",
-                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
-            )
-            final_status = "failed"
-            error_detail = detail
-        except CredentialScopeError as exc:
-            detail = sanitize_error_text(str(exc))
-            attached = getattr(exc, "outcome", None)
-            if attached is not None:
-                _record_outcome(attached)
-                outcome_for_checks = attached
-                error_code = attached.failure_code or "find_fix.credential_scope_exceeded"
-            else:
-                error_code = "find_fix.credential_scope_exceeded"
-            _log.warning(
-                "pipeline.onboarding_job_refused",
-                extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail},
-            )
-            final_status = "failed"
-            error_detail = detail
         except Exception as exc:
-            detail = sanitize_error_text(str(exc))
-            attached = getattr(exc, "outcome", None)
+            error_code, error_detail, attached = _classify_onboarding_exception(exc, run_id=run_id)
             if attached is not None:
-                _record_outcome(attached)
+                recorded_usage = _record_onboarding_outcome(node_id, attached, completed_node_outputs)
+                if recorded_usage is not None:
+                    node_token_usage = recorded_usage
                 outcome_for_checks = attached
-                code = attached.failure_code or exception_error_code(exc)
-            else:
-                code = exception_error_code(exc)
-            _log.error(
-                "pipeline.onboarding_job_failed",
-                extra={
-                    "run_id": str(run_id),
-                    "error_code": code,
-                    "error_detail": detail,
-                    "exception_type": type(exc).__name__,
-                },
-            )
             final_status = "failed"
-            error_code = code
-            error_detail = detail
-        if outcome_for_checks is not None and node_id is not None and check_defs_by_node and check_defs_by_node.get(node_id):
+        if outcome_for_checks is not None and _checks_for_node(check_defs_by_node, node_id):
             try:
-                ctx = _StreamContext(
+                assert node_id is not None
+                assert check_defs_by_node is not None
+                await _run_onboarding_checks(
+                    self,
+                    node_id=node_id,
                     node_ids=node_ids,
-                    guard=None,
                     completed_node_outputs=completed_node_outputs,
-                    run_trace_id=None,
-                    broker=cast(Any, broker),
+                    check_defs_by_node=check_defs_by_node,
+                    broker=broker,
                     run_id=run_id,
                     pipeline_id=pipeline_id,
                     org_id=org_id,
-                    node_token_budgets=None,
-                    check_definitions_by_node=check_defs_by_node,
                     node_type_map=node_type_map,
-                )
-                completed_node_outputs[node_id] = await self._intercept_node_output_and_run_checks(
-                    name=node_id,
-                    output=completed_node_outputs[node_id],
-                    ctx=ctx,
                 )
             except CheckBlockedError as exc:
                 detail = sanitize_error_text(str(exc))
@@ -1545,10 +1589,7 @@ class RunExecuteMixin(_ExecutorHost):
                 final_status = "check_failed"
                 error_code = "check.blocked"
                 error_detail = detail
-        if node_lifecycle_started and node_id is not None and callable(node_completed):
-            completion = node_completed(node_id)
-            if isawaitable(completion):
-                await completion
+        await _complete_onboarding_node(node_completed, started=node_lifecycle_started, node_id=node_id)
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,

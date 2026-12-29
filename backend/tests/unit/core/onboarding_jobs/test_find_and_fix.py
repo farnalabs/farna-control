@@ -1393,8 +1393,11 @@ async def test_budget_exceeded_after_post_fix_test_and_after_check() -> None:
 async def test_observed_changed_file_outside_proposal_is_refused() -> None:
     adapter = FakeAdapter()
     sandbox = FakeSandbox(script=_valid_script(), changed_override=["src/calc.py", "tests/test_calc.py", "src/extra.py"])
-    with pytest.raises(FindFixValidationError, match="outside the proposal"):
+    with pytest.raises(FindFixValidationError, match="outside the proposal") as exc_info:
         await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert exc_info.value.outcome is not None
+    assert "src/extra.py" not in exc_info.value.outcome.observed["changed_files"]
+    assert "commit" not in [call[0] for call in sandbox.calls]
 
 
 async def test_verify_proposal_guard_requires_defect_and_test_command() -> None:
@@ -2180,8 +2183,11 @@ async def test_generated_command_artifacts_are_ignored_in_observed_changes() -> 
 async def test_missing_proposed_changed_file_is_refused() -> None:
     adapter = FakeAdapter()
     sandbox = FakeSandbox(script=_valid_script(), changed_override=["tests/test_calc.py"])
-    with pytest.raises(FindFixValidationError, match="not observed"):
+    with pytest.raises(FindFixValidationError, match="not observed") as exc_info:
         await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert exc_info.value.outcome is not None
+    assert exc_info.value.outcome.observed["commit_sha"] == "abc123def456"
+    assert "commit" in [call[0] for call in sandbox.calls]
 
 
 async def test_check_commands_cannot_diverge_committed_content_from_proposal() -> None:
@@ -2449,7 +2455,7 @@ async def test_budget_exceeded_immediately_after_context_collection(monkeypatch:
     def _elapsed(self: Any) -> float:
         del self
         calls["count"] += 1
-        return 0.0 if calls["count"] <= 2 else 100.0
+        return 0.0 if calls["count"] <= 3 else 100.0
 
     monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix._BudgetTracker.wall_elapsed", _elapsed)
     outcome = await execute_find_and_fix_job(FakeAdapter(), FakeSandbox(), request=_input(max_seconds=60), run_agent=_proposal_callback(VALID_PROPOSAL))
@@ -2557,3 +2563,97 @@ async def test_failed_verification_uses_revert_and_rejects_remaining_unexpected(
     assert stuck.status == STATUS_FAILED
     assert "docs/unexpected.md" not in stuck.observed["changed_files"]
     assert "commit" not in [call[0] for call in stuck_sandbox.calls]
+
+
+async def test_generic_provider_exception_attaches_outcome() -> None:
+    def _failing(_context: Any) -> dict[str, Any]:
+        raise RuntimeError("provider unavailable")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await execute_find_and_fix_job(FakeAdapter(), FakeSandbox(), request=_input(), run_agent=_failing)
+    outcome = getattr(exc_info.value, "outcome", None)
+    assert outcome is not None
+    assert outcome.status == STATUS_FAILED
+    assert outcome.observed["inspected_files"] == ["src/calc.py"]
+    assert outcome.failure_code
+
+
+async def test_verification_sandbox_exception_is_preserved_on_branch() -> None:
+    sandbox = FakeSandbox(script=[FindFixError("sandbox gone", error_code="find_fix.sandbox_unavailable")])
+    with pytest.raises(FindFixError, match="sandbox gone") as exc_info:
+        await execute_find_and_fix_job(FakeAdapter(), sandbox, request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    outcome = exc_info.value.outcome
+    assert outcome is not None
+    assert outcome.observed["commit_sha"] == "abc123def456"
+    assert "commit" in [call[0] for call in sandbox.calls]
+    assert "tests/test_calc.py" in outcome.observed["changed_files"]
+
+
+def test_non_test_path_in_test_files_is_rejected() -> None:
+    payload = {
+        **VALID_PROPOSAL,
+        "test_files": ["src/calc.py"],
+    }
+    with pytest.raises(FindFixValidationError, match="test paths"):
+        validate_find_fix_proposal(payload)
+
+
+def test_proposal_validation_covers_change_bounds_and_types() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import MAX_CHANGED_FILES, MAX_FILE_CHANGE_BYTES
+
+    too_many = [{"path": f"tests/test_{index}.py", "content": "x"} for index in range(MAX_CHANGED_FILES + 1)]
+    payloads = [
+        {**VALID_PROPOSAL, "changes": too_many, "test_files": ["tests/test_0.py"]},
+        {**VALID_PROPOSAL, "changes": ["not-a-mapping"], "test_files": ["tests/test_calc.py"]},
+        {**VALID_PROPOSAL, "changes": [{"path": None, "content": "x"}], "test_files": ["tests/test_calc.py"]},
+        {
+            **VALID_PROPOSAL,
+            "changes": [
+                {"path": "tests/test_calc.py", "content": "x"},
+                {"path": "tests/test_calc.py", "content": "y"},
+            ],
+            "test_files": ["tests/test_calc.py"],
+        },
+        {**VALID_PROPOSAL, "changes": [{"path": "tests/test_calc.py", "content": 1}], "test_files": ["tests/test_calc.py"]},
+        {
+            **VALID_PROPOSAL,
+            "changes": [{"path": "tests/test_calc.py", "content": "x" * (MAX_FILE_CHANGE_BYTES + 1)}],
+            "test_files": ["tests/test_calc.py"],
+        },
+        {
+            **VALID_PROPOSAL,
+            "changes": [
+                {"path": "tests/test_a.py", "content": "x" * 150000},
+                {"path": "tests/test_b.py", "content": "x" * 150000},
+                {"path": "tests/test_c.py", "content": "x" * 150000},
+            ],
+            "test_files": ["tests/test_a.py"],
+        },
+    ]
+    for payload in payloads:
+        with pytest.raises(FindFixValidationError):
+            validate_find_fix_proposal(payload)
+
+
+async def test_handle_failed_attempt_preserves_preservation_failure_outcome() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import _AuditTrail, _handle_failed_attempt
+
+    class _FailingPreserveSandbox(FakeSandbox):
+        async def changed_files(self) -> list[str]:
+            raise FindFixError("preserve failed", error_code="find_fix.validation_failed")
+
+    original = FindFixError("original failure", error_code="find_fix.verification_failed")
+    original.outcome = SimpleNamespace(failure_code="find_fix.verification_failed")
+    proposal = validate_find_fix_proposal(VALID_PROPOSAL)
+    observed: dict[str, Any] = {}
+    with pytest.raises(FindFixError, match="preserve failed") as exc_info:
+        await _handle_failed_attempt(
+            original,
+            _FailingPreserveSandbox(),
+            request=_input(),
+            proposal=proposal,
+            observed=observed,
+            trail=_AuditTrail(),
+        )
+    assert exc_info.value.outcome is original.outcome
+    assert isinstance(exc_info.value.__cause__, FindFixError)

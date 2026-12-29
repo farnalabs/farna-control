@@ -71,6 +71,18 @@ FAILURE_TEST_DID_NOT_FAIL = "find_fix.failing_test_did_not_fail"
 FAILURE_VERIFICATION_FAILED = "find_fix.verification_failed"
 FAILURE_BUDGET_EXCEEDED = "find_fix.budget_exceeded"
 FAILURE_PUBLISH_FAILED = "find_fix.publish_failed"
+_CODE_CONNECTOR_FORBIDDEN = "find_fix.connector_forbidden"
+_CODE_CONNECTOR_UNAVAILABLE = "find_fix.connector_unavailable"
+_CODE_LOOKUP_FAILED = "find_fix.lookup_failed"
+_FLAG_QUIET = "--quiet"
+_FLAG_SELECT = "--select"
+_FLAG_IGNORE = "--ignore"
+_FLAG_PACKAGE = "--package"
+_FLAG_VERSION = "--version"
+_FLAG_PROJECT = "--project"
+_FLAG_REPORTER = "--reporter"
+_FLAG_NO_COLOR = "--no-color"
+_FLAG_SILENT = "--silent"
 MARKER_PREFIX = "farna-onboarding-find-fix:"
 _OP_RUN_CREATE = "run.create"
 _OP_BRANCH_PUSH = "branch.push"
@@ -135,7 +147,7 @@ _ALLOWED_GIT_READ_FLAGS = frozenset(
         "--stat",
         "--oneline",
         "--name-only",
-        "--quiet",
+        _FLAG_QUIET,
         "-w",
         "--untracked-files",
         "--show-current",
@@ -178,11 +190,11 @@ _TOOL_FLAGS: dict[str, frozenset[str]] = {
             "--fix",
             "--diff",
             "--check",
-            "--quiet",
+            _FLAG_QUIET,
             "--verbose",
             "--no-cache",
-            "--select",
-            "--ignore",
+            _FLAG_SELECT,
+            _FLAG_IGNORE,
             "--extend-select",
             "--extend-ignore",
             "--line-length",
@@ -202,7 +214,7 @@ _TOOL_FLAGS: dict[str, frozenset[str]] = {
             "--no-error-summary",
             "--python-version",
             "--show-error-codes",
-            "--package",
+            _FLAG_PACKAGE,
             "--module",
             "--exclude",
             "--no-incremental",
@@ -210,15 +222,15 @@ _TOOL_FLAGS: dict[str, frozenset[str]] = {
             "--",
         }
     ),
-    "flake8": frozenset({"--select", "--ignore", "--max-line-length", "--count", "--statistics", "--quiet", "--"}),
-    "coverage": frozenset({"run", "report", "--branch", "--include", "--omit", "--fail-under", "--quiet", "--"}),
+    "flake8": frozenset({_FLAG_SELECT, _FLAG_IGNORE, "--max-line-length", "--count", "--statistics", _FLAG_QUIET, "--"}),
+    "coverage": frozenset({"run", "report", "--branch", "--include", "--omit", "--fail-under", _FLAG_QUIET, "--"}),
     "git": _ALLOWED_GIT_READ_FLAGS,
-    "node": frozenset({"--test", "--check", "--version", "--"}),
-    "eslint": frozenset({"--quiet", "--max-warnings", "--no-cache", "--ext", "--format", "--", "run"}),
-    "tsc": frozenset({"--noEmit", "--project", "-p", "--build", "-b", "--pretty", "--version", "--"}),
-    "vue-tsc": frozenset({"--noEmit", "--project", "-p", "--build", "-b", "--pretty", "--version", "--"}),
-    "vitest": frozenset({"run", "--run", "--coverage", "--reporter", "--project", "--", "test"}),
-    "jest": frozenset({"run", "--run", "--coverage", "--reporter", "--", "test"}),
+    "node": frozenset({"--test", "--check", _FLAG_VERSION, "--"}),
+    "eslint": frozenset({_FLAG_QUIET, "--max-warnings", "--no-cache", "--ext", "--format", "--", "run"}),
+    "tsc": frozenset({"--noEmit", _FLAG_PROJECT, "-p", "--build", "-b", "--pretty", _FLAG_VERSION, "--"}),
+    "vue-tsc": frozenset({"--noEmit", _FLAG_PROJECT, "-p", "--build", "-b", "--pretty", _FLAG_VERSION, "--"}),
+    "vitest": frozenset({"run", "--run", "--coverage", _FLAG_REPORTER, _FLAG_PROJECT, "--", "test"}),
+    "jest": frozenset({"run", "--run", "--coverage", _FLAG_REPORTER, "--", "test"}),
     "go": frozenset(
         {
             "-v",
@@ -236,17 +248,17 @@ _TOOL_FLAGS: dict[str, frozenset[str]] = {
             "--all-features",
             "--no-default-features",
             "-q",
-            "--quiet",
+            _FLAG_QUIET,
             "--workspace",
             "-p",
-            "--package",
+            _FLAG_PACKAGE,
             "--features",
             "--",
         }
     ),
-    "npm": frozenset({"--silent", "--quiet", "--no-color", "--", "-s", "--version", "-v"}),
-    "pnpm": frozenset({"--silent", "--quiet", "--no-color", "--", "-s", "--version", "-v"}),
-    "yarn": frozenset({"--silent", "--quiet", "--no-color", "--", "-s", "--version", "-v"}),
+    "npm": frozenset({_FLAG_SILENT, _FLAG_QUIET, _FLAG_NO_COLOR, "--", "-s", _FLAG_VERSION, "-v"}),
+    "pnpm": frozenset({_FLAG_SILENT, _FLAG_QUIET, _FLAG_NO_COLOR, "--", "-s", _FLAG_VERSION, "-v"}),
+    "yarn": frozenset({_FLAG_SILENT, _FLAG_QUIET, _FLAG_NO_COLOR, "--", "-s", _FLAG_VERSION, "-v"}),
 }
 _VALUE_FLAGS = frozenset(
     {
@@ -257,15 +269,15 @@ _VALUE_FLAGS = frozenset(
         "--tb",
         "--maxfail",
         "--timeout",
-        "--select",
-        "--ignore",
+        _FLAG_SELECT,
+        _FLAG_IGNORE,
         "--extend-select",
         "--extend-ignore",
         "--line-length",
         "--target-version",
         "--output-format",
         "--python-version",
-        "--package",
+        _FLAG_PACKAGE,
         "--module",
         "--exclude",
         "--cache-dir",
@@ -276,15 +288,15 @@ _VALUE_FLAGS = frozenset(
         "--max-warnings",
         "--ext",
         "--format",
-        "--project",
-        "--reporter",
+        _FLAG_PROJECT,
+        _FLAG_REPORTER,
         "-run",
         "-count",
         "-mod",
         "--features",
     }
 )
-_GENERATED_ARTIFACT_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", "htmlcov"})
+_GENERATED_ARTIFACT_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".cache", "htmlcov"})
 _GENERATED_ARTIFACT_NAMES = frozenset({".coverage"})
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _MARKER_TEXT_RE = re.compile(r"(?i)<\s*/?\s*untrusted-data")
@@ -755,7 +767,7 @@ def _validate_tool_args(tool: str, args: Sequence[str], command: str, label: str
 
 
 def _validate_python_command(args: Sequence[str], command: str, label: str) -> None:
-    if len(args) == 1 and args[0] in {"--version", "-V"}:
+    if len(args) == 1 and args[0] in {_FLAG_VERSION, "-V"}:
         return
     if len(args) < 2 or args[0] != "-m" or args[1] not in _ALLOWED_PYTHON_MODULES:
         _reject_forbidden_command(command, label)
@@ -774,7 +786,7 @@ def _validate_ruff_command(args: Sequence[str], command: str, label: str) -> Non
     if not args:
         _reject_forbidden_command(command, label)
     subcommand = args[0].lower()
-    if subcommand in {"version", "--version"}:
+    if subcommand in {"version", _FLAG_VERSION}:
         if len(args) != 1:
             _reject_forbidden_command(command, label)
         return
@@ -787,7 +799,7 @@ def _validate_git_command(args: Sequence[str], command: str, label: str) -> None
     if not args:
         _reject_forbidden_command(command, label)
     subcommand = args[0].lower()
-    if subcommand in {"--version", "version"}:
+    if subcommand in {_FLAG_VERSION, "version"}:
         if len(args) != 1:
             _reject_forbidden_command(command, label)
         return
@@ -802,7 +814,7 @@ def _validate_git_command(args: Sequence[str], command: str, label: str) -> None
 
 
 def _validate_package_runner(name: str, args: Sequence[str], command: str, label: str) -> None:
-    if len(args) == 1 and args[0] in {"--version", "-v"}:
+    if len(args) == 1 and args[0] in {_FLAG_VERSION, "-v"}:
         return
     if not args or args[0] not in _ALLOWED_PACKAGE_SUBCOMMANDS:
         _reject_forbidden_command(command, label)
@@ -818,7 +830,7 @@ def _validate_subcommand_tool(name: str, subcommands: frozenset[str], args: Sequ
     if not args:
         _reject_forbidden_command(command, label)
     subcommand = args[0].lower()
-    if subcommand in {"version", "--version"}:
+    if subcommand in {"version", _FLAG_VERSION}:
         if len(args) != 1:
             _reject_forbidden_command(command, label)
         return
@@ -958,6 +970,17 @@ def _validate_no_defect_proposal_fields(payload: Mapping[str, Any]) -> None:
         _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS)
 
 
+_TEST_PATH_PARTS = frozenset({"test", "tests", "__tests__", "spec", "specs"})
+
+
+def _is_test_path(path: str) -> bool:
+    parts = path.split("/")
+    if any(part.lower() in _TEST_PATH_PARTS for part in parts[:-1]):
+        return True
+    filename = parts[-1].lower()
+    return filename.startswith("test_") or "_test." in filename or filename.endswith((".test.ts", ".spec.ts", ".test.js", ".spec.js", ".spec.rb"))
+
+
 def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> FindFixProposal:
     if "defect" not in payload:
         raise FindFixValidationError("a defect proposal requires a defect")
@@ -969,6 +992,9 @@ def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> F
         raise FindFixValidationError("a defect proposal requires at least one test file")
     raw_test_files = _parse_string_list(payload["test_files"], "test_files", max_items=MAX_CHANGED_FILES, min_items=1)
     test_files = tuple(_validate_repo_path(path, "test_files") for path in raw_test_files)
+    non_test_files = [path for path in test_files if not _is_test_path(path)]
+    if non_test_files:
+        raise FindFixValidationError(f"test_files must name test paths: {non_test_files}")
     raw_checks = _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS) if "checks" in payload else ()
     checks = tuple(validate_command(command, "checks") for command in raw_checks)
     changes = _parse_changes(payload.get("changes"))
@@ -1097,9 +1123,9 @@ async def collect_find_fix_context(
             limit=min(max(max_files, 1), 100),
         )
     except ConnectorPermissionError as exc:
-        raise FindFixError("the selected connector does not permit reading the code source", error_code="find_fix.connector_forbidden") from exc
+        raise FindFixError("the selected connector does not permit reading the code source", error_code=_CODE_CONNECTOR_FORBIDDEN) from exc
     except CodeSourceError as exc:
-        raise FindFixError(f"could not read the selected code source: {exc}", error_code="find_fix.connector_unavailable") from exc
+        raise FindFixError(f"could not read the selected code source: {exc}", error_code=_CODE_CONNECTOR_UNAVAILABLE) from exc
     paths: list[str] = []
     for item in getattr(listing, "items", []) or []:
         raw_path = item.get("path") if isinstance(item, Mapping) else None
@@ -1122,9 +1148,9 @@ async def collect_find_fix_context(
                 owner=request.source.owner,
             )
         except ConnectorPermissionError as exc:
-            raise FindFixError("the selected connector does not permit reading the code source", error_code="find_fix.connector_forbidden") from exc
+            raise FindFixError("the selected connector does not permit reading the code source", error_code=_CODE_CONNECTOR_FORBIDDEN) from exc
         except CodeSourceError as exc:
-            raise FindFixError(f"could not read the selected code source: {exc}", error_code="find_fix.connector_unavailable") from exc
+            raise FindFixError(f"could not read the selected code source: {exc}", error_code=_CODE_CONNECTOR_UNAVAILABLE) from exc
         raw_content = _file_content(result)
         raw_entries.append({"path": path, "content": raw_content})
         clipped = raw_content[:MAX_FILE_BYTES]
@@ -1259,10 +1285,10 @@ async def _paginate_lookup(adapter_list: Callable[..., Awaitable[Any]], *, predi
     pages = 0
     while True:
         if pages >= _MAX_LOOKUP_PAGES:
-            raise FindFixError("connector lookup exceeded the pagination cap", error_code="find_fix.lookup_failed")
+            raise FindFixError("connector lookup exceeded the pagination cap", error_code=_CODE_LOOKUP_FAILED)
         remaining = deadline - loop.time()
         if remaining <= 0:
-            raise FindFixError("connector lookup exceeded the lookup time budget", error_code="find_fix.lookup_failed")
+            raise FindFixError("connector lookup exceeded the lookup time budget", error_code=_CODE_LOOKUP_FAILED)
         try:
             result = await asyncio.wait_for(
                 adapter_list(
@@ -1274,7 +1300,7 @@ async def _paginate_lookup(adapter_list: Callable[..., Awaitable[Any]], *, predi
                 timeout=remaining,
             )
         except TimeoutError as exc:
-            raise FindFixError("connector lookup exceeded the lookup time budget", error_code="find_fix.lookup_failed") from exc
+            raise FindFixError("connector lookup exceeded the lookup time budget", error_code=_CODE_LOOKUP_FAILED) from exc
         pages += 1
         for item in getattr(result, "items", []) or []:
             if isinstance(item, Mapping) and predicate(item):
@@ -2131,9 +2157,9 @@ async def _existing_pr_recovery(
     try:
         existing = await _find_existing_open_pr(adapter, branch=branch, request=request)
     except ConnectorPermissionError as exc:
-        raise FindFixError("the selected connector does not permit listing pull requests", error_code="find_fix.connector_forbidden") from exc
+        raise FindFixError("the selected connector does not permit listing pull requests", error_code=_CODE_CONNECTOR_FORBIDDEN) from exc
     except CodeSourceError as exc:
-        raise FindFixError(f"could not list open pull requests: {exc}", error_code="find_fix.connector_unavailable") from exc
+        raise FindFixError(f"could not list open pull requests: {exc}", error_code=_CODE_CONNECTOR_UNAVAILABLE) from exc
     if existing is None:
         return None
     trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": recovery_input_sha256})
@@ -2362,6 +2388,23 @@ async def _preserve_failed_attempt(
     trail.add(AuditEventType.COMMIT_RECORDED, {"commit_sha": commit.commit_sha})
 
 
+async def _handle_failed_attempt(
+    exc: Exception,
+    sandbox: FindFixSandbox,
+    *,
+    request: FindFixInput,
+    proposal: FindFixProposal,
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+) -> None:
+    try:
+        await _preserve_failed_attempt(sandbox, request=request, proposal=proposal, observed=observed, trail=trail)
+    except (FindFixError, BranchSafetyError) as preserve_exc:
+        if preserve_exc.outcome is None:
+            preserve_exc.outcome = getattr(exc, "outcome", None)
+        raise preserve_exc from exc
+
+
 async def _deliver_verified_change(
     adapter: Any,
     sandbox: FindFixSandbox,
@@ -2385,12 +2428,16 @@ async def _deliver_verified_change(
     if callable(reset_reused_branch):
         await reset_reused_branch(request.source.ref)
     _audit_workspace(trail, "dedicated_branch_prepared")
-    verified, failure_code, _observations = await _verify_proposal(
-        sandbox,
-        proposal=proposal,
-        observed=observed,
-        budget=budget,
-    )
+    try:
+        verified, failure_code, _observations = await _verify_proposal(
+            sandbox,
+            proposal=proposal,
+            observed=observed,
+            budget=budget,
+        )
+    except (FindFixError, BranchSafetyError) as exc:
+        await _handle_failed_attempt(exc, sandbox, request=request, proposal=proposal, observed=observed, trail=trail)
+        raise
     observed["budget"] = budget.snapshot()
     if not verified:
         code = failure_code or FAILURE_VERIFICATION_FAILED
@@ -2416,12 +2463,7 @@ async def _deliver_verified_change(
         trail.add(AuditEventType.CHANGED_PATHS, {"changed_paths": list(changed_files)})
         commit_sha = await _commit_verified_change(sandbox, proposal=proposal, observed=observed, trail=trail)
     except (FindFixError, BranchSafetyError) as exc:
-        try:
-            await _preserve_failed_attempt(sandbox, request=request, proposal=proposal, observed=observed, trail=trail)
-        except (FindFixError, BranchSafetyError) as preserve_exc:
-            if preserve_exc.outcome is None:
-                preserve_exc.outcome = exc.outcome
-            raise preserve_exc from exc
+        await _handle_failed_attempt(exc, sandbox, request=request, proposal=proposal, observed=observed, trail=trail)
         raise
     marker = f"<!-- {MARKER_PREFIX}{keys['pr']} -->"
     if provider is CodeSourceProvider.LOCAL:
@@ -2470,6 +2512,159 @@ async def _deliver_verified_change(
         )
 
 
+def _seed_stored_observed(
+    observed: dict[str, Any],
+    branch_record: OperationRecord | None,
+    stored_observed: Mapping[str, Any] | None,
+) -> None:
+    if branch_record is None or not stored_observed:
+        return
+    for key in ("test_runs", "checks", "changed_files", "inspected_files", "model_usage", "worktree_path"):
+        value = stored_observed.get(key)
+        if value not in (None, [], {}):
+            observed[key] = value
+
+
+async def _run_agent_with_budget(
+    run_agent: Callable[[FindFixContext], Any],
+    context: FindFixContext,
+    budget: _BudgetTracker,
+) -> tuple[bool, Any]:
+    try:
+        return False, await _run_agent(run_agent, context, budget)
+    except TimeoutError:
+        budget.mark_timed_out()
+        return True, None
+
+
+async def _recover_and_collect_context(
+    adapter: Any,
+    request: FindFixInput,
+    *,
+    provider: CodeSourceProvider,
+    branch: str,
+    records: Sequence[OperationRecord],
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+    keys: dict[str, str],
+    branch_record: OperationRecord | None,
+    stored_input_sha256: str | None,
+    stored_agent_reported: Mapping[str, str] | None,
+    budget: _BudgetTracker,
+) -> tuple[FindFixOutcome | None, FindFixContext | None, str | None]:
+    try:
+        recovery = await asyncio.wait_for(
+            _existing_pr_recovery(
+                adapter,
+                request=request,
+                provider=provider,
+                branch=branch,
+                records=records,
+                observed=observed,
+                trail=trail,
+                keys=keys,
+                branch_record=branch_record,
+                stored_input_sha256=stored_input_sha256,
+                stored_agent_reported=stored_agent_reported,
+            ),
+            timeout=budget.remaining_seconds(),
+        )
+    except TimeoutError:
+        budget.mark_timed_out()
+        return None, None, _request_hash(request)
+    if recovery is not None:
+        return recovery, None, None
+    try:
+        context = await asyncio.wait_for(collect_find_fix_context(adapter, request), timeout=budget.remaining_seconds())
+    except TimeoutError:
+        budget.mark_timed_out()
+        return None, None, _request_hash(request)
+    return None, context, None
+
+
+def _no_defect_outcome(
+    *,
+    proposal: FindFixProposal,
+    branch_record: OperationRecord | None,
+    provider: CodeSourceProvider,
+    branch: str,
+    observed: dict[str, Any],
+    agent_reported: dict[str, str],
+    stored_input_sha256: str | None,
+    context: FindFixContext,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    trail: _AuditTrail,
+    budget: _BudgetTracker,
+) -> FindFixOutcome:
+    if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
+        observed["budget"] = budget.snapshot()
+        return _recorded_branch_mismatch_outcome(
+            proposal=proposal,
+            branch=branch,
+            observed=observed,
+            input_sha256=stored_input_sha256 or context.input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+        )
+    _audit_workspace(trail, "no_defect_found")
+    observed["budget"] = budget.snapshot()
+    return _outcome(
+        status=STATUS_NO_DEFECT_FOUND,
+        summary="no confident bug found; no change was made",
+        observed=observed,
+        agent_reported=agent_reported,
+        input_sha256=context.input_sha256,
+        operation_key=keys["run"],
+        records=records,
+        trail=trail,
+    )
+
+
+def _attach_failure_outcome(
+    exc: Exception,
+    *,
+    observed: dict[str, Any],
+    agent_reported: dict[str, str],
+    context: FindFixContext,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    trail: _AuditTrail,
+    budget: _BudgetTracker,
+) -> None:
+    from farna.core.pipeline_engine.error_codes import exception_error_code
+
+    observed["budget"] = budget.snapshot()
+    if isinstance(exc, BranchSafetyError):
+        failure_code = "find_fix.branch_safety_refused"
+        summary = str(exc)
+    elif isinstance(exc, FindFixError):
+        failure_code = exc.error_code
+        summary = str(exc)
+    else:
+        failure_code = exception_error_code(exc)
+        summary = str(exc) or "find-and-fix agent failed"
+    failed_outcome = _failure_outcome(
+        status=STATUS_FAILED,
+        summary=redact_secrets(summary) or "find-and-fix job failed",
+        observed=observed,
+        agent_reported=agent_reported,
+        input_sha256=context.input_sha256,
+        operation_key=keys["run"],
+        records=records,
+        trail=trail,
+        failure_code=failure_code,
+    )
+    if isinstance(exc, FindFixError | BranchSafetyError):
+        exc.outcome = failed_outcome
+        return
+    try:
+        vars(exc)["outcome"] = failed_outcome
+    except TypeError:
+        return
+
+
 async def execute_find_and_fix_job(
     adapter: Any,
     sandbox: FindFixSandbox,
@@ -2487,11 +2682,7 @@ async def execute_find_and_fix_job(
     current_records, branch_record = _prepare_recorded_state(records, keys=keys, request=request, trail=trail, branch=branch)
     budget = _BudgetTracker(request.max_seconds, request.max_cost_usd, max_tokens=max_tokens)
     observed = _base_observed(request, branch=branch, worktree_path=getattr(sandbox, "worktree_path", None), budget=budget)
-    if branch_record is not None and stored_observed:
-        for key in ("test_runs", "checks", "changed_files", "inspected_files", "model_usage", "worktree_path"):
-            value = stored_observed.get(key)
-            if value not in (None, [], {}):
-                observed[key] = value
+    _seed_stored_observed(observed, branch_record, stored_observed)
 
     def _budget_failure(input_sha256: str) -> FindFixOutcome:
         observed["budget"] = budget.snapshot()
@@ -2508,45 +2699,33 @@ async def execute_find_and_fix_job(
             failure_code=FAILURE_BUDGET_EXCEEDED,
         )
 
-    remaining = budget.remaining_seconds()
-    try:
-        recovery = await asyncio.wait_for(
-            _existing_pr_recovery(
-                adapter,
-                request=request,
-                provider=provider,
-                branch=branch,
-                records=current_records,
-                observed=observed,
-                trail=trail,
-                keys=keys,
-                branch_record=branch_record,
-                stored_input_sha256=stored_input_sha256,
-                stored_agent_reported=stored_agent_reported,
-            ),
-            timeout=remaining,
-        )
-    except TimeoutError:
-        budget.mark_timed_out()
-        return _budget_failure(_request_hash(request))
+    recovery, context, timed_out_hash = await _recover_and_collect_context(
+        adapter,
+        request,
+        provider=provider,
+        branch=branch,
+        records=current_records,
+        observed=observed,
+        trail=trail,
+        keys=keys,
+        branch_record=branch_record,
+        stored_input_sha256=stored_input_sha256,
+        stored_agent_reported=stored_agent_reported,
+        budget=budget,
+    )
     if recovery is not None:
         return recovery
-    remaining = budget.remaining_seconds()
-    try:
-        context = await asyncio.wait_for(collect_find_fix_context(adapter, request), timeout=remaining)
-    except TimeoutError:
-        budget.mark_timed_out()
-        return _budget_failure(_request_hash(request))
+    if timed_out_hash is not None:
+        return _budget_failure(timed_out_hash)
+    assert context is not None
     observed["inspected_files"] = list(context.inspected_paths)
     trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": context.input_sha256})
     if budget.exceeded():
         return _budget_failure(context.input_sha256)
     agent_reported: dict[str, str] = {}
     try:
-        try:
-            raw_proposal = await _run_agent(run_agent, context, budget)
-        except TimeoutError:
-            budget.mark_timed_out()
+        timed_out, raw_proposal = await _run_agent_with_budget(run_agent, context, budget)
+        if timed_out:
             return _budget_failure(context.input_sha256)
         observed["model_usage"] = budget.agent_usage_snapshot()
         if budget.exceeded():
@@ -2554,28 +2733,19 @@ async def execute_find_and_fix_job(
         proposal = validate_find_fix_proposal(raw_proposal)
         agent_reported = _agent_report(proposal)
         if not proposal.found:
-            if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
-                observed["budget"] = budget.snapshot()
-                return _recorded_branch_mismatch_outcome(
-                    proposal=proposal,
-                    branch=branch,
-                    observed=observed,
-                    input_sha256=stored_input_sha256 or context.input_sha256,
-                    keys=keys,
-                    records=current_records,
-                    trail=trail,
-                )
-            _audit_workspace(trail, "no_defect_found")
-            observed["budget"] = budget.snapshot()
-            return _outcome(
-                status=STATUS_NO_DEFECT_FOUND,
-                summary="no confident bug found; no change was made",
+            return _no_defect_outcome(
+                proposal=proposal,
+                branch_record=branch_record,
+                provider=provider,
+                branch=branch,
                 observed=observed,
                 agent_reported=agent_reported,
-                input_sha256=context.input_sha256,
-                operation_key=keys["run"],
+                stored_input_sha256=stored_input_sha256,
+                context=context,
+                keys=keys,
                 records=current_records,
                 trail=trail,
+                budget=budget,
             )
         if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
             return await _deliver_recorded_branch(
@@ -2611,54 +2781,42 @@ async def execute_find_and_fix_job(
             budget=budget,
             trail=trail,
         )
-    except (FindFixError, BranchSafetyError) as exc:
-        observed["budget"] = budget.snapshot()
-        failure_code = "find_fix.branch_safety_refused" if isinstance(exc, BranchSafetyError) else (getattr(exc, "error_code", None) or "find_fix.error")
-        failed_outcome = _failure_outcome(
-            status=STATUS_FAILED,
-            summary=redact_secrets(str(exc)) or "find-and-fix job failed",
-            observed=observed,
-            agent_reported=agent_reported,
-            input_sha256=context.input_sha256,
-            operation_key=keys["run"],
-            records=current_records,
-            trail=trail,
-            failure_code=failure_code,
-        )
-        exc.outcome = failed_outcome
-        raise
     except Exception as exc:
-        from farna.core.pipeline_engine.error_codes import exception_error_code
-
-        observed["budget"] = budget.snapshot()
-        failed_outcome = _failure_outcome(
-            status=STATUS_FAILED,
-            summary=redact_secrets(str(exc)) or "find-and-fix agent failed",
+        _attach_failure_outcome(
+            exc,
             observed=observed,
             agent_reported=agent_reported,
-            input_sha256=context.input_sha256,
-            operation_key=keys["run"],
+            context=context,
+            keys=keys,
             records=current_records,
             trail=trail,
-            failure_code=exception_error_code(exc),
+            budget=budget,
         )
-        vars(exc)["outcome"] = failed_outcome
         raise
 
 
 __all__ = [
+    "AGENT_REPORTED_MAX_KEYS",
+    "AGENT_REPORTED_VALUE_MAX_CHARS",
     "DEFAULT_MAX_COST_USD",
     "DEFAULT_MAX_SECONDS",
+    "DEFECT_EVIDENCE_MAX_CHARS",
+    "DEFECT_SUMMARY_MAX_CHARS",
     "FAILURE_BUDGET_EXCEEDED",
     "FAILURE_PUBLISH_FAILED",
     "FAILURE_TEST_DID_NOT_FAIL",
     "FAILURE_VERIFICATION_FAILED",
     "FOCUS_MAX_CHARS",
     "MARKER_PREFIX",
+    "MAX_ALLOWED_PATH_PREFIXES",
     "MAX_CHANGED_FILES",
     "MAX_CHECKS",
+    "MAX_COST_USD",
     "MAX_FILE_BYTES",
     "MAX_INSPECTED_FILES",
+    "MAX_SECONDS",
+    "MAX_SUMMARY_CHARS",
+    "MIN_SECONDS",
     "STATUS_BRANCH_READY",
     "STATUS_FAILED",
     "STATUS_NO_DEFECT_FOUND",

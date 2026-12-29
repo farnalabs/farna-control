@@ -834,6 +834,10 @@ def test_local_git_sandbox_git_dir_resolution_and_filter_variants(tmp_path: Path
     git_dir = tmp_path / "actual-git"
     git_dir.mkdir()
     marker.write_text(f"gitdir: {git_dir}\n", encoding="utf-8")
+    with pytest.raises(FindFixError) as gitdir_exc:
+        sandbox._git_dir()
+    assert gitdir_exc.value.error_code == "find_fix.sandbox_violation"
+    (git_dir / "gitdir").write_text(str(marker), encoding="utf-8")
     assert sandbox._git_dir() == git_dir.resolve()
     base_args = sandbox._git_safety_args()
     assert "core.fsmonitor=false" in base_args
@@ -2792,8 +2796,14 @@ async def test_executor_onboarding_signals_progress_and_node_hooks() -> None:
         events.append(f"completed:{node_id}")
 
     executor._node_timeouts = {}
+    started_timeouts: dict[str, int] = {}
+
+    def _started(node_id: str) -> None:
+        events.append(f"started:{node_id}")
+        started_timeouts.update(executor._node_timeouts)
+
     executor.on_first_progress = lambda: events.append("progress")
-    executor.on_node_started = lambda node_id: events.append(f"started:{node_id}")
+    executor.on_node_started = _started
     executor.on_node_completed = _completed
     outcome = FindFixOutcome(
         status=STATUS_NO_DEFECT_FOUND,
@@ -2821,6 +2831,7 @@ async def test_executor_onboarding_signals_progress_and_node_hooks() -> None:
             connector_hub=None,
         )
     assert events == ["progress", "started:find-and-fix", "completed:find-and-fix"]
+    assert started_timeouts == {"find-and-fix": 1800}
     assert executor._node_timeouts == {"find-and-fix": 1800}
 
 
@@ -3331,6 +3342,24 @@ async def test_executor_onboarding_rejects_multi_node_graph_and_registers_pipeli
     assert kwargs["error_code"] == "find_fix.validation_failed"
     assert "single node and no edges" in kwargs["error_detail"]
 
+    executor_edge = PipelineExecutor.__new__(PipelineExecutor)
+    executor_edge._session_factory = MagicMock()
+    executor_edge._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor_edge._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    await executor_edge._execute_onboarding_job_run(
+        run_id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        graph_json={"nodes": [{"id": "find-and-fix"}], "edges": [{"id": "e", "source_node_id": "find-and-fix", "target_node_id": "x"}]},
+        snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+        input_payload={},
+        node_type_map={},
+        model_backend_hub=None,
+        connector_hub=None,
+    )
+    edge_kwargs = executor_edge._finalize_then_publish_completed.await_args.kwargs
+    assert edge_kwargs["error_code"] == "find_fix.validation_failed"
+
     outcome = FindFixOutcome(
         status="no_defect_found",
         summary="none",
@@ -3346,6 +3375,13 @@ async def test_executor_onboarding_rejects_multi_node_graph_and_registers_pipeli
     executor2._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor2._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="complete"))
     executor2._node_timeouts = {}
+    fallback_timeouts: dict[str, int] = {}
+
+    def _started2(node_id: str) -> None:
+        del node_id
+        fallback_timeouts.update(executor2._node_timeouts)
+
+    executor2.on_node_started = _started2
     with patch(
         "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
         AsyncMock(return_value=outcome),
@@ -3362,6 +3398,7 @@ async def test_executor_onboarding_rejects_multi_node_graph_and_registers_pipeli
             connector_hub=None,
             pipeline_node_timeout_seconds=300,
         )
+    assert fallback_timeouts == {"find-and-fix": 300}
     assert executor2._node_timeouts == {"find-and-fix": 300}
 
 
@@ -3581,3 +3618,144 @@ async def test_local_git_sandbox_handles_ignore_check_error_and_reset_failure(tm
     with pytest.raises(FindFixError, match="reset the reused") as reset_exc:
         await reset_sandbox.reset_reused_branch_to("main")
     assert reset_exc.value.error_code == "find_fix.prepare_failed"
+
+
+async def test_local_git_sandbox_rejects_gitdir_pointing_to_external_repository(tmp_path: Path) -> None:
+    external = tmp_path / "external"
+    external.mkdir()
+    _run_git(external, "init", "-q")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / ".git").write_text(f"gitdir: {external / '.git'}\n", encoding="utf-8")
+    sandbox = _LocalGitSandbox(workspace, timeout_seconds=5)
+    with pytest.raises(FindFixError) as exc_info:
+        sandbox._git_dir()
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+
+
+async def test_local_git_sandbox_rejects_common_dir_escape(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    escape = tmp_path / "escape"
+    escape.mkdir()
+    (repo / ".git" / "commondir").write_text(str(escape), encoding="utf-8")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    with pytest.raises(FindFixError) as exc_info:
+        sandbox._git_common_dir(repo / ".git")
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+
+
+async def test_local_git_sandbox_literal_pathspec_blocks_wildcard_overwrite(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "abc.py").write_text("tracked\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "abc.py")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    (tmp_path / "abc*").write_text("local\n", encoding="utf-8")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.write_file("abc*", "overwritten\n")
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+    assert (tmp_path / "abc*").read_text(encoding="utf-8") == "local\n"
+
+
+async def test_ignored_snapshot_skips_generated_artifacts_and_symlinks(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    (repo / ".gitignore").write_text(".coverage\ndist/\n.env\nlink.env\n", encoding="utf-8")
+    (repo / ".coverage").write_text("coverage data\n", encoding="utf-8")
+    (repo / "dist").mkdir()
+    (repo / "dist" / "bundle.js").write_text("bundle\n", encoding="utf-8")
+    (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (repo / "link.env").symlink_to(repo / ".env")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    snapshot = sandbox._ignored_workspace_snapshot()
+    assert "ignored:.env" in snapshot
+    assert "ignored:link.env" in snapshot
+    assert snapshot["ignored:link.env"].startswith("symlink:")
+    assert "ignored:.coverage" not in snapshot
+    assert "ignored:dist/bundle.js" not in snapshot
+
+
+def test_validate_linked_gitdir_branches(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    marker = workspace / ".git"
+    marker.write_text("", encoding="utf-8")
+    sandbox = _LocalGitSandbox(workspace, timeout_seconds=5)
+    external = tmp_path / "external"
+    external.mkdir()
+    symlink_target = tmp_path / "gitdir-link"
+    symlink_target.symlink_to(external)
+    with pytest.raises(FindFixError, match="symbolic link") as link_exc:
+        sandbox._validate_linked_gitdir(marker, symlink_target)
+    assert link_exc.value.error_code == "find_fix.sandbox_violation"
+
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    relative = os.path.relpath(marker, linked)
+    (linked / "gitdir").write_text(relative, encoding="utf-8")
+    assert sandbox._validate_linked_gitdir(marker, linked) == linked.resolve()
+
+    (linked / "gitdir").write_text(str(tmp_path / "other-workspace"), encoding="utf-8")
+    with pytest.raises(FindFixError, match="another repository") as mismatch_exc:
+        sandbox._validate_linked_gitdir(marker, linked)
+    assert mismatch_exc.value.error_code == "find_fix.sandbox_violation"
+
+
+def test_snapshot_ignored_file_covers_directory_and_large_file(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    directory = repo / "ignored_dir"
+    directory.mkdir()
+    assert sandbox._snapshot_ignored_file(directory) is None
+    large = repo / "large.bin"
+    large.write_bytes(b"x" * (1024 * 1024 + 10))
+    digest = sandbox._snapshot_ignored_file(large)
+    assert digest is not None
+    assert digest.startswith("large:")
+
+
+def test_run_git_bounded_kills_truncating_live_process(tmp_path: Path) -> None:
+    import sys
+
+    import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
+
+    _run_git(tmp_path, "init", "-q")
+    _rc, _stdout, _stderr, truncated, timed_out = runtime._run_git_bounded(
+        [sys.executable, "-c", "import sys,time; sys.stdout.write('x'*100000); sys.stdout.flush(); time.sleep(5)"],
+        root=tmp_path,
+        env=runtime._git_command_env(),
+        max_bytes=10,
+        timeout_seconds=5,
+    )
+    assert truncated
+    assert not timed_out
+
+
+def test_record_onboarding_outcome_zero_usage_and_timeout_register_early_return() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import FindFixOutcome
+    from farna.core.pipeline_engine.executor_parts.run_execute import _record_onboarding_outcome, _register_onboarding_node_timeout
+
+    outcome = FindFixOutcome(
+        status="no_defect_found",
+        summary="none",
+        observed={"model_usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+    )
+    completed: dict[str, Any] = {}
+    assert _record_onboarding_outcome("find-and-fix", outcome, completed) is None
+    assert completed["find-and-fix"]["output"]["status"] == "no_defect_found"
+    executor = SimpleNamespace(_node_timeouts={"find-and-fix": 10})
+    _register_onboarding_node_timeout(executor, node_id="find-and-fix", graph_nodes=[{"id": "find-and-fix", "timeout_seconds": 99}], pipeline_node_timeout_seconds=None)
+    assert executor._node_timeouts == {"find-and-fix": 10}

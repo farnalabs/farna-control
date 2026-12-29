@@ -134,9 +134,10 @@ config) that includes another config file or sets `core.worktree`, and rejects
 any sandboxed command that modifies git config, `HEAD`, `refs`, `packed-refs`,
 the index, `info/exclude`, hooks, or `.gitattributes` in the workspace (at any
 depth outside dependency/cache directories, whose top-level `.gitattributes`
-is still checked); the workspace root must itself be the git repository root,
-and file writes refuse symbolic-link path components and paths escaping the
-workspace root.
+is still checked); the workspace root must be a git repository root (a linked
+worktree pointer that resolves back to the workspace is accepted, a subfolder
+of another repository is not), and file writes refuse symbolic-link path
+components and paths escaping the workspace root.
 
 The job verifies the fix with observed commands: the failing test must exit
 non-zero before the change, then exit zero after the change, followed by the
@@ -204,8 +205,8 @@ only when it is active, credential-bearing, not `in_dev` and visible to the
 pipeline owner team; a connector ACL denying read refuses the run and one
 denying write produces the branch-only result. Node-scoped checks configured
 on the onboarding node are evaluated against the outcome (including attached
-failure outcomes), an onboarding pipeline must carry a single node and no
-edges, and an inserted onboarding node run signals first-node progress and
+failure outcomes), an onboarding pipeline with more than one node or any edge
+is refused, and an inserted onboarding node run signals first-node progress and
 node-deadline lifecycle hooks so the zombie and node watches apply (using the
 node timeout or the pipeline's `node_timeout_seconds`). The git sandbox disables
 repository hooks for its own git operations, refuses repository filters with
