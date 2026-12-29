@@ -2061,3 +2061,18 @@ class TestPipelineWorkspaceDeclaration:
         assert len(blocked) == 1
         assert "cannot resolve workspace" in blocked[0]["reason"]
         assert "500" in blocked[0]["reason"]
+
+    @respx.mock
+    def test_workspace_lookup_skips_rows_without_id_or_name(self) -> None:
+        respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0})
+        respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0})
+        respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [], "total": 0})
+        respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0})
+        respx.get("https://api.test/api/v1/workspaces", params=_LIST_PARAMS).respond(json={"items": [{"name": "NoId"}, {"id": _RELEASE_WORKSPACE_ID}], "total": 2})
+        config = parse_apply_documents(GRAPHLESS_CONFIG_TEXT)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            current = executor.fetch_current(config)
+        assert current["workspace_ids_by_id"] == {_RELEASE_WORKSPACE_ID: _RELEASE_WORKSPACE_ID}
+        assert not current["workspace_ids_by_name"]
+        assert current["workspaces_error"] is None
