@@ -3,6 +3,7 @@ from __future__ import annotations
 import posixpath
 
 CONTROL_HOME = "/home/user"
+CONTAINER_TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 WORKSPACE_MOUNT = "/workspace"
 WORKSPACE_DIR_ENV = "FARNA_CONTROL_WORKSPACE_DIR"
 
@@ -89,6 +90,7 @@ __all__ = [
     "BRIDGE_CMD_FILENAME",
     "BRIDGE_CONFIG_FILENAME",
     "BRIDGE_SCRIPT_FILENAME",
+    "CONTAINER_TMPFS_TMP",
     "CONTROL_HOME",
     "MANAGED_INPUT_DEST_DENYLIST",
     "MANAGED_INPUT_MAX_DEPTH",

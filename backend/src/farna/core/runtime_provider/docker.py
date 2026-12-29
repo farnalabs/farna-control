@@ -28,6 +28,7 @@ from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
 from farna.core.runtime_provider.workspace_layout import (
+    CONTAINER_TMPFS_TMP,
     CONTROL_HOME,
     WORKSPACE_DIR_ENV,
     WORKSPACE_MOUNT,
@@ -71,7 +72,6 @@ _TMPFS_WORKDIR = CONTROL_HOME
 _TMPFS_WORKDIR_SIZE = "size=512m,mode=1777"
 _TMPFS_WORKDIR_PRIVATE_SIZE = "size=512m,mode=0700,uid=1001,gid=1001"
 _TMPFS_WORKDIR_PRIVATE_ROOT_SIZE = "size=512m,mode=0700,uid=0,gid=0"
-_TMPFS_TMP = "/tmp"  # noqa: S108 # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_TMP_SIZE = "size=128m,mode=1777"
 # Container-side mount point for an allowlisted host workspace folder.
 # The selected folder is bound here (rw or ro) and ONLY it; /home/user stays a
@@ -401,7 +401,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             "ReadonlyRootfs": True,
             "Tmpfs": {
                 _TMPFS_WORKDIR: workdir_tmpfs,
-                _TMPFS_TMP: _TMPFS_TMP_SIZE,
+                CONTAINER_TMPFS_TMP: _TMPFS_TMP_SIZE,
             },
             "CapDrop": list(_CAP_DROP),
             "SecurityOpt": list(_SECURITY_OPT),

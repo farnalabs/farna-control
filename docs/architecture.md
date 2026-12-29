@@ -1906,17 +1906,23 @@ exists outside the fixed `/tmp` and `/home/user` workdirs (no Docker socket, no
 host root). The launcher starts the internal per-run network, the job
 container and the enforcement sidecar, and removes the exact containers and
 network it started. Live inspection maps Docker inspect snapshots plus
-in-container probe outputs (`/proc/1/environ`, `/proc/self/mountinfo`, `id -u`,
-root and policy write probes, and a direct external egress attempt against a
-reachable target listener, with a missing probe tool reported as a probe error
-rather than a blocked connection) to met or missing per property, and a missing
-property raises the named `sandbox.floor_violation` error naming that property.
-The live base-cell proof in
-`backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
+in-container probe outputs (`/proc/1/environ`, `/proc/self/mountinfo` including
+the root mount's `ro` flag, `id -u`, root and policy write probes, and a direct
+external egress attempt against a reachable target listener, with a missing
+probe tool reported as a probe error rather than a blocked connection) to met or
+missing per property, and a missing property raises the named
+`sandbox.floor_violation` error naming that property. The live base-cell proof
+in `backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
 container and the enforcement sidecar on a live Docker engine and asserts each
-property in both, with a non-internal control container reaching the same egress
-target that the internal-only floor containers are blocked from; a plain
-container started without the floor is the live negative control. What ships
+property in both. Its mediated-egress probe targets a host TCP listener reached
+through the gateway address of a separate non-internal control network from a
+control container attached only to that network; a non-internal floor network
+would also route to that gateway address and reach the listener, so the blocked
+result from the internal-only floor containers discriminates mediated egress
+from ordinary unreachability. The read-only-rootfs proof verifies the root
+mount's `ro` option in mountinfo rather than relying on a non-root write to a
+root-owned path. A plain container started without the floor is the live
+negative control. What ships
 today is this contract module, its start-time refusal and the live base-cell
 proof. Per-run sandbox dispatch wiring is not built yet: no governed-run
 dispatch starts the job container and enforcement sidecar through

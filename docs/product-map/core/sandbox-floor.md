@@ -34,10 +34,13 @@ naming the missing property. The live base-cell proof in
 `backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
 container and the enforcement sidecar on a live Docker engine and asserts each
 property in both containers, with a plain-container negative control. Its
-mediated-egress probe targets a listener that a non-internal control container
-reaches, so the blocked result on the internal-only floor network is not
-ordinary unreachability, and a missing probe tool is reported as a probe error
-rather than a blocked connection.
+mediated-egress probe targets a host TCP listener reached through the gateway
+address of a separate non-internal control network from a control container
+attached only to that network: a non-internal floor network would also route to
+that gateway address and reach the listener, so the blocked result on the
+internal-only floor network is not ordinary unreachability. Its read-only-rootfs
+proof checks the root mount's `ro` option in mountinfo, and a missing probe tool
+is reported as a probe error rather than a blocked connection.
 
 What ships today is this contract module, its start-time refusal and the live
 base-cell proof. Per-run sandbox dispatch wiring is not built yet: a governed

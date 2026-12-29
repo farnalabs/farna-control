@@ -448,6 +448,12 @@ def test_inspect_fails_read_only_policy_for_each_mismatch() -> None:
     _assert_fails_naming(_inspect(job_probes=replace(_probes(), policy_write_blocked=False)), "read_only_policy")
     _assert_fails_naming(_inspect(job_probes=replace(_probes(), policy_bundle_sha256="0" * 64)), "read_only_policy")
 
+    root_rw_mountinfo = f"1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 8:1 /host-bundle {SANDBOX_FLOOR_POLICY_BUNDLE_PATH} ro,relatime - ext4 /dev/sda1 rw\n"
+    _assert_fails_naming(_inspect(job_probes=replace(_probes(), mountinfo=root_rw_mountinfo)), "read_only_policy")
+
+    policy_only_mountinfo = f"2 1 8:1 /host-bundle {SANDBOX_FLOOR_POLICY_BUNDLE_PATH} ro,relatime - ext4 /dev/sda1 rw\n"
+    _assert_fails_naming(_inspect(job_probes=replace(_probes(), mountinfo=policy_only_mountinfo)), "read_only_policy")
+
 
 def test_inspect_pins_the_baked_bundle_when_a_spec_checksum_is_mutated() -> None:
     mutated_checksum = "0" * 64
@@ -473,6 +479,11 @@ def test_inspect_fails_no_ambient_credentials_for_env_and_probe_leaks() -> None:
 
     probes = replace(_probes(), proc1_environ_lines=("SAFE_VAR=value", f"NEUTRAL_VAR={_SECRET}"))
     _assert_fails_naming(_inspect(job_probes=probes), "no_ambient_provider_credentials")
+
+    snapshot = _snapshot("job-1")
+    snapshot["Config"]["Env"] = ["SAFE_VAR=value", f"NEUTRAL_VAR={_SECRET}"]
+    probes = replace(_probes(), proc1_environ_lines=("SAFE_VAR=value", "NEUTRAL_VAR=clean"))
+    _assert_fails_naming(_inspect(job_snapshot=snapshot, job_probes=probes), "no_ambient_provider_credentials")
 
     _assert_fails_naming(_inspect(job_probes=replace(_probes(), proc1_environ_lines=())), "no_ambient_provider_credentials")
 
@@ -602,12 +613,12 @@ def test_inspect_fails_restricted_mounts_for_extra_and_misconfigured_mounts() ->
     probes = replace(_probes(), mountinfo=_MOUNTINFO + "3 1 8:1 /x /var/run/docker.sock rw - ext4 /dev/sda1 rw\n")
     _assert_fails_naming(_inspect(job_probes=probes), "restricted_mounts")
 
-    probes = replace(_probes(), mountinfo="")
+    probes = replace(_probes(), mountinfo="1 0 0:1 / / ro,relatime - overlay overlay rw\n")
     _assert_fails_naming(_inspect(job_probes=probes), "restricted_mounts")
 
     probes = replace(
         _probes(),
-        mountinfo=f"2 1 8:1 /host-bundle {SANDBOX_FLOOR_POLICY_BUNDLE_PATH} rw,relatime - ext4 /dev/sda1 rw\n",
+        mountinfo=f"1 0 0:1 / / ro,relatime - overlay overlay rw\n2 1 8:1 /host-bundle {SANDBOX_FLOOR_POLICY_BUNDLE_PATH} rw,relatime - ext4 /dev/sda1 rw\n",
     )
     _assert_fails_naming(_inspect(job_probes=probes), "restricted_mounts")
 
