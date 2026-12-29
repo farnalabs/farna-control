@@ -7,7 +7,7 @@ import json
 import random
 import re
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -921,51 +921,10 @@ class GitLabConnector(ConnectorBase):
 
     @redacting
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
-        match q.resource:
-            case "projects":
-                return await self._query_projects(q)
-            case "project" | "repo":
-                return await self._query_project(q)
-            case "ref":
-                return await self._query_ref(q)
-            case "file":
-                return await self._query_file(q)
-            case "tree":
-                return await self._query_tree(q)
-            case "mrs" | "merge_requests":
-                return await self._query_merge_requests(q)
-            case "merge_request":
-                return await self._query_merge_request(q)
-            case "mr_changes":
-                return await self._query_mr_changes(q)
-            case "issues":
-                return await self._query_issues(q)
-            case "issue":
-                return await self._query_issue(q)
-            case "labels":
-                return await self._query_labels(q)
-            case "label":
-                return await self._query_label(q)
-            case "milestones":
-                return await self._query_milestones(q)
-            case "issue_notes":
-                return await self._query_issue_notes(q)
-            case "issue_discussions":
-                return await self._query_issue_discussions(q)
-            case "branch":
-                return await self._query_branch(q)
-            case "branches":
-                return await self._query_branches(q)
-            case "branch_protection":
-                return await self._query_branch_protection(q)
-            case "tags":
-                return await self._query_tags(q)
-            case "pipelines":
-                return await self._query_pipelines(q)
-            case "jobs":
-                return await self._query_jobs(q)
-            case _:
-                raise ValueError(f"Unsupported GitLab resource: {q.resource!r}")
+        handler = _QUERY_HANDLERS.get(q.resource)
+        if handler is None:
+            raise ValueError(f"Unsupported GitLab resource: {q.resource!r}")
+        return await handler(self, q)
 
     @staticmethod
     def _list_params(q: ConnectorQuery, filter_keys: Iterable[str] = ()) -> dict[str, Any]:
@@ -1378,47 +1337,10 @@ class GitLabConnector(ConnectorBase):
     @redacting
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         await self._ensure_write_scope(payload.resource)
-        match payload.resource:
-            case "file":
-                return await self._write_file(payload)
-            case "files" | "commit":
-                return await self._write_files(payload)
-            case "file_delete":
-                return await self._write_file_delete(payload)
-            case "branch":
-                return await self._write_branch(payload)
-            case "mr" | "merge_request":
-                return await self._write_merge_request(payload)
-            case "mr_comment" | "mr_note":
-                return await self._write_mr_comment(payload)
-            case "mr_merge":
-                return await self._write_mr_merge(payload)
-            case "mr_approve":
-                return await self._write_mr_approve(payload)
-            case "mr_review":
-                return await self._write_mr_review(payload)
-            case "mr_approval_request":
-                return await self._write_mr_approval_request(payload)
-            case "mr_labels":
-                return await self._write_mr_labels(payload)
-            case "issue":
-                return await self._write_issue(payload)
-            case "issue_update":
-                return await self._write_issue_update(payload)
-            case "issue_note":
-                return await self._write_issue_note(payload)
-            case "issue_label":
-                return await self._write_issue_label(payload)
-            case "label":
-                return await self._write_label(payload)
-            case "milestone":
-                return await self._write_milestone(payload)
-            case "pipeline_run":
-                return await self._write_pipeline_run(payload)
-            case "commit_status":
-                return await self._write_commit_status(payload)
-            case _:
-                raise ValueError(f"Unsupported GitLab write resource: {payload.resource!r}")
+        handler = _WRITE_HANDLERS.get(payload.resource)
+        if handler is None:
+            raise ValueError(f"Unsupported GitLab write resource: {payload.resource!r}")
+        return await handler(self, payload)
 
     async def _write_file(self, payload: ConnectorPayload) -> dict[str, Any]:
         """Create or update a repository file.
@@ -1924,3 +1846,58 @@ class GitLabConnector(ConnectorBase):
         if enforcement is not None:
             result["enforcement"] = enforcement
         return result
+
+
+# Per-resource dispatch tables for :meth:`GitLabConnector.query` /
+# :meth:`GitLabConnector.write` (resource string -> unbound handler; unknown
+# resources raise ValueError in the dispatcher).
+_QUERY_HANDLERS: dict[str, Callable[[GitLabConnector, ConnectorQuery], Awaitable[ConnectorResult]]] = {
+    "projects": GitLabConnector._query_projects,
+    "project": GitLabConnector._query_project,
+    "repo": GitLabConnector._query_project,
+    "ref": GitLabConnector._query_ref,
+    "file": GitLabConnector._query_file,
+    "tree": GitLabConnector._query_tree,
+    "mrs": GitLabConnector._query_merge_requests,
+    "merge_requests": GitLabConnector._query_merge_requests,
+    "merge_request": GitLabConnector._query_merge_request,
+    "mr_changes": GitLabConnector._query_mr_changes,
+    "issues": GitLabConnector._query_issues,
+    "issue": GitLabConnector._query_issue,
+    "labels": GitLabConnector._query_labels,
+    "label": GitLabConnector._query_label,
+    "milestones": GitLabConnector._query_milestones,
+    "issue_notes": GitLabConnector._query_issue_notes,
+    "issue_discussions": GitLabConnector._query_issue_discussions,
+    "branch": GitLabConnector._query_branch,
+    "branches": GitLabConnector._query_branches,
+    "branch_protection": GitLabConnector._query_branch_protection,
+    "tags": GitLabConnector._query_tags,
+    "pipelines": GitLabConnector._query_pipelines,
+    "jobs": GitLabConnector._query_jobs,
+}
+
+_WRITE_HANDLERS: dict[str, Callable[[GitLabConnector, ConnectorPayload], Awaitable[dict[str, Any]]]] = {
+    "file": GitLabConnector._write_file,
+    "files": GitLabConnector._write_files,
+    "commit": GitLabConnector._write_files,
+    "file_delete": GitLabConnector._write_file_delete,
+    "branch": GitLabConnector._write_branch,
+    "mr": GitLabConnector._write_merge_request,
+    "merge_request": GitLabConnector._write_merge_request,
+    "mr_comment": GitLabConnector._write_mr_comment,
+    "mr_note": GitLabConnector._write_mr_comment,
+    "mr_merge": GitLabConnector._write_mr_merge,
+    "mr_approve": GitLabConnector._write_mr_approve,
+    "mr_review": GitLabConnector._write_mr_review,
+    "mr_approval_request": GitLabConnector._write_mr_approval_request,
+    "mr_labels": GitLabConnector._write_mr_labels,
+    "issue": GitLabConnector._write_issue,
+    "issue_update": GitLabConnector._write_issue_update,
+    "issue_note": GitLabConnector._write_issue_note,
+    "issue_label": GitLabConnector._write_issue_label,
+    "label": GitLabConnector._write_label,
+    "milestone": GitLabConnector._write_milestone,
+    "pipeline_run": GitLabConnector._write_pipeline_run,
+    "commit_status": GitLabConnector._write_commit_status,
+}

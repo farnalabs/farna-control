@@ -144,17 +144,25 @@ def _translate_glob_alternation(pattern: str, index: int, depth: int) -> tuple[s
         index += 1  # consume the ',' between alternatives
 
 
+def _translate_glob_bracket(pattern: str, index: int, depth: int) -> tuple[str, int] | None:
+    """Translate the ``[...]`` class or ``{...}`` alternation starting at *index*."""
+    char = pattern[index]
+    if char == "[":
+        return _translate_glob_class(pattern, index + 1)
+    if char == "{":
+        return _translate_glob_alternation(pattern, index + 1, depth + 1)
+    return None
+
+
 def _translate_glob_segment(pattern: str, index: int, depth: int) -> tuple[str, int] | None:
     """Translate one gobwas glob segment, stopping at ``,``/``}`` inside a group."""
     out: list[str] = []
     while index < len(pattern):
         char = pattern[index]
+        if depth > 0 and char in ("}", ","):
+            return "".join(out), index
         if char == "}":
-            if depth == 0:
-                return None
-            return "".join(out), index
-        if char == "," and depth > 0:
-            return "".join(out), index
+            return None
         if char == "\\":
             index += 1
             if index >= len(pattern):
@@ -172,19 +180,12 @@ def _translate_glob_segment(pattern: str, index: int, depth: int) -> tuple[str, 
             out.append(".")
             index += 1
             continue
-        if char == "[":
-            translated_class = _translate_glob_class(pattern, index + 1)
-            if translated_class is None:
+        if char in "[{":
+            translated_bracket = _translate_glob_bracket(pattern, index, depth)
+            if translated_bracket is None:
                 return None
-            out.append(translated_class[0])
-            index = translated_class[1]
-            continue
-        if char == "{":
-            translated_alternation = _translate_glob_alternation(pattern, index + 1, depth + 1)
-            if translated_alternation is None:
-                return None
-            out.append(translated_alternation[0])
-            index = translated_alternation[1]
+            out.append(translated_bracket[0])
+            index = translated_bracket[1]
             continue
         out.append(re.escape(char))
         index += 1

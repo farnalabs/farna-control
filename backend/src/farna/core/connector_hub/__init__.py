@@ -19,7 +19,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable, Sequence
-from typing import Any, Self, cast
+from typing import Any, Self, TypedDict, cast
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -1445,6 +1445,24 @@ def _optional_base_url(config: dict[str, Any], label: str) -> str | None:
     return value.strip() or None
 
 
+class _GitHubBaseUrlKwargs(TypedDict, total=False):
+    """Optional keyword arguments for a GitHub connector's ``base_url``."""
+
+    base_url: str
+
+
+def _github_base_url_kwargs(config: dict[str, Any], label: str) -> _GitHubBaseUrlKwargs:
+    """Return the optional ``base_url`` kwarg for a GitHub connector.
+
+    Omitting the kwarg when unset lets the connector apply its own github.com
+    default; *label* names the connector in the ``_optional_base_url`` error.
+    """
+    base_url = _optional_base_url(config, label)
+    if base_url is None:
+        return {}
+    return {"base_url": base_url}
+
+
 def _core_security_guard() -> SecurityGuard:
     """Wire the production ``farna.core`` SSRF + output-injection guards at the root.
 
@@ -1574,17 +1592,15 @@ def _build_connector(
         case "bitbucket":
             return BitbucketConnector(token=_get_cred(creds, "token", type_id))
         case "github":
-            token = _get_cred(creds, "token", type_id)
-            ghes_base_url = _optional_base_url(config, "GitHubConnector")
-            if ghes_base_url is not None:
-                return GitHubConnector(token=token, base_url=ghes_base_url)
-            return GitHubConnector(token=token)
+            return GitHubConnector(
+                token=_get_cred(creds, "token", type_id),
+                **_github_base_url_kwargs(config, "GitHubConnector"),
+            )
         case "github_actions_ci":
-            token = _get_cred(creds, "token", type_id)
-            ghes_base_url = _optional_base_url(config, "GitHubActionsCIRunner")
-            if ghes_base_url is not None:
-                return GitHubActionsCIRunner(token=token, base_url=ghes_base_url)
-            return GitHubActionsCIRunner(token=token)
+            return GitHubActionsCIRunner(
+                token=_get_cred(creds, "token", type_id),
+                **_github_base_url_kwargs(config, "GitHubActionsCIRunner"),
+            )
         case "gitlab_ci":
             base_url = config.get("base_url", "https://gitlab.com/api/v4")
             return GitLabCIRunner(token=_get_cred(creds, "token", type_id), base_url=base_url)
