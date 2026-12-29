@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/floor_components.py
   - backend/src/farna/core/policy_bundle/
+  - backend/src/farna/policy_bundle_pin.py
   - backend/src/farna/core/policy_decision/
   - backend/src/farna/core/policy_enforcement/
   - backend/src/farna/binding_snapshot/build.py

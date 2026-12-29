@@ -40,6 +40,7 @@ from farna.core.retry_budget import (
     retry_max_executions,
     retry_policy_max_retries,
 )
+from farna.floor_components import FLOOR_COMPONENT_FAILURE_CODES
 
 _log = logging.getLogger(__name__)
 
@@ -144,6 +145,12 @@ _NEVER_RETRYABLE_PIN_MISMATCH_CODES: frozenset[str] = frozenset(
         "EnvironmentProfilePinMismatchError",
     }
 )
+# FLOOR-04: absence of a required policy-floor component (policy decision
+# point, policy enforcement point, egress mediator) is a deterministic
+# deployment fault — re-dispatching re-hits the same absent component and can
+# never recover, so every floor code is never retryable by a failure policy.
+# Sourced from the floor vocabulary so the two cannot drift.
+_NEVER_RETRYABLE_FLOOR_CODES: frozenset[str] = frozenset(FLOOR_COMPONENT_FAILURE_CODES.values())
 
 # FAR-3522: bundle/bootstrap failures are fail-closed before harness execution;
 # retrying a digest mismatch, auth refusal or invalid bundle cannot succeed.
@@ -307,6 +314,10 @@ def _failure_event_matches(
     # FAR-3512: an environment-profile pin mismatch is deterministic config
     # drift, never retryable by a failure policy.
     if mapped in _NEVER_RETRYABLE_PIN_MISMATCH_CODES or code in _NEVER_RETRYABLE_PIN_MISMATCH_CODES:
+        return False
+    # FLOOR-04: an absent policy-floor component is a deterministic deployment
+    # fault; re-dispatching re-hits the same refusal and can never recover.
+    if mapped in _NEVER_RETRYABLE_FLOOR_CODES or code in _NEVER_RETRYABLE_FLOOR_CODES:
         return False
     if mapped in _NEVER_RETRYABLE_BOOTSTRAP_CODES or code in _NEVER_RETRYABLE_BOOTSTRAP_CODES:
         return False
@@ -1313,6 +1324,7 @@ __all__ = [
     "_ERROR_CODE_NODE_TIMEOUT",
     "_ERROR_CODE_SANDBOX_TIER_REFUSED",
     "_ERROR_CODE_SCRIPT_SIDE_EFFECT_UNKNOWN",
+    "_NEVER_RETRYABLE_FLOOR_CODES",
     "_NEVER_RETRYABLE_PIN_MISMATCH_CODES",
     "_NEVER_RETRYABLE_SCRIPT_CODES",
     "_NEVER_RETRYABLE_SCRIPT_RAW",

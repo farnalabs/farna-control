@@ -24,6 +24,7 @@ from farna.core.feedback_manager.exceptions import (
     InvalidTransitionError,
 )
 from farna.db.models.feedback_record import FeedbackRecord
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -160,6 +161,27 @@ class TestCreateFeedback:
         detail = resp.json()["detail"]
         assert error.slot in detail
         assert error.requirement in detail
+
+    def test_creates_feedback_floor_component_absent_returns_409_naming_code(self, client: TestClient) -> None:
+        error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.create_feedback_record", new_callable=AsyncMock, side_effect=error),
+        ):
+            resp = client.post(
+                f"/api/v1/runs/{_RUN_ID}/feedback",
+                json={
+                    "review_id": "gate-1",
+                    "rejection_reason": "Wrong output",
+                    "rejected_output": {"result": "bad"},
+                    "producing_node_id": "node-b",
+                    "feedback_handler_type": "human",
+                },
+            )
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == str(error)
+        assert error.error_code in resp.json()["detail"]
 
     def test_creates_feedback_emits_feedback_created_audit(self, client: TestClient) -> None:
         mock_record = _make_mock_record()
@@ -1995,3 +2017,20 @@ def test_create_correction_run_unbound_slot_returns_409_naming_slot_and_requirem
     detail = resp.json()["detail"]
     assert error.slot in detail
     assert error.requirement in detail
+
+
+def test_create_correction_run_floor_component_absent_returns_409_naming_code(client: TestClient) -> None:
+    error = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+    with (
+        patch("farna.api.routes.feedback.set_rls_org"),
+        patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record", return_value=_make_mock_record(feedback_status="pending")),
+        patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run", new_callable=AsyncMock, side_effect=error),
+    ):
+        resp = client.post(
+            f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+            json={"action": "create_correction_run"},
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == str(error)
+    assert error.error_code in resp.json()["detail"]

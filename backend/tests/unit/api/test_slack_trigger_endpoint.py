@@ -40,6 +40,7 @@ from farna.core.trigger_engine.slack_app_mention import (
     SlackSignatureError,
     SlackTimestampExpiredError,
 )
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.conftest import _ProvisionedSystemSettings, make_system_session_mock
@@ -359,6 +360,29 @@ def test_app_mention_unbound_installation_slot_returns_409(client: TestClient) -
     detail = resp.json()["detail"]
     assert error.slot in detail
     assert error.requirement in detail
+
+
+def test_app_mention_floor_component_absent_returns_409(client: TestClient) -> None:
+    body = _event_body()
+    ts = str(int(time.time()))
+    error = FloorComponentAbsentError(FloorComponent.POLICY_ENFORCEMENT_POINT)
+    with (
+        patch("farna.api.routes.slack.handle_app_mention", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.slack.set_rls_org"),
+        patch("farna.api.routes.slack.create_snapshot_from_live_graph", new_callable=AsyncMock) as snap,
+    ):
+        snap_mock = MagicMock()
+        snap_mock.id = uuid.uuid4()
+        snap.return_value = snap_mock
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/slack",
+            content=body,
+            headers={**_headers(ts, body), "Content-Type": "application/json"},
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == str(error)
+    assert error.error_code in resp.json()["detail"]
 
 
 def test_app_mention_bad_signature_returns_401(client: TestClient) -> None:

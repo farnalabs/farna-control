@@ -1118,6 +1118,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     *,
     config: _SandboxNodeConfig,
 ) -> dict[str, Any]:
+    # FLOOR-04: policy decision point, policy enforcement point and egress
+    # mediator absence fails closed FIRST — before route resolution selects a
+    # provider or builds a hub, and before any sandbox is created — so a
+    # refused dispatch leaks no route provider/hub and no job starts.
+    require_floor_components()
+
     # FAR-220: resolve git-sourced content refs BEFORE the config is
     # destructured / dispatched (covers both the Bundled Runner early-return
     # path and the legacy E2B render path below).
@@ -1350,10 +1356,6 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
 
         if is_air_gap_mode_enabled():
             raise AirGapSubstrateRefusedError(_resolved_provider)
-
-    # FLOOR-04: policy decision point, policy enforcement point and egress
-    # mediator absence fails closed before any provider or sandbox is created.
-    require_floor_components()
 
     run_context: dict[str, Any] = state.get("run_context") or {}
     raw_input: Any = run_context.get("input", {})

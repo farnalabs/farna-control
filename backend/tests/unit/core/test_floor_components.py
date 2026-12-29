@@ -164,6 +164,64 @@ def test_translated_and_mint_refusal_responses_carry_code_and_one_sentence(
     assert exc_info.value.detail == str(error)
 
 
+async def test_sandbox_agent_impl_refuses_absent_floor_component_before_route_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Floor refusal happens at the top of _sandbox_agent_impl, before route
+    resolution builds a hub or selects a provider."""
+    import farna.core.pipeline_engine.node_runner as node_runner
+    from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
+
+    route_calls: list[tuple[object, ...]] = []
+
+    async def _route_must_not_resolve(*args: object, **kwargs: object) -> object:
+        route_calls.append(args)
+        raise AssertionError("route resolution must not run when a floor component is absent")
+
+    monkeypatch.setattr(policy_decision_point, "PolicyDecisionPoint", None)
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_sandbox_dispatch_route_for_run", _route_must_not_resolve)
+    config = node_runner._build_sandbox_node_config(
+        {
+            "id": str(uuid.uuid4()),
+            "node_type": "sandbox_agent",
+            "mode": "llm",
+            "template_id": "opencode",
+            "agent_prompt": "inline prompt",
+            "agent_commands": ["echo hi"],
+        },
+        session_factory=lambda: None,
+    )
+    with pytest.raises(FloorComponentAbsentError) as exc_info:
+        await sandbox_entrypoint._sandbox_agent_impl({}, config=config)
+    assert exc_info.value.component is FloorComponent.POLICY_DECISION_POINT
+    assert route_calls == []
+
+
+@pytest.mark.parametrize("component", FLOOR_COMPONENTS)
+def test_floor_component_refusal_is_never_retried_by_a_failure_policy(component: FloorComponent) -> None:
+    from farna.core.pipeline_engine.retry_policy import retry_after_policy
+
+    code = FLOOR_COMPONENT_FAILURE_CODES[component]
+    assert retry_after_policy({"on": ["failure"], "max_retries": 1}, "failed", code) is None
+    assert retry_after_policy({"max_retries": 1}, "failed", code) is None
+
+
+def test_executor_marks_floor_refusal_not_retry_policy_eligible() -> None:
+    from farna.core.pipeline_engine.executor import PipelineExecutor
+
+    executor = object.__new__(PipelineExecutor)
+    error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+    status, error_code, _detail, _usage, eligible = executor._execute_handle_stream_exceptions(
+        error,
+        run_id=uuid.uuid4(),
+        node_token_usage=None,
+        retry_policy_eligible=True,
+    )
+    assert status == "failed"
+    assert error_code == FLOOR_COMPONENT_FAILURE_CODES[FloorComponent.POLICY_DECISION_POINT]
+    assert eligible is False
+
+
 async def test_enforce_runner_dispatch_policy_refuses_absent_enforcement_point_before_db_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

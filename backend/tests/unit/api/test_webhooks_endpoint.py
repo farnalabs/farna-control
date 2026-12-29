@@ -24,6 +24,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, create_access_token
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import TriggerNotFoundError, verify_github_signature
 from farna.db.models.trigger_event import TriggerEvent
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.conftest import make_system_session_mock
@@ -215,6 +216,23 @@ def test_receive_webhook_unbound_installation_slot_returns_409(client: TestClien
     detail = resp.json()["detail"]
     assert error.slot in detail
     assert error.requirement in detail
+
+
+def test_receive_webhook_floor_component_absent_returns_409_naming_code(client: TestClient) -> None:
+    error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+    with (
+        patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+            json={"event": "test"},
+            headers={"X-Farna-Control-Timestamp": "1700000000", "X-Farna-Control-Webhook-Secret": "test-hmac"},
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == str(error)
+    assert error.error_code in resp.json()["detail"]
 
 
 def test_receive_webhook_records_error_event_on_dispatch_failure(client: TestClient) -> None:
@@ -1175,6 +1193,23 @@ def test_replay_webhook_unbound_installation_slot_returns_409(client: TestClient
     detail = resp.json()["detail"]
     assert error.slot in detail
     assert error.requirement in detail
+
+
+def test_replay_webhook_floor_component_absent_returns_409_naming_code(client: TestClient) -> None:
+    event_id = uuid.uuid4()
+    error = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+    with (
+        patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook/replay/{event_id}",
+            headers=_auth_headers("admin"),
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == str(error)
+    assert error.error_code in resp.json()["detail"]
 
 
 def test_replay_webhook_not_found_returns_404(client: TestClient) -> None:

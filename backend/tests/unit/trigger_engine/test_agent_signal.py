@@ -16,6 +16,7 @@ from farna.core.exceptions import (
 )
 from farna.core.trigger_engine.agent_signal import _log_signal_event, fire_agent_signal
 from farna.db.settings_resolver import PAUSE_SKIP_REASON
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 
 
@@ -513,6 +514,37 @@ class TestFireAgentSignal:
 
         assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
         assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+        assert not [c for c in mock_session.add.call_args_list if getattr(c.args[0], "validation_result", None) == "validation_failed"]
+
+    async def test_create_run_floor_component_absent_propagates(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        """FLOOR-04: an absent policy-floor component is a refusal, never a
+        swallowed ``validation_failed`` event."""
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        trigger = _make_trigger(
+            org_id=org_id,
+            source_pipeline_id=source_pipeline_id,
+            source_node_id="my-node",
+        )
+        _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+        error = FloorComponentAbsentError(FloorComponent.POLICY_ENFORCEMENT_POINT)
+        mock_create_run.side_effect = error
+
+        with pytest.raises(FloorComponentAbsentError) as exc_info:
+            await fire_agent_signal(
+                mock_session,
+                org_id=org_id,
+                source_run_id=uuid.uuid4(),
+                source_pipeline_id=source_pipeline_id,
+                completed_node_id="my-node",
+            )
+
+        assert exc_info.value is error
+        assert exc_info.value.component is FloorComponent.POLICY_ENFORCEMENT_POINT
         assert not [c for c in mock_session.add.call_args_list if getattr(c.args[0], "validation_result", None) == "validation_failed"]
 
     async def test_create_run_cancelled_error_propagates(
