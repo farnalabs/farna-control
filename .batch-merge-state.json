@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "142197716f7d6af9fd5a205039aaafe9f3f1c250",
-  "batch_head_sha": "142197716f7d6af9fd5a205039aaafe9f3f1c250",
+  "batch_head_sha": "a03099c8cc5df27158be1bdcb12cbd2c24e0eb82",
   "batch_id": "1798529431-9c6c00ed",
   "branch": "batch/1798529431-9c6c00ed",
-  "checkpointed_at": "2026-12-29T07:30:44Z",
+  "checkpointed_at": "2026-12-29T07:30:48Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-29T07:30:48Z",
+      "head_sha": "a03099c8cc5df27158be1bdcb12cbd2c24e0eb82",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 4937
+    }
+  ],
   "created_at": "2026-12-29T07:30:32Z",
   "dispatched_at": null,
   "excluded": [
@@ -113,12 +121,7 @@
       "title": "feat(FAR-1397): expose run-frozen authored values to checks"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3566-onboarding-source-step",
       "head_sha": "ac978155c87d723bbb6c6da23071ef8a21487b09",
@@ -131,7 +134,13 @@
       ],
       "number": 4937,
       "title": "feat(FAR-3566): onboarding source step with forge connection and source picker"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
       "head_sha": "ba0d7dbe05bdbaf975eb6390a4379861fcf532b1",
@@ -161,6 +170,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-29T07:30:44Z",
+  "updated_at": "2026-12-29T07:30:48Z",
   "version": 1
 }
