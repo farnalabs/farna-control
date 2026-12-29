@@ -2704,6 +2704,7 @@ async def test_executor_sets_awaiting_human_on_node_interrupt():
     snapshot = MagicMock()
     snapshot.graph_json = {"nodes": [{"id": "a"}], "edges": []}
     snapshot.run_context_defaults = {}
+    snapshot.config_json = {}
 
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     begin_cm = AsyncMock()
