@@ -1589,10 +1589,39 @@ class RunExecuteMixin(_ExecutorHost):
             node_ids=node_ids,
         )
 
-    async def _load_onboarding_operation_records(self, *, run_id: uuid.UUID, org_id: uuid.UUID) -> tuple[Any, ...]:
-        """Load idempotency records persisted by a previous attempt of this run."""
+    @staticmethod
+    def _operation_record_from_item(item: Any) -> Any | None:
         from farna.core.onboarding_jobs.idempotency import OperationRecord
 
+        if not isinstance(item, Mapping):
+            return None
+        key = item.get("key")
+        operation = item.get("operation")
+        if not (isinstance(key, str) and key and isinstance(operation, str) and operation):
+            return None
+        identifier = item.get("identifier")
+        return OperationRecord(
+            key=key,
+            operation=operation,
+            identifier=identifier if isinstance(identifier, str) else None,
+        )
+
+    @classmethod
+    def _operation_records_from_output(cls, output: Any) -> list[Any]:
+        if not isinstance(output, Mapping):
+            return []
+        raw_records = output.get("operation_records")
+        if not isinstance(raw_records, list):
+            return []
+        records: list[Any] = []
+        for item in raw_records:
+            record = cls._operation_record_from_item(item)
+            if record is not None:
+                records.append(record)
+        return records
+
+    async def _load_onboarding_operation_records(self, *, run_id: uuid.UUID, org_id: uuid.UUID) -> tuple[Any, ...]:
+        """Load idempotency records persisted by a previous attempt of this run."""
         async with self._session_factory() as session, session.begin():
             await _ref("set_rls_org")(session, org_id)
             await _ref("set_rls_execution_context")(session)
@@ -1601,19 +1630,7 @@ class RunExecuteMixin(_ExecutorHost):
         records: list[Any] = []
         if isinstance(outputs, Mapping):
             for output in outputs.values():
-                if not isinstance(output, Mapping):
-                    continue
-                raw_records = output.get("operation_records")
-                if not isinstance(raw_records, list):
-                    continue
-                for item in raw_records:
-                    if not isinstance(item, Mapping):
-                        continue
-                    key = item.get("key")
-                    operation = item.get("operation")
-                    identifier = item.get("identifier")
-                    if isinstance(key, str) and key and isinstance(operation, str) and operation:
-                        records.append(OperationRecord(key=key, operation=operation, identifier=identifier if isinstance(identifier, str) else None))
+                records.extend(self._operation_records_from_output(output))
         return tuple(records)
 
     async def _execute_admit_pre_stream(
