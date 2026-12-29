@@ -9688,6 +9688,42 @@ class _ReconcileCursorState:
     committed: bool = False
 
 
+async def _prepare_reconcile_cursor_state(
+    redis_client: Any,
+    org_id: uuid.UUID,
+    row_budget: int | None,
+) -> _ReconcileCursorState | None:
+    if row_budget is None:
+        return None
+    return _ReconcileCursorState(prior=await _read_reconcile_row_cursor(redis_client, org_id))
+
+
+async def _persist_reconcile_cursor_state(
+    redis_client: Any,
+    org_id: uuid.UUID,
+    cursor_state: _ReconcileCursorState | None,
+) -> None:
+    if cursor_state is None or not cursor_state.committed:
+        return
+    await _write_reconcile_row_cursor(redis_client, org_id, cursor_state.next_cursor)
+
+
+def _reconcile_prior_cursor(limits: _ReconcileOrgLimits) -> _ReconcileRowCursor | None:
+    if limits.row_budget is None or limits.cursor_state is None:
+        return None
+    return limits.cursor_state.prior
+
+
+def _commit_reconcile_cursor_state(
+    limits: _ReconcileOrgLimits,
+    next_cursor: _ReconcileRowCursor | None,
+) -> None:
+    if limits.row_budget is None or limits.cursor_state is None:
+        return
+    limits.cursor_state.next_cursor = next_cursor
+    limits.cursor_state.committed = True
+
+
 @dataclass(frozen=True)
 class _ReconcileOrgLimits:
     """The optional per-org work bounds for one ``_reconcile_org`` pass.
@@ -9986,9 +10022,7 @@ async def _attempt_reconcile_org(
     summary_before = dict(ctx.summary)
     terminalized_len_before = len(ctx.terminalized_run_ids)
     age_gate_len_before = len(ctx.age_gate_run_ids)
-    cursor_state: _ReconcileCursorState | None = None
-    if row_budget is not None:
-        cursor_state = _ReconcileCursorState(prior=await _read_reconcile_row_cursor(ctx.redis_client, org_id))
+    cursor_state = await _prepare_reconcile_cursor_state(ctx.redis_client, org_id, row_budget)
     org_pass_started = time.monotonic()
     # FAR-1643: the same slice expressed as an absolute deadline so the row
     # loop can stop STARTING rows with margin to spare. The ``asyncio.timeout``
@@ -10215,8 +10249,7 @@ async def _attempt_reconcile_org(
             )
             return None
         raise
-    if cursor_state is not None and cursor_state.committed:
-        await _write_reconcile_row_cursor(ctx.redis_client, org_id, cursor_state.next_cursor)
+    await _persist_reconcile_cursor_state(ctx.redis_client, org_id, cursor_state)
     return outcome
 
 
@@ -11022,9 +11055,7 @@ async def _reconcile_org(
     if age_gate_run_ids is None:
         age_gate_run_ids = []
     age_gate_len_before = len(age_gate_run_ids)
-    cursor: _ReconcileRowCursor | None = None
-    if limits.row_budget is not None and limits.cursor_state is not None:
-        cursor = limits.cursor_state.prior
+    cursor = _reconcile_prior_cursor(limits)
     next_cursor: _ReconcileRowCursor | None = None
 
     async with factory() as session, session.begin():
@@ -11091,9 +11122,7 @@ async def _reconcile_org(
         if rows_page.capped:
             summary["rows_deferred"] = summary.get("rows_deferred", 0) + 1
         next_cursor = _reconcile_committed_cursor(rows_page, summary["scanned"] - scanned_before, cursor)
-    if limits.row_budget is not None and limits.cursor_state is not None:
-        limits.cursor_state.next_cursor = next_cursor
-        limits.cursor_state.committed = True
+    _commit_reconcile_cursor_state(limits, next_cursor)
     return enqueue_failed_redispatched
 
 
