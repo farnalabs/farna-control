@@ -160,3 +160,10 @@ def test_workspace_rules_api_contract_labels_are_reported_detection_only() -> No
     assert "Reported" in block
     assert "projected" in block.lower()
     assert "hook outputs" in block.lower()
+
+
+def test_workspace_rules_route_reuses_canonical_detection_only_label() -> None:
+    """The route must import the canonical label rather than re-declare it."""
+    tree = ast.parse(ROUTE_PATH.read_text(encoding="utf-8"))
+    imported = {alias.name for node in tree.body if isinstance(node, ast.ImportFrom) and node.module == "farna.detection_only" for alias in node.names}
+    assert "DETECTION_ONLY_LABEL" in imported
