@@ -852,6 +852,13 @@ def _sandbox_emit_output_span(
         )
 
 
+def _escalation_exemption_evidence(exemption: Any) -> Any:
+    """Envelope evidence for a granted escalation exemption, else the _UNSET sentinel."""
+    if exemption is None:
+        return _UNSET
+    return exemption.evidence()
+
+
 async def _sandbox_finalise_envelope(  # NOSONAR S3776 - one terminal-envelope assembly step; the sentinel/artifact/envelope writes are a single documented success-path contract
     _state: _SandboxDispatchState,
     _interpreted: _SandboxInterpretation,
@@ -895,7 +902,6 @@ async def _sandbox_finalise_envelope(  # NOSONAR S3776 - one terminal-envelope a
     _artifact_writer = _state.artifact_writer
     _streaming_writer_instance = _state.streaming_writer_instance
     _stdout_cap = stdout_cap
-    escalation_exemption = _state.escalation_exemption
     # FAR-228 success-path marker: when opt-in AND the sentinel is a
     # FULL-LINE match in the FULL pre-truncation stdout (``agent_stdout_raw``,
     # NOT the head-truncated ``agent_stdout``), persist a delivery_done
@@ -1037,7 +1043,7 @@ async def _sandbox_finalise_envelope(  # NOSONAR S3776 - one terminal-envelope a
             if _drift_results
             else _UNSET,
             workspace_drift_detected=(any(d.drift_detected for d in _drift_results) if _drift_results else _UNSET),
-            escalation_exemption=escalation_exemption.evidence() if escalation_exemption is not None else _UNSET,
+            escalation_exemption=_escalation_exemption_evidence(_state.escalation_exemption),
         ),
         exclude_from_output=frozenset({"changed_files", "pr_url"}),
         provider=_resolved_provider,

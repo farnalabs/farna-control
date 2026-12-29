@@ -759,66 +759,45 @@ async def _reinterrupt_escalation(
     )
 
 
-async def _resolve_escalation_resume(
-    state: dict[str, Any],
-    node_id: str,
-    *,
-    session_factory: Callable[..., Any] | None = None,
-    org_id: Any = None,
-    run_id: Any = None,
-) -> EscalationExemption | None:
-    """Resolve a stamped in-loop escalation when the node re-executes (one-shot exemption).
-
-    Returns ``None`` when this node has no pending escalation. On a stamped
-    approval it clears the one-shot markers and returns the capability
-    exemption to inject into the loop-intercept server; on rejection it fails
-    closed (``GuardrailBlockedError`` -> terminal ``check_failed`` /
-    ``check.blocked``); a foreign/unknown/missing decision re-interrupts (the
-    run keeps waiting for a decision for THIS gate).
-    """
-    if state.get(_ESCALATION_BLOCKED_NODE_KEY) != node_id:
-        return None
+def _require_pending_escalation(state: dict[str, Any], node_id: str) -> tuple[dict[str, Any], str]:
+    """The pending escalation context + review id, or fail closed when corrupt."""
     pending = state.get(_ESCALATION_PENDING_KEY)
     review_id = state.get(_ESCALATION_BLOCKED_GATE_KEY)
     if not isinstance(pending, dict) or not isinstance(review_id, str) or not review_id:
         _log.error("guardrail.escalation_state_corrupt", extra={"node_id": node_id})
         raise GuardrailBlockedError("in_loop_escalation", "escalation state is missing its pending context; failing closed")
+    return pending, review_id
+
+
+def _escalation_decision_view(state: dict[str, Any]) -> tuple[Any, Any]:
+    """The resumed decision's (action, review_id), or (None, None) when absent/non-dict."""
     decision = state.get("_hitl_decision")
-    action = decision.get("action") if isinstance(decision, dict) else None
-    stamped_gate = decision.get("review_id") if isinstance(decision, dict) else None
-    if stamped_gate != review_id:
-        _log.warning(
-            "guardrail.escalation_foreign_decision_ignored",
-            extra={"node_id": node_id, "decision_review_id": stamped_gate},
-        )
-        return await _reinterrupt_escalation(
-            state,
-            node_id,
-            pending,
-            session_factory=session_factory,
-            org_id=org_id,
-            run_id=run_id,
-        )
-    if action == "rejected":
-        guardrail = str(pending.get("guardrail") or "in_loop_guardrail")
-        tool = str(pending.get("tool") or "")
-        raise GuardrailBlockedError(
-            guardrail,
-            f"in-loop escalation for tool {tool!r} by guardrail {guardrail!r} was rejected by the human reviewer; the run fails closed",
-        )
-    if action != "approved":
-        _log.warning(
-            "guardrail.escalation_unknown_decision_ignored",
-            extra={"node_id": node_id, "action": action},
-        )
-        return await _reinterrupt_escalation(
-            state,
-            node_id,
-            pending,
-            session_factory=session_factory,
-            org_id=org_id,
-            run_id=run_id,
-        )
+    if not isinstance(decision, dict):
+        return None, None
+    return decision.get("action"), decision.get("review_id")
+
+
+def _escalation_rejected_error(pending: dict[str, Any]) -> GuardrailBlockedError:
+    """The fail-closed error for a rejected in-loop escalation decision."""
+    guardrail = str(pending.get("guardrail") or "in_loop_guardrail")
+    tool = str(pending.get("tool") or "")
+    return GuardrailBlockedError(
+        guardrail,
+        f"in-loop escalation for tool {tool!r} by guardrail {guardrail!r} was rejected by the human reviewer; the run fails closed",
+    )
+
+
+async def _grant_escalation_exemption(
+    state: dict[str, Any],
+    node_id: str,
+    pending: dict[str, Any],
+    review_id: str,
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: Any,
+    run_id: Any,
+) -> EscalationExemption:
+    """Clear the one-shot markers, audit the granted exemption, and return it."""
     approved_run_id = str(run_id) if run_id is not None else str(pending.get("run_id") or "")
     exemption = EscalationExemption(
         review_id=review_id,
@@ -845,6 +824,66 @@ async def _resolve_escalation_resume(
         },
     )
     return exemption
+
+
+async def _resolve_escalation_resume(
+    state: dict[str, Any],
+    node_id: str,
+    *,
+    session_factory: Callable[..., Any] | None = None,
+    org_id: Any = None,
+    run_id: Any = None,
+) -> EscalationExemption | None:
+    """Resolve a stamped in-loop escalation when the node re-executes (one-shot exemption).
+
+    Returns ``None`` when this node has no pending escalation. On a stamped
+    approval it clears the one-shot markers and returns the capability
+    exemption to inject into the loop-intercept server; on rejection it fails
+    closed (``GuardrailBlockedError`` -> terminal ``check_failed`` /
+    ``check.blocked``); a foreign/unknown/missing decision re-interrupts (the
+    run keeps waiting for a decision for THIS gate).
+    """
+    if state.get(_ESCALATION_BLOCKED_NODE_KEY) != node_id:
+        return None
+    pending, review_id = _require_pending_escalation(state, node_id)
+    action, stamped_gate = _escalation_decision_view(state)
+    if stamped_gate != review_id:
+        _log.warning(
+            "guardrail.escalation_foreign_decision_ignored",
+            extra={"node_id": node_id, "decision_review_id": stamped_gate},
+        )
+        return await _reinterrupt_escalation(
+            state,
+            node_id,
+            pending,
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+        )
+    if action == "rejected":
+        raise _escalation_rejected_error(pending)
+    if action != "approved":
+        _log.warning(
+            "guardrail.escalation_unknown_decision_ignored",
+            extra={"node_id": node_id, "action": action},
+        )
+        return await _reinterrupt_escalation(
+            state,
+            node_id,
+            pending,
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+        )
+    return await _grant_escalation_exemption(
+        state,
+        node_id,
+        pending,
+        review_id,
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+    )
 
 
 def _resolve_node_run_overrides(
@@ -1409,19 +1448,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # cap so no node can request an unbounded cap. The same cap drives the
     # stored artifact slices, the retention markers and the watchdog drain
     # window.
-    org_stdout_ceiling = await _read_org_stdout_retention_ceiling(config.session_factory)
-    _stdout_cap_unclamped = _resolve_stdout_cap(stdout_retention_mode, stdout_max_bytes)
-    _stdout_cap = _resolve_stdout_cap(stdout_retention_mode, stdout_max_bytes, org_ceiling=org_stdout_ceiling)
-    if org_stdout_ceiling is not None and _stdout_cap < _stdout_cap_unclamped:
-        _log.warning(
-            "sandbox_agent.stdout_cap_clamped_by_org_ceiling",
-            extra={
-                "node_id": node_id,
-                "cap_without_ceiling": _stdout_cap_unclamped,
-                "org_ceiling": org_stdout_ceiling,
-                "effective_cap": _stdout_cap,
-            },
-        )
+    _stdout_cap = await _resolve_effective_stdout_cap(
+        session_factory=config.session_factory,
+        node_id=node_id,
+        stdout_retention_mode=stdout_retention_mode,
+        stdout_max_bytes=stdout_max_bytes,
+    )
 
     from opentelemetry import trace as _otel_trace
 
@@ -2432,6 +2464,30 @@ def _resolve_stdout_cap(
     if org_ceiling is not None:
         resolved = min(resolved, org_ceiling)
     return resolved
+
+
+async def _resolve_effective_stdout_cap(
+    *,
+    session_factory: Callable[..., Any] | None,
+    node_id: str,
+    stdout_retention_mode: str,
+    stdout_max_bytes: int | None,
+) -> int:
+    """Resolve the node's retention cap, logging when the org ceiling clamps it."""
+    org_stdout_ceiling = await _read_org_stdout_retention_ceiling(session_factory)
+    unclamped = _resolve_stdout_cap(stdout_retention_mode, stdout_max_bytes)
+    effective = _resolve_stdout_cap(stdout_retention_mode, stdout_max_bytes, org_ceiling=org_stdout_ceiling)
+    if org_stdout_ceiling is not None and effective < unclamped:
+        _log.warning(
+            "sandbox_agent.stdout_cap_clamped_by_org_ceiling",
+            extra={
+                "node_id": node_id,
+                "cap_without_ceiling": unclamped,
+                "org_ceiling": org_stdout_ceiling,
+                "effective_cap": effective,
+            },
+        )
+    return effective
 
 
 async def _read_org_stdout_retention_ceiling(

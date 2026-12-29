@@ -521,6 +521,14 @@ async def _evaluate_event(
     return fired, None
 
 
+def _active_guardrails_for_action(
+    fired: Sequence[tuple[CheckDefinition, CheckResult]],
+    action: GuardrailAction,
+) -> list[CheckDefinition]:
+    """The fired, non-muted guardrails bound to *action*."""
+    return [check_def for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == action]
+
+
 def _should_pass_without_evaluation(
     config: LoopInterceptConfig,
     definitions: Sequence[CheckDefinition],
@@ -625,31 +633,27 @@ async def run_loop_interception(
     if mechanism_error:
         return _bridge_failure_outcome(tool_name, direction, latency_ms, mechanism_error)
 
-    blocking = [check_def for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.BLOCK]
+    blocking = _active_guardrails_for_action(fired, GuardrailAction.BLOCK)
     muted_records = _muted_finding_records(tool_name, direction, fired)
     if blocking:
         outcome, records = _blocking_outcome(tool_name, direction, latency_ms, blocking[0], config)
         return outcome, [*muted_records, *records]
 
-    escalating = [check_def for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.ESCALATE]
     # D2: an after-direction call already ran — nothing to approve, so an
     # escalate verdict is downgraded to a warn + normal audit record.
-    before_escalating = [check_def for check_def in escalating if direction == "before"]
-    after_escalate_names = {check_def.name for check_def in escalating if direction != "before"}
-    exemption_records: list[LoopInterceptAuditRecord] = []
-    if before_escalating:
-        args_sha256 = tool_args_sha256(args)
-        unexempted, exemption_records = _filter_exempt_escalations(
-            before_escalating,
-            direction=direction,
-            tool_name=tool_name,
-            run_id=run_id,
-            args_sha256=args_sha256,
-            exemptions=exemptions,
-        )
-        if unexempted:
-            outcome, records = _escalation_outcome(tool_name, direction, latency_ms, unexempted[0], args_sha256)
-            return outcome, [*muted_records, *exemption_records, *records]
+    before_escalating, after_escalate_names = _select_loop_escalations(fired, direction)
+    exemption_records, escalation_outcome = _check_loop_escalations(
+        before_escalating,
+        direction=direction,
+        tool_name=tool_name,
+        args=args,
+        latency_ms=latency_ms,
+        run_id=run_id,
+        exemptions=exemptions,
+    )
+    if escalation_outcome is not None:
+        outcome, records = escalation_outcome
+        return outcome, [*muted_records, *exemption_records, *records]
 
     redaction_outcome = _redaction_outcome(
         _RedactionContext(tool_name, direction, args, payload, latency_ms, config),
@@ -659,13 +663,59 @@ async def run_loop_interception(
         outcome, records = redaction_outcome
         return outcome, [*muted_records, *exemption_records, *records]
 
-    warn_names = {check_def.name for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.WARN}
+    warn_names = {check_def.name for check_def in _active_guardrails_for_action(fired, GuardrailAction.WARN)}
     warned = sorted(warn_names | after_escalate_names)
     if warned:
         outcome, records = _warn_outcome(tool_name, direction, latency_ms, warned)
         return outcome, [*muted_records, *exemption_records, *records]
 
     return _pass_outcome(tool_name, direction, start), [*muted_records, *exemption_records]
+
+
+def _select_loop_escalations(
+    fired: Sequence[tuple[CheckDefinition, CheckResult]],
+    direction: str,
+) -> tuple[list[CheckDefinition], set[str]]:
+    """Split escalate guardrails into before-direction gates and after-direction names.
+
+    An ``after``-direction escalate is downgraded to a warn (D2) because the
+    call already ran; its guardrail names are returned separately for that.
+    """
+    escalating = _active_guardrails_for_action(fired, GuardrailAction.ESCALATE)
+    before = [check_def for check_def in escalating if direction == "before"]
+    after_names = {check_def.name for check_def in escalating if direction != "before"}
+    return before, after_names
+
+
+def _check_loop_escalations(
+    escalating: Sequence[CheckDefinition],
+    *,
+    direction: str,
+    tool_name: str,
+    args: dict[str, Any],
+    latency_ms: int,
+    run_id: str | None,
+    exemptions: Sequence[EscalationExemption],
+) -> tuple[list[LoopInterceptAuditRecord], tuple[LoopInterceptOutcome, list[LoopInterceptAuditRecord]] | None]:
+    """Evaluate before-direction escalations against approved exemptions.
+
+    Returns ``(exemption_records, outcome)``; *outcome* is None when every
+    escalate guardrail is exempted (or there were none).
+    """
+    if not escalating:
+        return [], None
+    args_sha256 = tool_args_sha256(args)
+    unexempted, exemption_records = _filter_exempt_escalations(
+        escalating,
+        direction=direction,
+        tool_name=tool_name,
+        run_id=run_id,
+        args_sha256=args_sha256,
+        exemptions=exemptions,
+    )
+    if not unexempted:
+        return exemption_records, None
+    return exemption_records, _escalation_outcome(tool_name, direction, latency_ms, unexempted[0], args_sha256)
 
 
 def _match_exemption(

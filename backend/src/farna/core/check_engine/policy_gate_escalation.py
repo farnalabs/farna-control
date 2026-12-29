@@ -56,6 +56,19 @@ _POST_NODE_REVIEW_ID_PREFIX = "policy_gate_escalation_post_"
 POLICY_GATE_ESCALATION_HONESTY_BOUNDARY = "The human approved a one-shot capability exemption for this run (this policy gate and check), not a terminal gate resolution: the check is exempted for this run and the run continues."
 
 
+def _required_nonempty_str(mapping: Mapping[Any, Any], key: str) -> str | None:
+    """The mapping's non-empty string value under *key*, or None when absent/invalid."""
+    value = mapping.get(key)
+    if not isinstance(value, str) or not value:
+        return None
+    return value
+
+
+def _optional_str(mapping: Mapping[Any, Any], key: str, default: str = "") -> str:
+    """The mapping's stringified value under *key*, or *default* when absent/empty."""
+    return str(mapping.get(key) or default)
+
+
 def _stage_prefix(stage: str) -> str:
     """The review-id prefix for one suspension stage (defaults to gate_node)."""
     if stage == ESCALATION_STAGE_POST_NODE:
@@ -156,27 +169,23 @@ class PolicyGateEscalation:
         kind = mapping.get("kind")
         if kind is not None and kind != POLICY_GATE_ESCALATION_KIND:
             return None
-        review_id = mapping.get("review_id")
-        policy_gate_id = mapping.get("policy_gate_id")
-        check_id = mapping.get("check_id")
-        if not isinstance(review_id, str) or not review_id:
-            return None
-        if not isinstance(policy_gate_id, str) or not policy_gate_id:
-            return None
-        if not isinstance(check_id, str) or not check_id:
+        review_id = _required_nonempty_str(mapping, "review_id")
+        policy_gate_id = _required_nonempty_str(mapping, "policy_gate_id")
+        check_id = _required_nonempty_str(mapping, "check_id")
+        if review_id is None or policy_gate_id is None or check_id is None:
             return None
         check_result_id = mapping.get("check_result_id")
         return cls(
             review_id=review_id,
-            run_id=str(mapping.get("run_id") or ""),
-            node_id=str(mapping.get("node_id") or ""),
+            run_id=_optional_str(mapping, "run_id"),
+            node_id=_optional_str(mapping, "node_id"),
             policy_gate_id=policy_gate_id,
             check_id=check_id,
-            check_name=str(mapping.get("check_name") or ""),
+            check_name=_optional_str(mapping, "check_name"),
             check_result_id=str(check_result_id) if check_result_id else None,
-            stage=str(mapping.get("stage") or ESCALATION_STAGE_GATE_NODE),
-            origin=str(mapping.get("origin") or ESCALATION_ORIGIN_POLICY_GATE),
-            reason=str(mapping.get("reason") or ""),
+            stage=_optional_str(mapping, "stage", ESCALATION_STAGE_GATE_NODE),
+            origin=_optional_str(mapping, "origin", ESCALATION_ORIGIN_POLICY_GATE),
+            reason=_optional_str(mapping, "reason"),
         )
 
 
