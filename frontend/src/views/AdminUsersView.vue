@@ -2,6 +2,9 @@
   <div>
   <!-- Outside the gate: a rejected provisioning change must stay actionable. -->
   <ScimRejectedWritesPanel />
+  <!-- Outside the gate and its own loading state: the panel hides itself when
+       the directory check is not entitled (402) or not permitted (403). -->
+  <DirectoryCheckPanel />
   <FeatureGate feature-name="user_management" show-disabled>
   <div class="page-wide">
     <PageHeader :title="$t('views.AdminUsersView.users_title')" :subtitle="$t('views.AdminUsersView.manage_user_accounts_and_permissions')">
@@ -438,6 +441,7 @@ import Dialog from 'primevue/dialog'
 import TableActions from '../components/shared/TableActions.vue'
 import FeatureGate from '../components/FeatureGate.vue'
 import ScimRejectedWritesPanel from '../components/ScimRejectedWritesPanel.vue'
+import DirectoryCheckPanel from '../components/DirectoryCheckPanel.vue'
 import { formatDateShort, formatDateShortWithTime, formatRelativeTime } from '../lib/formatDate'
 import type { components } from '../lib/api/client'
 import { generateStrongPassword } from '../utils/password'

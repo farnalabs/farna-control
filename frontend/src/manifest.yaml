@@ -4493,6 +4493,105 @@ elements:
       - testid: admin-invitations-confirm-revoke
         type: button
         dynamic_testid: false
+      - testid: directory-check-panel
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-load-error
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-connection-summary
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-provider
+        type: select
+        dynamic_testid: false
+      - testid: directory-check-domain
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-tenant-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-client-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-key-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-match-attribute
+        type: select
+        dynamic_testid: false
+      - testid: directory-check-credential
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-save
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-delete
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-delete-cancel
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-delete-confirm
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-connection-error
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-links-error
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-links
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-link-row
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-link-remove
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-link-team
+        type: select
+        dynamic_testid: false
+      - testid: directory-check-link-team-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-link-group-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-link-add
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-links-save
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-run-start
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-run-error
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-status
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-error-code
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-counts
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-slow
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-truncated
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-no-findings
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-finding
+        type: element
+        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -11151,7 +11250,10 @@ features:
             - "[x] Supported-subset gaps closed (FAR-3554): emails.value filters every stored SCIM email value (falling back to the account userName only when no list is stored and matching nothing when unassigned); manager.$ref is echoed as the manager User resource URI and accepted on write; mixed-case write attribute keys are persisted and rendered in canonical attribute-name case while values keep their case; and the native single-port SPA fallback excludes the /scim path space so an unmatched /scim path is a 404 rather than index.html whether SCIM is enabled or disabled"
             - "[x] Rejected writes are visible (FAR-3656): an authenticated POST/PUT/PATCH/DELETE on a SCIM User or Group answered with an error is recorded outside the rolled-back request (identifiers, status, scimType and truncated detail only; coalesced per target and method and capped per organisation), raises one admin notification while any warning is open, and is listed on /admin/users until an org admin acknowledges it (one at a time or all shown, with checked warnings viewable); throttling and unavailability become one organisation-wide warning; an empty list is not proof of sync; a later successful request never clears it (backend/src/farna/api/scim/rejected_writes.py, backend/src/farna/api/routes/admin_scim_sync.py, backend/tests/unit/scim/test_scim_rejected_writes.py, frontend/src/components/ScimRejectedWritesPanel.vue)"
             - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the record/replay fixture harness exists but no live IdP conformance run has been executed, and passing those runs is required before SCIM is offered"
+            - "[x] Report-only directory membership check (FAR-3735): an admin connects a read-only Okta or Entra directory credential which is write-only and stored encrypted, links teams explicitly to directory groups (no name matching), and runs an on-demand check that compares linked team membership with directory group members and lists findings without changing any team, membership or account; the panel hides itself when not entitled, and the check is not verified against real tenants (backend/src/farna/api/routes/admin_directory_check.py, backend/src/farna/core/directory_check/compare.py, frontend/src/components/DirectoryCheckPanel.vue, frontend/src/__tests__/DirectoryCheckPanel.spec.ts)"
         deferrals:
+            - "Directory check slice 1 only (FAR-3735): scheduled checks and alerts are not built; a check runs only when an admin clicks Check now"
+            - "Directory check slice 1 only (FAR-3735): opt-in removal of extra members is not built; the check only reports and changes nothing"
             - "Disabled by default and not offered: the /scim/v2 router mounts only when FARNA_CONTROL_SCIM_ENABLED=true; re-enabling is planned for Beta, scoped to a self-hosted single-organisation install, and needs the pending Okta/Entra conformance runs"
             - "The SCIM surface is a supported subset of RFC 7643 and RFC 7644: non-goals (bulk, sorting, ETag/conditional requests, /Me, POST /.search, password change, per-tenant tokens) and unimplemented RFC 7643 attributes stay outside it; the conformance matrix records no known gaps"
             - "Shared-secret single-organisation auth only: per-tenant tokens are not built; there is no PATCH role-update path (ADR 047 leaves SCIM role updates unwired)"
