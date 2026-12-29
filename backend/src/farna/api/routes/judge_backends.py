@@ -36,6 +36,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.check_engine.typed_judge_jev import JevProbeResult, probe_jev_backend
+from farna.core.model_backend_endpoints import BaseUrlValidationError, validate_base_url
 from farna.core.secrets_backend import (
     SECRET_REF_SCHEME,
     CredentialReferenceError,
@@ -160,10 +161,16 @@ def _normalise_name(raw: str) -> str:
 
 
 def _normalise_base_url(value: str | None) -> str | None:
+    """Validate a decision-model base URL; blank means the SDK default."""
     if value is None:
         return None
     stripped = value.strip()
-    return stripped or None
+    if not stripped:
+        return None
+    try:
+        return validate_base_url(stripped)
+    except BaseUrlValidationError as exc:
+        raise _validation_error("base_url", str(exc), code=exc.code) from None
 
 
 def _canonical_credential_reference(raw: str) -> str:
@@ -327,6 +334,8 @@ def _resolve_model_backend_create(req: JudgeBackendCreate) -> _CreateFields:
         raise _validation_error("model_class", "model_class must be absent for a model_backend judge")
     if req.credential_secret_key is not None:
         raise _validation_error("credential_secret_key", "credential_secret_key must be absent for a model_backend judge")
+    if req.base_url is not None:
+        raise _validation_error("base_url", "base_url is not allowed for a model_backend judge")
     if req.model_backend_id is None:
         raise _validation_error("model_backend_id", "model_backend_id is required for a model_backend judge")
     return _CreateFields(
@@ -568,8 +577,8 @@ async def create_judge_backend_endpoint(
 ) -> JudgeBackendResponse:
     """Create a judge backend (persisted inactive first; activation probes)."""
     name = _normalise_name(req.name)
-    base_url = _normalise_base_url(req.base_url)
     resolved = _resolve_create_fields(req)
+    base_url = _normalise_base_url(req.base_url)
     row_id = await _persist_created_backend(
         session,
         principal,
@@ -637,6 +646,8 @@ def _apply_credential_update(draft: _UpdateDraft, raw_cred: Any) -> None:
 
 
 def _apply_base_url_update(draft: _UpdateDraft, raw_base_url: Any) -> None:
+    if draft.kind != "decision_model":
+        raise _validation_error("base_url", "base_url is not allowed for a model_backend judge")
     base_url = _normalise_base_url(raw_base_url)
     draft.new_base_url = base_url
     draft.updates["base_url"] = base_url

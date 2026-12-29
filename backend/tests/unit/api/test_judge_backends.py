@@ -415,6 +415,99 @@ async def test_create_validation_errors(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "expected_code"),
+    [
+        ("http://jev.example.test", "insecure_http_not_allowed"),
+        ("https://169.254.169.254/latest/meta-data", None),
+        ("https://127.0.0.1", None),
+        ("https://user:pass@jev.example.test", None),
+        ("https://jev.example.test/path?q=1", None),
+        ("https://jev.example.test/path#frag", None),
+    ],
+    ids=["insecure-http", "metadata", "private", "userinfo", "query", "fragment"],
+)
+async def test_create_decision_model_rejects_an_invalid_base_url(
+    maker: async_sessionmaker[AsyncSession],
+    base_url: str,
+    expected_code: str | None,
+) -> None:
+    async with _client(maker) as client:
+        resp = await client.post(
+            _BASE,
+            json={
+                "name": "Bad Endpoint Judge",
+                "kind": "decision_model",
+                "credential_secret_key": "jev-key",
+                "base_url": base_url,
+            },
+        )
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert "base_url" in detail
+    assert "URL" in detail
+    if expected_code is not None:
+        assert expected_code in detail
+    assert _SECRET_VALUE not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_create_model_backend_judge_rejects_base_url(maker: async_sessionmaker[AsyncSession]) -> None:
+    async with _client(maker) as client:
+        resp = await client.post(
+            _BASE,
+            json={
+                "name": "Model With Endpoint",
+                "kind": "model_backend",
+                "model_backend_id": str(_MB_ACTIVE_A),
+                "base_url": "https://unused.example.test",
+            },
+        )
+    assert resp.status_code == 422
+    assert "base_url" in resp.json()["detail"]
+    assert "not allowed for a model_backend judge" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base_url", ["https://new.example.test", None], ids=["value", "null"])
+async def test_patch_model_backend_judge_rejects_base_url(
+    maker: async_sessionmaker[AsyncSession],
+    base_url: str | None,
+) -> None:
+    async with _client(maker) as client:
+        created = await _make_model_backend_judge(client)
+        resp = await client.patch(f"{_BASE}/{created['id']}", json={"base_url": base_url})
+    assert resp.status_code == 422
+    assert "base_url" in resp.json()["detail"]
+    assert "not allowed for a model_backend judge" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://jev.example.test",
+        "https://169.254.169.254/latest/meta-data",
+        "https://127.0.0.1",
+        "https://jev.example.test/path?q=1",
+    ],
+    ids=["insecure-http", "metadata", "private", "query"],
+)
+async def test_patch_decision_model_rejects_an_invalid_base_url_and_leaves_row_unchanged(
+    maker: async_sessionmaker[AsyncSession],
+    base_url: str,
+) -> None:
+    async with _client(maker) as client:
+        created = await _make_decision_model(client, base_url="https://old.example.test")
+        resp = await client.patch(f"{_BASE}/{created['id']}", json={"base_url": base_url})
+    assert resp.status_code == 422
+    assert "base_url" in resp.json()["detail"]
+    row = await _load_row(maker, created["id"])
+    assert row is not None
+    assert row.base_url == "https://old.example.test"
+
+
+@pytest.mark.asyncio
 async def test_duplicate_name_is_409(maker: async_sessionmaker[AsyncSession]) -> None:
     async with _client(maker) as client:
         await _make_decision_model(client, name="Same Name")

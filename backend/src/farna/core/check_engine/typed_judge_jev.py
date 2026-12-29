@@ -36,6 +36,8 @@ from farna.core.check_engine.typed_judge.envelope import (
     aggregate_typed_answers,
     derived_pass_confidence,
 )
+from farna.core.model_backend_endpoints import BaseUrlValidationError, validate_base_url
+from farna.core.ssrf_httpx2 import build_pinned_httpx2_transport
 
 _log = logging.getLogger(__name__)
 
@@ -47,6 +49,8 @@ JEV_MODEL_CLASS = "system_one"
 JEV_CONFIDENCE_KIND = JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED
 #: Exact SDK release whose wire shapes this adapter is verified against.
 JEV_SDK_VERSION = "0.7.6"
+#: SDK default base URL, passed explicitly so TYPESAFE_BASE_URL cannot redirect egress.
+JEV_DEFAULT_BASE_URL = "https://api.typesafe.ai"
 
 _MISSING = object()
 
@@ -193,6 +197,53 @@ def _judge_failure(sdk: Any, identity: JudgeIdentity, exc: BaseException) -> Jud
 def _retry_policy(sdk: Any) -> Any:
     """Disable SDK internal retries: the adapter makes exactly one call."""
     return sdk.RetryPolicy(max_retries=0)
+
+
+def _effective_base_url(base_url: str | None) -> str:
+    """Return the stored base URL, falling back to the SDK default explicitly."""
+    if isinstance(base_url, str):
+        stripped = base_url.strip()
+        if stripped:
+            return stripped
+    return JEV_DEFAULT_BASE_URL
+
+
+def _validated_base_url(base_url: str | None) -> str:
+    """Validate the effective base URL; raise a safe configuration error."""
+    effective = _effective_base_url(base_url)
+    try:
+        return validate_base_url(effective)
+    except BaseUrlValidationError as exc:
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_CONFIGURATION,
+            f"judge backend base URL is invalid: {exc}",
+        ) from None
+
+
+def _build_egress_transport(effective_base_url: str) -> Any:
+    """Build the SSRF-pinned httpx2 transport for the validated base URL."""
+    return build_pinned_httpx2_transport(effective_base_url)
+
+
+def _response_model(response: Any) -> str | None:
+    raw = _read_field(response, "model")
+    if not isinstance(raw, str):
+        return None
+    model = raw.strip()
+    return model or None
+
+
+def _identity_with_model(identity: JudgeIdentity, response: Any) -> JudgeIdentity:
+    """Record the model the vendor reports on the success verdict identity."""
+    model = _response_model(response)
+    if model is None:
+        return identity
+    return JudgeIdentity(
+        mechanism=identity.mechanism,
+        judge_backend_id=identity.judge_backend_id,
+        vendor=identity.vendor,
+        model=model,
+    )
 
 
 def _question_instructions(qid: str, question: dict[str, Any]) -> str:
@@ -458,6 +509,14 @@ async def probe_jev_backend(
 ) -> JevProbeResult:
     """Probe the Jev backend: credentials valid and models endpoint reachable."""
     try:
+        effective_base_url = _validated_base_url(base_url)
+    except JudgeExecutionError as exc:
+        return JevProbeResult(
+            ok=False,
+            detail=exc.detail,
+            error_code=exc.code.value,
+        )
+    try:
         sdk = _load_sdk()
     except ImportError as exc:
         return JevProbeResult(
@@ -466,11 +525,13 @@ async def probe_jev_backend(
             error_code=JudgeErrorCode.JUDGE_CONFIGURATION.value,
         )
     try:
+        transport = _build_egress_transport(effective_base_url)
         async with sdk.AsyncTypeSafeClient(
             api_key=api_key,
-            base_url=base_url or None,
+            base_url=effective_base_url,
             timeout=timeout_seconds,
             retry=_retry_policy(sdk),
+            transport=transport,
         ) as client:
             await asyncio.wait_for(client.models.list(), timeout=timeout_seconds)
     except asyncio.CancelledError:
@@ -507,14 +568,17 @@ async def judge_questions_with_jev(
     """Judge a whole typed question set in one decision-model pass."""
     sdk = _require_sdk(identity)
     try:
+        effective_base_url = _validated_base_url(base_url)
         sdk_questions = build_jev_questions(sdk, questions)
 
         async def _call() -> Any:
+            transport = _build_egress_transport(effective_base_url)
             async with sdk.AsyncTypeSafeClient(
                 api_key=api_key,
-                base_url=base_url or None,
+                base_url=effective_base_url,
                 timeout=per_definition_seconds,
                 retry=_retry_policy(sdk),
+                transport=transport,
             ) as client:
                 return await client.system_one(state=content, questions=sdk_questions, model=model)
 
@@ -522,6 +586,7 @@ async def judge_questions_with_jev(
         answer_map = answers_from_jev_response(response, questions)
         verdicts, aggregate, passed = aggregate_typed_answers(questions, answer_map, pass_rule)
         confidence = derived_pass_confidence(verdicts, questions)
+        verdict_identity = _identity_with_model(identity, response)
     except asyncio.CancelledError:
         raise
     except JudgeExecutionError as exc:
@@ -535,13 +600,14 @@ async def judge_questions_with_jev(
         questions=verdicts,
         confidence=confidence,
         confidence_kind=JEV_CONFIDENCE_KIND,
-        judge=identity,
+        judge=verdict_identity,
         usage=_usage_from_jev_response(response),
     )
 
 
 __all__ = [
     "JEV_CONFIDENCE_KIND",
+    "JEV_DEFAULT_BASE_URL",
     "JEV_MODEL_CLASS",
     "JEV_SDK_VERSION",
     "JEV_VENDOR",

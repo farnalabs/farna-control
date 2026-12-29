@@ -23,6 +23,7 @@ from typing import Any, Self
 
 import pytest
 
+import farna.core.check_engine.typed_judge_jev as jev_module
 from farna.core.check_engine.typed_judge import (
     JudgeConfidenceKind,
     JudgeErrorCode,
@@ -32,6 +33,7 @@ from farna.core.check_engine.typed_judge import (
 )
 from farna.core.check_engine.typed_judge_jev import (
     JEV_CONFIDENCE_KIND,
+    JEV_DEFAULT_BASE_URL,
     JEV_MODEL_CLASS,
     JEV_SDK_VERSION,
     JEV_VENDOR,
@@ -145,11 +147,20 @@ def _install_fake_sdk(
     system_one_error: BaseException | None = None,
     system_one_handler: Callable[..., Any] | None = None,
 ) -> tuple[types.ModuleType, dict[str, Any]]:
+    transport_sentinel = object()
     captured: dict[str, Any] = {
         "clients": [],
         "list_calls": 0,
         "system_one_calls": [],
+        "transport": transport_sentinel,
+        "transport_builds": [],
     }
+
+    def _fake_build_egress_transport(effective_base_url: str) -> Any:
+        captured["transport_builds"].append({"base_url": effective_base_url, "transport": transport_sentinel})
+        return transport_sentinel
+
+    monkeypatch.setattr(jev_module, "_build_egress_transport", _fake_build_egress_transport)
 
     class FakeAsyncTypeSafeClient:
         def __init__(
@@ -159,11 +170,13 @@ def _install_fake_sdk(
             base_url: str | None = None,
             timeout: float | None = None,
             retry: Any = None,
+            transport: Any = None,
         ) -> None:
             self.api_key = api_key
             self.base_url = base_url
             self.timeout = timeout
             self.retry = retry
+            self.transport = transport
             self.closed = False
             self.models = self
             captured["clients"].append(self)
@@ -293,7 +306,28 @@ class TestConstants:
         assert JEV_VENDOR == "jev"
         assert JEV_MODEL_CLASS == "system_one"
         assert JEV_SDK_VERSION == "0.7.6"
+        assert JEV_DEFAULT_BASE_URL == "https://api.typesafe.ai"
         assert JEV_CONFIDENCE_KIND is JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED
+
+
+class TestEgressTransportSeam:
+    def test_build_egress_transport_delegates_to_the_pinned_httpx2_builder(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        sentinel = object()
+        seen: list[str] = []
+
+        def _fake_build(base_url: str) -> Any:
+            seen.append(base_url)
+            return sentinel
+
+        monkeypatch.setattr(jev_module, "build_pinned_httpx2_transport", _fake_build)
+
+        result = jev_module._build_egress_transport("https://jev.example.test")
+
+        assert result is sentinel
+        assert seen == ["https://jev.example.test"]
 
 
 # --- Probe ------------------------------------------------------------------
@@ -327,15 +361,58 @@ class TestProbe:
         assert client.base_url == "https://jev.example.test"
         assert client.timeout == pytest.approx(3.5)
         assert client.retry.max_retries == 0
+        assert client.transport is captured["transport"]
+        assert client.transport is not None
+        assert captured["transport_builds"] == [{"base_url": "https://jev.example.test", "transport": captured["transport"]}]
         assert client.closed is True
 
-    async def test_probe_defaults_an_empty_base_url_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_probe_defaults_an_empty_base_url_to_the_sdk_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _module, captured = _install_fake_sdk(monkeypatch)
 
         result = await probe_jev_backend(_SECRET_KEY, base_url="")
 
         assert result.ok is True
-        assert captured["clients"][0].base_url is None
+        client = captured["clients"][0]
+        assert client.base_url == JEV_DEFAULT_BASE_URL
+        assert client.transport is captured["transport"]
+        assert captured["transport_builds"][0]["base_url"] == JEV_DEFAULT_BASE_URL
+
+    async def test_probe_defaults_whitespace_base_url_to_the_sdk_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _module, captured = _install_fake_sdk(monkeypatch)
+
+        result = await probe_jev_backend(_SECRET_KEY, base_url="   ")
+
+        assert result.ok is True
+        assert captured["clients"][0].base_url == JEV_DEFAULT_BASE_URL
+
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "http://jev.example.test",
+            "https://169.254.169.254/latest/meta-data",
+            "https://127.0.0.1",
+            "https://user:pass@jev.example.test",
+            "https://jev.example.test/path?q=1",
+        ],
+        ids=["insecure-http", "metadata", "private", "userinfo", "query"],
+    )
+    async def test_probe_rejects_an_invalid_base_url_before_any_sdk_call(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        base_url: str,
+    ) -> None:
+        _module, captured = _install_fake_sdk(monkeypatch)
+
+        result = await probe_jev_backend(_SECRET_KEY, base_url=base_url)
+
+        assert result.ok is False
+        assert result.error_code == JudgeErrorCode.JUDGE_CONFIGURATION.value
+        assert "base URL is invalid" in result.detail
+        assert _SECRET_KEY not in result.detail
+        assert "/path" not in result.detail
+        assert "/latest" not in result.detail
+        assert not captured["clients"]
+        assert not captured["transport_builds"]
 
     @pytest.mark.parametrize(
         ("factory", "expected_code"),
@@ -748,8 +825,132 @@ class TestJudgeQuestionsWithJev:
         assert client.base_url == "https://jev.example.test"
         assert client.timeout == pytest.approx(12.5)
         assert client.retry.max_retries == 0
+        assert client.transport is captured["transport"]
+        assert client.transport is not None
+        assert captured["transport_builds"] == [{"base_url": "https://jev.example.test", "transport": captured["transport"]}]
         assert client.closed is True
         _assert_passing_fixture_verdict(verdict, identity)
+
+    async def test_judge_defaults_to_the_sdk_base_url_and_pins_egress(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _module, captured = _install_fake_sdk(monkeypatch, system_one_result=_fixture_response())
+        identity = _identity()
+
+        await judge_questions_with_jev(
+            api_key=_SECRET_KEY,
+            questions=_questions(),
+            content="agent output",
+            pass_rule=_PASS_RULE,
+            identity=identity,
+            base_url=None,
+        )
+
+        client = captured["system_one_calls"][0]["client"]
+        assert client.base_url == JEV_DEFAULT_BASE_URL
+        assert client.transport is captured["transport"]
+        assert captured["transport_builds"][0] == {
+            "base_url": JEV_DEFAULT_BASE_URL,
+            "transport": captured["transport"],
+        }
+
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "http://jev.example.test",
+            "https://169.254.169.254/latest/meta-data",
+            "https://127.0.0.1",
+            "https://user:pass@jev.example.test",
+            "https://jev.example.test/path?q=1",
+        ],
+        ids=["insecure-http", "metadata", "private", "userinfo", "query"],
+    )
+    async def test_judge_rejects_an_invalid_base_url_before_any_sdk_call(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        base_url: str,
+    ) -> None:
+        _module, captured = _install_fake_sdk(monkeypatch, system_one_result=_fixture_response())
+        identity = _identity()
+
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            await judge_questions_with_jev(
+                api_key=_SECRET_KEY,
+                questions=_questions(),
+                content="agent output",
+                pass_rule=_PASS_RULE,
+                identity=identity,
+                base_url=base_url,
+            )
+
+        error = exc_info.value
+        assert error.code is JudgeErrorCode.JUDGE_CONFIGURATION
+        assert error.judge == identity
+        assert "base URL is invalid" in error.detail
+        assert _SECRET_KEY not in error.detail
+        assert "/path" not in error.detail
+        assert "/latest" not in error.detail
+        assert not captured["system_one_calls"]
+        assert not captured["transport_builds"]
+
+    async def test_judge_records_the_response_model_on_the_verdict_identity(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _module, _captured = _install_fake_sdk(monkeypatch, system_one_result=_fixture_response())
+        identity = JudgeIdentity(mechanism="decision_model", judge_backend_id="backend-1", vendor="jev", model=None)
+
+        verdict = await judge_questions_with_jev(
+            api_key=_SECRET_KEY,
+            questions=_questions(),
+            content="agent output",
+            pass_rule=_PASS_RULE,
+            identity=identity,
+        )
+
+        assert verdict.judge.mechanism == "decision_model"
+        assert verdict.judge.judge_backend_id == "backend-1"
+        assert verdict.judge.vendor == "jev"
+        assert verdict.judge.model == "jev-latest"
+
+    async def test_judge_keeps_the_identity_model_when_the_response_has_none(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        response = copy.deepcopy(_fixture_response())
+        response.pop("model")
+        _module, _captured = _install_fake_sdk(monkeypatch, system_one_result=response)
+        identity = JudgeIdentity(mechanism="decision_model", judge_backend_id="backend-1", vendor="jev", model="configured-model")
+
+        verdict = await judge_questions_with_jev(
+            api_key=_SECRET_KEY,
+            questions=_questions(),
+            content="agent output",
+            pass_rule=_PASS_RULE,
+            identity=identity,
+        )
+
+        assert verdict.judge == identity
+
+    async def test_judge_ignores_a_blank_response_model(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        response = copy.deepcopy(_fixture_response())
+        response["model"] = "   "
+        _module, _captured = _install_fake_sdk(monkeypatch, system_one_result=response)
+        identity = JudgeIdentity(mechanism="decision_model", judge_backend_id="backend-1", vendor="jev", model=None)
+
+        verdict = await judge_questions_with_jev(
+            api_key=_SECRET_KEY,
+            questions=_questions(),
+            content="agent output",
+            pass_rule=_PASS_RULE,
+            identity=identity,
+        )
+
+        assert verdict.judge == identity
 
     async def test_a_low_answer_and_missing_usage_produce_a_fail_verdict(self, monkeypatch: pytest.MonkeyPatch) -> None:
         response = copy.deepcopy(_fixture_response())
