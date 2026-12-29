@@ -1016,9 +1016,17 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
         await set_rls_execution_context(session)
         folders = await list_runner_workspace_folders(session, org_id)
     for folder in folders:
+        stored_path = folder.path
         try:
-            folder_root = validate_host_workspace_path(folder.path)
+            folder_root = validate_host_workspace_path(stored_path)
         except WorkspacePathValidationError:
+            continue
+        if str(folder_root) != stored_path:
+            if candidate == folder_root:
+                raise FindFixError(
+                    "allowlisted workspace folder no longer resolves to its stored path (workspace_path_changed); re-add it after reviewing the change",
+                    error_code="find_fix.workspace_invalid",
+                )
             continue
         if candidate != folder_root:
             continue

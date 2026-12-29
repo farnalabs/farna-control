@@ -25,6 +25,7 @@ from farna.core.onboarding_jobs.audit import AuditEvent, AuditEventType, build_a
 from farna.core.onboarding_jobs.branch_safety import (
     BranchSafetyError,
     assert_changed_paths_in_scope,
+    assert_changed_paths_not_forbidden,
     assert_clean_start,
     assert_no_merge_capability,
     assert_not_default_branch,
@@ -39,7 +40,7 @@ from farna.core.onboarding_jobs.idempotency import (
     operation_key,
     reject_duplicate,
 )
-from farna.core.onboarding_jobs.untrusted import data_boundary, hash_input, redact_secrets
+from farna.core.onboarding_jobs.untrusted import data_boundary, hash_input, mask_prompt_secrets, redact_secrets
 
 FOCUS_MAX_CHARS = 2000
 MAX_INSPECTED_FILES = 40
@@ -1149,12 +1150,14 @@ def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> F
         raise FindFixValidationError("a defect proposal requires at least one test file")
     raw_test_files = _parse_string_list(payload["test_files"], "test_files", max_items=MAX_CHANGED_FILES, min_items=1)
     test_files = tuple(_validate_repo_path(path, "test_files") for path in raw_test_files)
+    assert_changed_paths_not_forbidden(test_files)
     non_test_files = [path for path in test_files if not _is_test_path(path)]
     if non_test_files:
         raise FindFixValidationError(f"test_files must name test paths: {non_test_files}")
     raw_checks = _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS) if "checks" in payload else ()
     checks = tuple(validate_command(command, "checks") for command in raw_checks)
     changes = _parse_changes(payload.get("changes"))
+    assert_changed_paths_not_forbidden([change.path for change in changes])
     change_paths = {change.path for change in changes}
     missing_tests = [path for path in test_files if path not in change_paths]
     if missing_tests:
@@ -1318,13 +1321,13 @@ async def collect_find_fix_context(
         raw_content = _file_content(result)
         raw_entries.append({"path": path, "content": raw_content})
         clipped = raw_content[:MAX_FILE_BYTES]
-        safe_content = redact_secrets(clipped)
+        safe_content = mask_prompt_secrets(clipped)
         safe_entries.append({"path": path, "content": safe_content})
         prompt_parts.append(data_boundary(f"File {path}:\n{safe_content}", label=f"file_{index}"))
     metadata = data_boundary(str(_source_metadata(request.source)), label="code_source")
     sections = [f"Selected code source:\n{metadata}"]
     if request.focus is not None:
-        sections.append(f"Optional bug focus (untrusted):\n{data_boundary(redact_secrets(request.focus), label='bug_focus')}")
+        sections.append(f"Optional bug focus (untrusted):\n{data_boundary(mask_prompt_secrets(request.focus), label='bug_focus')}")
     sections.extend(prompt_parts)
     input_sha256 = hash_input({"source": _source_metadata(request.source), "focus": request.focus, "files": raw_entries})
     return FindFixContext(
@@ -1614,17 +1617,20 @@ def _validate_observed_changed_paths(changed: Sequence[str], request: FindFixInp
     if not changed:
         raise BranchSafetyError("find-and-fix produced no changed files")
     normalized = [_validate_repo_path(path, "observed changed path") for path in changed]
+    assert_changed_paths_not_forbidden(normalized)
     if request.allowed_paths:
         assert_changed_paths_in_scope(normalized, request.allowed_paths)
     return tuple(normalized)
 
 
 def _assert_proposal_paths_in_scope(proposal: FindFixProposal, request: FindFixInput) -> None:
-    if not request.allowed_paths:
-        return
     paths: list[str] = [change.path for change in proposal.changes]
     paths.extend(proposal.test_files)
-    assert_changed_paths_in_scope(list(dict.fromkeys(paths)), request.allowed_paths)
+    unique_paths = list(dict.fromkeys(paths))
+    assert_changed_paths_not_forbidden(unique_paths)
+    if not request.allowed_paths:
+        return
+    assert_changed_paths_in_scope(unique_paths, request.allowed_paths)
 
 
 def _failure_outcome(

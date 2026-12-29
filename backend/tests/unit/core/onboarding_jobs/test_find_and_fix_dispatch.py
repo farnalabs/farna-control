@@ -1277,6 +1277,7 @@ async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
     executor = PipelineExecutor.__new__(PipelineExecutor)
     executor._session_factory = _mock_session_factory()
     executor._claim_token = "tok"
+    executor._node_timeouts = {}
     executor._execute_load_and_validate = AsyncMock(return_value=(run, pipeline, snapshot, graph_json, {node_id: "sandbox_agent"}))
     executor._execute_policy_gate_pin = AsyncMock(return_value=None)
     executor._execute_admit_pre_stream = AsyncMock(return_value=({}, None))
@@ -1358,6 +1359,7 @@ async def test_executor_dispatch_records_failed_job_outcome() -> None:
     executor = PipelineExecutor.__new__(PipelineExecutor)
     executor._session_factory = _mock_session_factory()
     executor._claim_token = "tok"
+    executor._node_timeouts = {}
     executor._execute_load_and_validate = AsyncMock(return_value=(run, pipeline, snapshot, graph_json, {node_id: "sandbox_agent"}))
     executor._execute_policy_gate_pin = AsyncMock(return_value=None)
     executor._execute_admit_pre_stream = AsyncMock(return_value=({}, None))
@@ -1689,6 +1691,146 @@ async def test_executor_records_failed_outcome_and_handles_empty_graph() -> None
     assert kwargs["error_code"] == "find_fix.verification_failed"
     assert kwargs["error_detail"] == "verification failed"
     assert not kwargs["completed_node_outputs"]
+
+
+async def test_executor_find_fix_applies_pipeline_retry_policy() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED, FindFixOutcome
+
+    outcome = FindFixOutcome(
+        status=STATUS_FAILED,
+        summary="verification failed",
+        observed={"failure_code": "find_fix.verification_failed"},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+        failure_code="find_fix.verification_failed",
+    )
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = _mock_session_factory()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    executor._execute_retry_policy = AsyncMock(return_value=("none", "failed", "find_fix.verification_failed", "verification failed"))
+    broker = MagicMock()
+    stream_config = SimpleNamespace(completed_node_outputs={}, broker=broker, pipeline_retry_policy={"max_retries": 2})
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    scope = SimpleNamespace(run_id=run_id, org_id=org_id, pipeline_id=pipeline_id)
+    with patch("farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job", AsyncMock(return_value=outcome)):
+        await executor._execute_onboarding_job_run(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json={"nodes": [{"id": "find-and-fix", "node_type": "sandbox_agent"}], "edges": []},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+            scope=scope,
+            stream_config=stream_config,
+            is_correction_run=True,
+            graph_idempotent=True,
+        )
+    executor._execute_retry_policy.assert_awaited_once()
+    kwargs = executor._execute_retry_policy.await_args.kwargs
+    assert kwargs["retry_policy_eligible"] is True
+    assert kwargs["stream_config"] is stream_config
+    assert kwargs["stream_config"].pipeline_retry_policy == {"max_retries": 2}
+    assert kwargs["is_correction_run"] is True
+    assert kwargs["graph_idempotent"] is True
+    assert kwargs["scope"] is scope
+    finalize_kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    assert finalize_kwargs["final_status"] == "failed"
+    assert finalize_kwargs["error_code"] == "find_fix.verification_failed"
+    assert finalize_kwargs["completed_node_outputs"] is stream_config.completed_node_outputs
+
+
+async def test_executor_find_fix_canonicalizes_error_code_before_retry_policy() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED, FindFixOutcome
+
+    outcome = FindFixOutcome(
+        status=STATUS_FAILED,
+        summary="timed out",
+        observed={"failure_code": "TimeoutError"},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+        failure_code="TimeoutError",
+    )
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = _mock_session_factory()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    executor._execute_retry_policy = AsyncMock(return_value=("none", "failed", "node.timeout", "timed out"))
+    broker = MagicMock()
+    stream_config = SimpleNamespace(completed_node_outputs={}, broker=broker, pipeline_retry_policy=None)
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    with patch("farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job", AsyncMock(return_value=outcome)):
+        await executor._execute_onboarding_job_run(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json={"nodes": [{"id": "find-and-fix", "node_type": "sandbox_agent"}], "edges": []},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+            scope=SimpleNamespace(run_id=run_id, org_id=org_id, pipeline_id=pipeline_id),
+            stream_config=stream_config,
+        )
+    retry_kwargs = executor._execute_retry_policy.await_args.kwargs
+    assert retry_kwargs["error_code"] == "node.timeout"
+    finalize_kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    assert finalize_kwargs["error_code"] == "node.timeout"
+
+
+async def test_executor_find_fix_publishes_run_failed_event_on_terminal_failure() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED, FindFixOutcome
+
+    outcome = FindFixOutcome(
+        status=STATUS_FAILED,
+        summary="verification failed",
+        observed={"failure_code": "find_fix.verification_failed"},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+        failure_code="find_fix.verification_failed",
+    )
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = _mock_session_factory()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    executor._execute_retry_policy = AsyncMock(return_value=("none", "failed", "find_fix.verification_failed", "verification failed"))
+    broker = MagicMock()
+    stream_config = SimpleNamespace(completed_node_outputs={}, broker=broker, pipeline_retry_policy=None)
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    with patch("farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job", AsyncMock(return_value=outcome)):
+        await executor._execute_onboarding_job_run(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json={"nodes": [{"id": "find-and-fix", "node_type": "sandbox_agent"}], "edges": []},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+            scope=SimpleNamespace(run_id=run_id, org_id=org_id, pipeline_id=pipeline_id),
+            stream_config=stream_config,
+        )
+    broker.publish.assert_called_once_with("run_failed", {"error": "find_fix.verification_failed", "detail": "verification failed"})
 
 
 def test_build_find_fix_input_enforces_policy_default_branch() -> None:
@@ -2433,6 +2575,54 @@ async def test_resolve_workspace_root_requires_exact_allowlisted_folder_and_writ
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[SimpleNamespace(path=str(tmp_path), read_only=False)])),
     ):
         adapter = await resolve_code_source_adapter(exact_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert isinstance(adapter, _LocalCodeSourceAdapter)
+
+
+async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp_path: Path) -> None:
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    original.mkdir()
+    replacement.mkdir()
+    original.rmdir()
+    try:
+        original.symlink_to(replacement, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    policy = _policy()
+    request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(original)}, policy=policy)
+    folder = SimpleNamespace(path=str(original), read_only=False)
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder])),
+        pytest.raises(FindFixError, match="workspace_path_changed") as excinfo,
+    ):
+        await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
+    assert excinfo.value.error_code == "find_fix.workspace_invalid"
+
+    valid = tmp_path / "valid"
+    valid.mkdir()
+    valid_request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(valid)}, policy=policy)
+    valid_folder = SimpleNamespace(path=str(valid), read_only=False)
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder, valid_folder])),
+    ):
+        adapter = await resolve_code_source_adapter(valid_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     assert isinstance(adapter, _LocalCodeSourceAdapter)
 
 

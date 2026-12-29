@@ -1439,6 +1439,19 @@ async def test_context_includes_subfolder_metadata_and_redacts_file_content() ->
     assert DATA_START in context.prompt_input
 
 
+async def test_context_prompt_preserves_type_identifiers_and_masks_secret_values() -> None:
+    source = f"def connect(api_key: str) -> None:\n    token_budget = 1000\n    secret = '{SECRET_TOKEN}'\n"
+    adapter = FakeAdapter(files={"src/calc.py": source})
+    request = _input(bug_focus=f"api_key: str\ntoken_budget = 1000\n{SECRET_TOKEN}")
+    context = await collect_find_fix_context(adapter, request)
+    assert "def connect(api_key: str) -> None:" in context.prompt_input
+    assert "token_budget = 1000" in context.prompt_input
+    assert "api_key: str" in context.prompt_input
+    assert SECRET_TOKEN not in context.prompt_input
+    assert "[REDACTED]" in context.prompt_input
+    assert context.files[0]["content"].startswith("def connect(api_key: str)")
+
+
 async def test_retry_with_pr_record_only_returns_recorded_pull_request() -> None:
     adapter = FakeAdapter()
     request = _input()
@@ -1564,6 +1577,75 @@ async def test_out_of_scope_proposal_is_refused_before_sandbox_prepare_or_comman
     assert "write_file" not in sandbox_names
     assert "run_command" not in sandbox_names
     assert "commit" not in sandbox_names
+    assert "create_branch" not in _call_names(adapter)
+    assert "push_branch" not in _call_names(adapter)
+    assert "create_pull_request" not in _call_names(adapter)
+
+
+@pytest.mark.parametrize(
+    "forbidden_path",
+    [
+        ".github/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        ".gitignore",
+        ".gitattributes",
+        ".env",
+        "deploy/certs/service.pem",
+    ],
+)
+async def test_forbidden_proposal_paths_are_refused_before_branch_or_pr_side_effects(forbidden_path: str) -> None:
+    adapter = FakeAdapter()
+    sandbox = FakeSandbox(script=_valid_script())
+    proposal = {
+        **VALID_PROPOSAL,
+        "changes": [
+            *VALID_PROPOSAL["changes"],
+            {"path": forbidden_path, "content": "protected"},
+        ],
+    }
+    with pytest.raises(BranchSafetyError, match=r"protected workflow|secret-bearing"):
+        await execute_find_and_fix_job(adapter, sandbox, request=_input(), run_agent=_proposal_callback(proposal))
+    sandbox_names = [call[0] for call in sandbox.calls]
+    assert "prepare" not in sandbox_names
+    assert "write_file" not in sandbox_names
+    assert "run_command" not in sandbox_names
+    assert "commit" not in sandbox_names
+    assert "create_branch" not in _call_names(adapter)
+    assert "push_branch" not in _call_names(adapter)
+    assert "create_pull_request" not in _call_names(adapter)
+
+
+def test_observed_changed_paths_reject_forbidden_paths() -> None:
+    for path in (".github/workflows/ci.yml", ".env", ".gitignore", ".gitattributes", "secrets/key.pem"):
+        with pytest.raises(BranchSafetyError, match=r"protected workflow|secret-bearing"):
+            _validate_observed_changed_paths([path], _input())
+
+
+async def test_recorded_branch_retry_refuses_forbidden_stored_changed_file() -> None:
+    adapter = FakeAdapter()
+    request = _input()
+    target = "github:acme/repo"
+    records = (
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="run.create", run_id="run-1"),
+            operation="run.create",
+            identifier="run-1",
+        ),
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="branch.push", run_id="run-1"),
+            operation="branch.push",
+            identifier="recorded-sha",
+        ),
+    )
+    with pytest.raises(BranchSafetyError, match=r"protected workflow|secret-bearing"):
+        await execute_find_and_fix_job(
+            adapter,
+            FakeSandbox(script=_valid_script()),
+            request=request,
+            run_agent=_proposal_callback(VALID_PROPOSAL),
+            records=records,
+            stored_changed_files=[".github/workflows/ci.yml"],
+        )
     assert "create_branch" not in _call_names(adapter)
     assert "push_branch" not in _call_names(adapter)
     assert "create_pull_request" not in _call_names(adapter)

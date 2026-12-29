@@ -56,6 +56,7 @@ from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.error_codes import (
+    canonicalize_error_code_for_write,
     canonicalize_error_for_write,
     exception_error_code,
     is_check_blocked_code,
@@ -1736,6 +1737,10 @@ class RunExecuteMixin(_ExecutorHost):
                 max_duration_seconds=max_duration_seconds,
                 token_budget=token_budget,
                 pipeline_node_timeout_seconds=pipeline_node_timeout_seconds,
+                scope=scope,
+                stream_config=stream_config,
+                is_correction_run=is_correction_run,
+                graph_idempotent=graph_idempotent,
             )
         return await self._execute_deliver_ticket_onboarding_job_run(
             run_id=run_id,
@@ -1773,6 +1778,10 @@ class RunExecuteMixin(_ExecutorHost):
         max_duration_seconds: int | None = None,
         token_budget: int | None = None,
         pipeline_node_timeout_seconds: int | None = None,
+        scope: _RunScope | None = None,
+        stream_config: _StreamConfig | None = None,
+        is_correction_run: bool = False,
+        graph_idempotent: bool = False,
     ) -> Run | None:
         from farna.core.check_engine import CheckBlockedError
         from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED
@@ -1780,7 +1789,7 @@ class RunExecuteMixin(_ExecutorHost):
 
         node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
         node_id = next(iter(sorted(node_ids)), None)
-        completed_node_outputs: dict[str, Any] = {}
+        completed_node_outputs: dict[str, Any] = stream_config.completed_node_outputs if stream_config is not None else {}
         node_token_usage: dict[str, dict[str, int]] | None = None
         final_status = "complete"
         error_code: str | None = None
@@ -1862,6 +1871,19 @@ class RunExecuteMixin(_ExecutorHost):
                 node_token_usage = _apply_attached_outcome(node_id, attached, completed_node_outputs, node_token_usage)
                 final_status = "failed"
         await _complete_onboarding_node(node_completed, started=node_lifecycle_started, node_id=node_id)
+        error_code = canonicalize_error_code_for_write(error_code)
+        _, final_status, error_code, error_detail = await self._apply_onboarding_retry_policy(
+            run_id=run_id,
+            scope=scope,
+            stream_config=stream_config,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            is_correction_run=is_correction_run,
+            graph_idempotent=graph_idempotent,
+            model_backend_hub=model_backend_hub,
+            connector_hub=connector_hub,
+        )
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,
