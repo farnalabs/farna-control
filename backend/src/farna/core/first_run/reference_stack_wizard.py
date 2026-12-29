@@ -887,77 +887,100 @@ async def resolve_reference_stack_run_requirements(
     )
 
 
+def _require_tracker_connection(requirements: ReferenceStackRunRequirements) -> ResolvedConnector:
+    if requirements.tracker is not None:
+        return requirements.tracker
+    if requirements.tracker_team_private:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.tracker_connection_team_private",
+            message="The only active ticket tracker connection is team-private and cannot be used by the organisation-wide wizard.",
+            remedy="Open Connections and add an organisation-wide ticket tracker connection, then run the wizard again.",
+        )
+    if requirements.tracker_capability_missing:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.connection_capability_missing",
+            message="The connected ticket tracker does not provide the required capabilities.",
+            remedy="Reconnect a supported ticket tracker on the Connections page, then run the wizard again.",
+        )
+    raise ReferenceStackRunRefusedError(
+        code="first_run.reference_stack.tracker_connection_missing",
+        message="No active ticket tracker connection is configured.",
+        remedy="Open Connections and add a ticket tracker connection, then run the wizard again.",
+    )
+
+
+def _require_source_host_connection(requirements: ReferenceStackRunRequirements) -> ResolvedConnector:
+    if requirements.source_host is not None:
+        return requirements.source_host
+    if requirements.source_host_team_private:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.source_host_connection_team_private",
+            message="The only active source host connection is team-private and cannot be used by the organisation-wide wizard.",
+            remedy="Open Connections and add an organisation-wide source host connection, then run the wizard again.",
+        )
+    if requirements.source_host_capability_missing:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.connection_capability_missing",
+            message="The connected source host does not provide the required capabilities.",
+            remedy="Reconnect a supported source host on the Connections page, then run the wizard again.",
+        )
+    raise ReferenceStackRunRefusedError(
+        code="first_run.reference_stack.source_host_connection_missing",
+        message="No active source host connection is configured.",
+        remedy="Open Connections and add a source host connection, then run the wizard again.",
+    )
+
+
+def _require_model_routing(requirements: ReferenceStackRunRequirements) -> None:
+    if requirements.active_model_backends:
+        return
+    raise ReferenceStackRunRefusedError(
+        code="first_run.reference_stack.model_routing_missing",
+        message="No active model backend is configured.",
+        remedy="Open Model routing and activate a model backend, then run the wizard again.",
+    )
+
+
+def _require_environment_profile(requirements: ReferenceStackRunRequirements) -> uuid.UUID:
+    if requirements.environment_profile_id is not None:
+        return requirements.environment_profile_id
+    if requirements.environment_profile_team_private:
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.execution_environment_team_private",
+            message="The only active runner environment profile is team-private and cannot be used by the organisation-wide wizard.",
+            remedy="Open Runners and create or enable an organisation-wide runner environment profile, then run the wizard again.",
+        )
+    raise ReferenceStackRunRefusedError(
+        code="first_run.reference_stack.execution_environment_missing",
+        message="No runner environment profile is configured.",
+        remedy="Open Runners and create or enable a runner environment profile, then run the wizard again.",
+    )
+
+
+def _require_environment_ready(requirements: ReferenceStackRunRequirements) -> None:
+    if requirements.environment_ready:
+        return
+    reason = requirements.environment_not_ready_reason
+    message = "The configured runner environment is not ready to accept a run."
+    if reason:
+        message = f"{message[:-1]}: {reason.rstrip('.')}."
+    remedy = requirements.environment_not_ready_remedy or "Open Runners and configure a usable execution environment, then run the wizard again."
+    raise ReferenceStackRunRefusedError(
+        code="first_run.reference_stack.execution_environment_not_ready",
+        message=message,
+        remedy=remedy,
+    )
+
+
 def check_reference_stack_run_requirements(
     requirements: ReferenceStackRunRequirements,
 ) -> tuple[ResolvedConnector, ResolvedConnector, uuid.UUID]:
     """Fail closed with a named error and remedy when a required input is missing."""
-    tracker = requirements.tracker
-    if tracker is None:
-        if requirements.tracker_team_private:
-            raise ReferenceStackRunRefusedError(
-                code="first_run.reference_stack.tracker_connection_team_private",
-                message="The only active ticket tracker connection is team-private and cannot be used by the organisation-wide wizard.",
-                remedy="Open Connections and add an organisation-wide ticket tracker connection, then run the wizard again.",
-            )
-        if requirements.tracker_capability_missing:
-            raise ReferenceStackRunRefusedError(
-                code="first_run.reference_stack.connection_capability_missing",
-                message="The connected ticket tracker does not provide the required capabilities.",
-                remedy="Reconnect a supported ticket tracker on the Connections page, then run the wizard again.",
-            )
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.tracker_connection_missing",
-            message="No active ticket tracker connection is configured.",
-            remedy="Open Connections and add a ticket tracker connection, then run the wizard again.",
-        )
-    source_host = requirements.source_host
-    if source_host is None:
-        if requirements.source_host_team_private:
-            raise ReferenceStackRunRefusedError(
-                code="first_run.reference_stack.source_host_connection_team_private",
-                message="The only active source host connection is team-private and cannot be used by the organisation-wide wizard.",
-                remedy="Open Connections and add an organisation-wide source host connection, then run the wizard again.",
-            )
-        if requirements.source_host_capability_missing:
-            raise ReferenceStackRunRefusedError(
-                code="first_run.reference_stack.connection_capability_missing",
-                message="The connected source host does not provide the required capabilities.",
-                remedy="Reconnect a supported source host on the Connections page, then run the wizard again.",
-            )
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.source_host_connection_missing",
-            message="No active source host connection is configured.",
-            remedy="Open Connections and add a source host connection, then run the wizard again.",
-        )
-    if not requirements.active_model_backends:
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.model_routing_missing",
-            message="No active model backend is configured.",
-            remedy="Open Model routing and activate a model backend, then run the wizard again.",
-        )
-    environment_profile_id = requirements.environment_profile_id
-    if environment_profile_id is None:
-        if requirements.environment_profile_team_private:
-            raise ReferenceStackRunRefusedError(
-                code="first_run.reference_stack.execution_environment_team_private",
-                message="The only active runner environment profile is team-private and cannot be used by the organisation-wide wizard.",
-                remedy="Open Runners and create or enable an organisation-wide runner environment profile, then run the wizard again.",
-            )
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.execution_environment_missing",
-            message="No runner environment profile is configured.",
-            remedy="Open Runners and create or enable a runner environment profile, then run the wizard again.",
-        )
-    if not requirements.environment_ready:
-        reason = requirements.environment_not_ready_reason
-        message = "The configured runner environment is not ready to accept a run."
-        if reason:
-            message = f"{message[:-1]}: {reason.rstrip('.')}."
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.execution_environment_not_ready",
-            message=message,
-            remedy=requirements.environment_not_ready_remedy or "Open Runners and configure a usable execution environment, then run the wizard again.",
-        )
+    tracker = _require_tracker_connection(requirements)
+    source_host = _require_source_host_connection(requirements)
+    _require_model_routing(requirements)
+    environment_profile_id = _require_environment_profile(requirements)
+    _require_environment_ready(requirements)
     return tracker, source_host, environment_profile_id
 
 
@@ -1436,6 +1459,122 @@ async def _terminalise_reference_stack_run(
         )
 
 
+async def _load_delivery_identity(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    ticket_ref: str,
+    repository: str,
+) -> tuple[str | None, uuid.UUID | None]:
+    async with background_session(organisation_id, session_factory=session_factory) as session:
+        existing = await _load_delivery(
+            session,
+            organisation_id=organisation_id,
+            ticket_ref=ticket_ref,
+            repository=repository,
+        )
+    if existing is None:
+        return None, None
+    return existing.status, existing.first_run_id
+
+
+async def _resolve_or_create_wizard_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    account_id: uuid.UUID,
+    ticket_ref: str,
+    ticket_kind: str,
+    repository: str,
+    stack_tuple: str,
+    environment_profile_id: uuid.UUID,
+    tracker_binding: Any,
+    source_host_binding: Any,
+    existing_status: str | None,
+    existing_first_run_id: uuid.UUID | None,
+) -> tuple[uuid.UUID, bool]:
+    if existing_first_run_id is not None:
+        return existing_first_run_id, False
+    if existing_status is not None:
+        raise ReferenceStackRunRefusedError(
+            code=_CODE_RECEIPT_UNAVAILABLE,
+            message="The recorded delivery has no linked governed run.",
+            remedy="Ask an administrator to check the wizard delivery record, then run the wizard again.",
+        )
+    run_id = await _create_wizard_run(
+        session_factory,
+        organisation_id=organisation_id,
+        account_id=account_id,
+        ticket_ref=ticket_ref,
+        ticket_kind=ticket_kind,
+        repository=repository,
+        stack_tuple=stack_tuple,
+        environment_profile_id=environment_profile_id,
+        tracker_binding=tracker_binding,
+        source_host_binding=source_host_binding,
+    )
+    return run_id, True
+
+
+async def _execute_and_terminalise_wizard_run(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    run_id: uuid.UUID,
+    created_new_run: bool,
+    tracker: TrackerPort,
+    source_host: SourceHostPort,
+    repository: str,
+    base_branch: str,
+) -> None:
+    try:
+        outcome = await execute_governed_ticket_to_pr(
+            session_factory,
+            organisation_id=organisation_id,
+            run_id=run_id,
+            tracker=tracker,
+            source_host=source_host,
+            repository=repository,
+            base_branch=base_branch,
+            policy_gate=TicketToPrPolicyGate.default(),
+        )
+    except Exception as exc:
+        error_code = str(getattr(exc, "error_code", _WIZARD_RUN_FAILED_ERROR_CODE) or _WIZARD_RUN_FAILED_ERROR_CODE)
+        try:
+            await _terminalise_reference_stack_run(
+                session_factory,
+                organisation_id=organisation_id,
+                run_id=run_id,
+                status="failed",
+                error_code=error_code,
+                error_detail=str(exc),
+            )
+        except Exception:
+            _log.warning("first_run.reference_stack.run_terminalise_failed run=%s", run_id, exc_info=True)
+        raise
+    if outcome.dedupe_outcome == DEDUPE_OUTCOME_PENDING:
+        if created_new_run:
+            await _terminalise_reference_stack_run(
+                session_factory,
+                organisation_id=organisation_id,
+                run_id=run_id,
+                status="failed",
+                error_code="first_run.reference_stack.delivery_pending",
+                error_detail="Another execution is completing the delivery for this ticket and repository.",
+            )
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.delivery_pending",
+            message="The governed run for this ticket and repository is still being completed by another request.",
+            remedy="Wait for it to finish, then run the wizard again to read the receipt.",
+        )
+    await _terminalise_reference_stack_run(
+        session_factory,
+        organisation_id=organisation_id,
+        run_id=run_id,
+        status="complete",
+    )
+
+
 async def execute_reference_stack_run(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -1467,88 +1606,36 @@ async def execute_reference_stack_run(
         ticket_ref=normalised_ticket,
         repository=normalised_repository,
     ):
-        existing_status: str | None = None
-        existing_first_run_id: uuid.UUID | None = None
-        async with background_session(organisation_id, session_factory=session_factory) as session:
-            existing = await _load_delivery(
-                session,
-                organisation_id=organisation_id,
-                ticket_ref=normalised_ticket,
-                repository=normalised_repository,
-            )
-            if existing is not None:
-                existing_status = existing.status
-                existing_first_run_id = existing.first_run_id
-        created_new_run = False
-        if existing_first_run_id is None:
-            if existing_status is not None:
-                raise ReferenceStackRunRefusedError(
-                    code=_CODE_RECEIPT_UNAVAILABLE,
-                    message="The recorded delivery has no linked governed run.",
-                    remedy="Ask an administrator to check the wizard delivery record, then run the wizard again.",
-                )
-            resolved_run_id = await _create_wizard_run(
-                session_factory,
-                organisation_id=organisation_id,
-                account_id=account_id,
-                ticket_ref=normalised_ticket,
-                ticket_kind=ticket_kind,
-                repository=normalised_repository,
-                stack_tuple=resolved_manifest.reference_stack.stack_tuple,
-                environment_profile_id=environment_profile_id,
-                tracker_binding=tracker_binding,
-                source_host_binding=source_host_binding,
-            )
-            created_new_run = True
-        else:
-            resolved_run_id = existing_first_run_id
-        needs_execution = existing_status != DELIVERY_STATUS_COMPLETED
-        if needs_execution:
-            try:
-                outcome = await execute_governed_ticket_to_pr(
-                    session_factory,
-                    organisation_id=organisation_id,
-                    run_id=resolved_run_id,
-                    tracker=tracker,
-                    source_host=source_host,
-                    repository=normalised_repository,
-                    base_branch=normalised_base,
-                    policy_gate=TicketToPrPolicyGate.default(),
-                )
-            except Exception as exc:
-                error_code = str(getattr(exc, "error_code", _WIZARD_RUN_FAILED_ERROR_CODE) or _WIZARD_RUN_FAILED_ERROR_CODE)
-                try:
-                    await _terminalise_reference_stack_run(
-                        session_factory,
-                        organisation_id=organisation_id,
-                        run_id=resolved_run_id,
-                        status="failed",
-                        error_code=error_code,
-                        error_detail=str(exc),
-                    )
-                except Exception:
-                    _log.warning("first_run.reference_stack.run_terminalise_failed run=%s", resolved_run_id, exc_info=True)
-                raise
-            if outcome.dedupe_outcome == DEDUPE_OUTCOME_PENDING:
-                if created_new_run:
-                    await _terminalise_reference_stack_run(
-                        session_factory,
-                        organisation_id=organisation_id,
-                        run_id=resolved_run_id,
-                        status="failed",
-                        error_code="first_run.reference_stack.delivery_pending",
-                        error_detail="Another execution is completing the delivery for this ticket and repository.",
-                    )
-                raise ReferenceStackRunRefusedError(
-                    code="first_run.reference_stack.delivery_pending",
-                    message="The governed run for this ticket and repository is still being completed by another request.",
-                    remedy="Wait for it to finish, then run the wizard again to read the receipt.",
-                )
-            await _terminalise_reference_stack_run(
+        existing_status, existing_first_run_id = await _load_delivery_identity(
+            session_factory,
+            organisation_id=organisation_id,
+            ticket_ref=normalised_ticket,
+            repository=normalised_repository,
+        )
+        resolved_run_id, created_new_run = await _resolve_or_create_wizard_run(
+            session_factory,
+            organisation_id=organisation_id,
+            account_id=account_id,
+            ticket_ref=normalised_ticket,
+            ticket_kind=ticket_kind,
+            repository=normalised_repository,
+            stack_tuple=resolved_manifest.reference_stack.stack_tuple,
+            environment_profile_id=environment_profile_id,
+            tracker_binding=tracker_binding,
+            source_host_binding=source_host_binding,
+            existing_status=existing_status,
+            existing_first_run_id=existing_first_run_id,
+        )
+        if existing_status != DELIVERY_STATUS_COMPLETED:
+            await _execute_and_terminalise_wizard_run(
                 session_factory,
                 organisation_id=organisation_id,
                 run_id=resolved_run_id,
-                status="complete",
+                created_new_run=created_new_run,
+                tracker=tracker,
+                source_host=source_host,
+                repository=normalised_repository,
+                base_branch=normalised_base,
             )
         async with background_session(organisation_id, session_factory=session_factory) as session:
             return await _load_receipt(

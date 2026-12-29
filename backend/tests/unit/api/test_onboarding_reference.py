@@ -441,6 +441,14 @@ def test_check_requirements_names_missing_connections_and_environment_profile() 
         ({"active_model_backends": ()}, "first_run.reference_stack.model_routing_missing"),
         ({"environment_profile_id": None, "environment_profile_team_private": True}, "first_run.reference_stack.execution_environment_team_private"),
         ({"environment_ready": False}, "first_run.reference_stack.execution_environment_not_ready"),
+        (
+            {
+                "environment_ready": False,
+                "environment_not_ready_reason": "Docker Engine is not running.",
+                "environment_not_ready_remedy": "Start Docker Engine and run the wizard again.",
+            },
+            "first_run.reference_stack.execution_environment_not_ready",
+        ),
     ],
 )
 def test_check_requirements_names_every_refusal_branch(overrides: dict[str, Any], expected_code: str) -> None:

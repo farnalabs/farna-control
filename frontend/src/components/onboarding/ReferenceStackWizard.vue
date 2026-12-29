@@ -33,10 +33,12 @@
       :aria-label="$t('components.onboarding.ReferenceStackWizard.steps_label')"
       data-testid="reference-stack-wizard-steps"
     >
-      <li
+      <BaseCard
         v-for="step in steps"
         :key="step.key"
-        class="space-y-1 rounded-lg border bg-card p-3"
+        as="li"
+        padding="sm"
+        class="space-y-1"
         :data-step-key="step.key"
         :data-step-state="step.state"
         data-testid="reference-stack-step"
@@ -57,7 +59,7 @@
           <summary class="cursor-pointer text-muted-foreground" data-testid="reference-stack-step-provenance-summary">{{ $t('components.onboarding.ReferenceStackWizard.provenance_label') }}</summary>
           <RunFieldProvenance :records="step.provenance" />
         </details>
-      </li>
+      </BaseCard>
     </ol>
 
     <div v-if="preflight" class="space-y-3" data-testid="reference-stack-run-form">
