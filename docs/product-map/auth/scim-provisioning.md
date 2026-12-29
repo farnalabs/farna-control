@@ -9,6 +9,8 @@ code:
   - backend/src/farna/api/scim/
   - backend/src/farna/auth/scim_auth.py
   - backend/src/farna/db/crud/scim.py
+  - backend/src/farna/core/scim_managed.py
+  - backend/src/farna/db/migrations/versions/0413_scim_managed_marker.py
   - backend/src/farna/db/migrations/versions/0387_scim_user_attributes.py
   - backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py
   - backend/src/farna/scim/schema.py
@@ -25,6 +27,8 @@ unit-tests:
   - backend/tests/unit/scim/test_scim_schema_registry.py
   - backend/tests/unit/scim/test_scim_user_attributes.py
   - backend/tests/unit/scim/test_scim_lifecycle.py
+  - backend/tests/unit/scim/test_scim_managed_lock.py
+  - backend/tests/unit/db/test_migration_0413_scim_managed_marker.py
   - backend/tests/unit/scim/test_scim_mutation_audit.py
   - backend/tests/unit/scim/test_scim_break_glass.py
   - backend/tests/unit/scim/test_scim_active_real_session.py
@@ -146,7 +150,9 @@ resolution strictly org-scoped and truthful.
       with no second mutation (a membership is SCIM-deleted only while BOTH
       markers are set, so an external non-SCIM reactivation that clears
       `deactivated_at` makes the resource visible again and a later DELETE
-      re-runs the guarded deactivation instead of short-circuiting; a SCIM
+      re-runs the guarded deactivation instead of short-circuiting (the
+      SCIM-managed lock below refuses that reactivation by hand, SSO and
+      invitation while SCIM operates for the organisation); a SCIM
       `active=false` on such a row clears the stale delete marker so it stays
       readable as `active=false`); POST with the
       same `externalId`/`userName` revives the membership clearing both
@@ -356,6 +362,11 @@ resolution strictly org-scoped and truthful.
       <!-- behaviour: scim-provisioning-24 | tests: backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_rejected_group_patch_is_recorded_after_its_transaction_rolls_back, backend/tests/unit/scim/test_scim_rejected_writes.py::test_retries_coalesce_and_notify_once, backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_dismissed_notification_does_not_silence_later_failures, backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_failed_first_notification_is_sent_with_the_next_failure, backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_server_error_on_one_resource_keeps_its_id, backend/tests/unit/scim/test_scim_rejected_writes.py::test_a_later_successful_request_does_not_clear_the_warning, backend/tests/unit/scim/test_scim_rejected_writes.py::test_admin_acknowledgement_clears_only_what_was_seen, backend/tests/unit/scim/test_scim_rejected_writes.py::test_non_admins_can_neither_list_nor_acknowledge -->
 - [x] Throttled requests through the SCIM rate limiter raise one organisation-wide warning, not one per user or group, and a create whose body names nothing is never merged with a different one
       <!-- behaviour: scim-provisioning-25 | tests: backend/tests/unit/scim/test_scim_rejected_writes.py::test_requests_throttled_by_the_real_rate_limiter_raise_one_organisation_warning, backend/tests/unit/scim/test_scim_rejected_writes.py::test_different_unidentified_creates_are_never_merged, backend/tests/unit/scim/test_scim_rejected_writes.py::test_the_recorder_wraps_the_scim_rate_limiter -->
+
+### SCIM-managed records
+
+- [x] SCIM marks an organisation membership or team when SCIM writes it, and while SCIM operates for the organisation (enabled, token configured, the configured target organisation, and a plan that includes `scim`) a SCIM-managed membership cannot be deactivated or reactivated by hand (a changed `is_active`, deactivate, reactivate, re-invite, and the system-admin member remove and restore routes are `409` with a `scim_managed:` detail), SSO sign-in and invitation acceptance cannot reactivate a deactivated SCIM-managed membership, and a SCIM-managed team cannot be renamed, deleted or have members added or removed by hand (`409` with a `scim_managed:` detail) nor receive SSO group-mapped members; the organisation role, a team's description and its members' team roles stay editable; the lock lifts when SCIM is not operating (disabled, token removed, another target organisation or a plan without `scim`) while the stored marker is kept, and system-admin and break-glass accounts are never locked; reads report `scim_managed` only while the lock applies and the admin UI marks SCIM-managed users, teams and system-admin org members and disables those hand-edit controls
+      <!-- behaviour: scim-provisioning-26 | tests: backend/tests/unit/scim/test_scim_managed_lock.py::test_a_managed_user_cannot_be_deactivated_by_hand, backend/tests/unit/scim/test_scim_managed_lock.py::test_a_managed_user_the_provider_deactivated_cannot_be_reactivated_by_hand, backend/tests/unit/scim/test_scim_managed_lock.py::test_the_org_role_of_a_managed_user_stays_editable, backend/tests/unit/scim/test_scim_managed_lock.py::test_the_user_list_flags_managed_users, backend/tests/unit/scim/test_scim_managed_lock.py::test_the_lock_lifts_when_scim_is_not_operating, backend/tests/unit/scim/test_scim_managed_lock.py::test_a_system_admin_is_never_locked, backend/tests/unit/scim/test_scim_managed_lock.py::test_the_system_admin_member_routes_refuse_a_managed_member, backend/tests/unit/scim/test_scim_managed_lock.py::test_the_system_admin_member_list_and_role_change_flag_a_managed_member, backend/tests/unit/scim/test_scim_managed_lock.py::test_a_managed_team_cannot_be_changed_by_hand, backend/tests/unit/scim/test_scim_managed_lock.py::test_a_managed_team_description_stays_editable, backend/tests/unit/scim/test_scim_managed_lock.py::test_a_managed_team_description_stays_editable_via_the_admin_route, backend/tests/unit/scim/test_scim_managed_lock.py::test_team_reads_flag_managed_teams, backend/tests/unit/scim/test_scim_managed_lock.py::test_an_unmanaged_team_is_editable, backend/tests/unit/scim/test_scim_managed_lock.py::test_sso_sign_in_does_not_reactivate_a_deactivated_managed_user, backend/tests/unit/scim/test_scim_managed_lock.py::test_an_invitation_does_not_reactivate_a_deactivated_managed_user, backend/tests/unit/scim/test_scim_managed_lock.py::test_sso_group_mappings_do_not_add_members_to_a_managed_team, backend/tests/unit/scim/test_scim_managed_lock.py::test_enforcement_requires_the_scim_target_organisation, backend/tests/unit/scim/test_scim_managed_lock.py::test_scim_created_users_and_groups_are_marked, frontend/src/__tests__/AdminUsersView.spec.ts::marks SCIM-managed users and disables deactivate and reactivate, frontend/src/__tests__/AdminUsersView.spec.ts::leaves an unmanaged user unmarked with deactivate enabled, frontend/src/__tests__/SettingsTeamsView.spec.ts::marks a SCIM-managed team and disables rename delete and member changes, frontend/src/__tests__/SettingsTeamsView.spec.ts::leaves an unmanaged team unmarked with its controls enabled, frontend/src/__tests__/AdminSystemOrgsView.spec.ts::marks SCIM-managed members and disables remove and restore -->
 
 ## Known Gaps
 

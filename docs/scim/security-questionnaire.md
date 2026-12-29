@@ -307,3 +307,28 @@ SCIM as available: it is disabled by default and planned for Beta.
 Evidence: `docs/scim/baseline.md`;
 `docs/scim/acceptance-contract.md` (AC1, AC2, AC14);
 `docs/scim/conformance-matrix.md`.
+
+## 14. Hand edits of SCIM-managed records
+
+**Q: Can an org admin change a SCIM-managed user or team by hand?**
+
+A: Not while SCIM is operating for the organisation. An org admin is refused
+`409` (a `scim_managed:` detail) on deactivating or reactivating a SCIM-managed
+user (including a changed `is_active` on the user update route and re-inviting a
+deactivated SCIM-managed user), on removing or restoring the membership through
+the system-admin organisation member routes, and on renaming, deleting or adding
+or removing a member of a SCIM-managed team. SSO sign-in and invitation
+acceptance cannot reactivate a deactivated SCIM-managed membership, and SSO
+group mappings do not add members to a SCIM-managed team. The user's
+organisation role, a team's description and its members' team roles stay
+editable. The lock lifts whenever SCIM is not operating for the organisation
+(disabled, token removed, another organisation is the target, or the plan lacks
+`scim`) and there is no override; system-admin and break-glass accounts are
+never locked. The admin user list, team reads and the system-admin org member
+list report `scim_managed` only while the lock applies, and the admin UI badges
+those records and disables the matching controls.
+
+Evidence: `backend/src/farna/core/scim_managed.py`;
+`backend/tests/unit/scim/test_scim_managed_lock.py`;
+`docs/scim/provisioning.md` (SCIM-managed records and the hand-edit lock);
+`docs/configuration-reference.md` (SCIM-managed records and the hand-edit lock).

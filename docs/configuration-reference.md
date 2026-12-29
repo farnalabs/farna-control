@@ -1044,14 +1044,51 @@ deleted. `DELETE /scim/v2/Users/{id}` sets both `deactivated_at` and
 `scim_deleted_at` and returns `204`; a repeat DELETE on the still-deactivated
 membership is an idempotent `204`, and a SCIM-deleted user (both markers set)
 returns `404` (`noTarget`) on GET and is excluded from lists and filters. A
-non-SCIM reactivation clearing `deactivated_at` makes the membership live and
-SCIM-visible again. `active=true`
+membership is SCIM-deleted only while both markers are set: a non-SCIM
+reactivation clearing `deactivated_at` makes the membership live and
+SCIM-visible again, and a later DELETE re-runs the guarded deactivation. While
+SCIM is operating for the organisation the SCIM-managed lock below refuses that
+reactivation by hand, by SSO sign-in and by invitation, so it is reachable only
+while SCIM is not operating (or for a membership SCIM never wrote). `active=true`
 reactivates a deactivated membership; a POST with the same `externalId` or
 `userName` revives a SCIM-deleted one. The rendered `active` is the
 account-global `accounts.active` flag AND a live membership: deactivation,
 deletion and reactivation never write `accounts.active` and never lift an
 operator ban. Break-glass accounts are excluded from SCIM reads and lists (`404`)
 and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
+
+#### SCIM-managed records and the hand-edit lock
+
+SCIM marks an organisation membership or team when SCIM writes it. While SCIM
+is operating for the organisation (`FARNA_CONTROL_SCIM_ENABLED=true`, a
+configured `FARNA_CONTROL_SCIM_TOKEN`, the organisation named by
+`FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, and a plan that includes the `scim`
+feature), the marked records are locked against hand edits of the fields the
+identity provider owns:
+
+- A SCIM-managed organisation membership: `PUT /api/v1/admin/users/{user_id}`
+  refuses a changed `is_active`; `POST /api/v1/admin/users/{user_id}/deactivate`
+  and `POST /api/v1/admin/users/{user_id}/reactivate` are refused; inviting a
+  deactivated SCIM-managed user back is refused; and the system-admin
+  `DELETE /api/v1/admin/orgs/{org_id}/members/{account_id}` and
+  `POST /api/v1/admin/orgs/{org_id}/members/{account_id}/restore` routes are
+  refused. Each refusal is `409` with a `scim_managed:` detail. SSO sign-in and
+  invitation acceptance cannot reactivate a deactivated SCIM-managed membership.
+  The organisation role stays editable.
+- A SCIM-managed team: renaming it (a changed `name` on
+  `PUT /api/v1/teams/{team_id}` or `PUT /api/v1/admin/teams/{team_id}`),
+  deleting it, and adding or removing a member are refused with `409` (a
+  `scim_managed:` detail), and SSO group mappings do not add members to it. Its
+  description and its members' team roles stay editable.
+
+The admin user list, team reads (`GET /api/v1/teams`, `GET /api/v1/teams/{id}`,
+`GET /api/v1/admin/teams`) and the system-admin org member list report
+`scim_managed` on those records while the lock applies; the admin UI shows a
+Managed by SCIM badge and hint and disables the matching controls. The lock
+lifts whenever SCIM is not operating for the organisation (disabled, token
+unset, another target organisation, or a plan without `scim`); the stored marker
+is kept, so the lock and the marking return when SCIM operates again. There is
+no override, and system-admin and break-glass accounts are never locked.
 
 Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
 `not` and parentheses, case-insensitively. Filterable User attributes are

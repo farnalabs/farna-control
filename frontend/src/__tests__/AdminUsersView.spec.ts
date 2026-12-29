@@ -1058,3 +1058,54 @@ describe('AdminUsersView — system admin management (FAR-3577)', () => {
     expect(wrapper.text()).toContain('Failed to update system admin')
   })
 })
+
+describe('AdminUsersView — SCIM-managed users', () => {
+  const SCIM_USERS_RESPONSE = {
+    items: [
+      { ...USERS_RESPONSE.items[0], id: 'u-scim', email: 'scim@example.com', display_name: 'Scim Active', is_active: true, scim_managed: true },
+      { ...USERS_RESPONSE.items[1], id: 'u-scim-off', email: 'scim-off@example.com', display_name: 'Scim Inactive', is_active: false, scim_managed: true },
+      { ...USERS_RESPONSE.items[1], id: 'u-plain', email: 'plain@example.com', display_name: 'Plain User', is_active: true, scim_managed: false },
+    ],
+    total: 3,
+    page: 1,
+    page_size: 50,
+  }
+
+  function mockUsersResponse(response: unknown) {
+    const base = mockGet.getMockImplementation()!
+    mockGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/v1/admin/users?')) return Promise.resolve(response)
+      return base(path)
+    })
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    baseMocks()
+  })
+
+  it('marks SCIM-managed users and disables deactivate and reactivate', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const rows = wrapper.findAll('table tbody tr')
+    expect(rows[0].find('[data-testid="admin-users-scim-managed-badge"]').text()).toBe('Managed by SCIM')
+    expect(rows[0].find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeDefined()
+    expect(rows[1].find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(true)
+    expect(rows[1].find('[data-testid="table-action-reactivate"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('leaves an unmanaged user unmarked with deactivate enabled', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const plain = wrapper.findAll('table tbody tr')[2]
+    expect(plain.find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(false)
+    expect(plain.find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeUndefined()
+  })
+})
