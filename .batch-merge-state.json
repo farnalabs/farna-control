@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "e202b9581e842848b748cbce0d726b3b8f3dcd68",
-  "batch_head_sha": "095c103969c7e96351b9d4d15655aa2928126449",
+  "batch_head_sha": "47dfdb390a2d6e69066e0e39a5cc02bc1b0abc5e",
   "batch_id": "1798522470-9a1b07f2",
   "branch": "batch/1798522470-9a1b07f2",
   "checkpointed_at": "2026-12-29T05:34:43Z",
@@ -136,13 +136,7 @@
       ],
       "number": 4890,
       "title": "feat(FAR-3656) [partial]: show admins which SCIM changes were rejected"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3693-sso-provider-binding",
       "head_sha": "8b726096c40eca71f0a4adfc41a9db87a78872e7",
@@ -156,7 +150,13 @@
       ],
       "number": 4934,
       "title": "fix(FAR-3693): bind SSO account links to the provider that issued them"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-1176-autonomy-shadow-evaluator",
       "head_sha": "c1a10dafb9d04d3dee40d23f1aa6c1840db1b8d4",
@@ -174,6 +174,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T05:41:21Z",
+  "updated_at": "2026-12-29T05:49:20Z",
   "version": 1
 }
