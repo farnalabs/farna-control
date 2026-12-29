@@ -126,7 +126,7 @@ class TestAuditedSuccessEventInline:
             client_kind="scim",
         )
 
-    def _client(self, *, handler_raises: bool) -> tuple[TestClient, AsyncMock]:
+    def _client(self, *, handler_raises: bool, inline: bool = True) -> tuple[TestClient, AsyncMock]:
         app = FastAPI()
 
         @app.middleware("http")
@@ -153,7 +153,7 @@ class TestAuditedSuccessEventInline:
                         "scim_user",
                         principal_dep=_principal,
                         fail_closed=True,
-                        success_event_inline=True,
+                        success_event_inline=inline,
                     ),
                     scope="function",
                 )
@@ -175,6 +175,27 @@ class TestAuditedSuccessEventInline:
             resp = client.post("/widgets")
         assert resp.status_code == 200
         append.assert_not_called()
+
+    def test_success_non_inline_records_a_machine_event_and_marks_the_request(self) -> None:
+        from farna.core.audit_coverage import _mark_request_audited
+
+        client, _session = self._client(handler_raises=False, inline=False)
+        with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock()) as append:
+            resp = client.post("/widgets")
+        assert resp.status_code == 200
+        append.assert_awaited_once()
+        kwargs = append.call_args.kwargs
+        assert kwargs["actor_user_id"] is None
+        assert kwargs["resource_id"] == _RESOURCE_ID
+        assert kwargs["request_id"] == "rid-audited-77"
+        assert kwargs["payload_json"]["outcome"] == "success"
+
+        class _StateBlocker:
+            @property
+            def state(self) -> object:
+                raise AttributeError("state unavailable")
+
+        _mark_request_audited(_StateBlocker())  # type: ignore[arg-type]
 
     def test_failure_records_a_machine_attempt_with_resource_and_reason(self) -> None:
         client, _session = self._client(handler_raises=True)

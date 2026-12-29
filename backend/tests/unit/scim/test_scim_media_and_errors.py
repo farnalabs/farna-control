@@ -611,6 +611,36 @@ class TestRefusedRequestAudit:
         assert_scim_error(resp, 401)
         emit.assert_not_called()
 
+    def test_refusal_audit_skips_when_scim_is_disabled(self) -> None:
+        from types import SimpleNamespace
+
+        from farna.api.scim.refusal_audit import _authenticated_org
+        from farna.settings import get_settings
+
+        app = SimpleNamespace(dependency_overrides={get_settings: lambda: make_settings(scim_enabled=False)})
+        assert _authenticated_org({"type": "http", "app": app}) is None
+
+    async def test_refusal_audit_persist_failure_is_logged_not_raised(self, caplog: pytest.LogCaptureFixture) -> None:
+        from farna.api.scim.refusal_audit import _record_refusal
+
+        request = MagicMock()
+        with (
+            patch("farna.api.scim.refusal_audit._persist_refusal", new=AsyncMock(side_effect=RuntimeError("db down"))),
+            caplog.at_level(logging.WARNING, logger="farna.api.scim.refusal_audit"),
+        ):
+            await _record_refusal(request, ORG_ID, 404)
+        assert any(record.message == "scim.refusal_audit_failed" for record in caplog.records)
+
+    async def test_refusal_audit_cancellation_propagates(self) -> None:
+        from farna.api.scim.refusal_audit import _record_refusal
+
+        request = MagicMock()
+        with (
+            patch("farna.api.scim.refusal_audit._persist_refusal", new=AsyncMock(side_effect=asyncio.CancelledError())),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _record_refusal(request, ORG_ID, 404)
+
 
 def test_unhandled_dependency_exception_is_logged_and_rendered_as_scim(
     caplog: pytest.LogCaptureFixture,
