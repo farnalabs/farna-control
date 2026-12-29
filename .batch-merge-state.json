@@ -134,6 +134,47 @@
       "title": "fix(deps): update fontsource monorepo to v6"
     }
   ],
+  "failed_at": "2026-12-29T02:32:44Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 162186973872,
+      "name": "Validation: integration shard 1/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162199477453,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162199631603,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 162186973872,
+        "name": "Validation: integration shard 1/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162199477453,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162199631603,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52429722488
+  },
   "included": [
     {
       "head_ref": "deliver/far-1355-queue-policy-p0",
@@ -163,10 +204,11 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52429722488,
-  "updated_at": "2026-12-29T02:01:42Z",
+  "updated_at": "2026-12-29T02:32:44Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4930,
   "version": 1
 }
