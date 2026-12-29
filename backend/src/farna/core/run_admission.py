@@ -390,7 +390,7 @@ _PARK_RUNS_SQL = text(
 
 _RECONCILE_RUNS_SQL = text(
     (
-        "UPDATE runs AS r SET "
+        "UPDATE runs AS r SET "  # nosec B608 - concatenates module constants only (never caller data)
         "status = CASE WHEN __REQUEUE_DECISION__ THEN 'pending' ELSE 'failed' END, "
         "error_code = 'harness.worker_lost', "
         "error_detail = :detail_prefix "
@@ -890,6 +890,69 @@ async def _reconcile_one_org(
         )
 
 
+async def _resolve_lost_run_policy(
+    factory: Any,
+    policy_cache: dict[uuid.UUID, tuple[Any, Any]],
+    row: Any,
+) -> tuple[Any, Any]:
+    policy = getattr(row, "lost_run_policy", None)
+    limit = getattr(row, "lost_run_requeue_limit", None)
+    pipeline_id = getattr(row, "pipeline_id", None)
+    if hasattr(row, "lost_run_policy") or pipeline_id is None:
+        return policy, limit
+    if pipeline_id not in policy_cache:
+        from farna.db.models.pipeline import Pipeline
+
+        try:
+            async with factory() as audit_session, audit_session.begin():
+                from farna.db.rls import set_rls_org
+
+                await set_rls_org(audit_session, row.organisation_id)
+                found = (await audit_session.execute(select(Pipeline.lost_run_policy, Pipeline.lost_run_requeue_limit).where(Pipeline.id == pipeline_id))).one_or_none()
+            policy_cache[pipeline_id] = (found[0], found[1]) if found is not None else (None, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            policy_cache[pipeline_id] = (None, None)
+    return policy_cache[pipeline_id]
+
+
+async def _append_lost_run_audit_for_row(
+    factory: Any,
+    row: Any,
+    action: str,
+    policy: Any,
+    limit: Any,
+) -> None:
+    from farna.core.audit_logger.background import append_background_audit_event
+    from farna.lost_run_policy import RUN_REQUEUED_EVENT, RUN_WORKER_LOST_EVENT, lost_run_event_payload
+
+    detail = getattr(row, "lost_detail", None) or "Worker lost."
+    payload = lost_run_event_payload(
+        run_id=row.id,
+        pipeline_id=getattr(row, "pipeline_id", None),
+        policy=policy,
+        requeue_limit=limit,
+        claim_count=getattr(row, "claim_count", 0),
+        action=action,
+        error_code=_WORKER_LOST_ERROR_CODE,
+        error_detail=detail,
+        actor_source="slot_reconciliation",
+    )
+    event_types = (RUN_WORKER_LOST_EVENT, RUN_REQUEUED_EVENT) if action == "requeued" else (RUN_WORKER_LOST_EVENT,)
+    for event_type in event_types:
+        await append_background_audit_event(
+            factory,
+            org_id=row.organisation_id,
+            event_type=event_type,
+            resource_type="run",
+            resource_id=row.id,
+            actor_source="slot_reconciliation",
+            payload_json=payload,
+            log_key="run_admission.lost_run_audit_failed",
+        )
+
+
 async def _record_lost_run_audits(
     async_engine: AsyncEngine,
     *,
@@ -898,55 +961,12 @@ async def _record_lost_run_audits(
     reaped: list[Any],
 ) -> None:
     """Record the FAR-1626 loss and requeue audit events (fail-open per run)."""
-    from farna.core.audit_logger.background import append_background_audit_event
-    from farna.db.models.pipeline import Pipeline
-    from farna.lost_run_policy import RUN_REQUEUED_EVENT, RUN_WORKER_LOST_EVENT, lost_run_event_payload
-
     factory = async_sessionmaker(async_engine, expire_on_commit=False, autocommit=False)
     policy_cache: dict[uuid.UUID, tuple[Any, Any]] = {}
     for action, rows in (("failed", released), ("requeued", retried), ("failed", reaped)):
         for row in rows:
-            detail = getattr(row, "lost_detail", None) or "Worker lost."
-            policy = getattr(row, "lost_run_policy", None)
-            limit = getattr(row, "lost_run_requeue_limit", None)
-            if not hasattr(row, "lost_run_policy") and getattr(row, "pipeline_id", None) is not None:
-                pipeline_id = row.pipeline_id
-                if pipeline_id not in policy_cache:
-                    try:
-                        async with factory() as audit_session, audit_session.begin():
-                            from farna.db.rls import set_rls_org
-
-                            await set_rls_org(audit_session, row.organisation_id)
-                            found = (await audit_session.execute(select(Pipeline.lost_run_policy, Pipeline.lost_run_requeue_limit).where(Pipeline.id == pipeline_id))).one_or_none()
-                        policy_cache[pipeline_id] = (found[0], found[1]) if found is not None else (None, None)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        policy_cache[pipeline_id] = (None, None)
-                policy, limit = policy_cache[pipeline_id]
-            payload = lost_run_event_payload(
-                run_id=row.id,
-                pipeline_id=getattr(row, "pipeline_id", None),
-                policy=policy,
-                requeue_limit=limit,
-                claim_count=getattr(row, "claim_count", 0),
-                action=action,
-                error_code=_WORKER_LOST_ERROR_CODE,
-                error_detail=detail,
-                actor_source="slot_reconciliation",
-            )
-            event_types = (RUN_WORKER_LOST_EVENT, RUN_REQUEUED_EVENT) if action == "requeued" else (RUN_WORKER_LOST_EVENT,)
-            for event_type in event_types:
-                await append_background_audit_event(
-                    factory,
-                    org_id=row.organisation_id,
-                    event_type=event_type,
-                    resource_type="run",
-                    resource_id=row.id,
-                    actor_source="slot_reconciliation",
-                    payload_json=payload,
-                    log_key="run_admission.lost_run_audit_failed",
-                )
+            policy, limit = await _resolve_lost_run_policy(factory, policy_cache, row)
+            await _append_lost_run_audit_for_row(factory, row, action, policy, limit)
 
 
 async def _finalise_reconciled_runs(

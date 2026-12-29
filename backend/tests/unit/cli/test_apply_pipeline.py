@@ -628,6 +628,8 @@ def _mock_pipeline_apply_routes(
     agent_id: str = _AGENT_ID,
     graphs: dict[str, dict] | None = None,
     writes: bool = False,
+    stub_agents: bool = True,
+    stub_create: bool = True,
 ) -> dict[str, respx.Route]:
     """Register ONLY the routes a pipeline-only apply actually calls.
 
@@ -643,12 +645,14 @@ def _mock_pipeline_apply_routes(
     respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})
-    routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
+    if stub_agents:
+        routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
     for name, graph in (graphs or {}).items():
         row = next(item for item in pipelines if item["name"] == name)
         respx.get(f"https://api.test/api/v1/pipelines/{row['id']}/graph").respond(json=dict(graph))
     if writes:
-        routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
+        if stub_create:
+            routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
         routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
     return routes
 
@@ -1488,6 +1492,7 @@ class TestLostRunPolicyPayloads:
             PipelineEntity.model_validate({"name": "sample", "lost_run_requeue_limit": 6})
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_requeue_policy_is_sent_and_converges(self) -> None:
         from farna.cli.apply.plan import plan_entity
 
@@ -1511,7 +1516,7 @@ entities:
         first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
         assert first.status == "updated"
 
-        routes = _mock_current_with_pipelines([current_row])
+        routes = _mock_pipeline_apply_routes([current_row], writes=True, stub_agents=False, stub_create=False)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
             report = executor.run(config, dry_run=False)
@@ -1529,6 +1534,7 @@ entities:
         assert second.status == "unchanged"
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_omitted_policy_sends_defaults_and_converges(self) -> None:
         from farna.cli.apply.plan import plan_entity
 
@@ -1540,7 +1546,7 @@ entities:
         first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
         assert first.status == "updated"
 
-        routes = _mock_current_with_pipelines([current_row])
+        routes = _mock_pipeline_apply_routes([current_row], writes=True, stub_agents=False, stub_create=False)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
             report = executor.run(config, dry_run=False)

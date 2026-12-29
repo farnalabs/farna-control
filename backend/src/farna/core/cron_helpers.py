@@ -12879,6 +12879,67 @@ def _reconcile_refusal_bound(row: Any, policy: Any, consumed: int) -> tuple[int,
     return None
 
 
+async def _reconcile_lost_run_marker_gate(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    row: Any,
+    summary: dict[str, Any],
+    terminalized_run_ids: list[tuple[uuid.UUID, uuid.UUID]],
+    enqueue_failed_redispatched: int,
+) -> int | None:
+    from farna.lost_run_policy import WORKER_LOST_ERROR_CODE, lost_run_should_requeue
+
+    is_legacy_marker = getattr(row, "error_code", None) != WORKER_LOST_ERROR_CODE
+    if lost_run_should_requeue(
+        getattr(row, "lost_run_policy", None),
+        getattr(row, "lost_run_requeue_limit", None),
+        getattr(row, "claim_count", None),
+    ):
+        if is_legacy_marker:
+            await _normalize_legacy_lost_pending_marker(session, row)
+        return None
+    if await _fail_lost_run_policy_bound_run(session, org_id, row):
+        summary["lost_run_policy_failed"] = summary.get("lost_run_policy_failed", 0) + 1
+        terminalized_run_ids.append((row.id, org_id))
+    else:
+        summary["skipped"] += 1
+    return enqueue_failed_redispatched
+
+
+async def _reconcile_retry_budget_refusal(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    row: Any,
+    refusal: tuple[int, str | None],
+    consumed: int,
+    summary: dict[str, Any],
+    terminalized_run_ids: list[tuple[uuid.UUID, uuid.UUID]],
+    enqueue_failed_redispatched: int,
+) -> int:
+    bound, error_class = refusal
+    terminalized = await _fail_retry_budget_exhausted_run(
+        session,
+        row.id,
+        org_id,
+        ceiling=bound,
+        execution_attempts=consumed,
+        claim_count=getattr(row, "claim_count", None),
+        node_attempt_count=getattr(row, "node_attempt_count", None),
+        pipeline_id=getattr(row, "pipeline_id", None),
+        error_class=error_class,
+    )
+    if terminalized:
+        summary["retry_budget_exhausted"] = summary.get("retry_budget_exhausted", 0) + 1
+        terminalized_run_ids.append((row.id, org_id))
+    else:
+        # The guarded UPDATE matched no row: the row advanced between the scan
+        # and this write (claimed, terminal, or already re-counted). Never fall
+        # through to a re-dispatch on a premise that no longer holds — the next
+        # tick re-evaluates.
+        summary["skipped"] += 1
+    return enqueue_failed_redispatched
+
+
 async def _reconcile_retry_budget_gate(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -12937,70 +12998,33 @@ async def _reconcile_retry_budget_gate(
     row, ``None`` when the caller must continue to the re-dispatch. Extracted
     unchanged from ``_reconcile_one_row`` (complexity bound).
     """
-    is_execute_execution = job_type == "execute_run" and row.status not in TERMINAL_STATUSES
-    if is_execute_execution:
-        from farna.lost_run_policy import WORKER_LOST_ERROR_CODE, lost_run_should_requeue
-
-        if _is_lost_run_pending_marker_row(row):
-            is_legacy_marker = getattr(row, "error_code", None) != WORKER_LOST_ERROR_CODE
-            if lost_run_should_requeue(
-                getattr(row, "lost_run_policy", None),
-                getattr(row, "lost_run_requeue_limit", None),
-                getattr(row, "claim_count", None),
-            ):
-                if is_legacy_marker:
-                    await _normalize_legacy_lost_pending_marker(session, row)
-                return None
-            if await _fail_lost_run_policy_bound_run(session, org_id, row):
-                summary["lost_run_policy_failed"] = summary.get("lost_run_policy_failed", 0) + 1
-                terminalized_run_ids.append((row.id, org_id))
-            else:
-                summary["skipped"] += 1
-            return enqueue_failed_redispatched
-        policy = getattr(row, "retry_policy", None)
-        pipeline_row_id = getattr(row, "pipeline_row_id", None)
-        if policy is None and pipeline_row_id is None:
-            # The LEFT JOIN found no pipeline row at all (hard-deleted), so the
-            # policy genuinely cannot be resolved. Log loudly rather than
-            # silently skipping the gate: a silent skip is exactly how the
-            # original defect hid (a soft-deleted pipeline used to produce this
-            # shape — see the ``include_soft_deleted`` opt-out on the row
-            # select). Behaviour is unchanged (re-dispatch) because no budget
-            # is known; the WARNING is the alarm.
-            _log.warning(
-                "dispatcher_reconcile.retry_budget_unresolvable run=%s org=%s pipeline=%s — pipeline row missing, retry_policy cannot be resolved; re-dispatching WITHOUT applying the retry-budget ceiling",
-                row.id,
-                org_id,
-                getattr(row, "pipeline_id", None),
-            )
-        consumed = retry_executions_consumed(
-            execution_attempt_count=getattr(row, "execution_attempt_count", 0),
+    if not (job_type == "execute_run" and row.status not in TERMINAL_STATUSES):
+        return None
+    if _is_lost_run_pending_marker_row(row):
+        return await _reconcile_lost_run_marker_gate(session, org_id, row, summary, terminalized_run_ids, enqueue_failed_redispatched)
+    policy = getattr(row, "retry_policy", None)
+    pipeline_row_id = getattr(row, "pipeline_row_id", None)
+    if policy is None and pipeline_row_id is None:
+        # The LEFT JOIN found no pipeline row at all (hard-deleted), so the
+        # policy genuinely cannot be resolved. Log loudly rather than
+        # silently skipping the gate: a silent skip is exactly how the
+        # original defect hid (a soft-deleted pipeline used to produce this
+        # shape — see the ``include_soft_deleted`` opt-out on the row
+        # select). Behaviour is unchanged (re-dispatch) because no budget
+        # is known; the WARNING is the alarm.
+        _log.warning(
+            "dispatcher_reconcile.retry_budget_unresolvable run=%s org=%s pipeline=%s — pipeline row missing, retry_policy cannot be resolved; re-dispatching WITHOUT applying the retry-budget ceiling",
+            row.id,
+            org_id,
+            getattr(row, "pipeline_id", None),
         )
-        refusal = _reconcile_refusal_bound(row, policy, consumed)
-        if refusal is not None:
-            bound, error_class = refusal
-            terminalized = await _fail_retry_budget_exhausted_run(
-                session,
-                row.id,
-                org_id,
-                ceiling=bound,
-                execution_attempts=consumed,
-                claim_count=getattr(row, "claim_count", None),
-                node_attempt_count=getattr(row, "node_attempt_count", None),
-                pipeline_id=getattr(row, "pipeline_id", None),
-                error_class=error_class,
-            )
-            if terminalized:
-                summary["retry_budget_exhausted"] = summary.get("retry_budget_exhausted", 0) + 1
-                terminalized_run_ids.append((row.id, org_id))
-            else:
-                # The guarded UPDATE matched no row: the row advanced between
-                # the scan and this write (claimed, terminal, or already
-                # re-counted). Never fall through to a re-dispatch on a premise
-                # that no longer holds — the next tick re-evaluates.
-                summary["skipped"] += 1
-            return enqueue_failed_redispatched
-    return None
+    consumed = retry_executions_consumed(
+        execution_attempt_count=getattr(row, "execution_attempt_count", 0),
+    )
+    refusal = _reconcile_refusal_bound(row, policy, consumed)
+    if refusal is None:
+        return None
+    return await _reconcile_retry_budget_refusal(session, org_id, row, refusal, consumed, summary, terminalized_run_ids, enqueue_failed_redispatched)
 
 
 async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state machine delegates each repair arm

@@ -241,6 +241,7 @@ def test_writer_census_capacity_markers() -> None:
         r"error_code\s*=\s*ERROR_CODE_(ORG_CAPACITY_LIMITED|PIPELINE_CAPACITY)",
         r"bindparams\(\s*code\s*=\s*ERROR_CODE_PIPELINE_CAPACITY",
         r"set\s+error_code\s*=\s*:code",
+        r"set\s+error_code\s*=\s*case\s+when\s+error_code",
     )
     discovered = _field_write_files(patterns)
     assert discovered == _MARKER_WRITERS, f"marker writers drifted: pinned={sorted(_MARKER_WRITERS)} discovered={sorted(discovered)}"

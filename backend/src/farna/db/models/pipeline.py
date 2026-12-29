@@ -63,11 +63,11 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
             name="ck_pipelines_queue_timeout",
         ),
         CheckConstraint(
-            "lost_run_policy IN ('fail', 'requeue')",
+            "lost_run_policy IS NOT NULL AND lost_run_policy IN ('fail', 'requeue')",
             name="ck_pipelines_lost_run_policy",
         ),
         CheckConstraint(
-            "lost_run_requeue_limit BETWEEN 1 AND 5",
+            "lost_run_requeue_limit IS NOT NULL AND lost_run_requeue_limit BETWEEN 1 AND 5",
             name="ck_pipelines_lost_run_requeue_limit",
         ),
         CheckConstraint(

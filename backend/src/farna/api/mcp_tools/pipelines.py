@@ -1225,7 +1225,7 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
         pid, parsed_profile, updates, args_err = _parse_update_pipeline_args(pipeline_id, environment_profile_id, lost_run_policy, lost_run_requeue_limit)
         if args_err is not None:
             return args_err
-        assert pid is not None
+        pid = cast(uuid.UUID, pid)
 
         from farna.db.crud.pipeline import update_pipeline as update_pipeline_row
 

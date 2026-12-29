@@ -25,23 +25,23 @@ depends_on: str | None = None
 def upgrade() -> None:
     op.add_column(
         "pipelines",
-        sa.Column("lost_run_policy", sa.String(length=16), nullable=False, server_default="fail"),
+        sa.Column("lost_run_policy", sa.String(length=16), nullable=True, server_default=sa.text("'fail'")),
     )
     op.add_column(
         "pipelines",
-        sa.Column("lost_run_requeue_limit", sa.Integer(), nullable=False, server_default="1"),
+        sa.Column("lost_run_requeue_limit", sa.Integer(), nullable=True, server_default="1"),
     )
     op.create_check_constraint(
         "ck_pipelines_lost_run_policy",
         "pipelines",
-        "lost_run_policy IN ('fail', 'requeue')",
+        "lost_run_policy IS NOT NULL AND lost_run_policy IN ('fail', 'requeue')",
         postgresql_not_valid=True,
     )
     op.execute("ALTER TABLE pipelines VALIDATE CONSTRAINT ck_pipelines_lost_run_policy")  # migration-gate: additive-sql
     op.create_check_constraint(
         "ck_pipelines_lost_run_requeue_limit",
         "pipelines",
-        "lost_run_requeue_limit BETWEEN 1 AND 5",
+        "lost_run_requeue_limit IS NOT NULL AND lost_run_requeue_limit BETWEEN 1 AND 5",
         postgresql_not_valid=True,
     )
     op.execute("ALTER TABLE pipelines VALIDATE CONSTRAINT ck_pipelines_lost_run_requeue_limit")  # migration-gate: additive-sql
