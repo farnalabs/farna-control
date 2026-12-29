@@ -240,7 +240,7 @@ class TestAuditBindingHelpers:
 class TestLenientMachineAppend:
     async def test_swallows_and_logs_a_failure(self, caplog: pytest.LogCaptureFixture) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
-        with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock(side_effect=RuntimeError("db down"))), caplog.at_level("WARNING", logger="farna.core.audit_coverage"):
+        with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock(side_effect=RuntimeError("db down"))) as append, caplog.at_level("WARNING", logger="farna.core.audit_coverage"):
             await audit_coverage._append_machine_isolated_lenient(
                 session,
                 _machine_principal(),
@@ -248,8 +248,10 @@ class TestLenientMachineAppend:
                 resource_type="scim_user",
                 resource_id=_RESOURCE_ID,
                 payload={},
+                request_id="req-test",
                 log_key="scim.audit.append_failed",
             )
+        assert append.call_args.kwargs["request_id"] == "req-test"
         assert "scim.audit.append_failed" in caplog.text
 
     async def test_propagates_cancellation(self) -> None:
@@ -262,6 +264,7 @@ class TestLenientMachineAppend:
                 resource_type="scim_user",
                 resource_id=None,
                 payload={},
+                request_id="req-test",
                 log_key="scim.audit.append_failed",
             )
 

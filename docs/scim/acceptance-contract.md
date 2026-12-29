@@ -91,14 +91,19 @@ shows, in order:
    `ServiceProviderConfig` document.
 2. A user push creates the Okta-assigned user (`POST /scim/v2/Users` returns
    `201`, `active` is `true`).
-3. An Okta profile update is applied (`PATCH` returns `200`; a following `GET`
-   shows the updated `userName`/`name`).
+3. An Okta profile update is applied: Okta updates a user with `PUT` (it
+   replaces the whole user and does not send `PATCH` for a profile update).
+   `PUT` returns `200`, and a following `GET` shows the updated
+   `userName`/`name`.
 4. Okta deactivates the user (`PATCH active=false`, `200`); a following `GET`
    shows `active` `false`.
 5. Okta reactivates the user (`PATCH active=true`, `200`); a following `GET`
    shows `active` `true`.
-6. Okta deletes the user (`DELETE`, `204`); a following `GET` by id returns
-   `404`.
+6. Okta never sends `DELETE`. A delete on Okta deactivates the user instead
+   (a path-less `replace` with `active: false`); deactivation is the end of
+   Okta's lifecycle, so the user stays present with `active` `false`, and a
+   following `GET` returns `200` showing `active` `false`. This is the observed
+   real-Okta behaviour, recorded on 2026-12-29.
 7. Okta re-pushes the same person (`POST` with the same `externalId`) and the
    request succeeds instead of returning a duplicate conflict.
 
@@ -250,7 +255,10 @@ reversible semantics. An operator ban is never silently lifted by a re-push.
 3. `PATCH active=true` returns the account to `active` `true`, and a login by
    the re-activated user follows the normal SSO path.
 4. After a delete, `POST /Users` with the **same `externalId` and `userName`**
-   succeeds (no permanent `409`), and the identity is usable again.
+   succeeds (no permanent `409`), and the identity is usable again. Recreating
+   the user revives the SAME Farna Control user id and account, with its history
+   kept. This is an intended departure from RFC 7644 section 3.6, which expects
+   a deleted resource's id to return `404` from then on.
 5. If an operator has banned the account (operator-level ban, not a SCIM
    deactivation), the re-push in step 4 does **not** lift the ban. The response
    may be `201` or `200`, but a following `GET` shows `active` `false` (the

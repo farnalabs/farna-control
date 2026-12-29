@@ -376,13 +376,18 @@ class TestRateLimitMapping:
 
 
 class TestErrorRenderer:
-    def test_scim_path_matches_the_v2_surface_only(self) -> None:
+    def test_scim_path_matches_the_scim_surface_only(self) -> None:
         from farna.api.scim.errors import is_scim_path
 
+        assert is_scim_path("/scim")
+        assert is_scim_path("/scim/")
         assert is_scim_path("/scim/v2")
         assert is_scim_path("/scim/v2/Users")
-        assert not is_scim_path("/scim/v20")
+        assert is_scim_path("/scim/v20")
+        assert is_scim_path("/scim/v1/Users")
         assert not is_scim_path("/api/v1/scim/v2")
+        assert not is_scim_path("/scimx")
+        assert not is_scim_path("/")
 
     def test_status_is_a_string_and_the_schema_is_the_error_urn(self) -> None:
         from farna.api.scim.errors import scim_error_body
