@@ -65,6 +65,18 @@ def test_upgrade_creates_the_partial_candidate_page_index(monkeypatch: pytest.Mo
     assert "CONCURRENTLY" not in sql
     for status in REDISPATCHABLE_STATUSES:
         assert f"'{status}'" in expected_predicate
+    docstring = migration.__doc__ or ""
+    assert "ix_runs_reconcile_candidate_page" in docstring
+    assert "(organisation_id, created_at, id)" in docstring
+    assert "REDISPATCHABLE_STATUSES" in docstring
+    assert "partial" in docstring.lower()
+    assert "non-concurrently" in docstring.lower()
+    assert "CONCURRENTLY" in docstring
+    assert "single-transaction" in docstring.lower()
+    assert "SHARE lock" in docstring
+    assert "concurrent/online build was considered" in docstring
+    assert "active-row fraction" in docstring
+    assert "cannot run" in docstring
 
 
 def test_downgrade_drops_the_index(monkeypatch: pytest.MonkeyPatch) -> None:

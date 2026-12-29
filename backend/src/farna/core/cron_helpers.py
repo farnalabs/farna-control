@@ -9963,7 +9963,7 @@ async def _attempt_reconcile_org(
     ctx: _ReconcileContext,
     org_id: uuid.UUID,
     enqueue_failed_redispatched: int,
-    row_budget: int,
+    row_budget: int | None,
     stage: dict[str, str] | None,
     org_slice_seconds: float,
 ) -> int | None:
@@ -9986,7 +9986,9 @@ async def _attempt_reconcile_org(
     summary_before = dict(ctx.summary)
     terminalized_len_before = len(ctx.terminalized_run_ids)
     age_gate_len_before = len(ctx.age_gate_run_ids)
-    cursor_state = _ReconcileCursorState(prior=await _read_reconcile_row_cursor(ctx.redis_client, org_id))
+    cursor_state: _ReconcileCursorState | None = None
+    if row_budget is not None:
+        cursor_state = _ReconcileCursorState(prior=await _read_reconcile_row_cursor(ctx.redis_client, org_id))
     org_pass_started = time.monotonic()
     # FAR-1643: the same slice expressed as an absolute deadline so the row
     # loop can stop STARTING rows with margin to spare. The ``asyncio.timeout``
@@ -10213,7 +10215,7 @@ async def _attempt_reconcile_org(
             )
             return None
         raise
-    if cursor_state.committed:
+    if cursor_state is not None and cursor_state.committed:
         await _write_reconcile_row_cursor(ctx.redis_client, org_id, cursor_state.next_cursor)
     return outcome
 
@@ -10892,11 +10894,15 @@ async def _reconcile_org(
     is outside the per-org time bound). The cursor advances to the page tail
     when the whole capped page was processed, to the last processed row when
     the row loop was time-deferred mid-page, and is deleted when the page
-    reaches the end so the next tick wraps to the beginning. Every candidate is
-    revisited within ``ceil(N / row_budget)`` ticks. A Redis read or write
-    failure is fail-open with a WARNING: the read falls back to the beginning
-    and a failed write leaves the previous cursor in place, so no row is
-    skipped.
+    reaches the end so the next tick wraps to the beginning. When each tick
+    processes its full page, every candidate is revisited within
+    ``ceil(N / row_budget)`` ticks; a mid-page time deferral advances the cursor
+    only to the last processed admitted row, and a tick that processes no
+    admitted row keeps the prior cursor, so either case can lengthen the cycle.
+    An unbudgeted pass (``limits.row_budget is None``) neither reads nor writes
+    the cursor. A Redis read or write failure is fail-open with a WARNING: the
+    read falls back to the beginning and a failed write leaves the previous
+    cursor in place, so no row is skipped.
 
     TIME: this pass is still bounded by the CALLER (FAR-1525) — the reconcile
     body wraps the call in ``asyncio.timeout`` at
@@ -11085,7 +11091,7 @@ async def _reconcile_org(
         if rows_page.capped:
             summary["rows_deferred"] = summary.get("rows_deferred", 0) + 1
         next_cursor = _reconcile_committed_cursor(rows_page, summary["scanned"] - scanned_before, cursor)
-    if limits.cursor_state is not None:
+    if limits.row_budget is not None and limits.cursor_state is not None:
         limits.cursor_state.next_cursor = next_cursor
         limits.cursor_state.committed = True
     return enqueue_failed_redispatched
