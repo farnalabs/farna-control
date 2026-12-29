@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "2f7dfc7035856abb66372382c2327909247750d5",
   "batch_head_sha": "e202b9581e842848b748cbce0d726b3b8f3dcd68",
   "batch_id": "1798513832-2dfc5521",
@@ -15,7 +15,6 @@
       "pr_number": 4929
     }
   ],
-  "continuation_run_id": "833ba637-6528-46c2-a2ba-733b84accc57",
   "created_at": "2026-12-29T03:10:32Z",
   "deterministic_repair": {
     "at": "2026-12-29T05:00:46Z",
@@ -29,7 +28,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-29T03:47:59Z",
+  "dispatched_at": "2026-12-29T05:06:05Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -134,37 +133,6 @@
       "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
     }
   ],
-  "failed_at": "2026-12-29T04:17:06Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 162244650151,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162244810260,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 162244650151,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162244810260,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52443738943
-  },
   "included": [
     {
       "head_ref": "renovate/major-fontsource-monorepo",
@@ -208,9 +176,10 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52439913076
+    52439913076,
+    52443738943
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -252,25 +221,8 @@
     }
   ],
   "repair_commit": "e202b9581e842848b748cbce0d726b3b8f3dcd68",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 52443738943
-  },
-  "run_id": 52443738943,
-  "updated_at": "2026-12-29T05:06:02Z",
-  "validation_conclusion": "failure",
+  "run_id": 52453771178,
+  "updated_at": "2026-12-29T05:06:36Z",
   "validation_pr_number": 4933,
   "version": 1
 }
