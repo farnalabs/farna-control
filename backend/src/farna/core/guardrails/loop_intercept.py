@@ -66,6 +66,7 @@ from farna.core.guardrails import (
     _resolve_detection,
     apply_redaction_masks,
     build_guardrail_summary,
+    loop_selector_error,
     resolve_guardrail_timeout,
 )
 from farna.core.guardrails.action_descriptor import (
@@ -329,28 +330,11 @@ class _EventEvaluation:
     mechanism_error: str | None
 
 
-def _selector_error(selector: Any) -> str | None:
-    if selector is None:
-        return None
-    if not isinstance(selector, dict):
-        return f"selector must be an object (got {type(selector).__name__})"
-    unknown = sorted(set(selector) - {"kind", "tool"})
-    if unknown:
-        return f"selector has unknown keys: {', '.join(unknown)}"
-    kind = selector.get("kind")
-    if kind is not None and kind not in ("command", "tool"):
-        return f"selector kind must be command|tool (got {kind!r})"
-    tool = selector.get("tool")
-    if tool is not None and (not isinstance(tool, str) or not tool):
-        return "selector tool must be a non-empty string"
-    return None
-
-
 def _loop_scope_status(check_def: CheckDefinition, descriptor: ActionDescriptor) -> str:
     if not is_loop_interception(check_def):
         return "out_of_scope"
     selector = check_def.config.get("selector")
-    if _selector_error(selector) is not None:
+    if loop_selector_error(selector) is not None:
         return "errored"
     if not isinstance(selector, dict):
         return "in_scope"
@@ -390,6 +374,47 @@ async def _evaluate_definition(
     return last_result
 
 
+def _outcome_record(check_def: CheckDefinition, outcome: GuardrailEventOutcome) -> GuardrailOutcomeRecord:
+    return GuardrailOutcomeRecord(check_def.id, check_def.name, outcome)
+
+
+def _errored_pair(check_def: CheckDefinition, reason: str) -> tuple[GuardrailOutcomeRecord, CheckResult]:
+    return _outcome_record(check_def, GuardrailEventOutcome.ERRORED), _mechanism_fail_result(check_def, reason)
+
+
+def _out_of_scope_pair(check_def: CheckDefinition, descriptor: ActionDescriptor) -> tuple[GuardrailOutcomeRecord, CheckResult]:
+    return (
+        _outcome_record(check_def, GuardrailEventOutcome.OUT_OF_SCOPE),
+        _out_of_scope_result(check_def, _out_of_scope_reason(descriptor)),
+    )
+
+
+def _malformed_selector_reason(check_def: CheckDefinition) -> str:
+    return f"malformed selector on guardrail {check_def.name!r}: {loop_selector_error(check_def.config.get('selector'))}"
+
+
+async def _evaluate_in_scope(
+    engine: CheckEngine,
+    check_def: CheckDefinition,
+    descriptor: ActionDescriptor,
+    result_summary: str,
+    timeout_seconds: float,
+) -> tuple[CheckResult | None, str | None]:
+    """Evaluate one in-scope guardrail, returning ``(result, error_reason)``."""
+    try:
+        result = await _evaluate_definition(engine, check_def, descriptor, result_summary, timeout_seconds)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        reason = f"detection exceeded {timeout_seconds:g}s budget" if isinstance(exc, TimeoutError) else f"detection error on guardrail {check_def.name!r}: {type(exc).__name__}"
+        _log.warning(
+            "guardrail.loop_detection_mechanism_error",
+            extra={"guardrail": check_def.name, "reason": reason},
+        )
+        return None, reason
+    return result, None
+
+
 async def _evaluate_event(
     engine: CheckEngine,
     definitions: Sequence[CheckDefinition],
@@ -413,42 +438,35 @@ async def _evaluate_event(
     for check_def in definitions:
         scope = _loop_scope_status(check_def, descriptor)
         if scope == "out_of_scope":
-            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.OUT_OF_SCOPE))
-            results.append(_out_of_scope_result(check_def, _out_of_scope_reason(descriptor)))
+            scope_outcome, scope_result = _out_of_scope_pair(check_def, descriptor)
+            outcomes.append(scope_outcome)
+            results.append(scope_result)
             continue
+        error_reason: str | None = None
+        result: CheckResult | None = None
         if scope == "errored":
-            reason = f"malformed selector on guardrail {check_def.name!r}: {_selector_error(check_def.config.get('selector'))}"
+            error_reason = _malformed_selector_reason(check_def)
             _log.warning(
                 "guardrail.loop_selector_malformed",
-                extra={"guardrail": check_def.name, "reason": reason},
+                extra={"guardrail": check_def.name, "reason": error_reason},
             )
-            if mechanism_error is None:
-                mechanism_error = reason
-            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.ERRORED))
-            results.append(_mechanism_fail_result(check_def, reason))
+        else:
+            evaluated, error_reason = await _evaluate_in_scope(engine, check_def, descriptor, result_summary, timeout_seconds)
+            result = evaluated
+        if error_reason is not None:
+            mechanism_error = mechanism_error or error_reason
+            outcome, fail_result = _errored_pair(check_def, error_reason)
+            outcomes.append(outcome)
+            results.append(fail_result)
             continue
-        try:
-            result = await _evaluate_definition(engine, check_def, descriptor, result_summary, timeout_seconds)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            reason = f"detection exceeded {timeout_seconds:g}s budget" if isinstance(exc, TimeoutError) else f"detection error on guardrail {check_def.name!r}: {type(exc).__name__}"
-            _log.warning(
-                "guardrail.loop_detection_mechanism_error",
-                extra={"guardrail": check_def.name, "reason": reason},
-            )
-            if mechanism_error is None:
-                mechanism_error = reason
-            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.ERRORED))
-            results.append(_mechanism_fail_result(check_def, reason))
-            continue
-        detection_type, _ = _resolve_detection(check_def)
+        assert result is not None
         results.append(result)
+        detection_type, _ = _resolve_detection(check_def)
         if _interpret_violation(detection_type, result):
             fired.append((check_def, result))
-            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.EVALUATED_MATCH))
+            outcomes.append(_outcome_record(check_def, GuardrailEventOutcome.EVALUATED_MATCH))
         else:
-            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.EVALUATED_NO_MATCH))
+            outcomes.append(_outcome_record(check_def, GuardrailEventOutcome.EVALUATED_NO_MATCH))
     return _EventEvaluation(tuple(fired), tuple(outcomes), tuple(results), mechanism_error)
 
 

@@ -203,6 +203,28 @@ class GuardrailLoopSelector(BaseModel):
     tool: str | None = Field(default=None, min_length=1)
 
 
+def loop_selector_error(selector: Any) -> str | None:
+    """Canonical loop-selector shape validator; return an error or ``None``.
+
+    The single implementation shared by the runtime scope check, the
+    check-definition write validator and config-as-code rebuild.
+    """
+    if selector is None:
+        return None
+    if not isinstance(selector, dict):
+        return f"selector must be an object (got {type(selector).__name__})"
+    unknown = sorted(set(selector) - {"kind", "tool"})
+    if unknown:
+        return f"selector has unknown keys: {', '.join(unknown)}"
+    kind = selector.get("kind")
+    if kind is not None and kind not in ("command", "tool"):
+        return f"selector kind must be command|tool (got {kind!r})"
+    tool = selector.get("tool")
+    if tool is not None and (not isinstance(tool, str) or not tool):
+        return "selector tool must be a non-empty string"
+    return None
+
+
 class GuardrailEventOutcome(StrEnum):
     OUT_OF_SCOPE = "out_of_scope"
     EVALUATED_NO_MATCH = "evaluated_no_match"
@@ -2013,6 +2035,7 @@ __all__ = [
     "guardrail_cap_violation",
     "guardrail_pattern_hash",
     "log_guardrail_fired_signatures",
+    "loop_selector_error",
     "non_conformant_blocking_guardrails",
     "notify_guardrail_event",
     "resolve_guardrail_cap",

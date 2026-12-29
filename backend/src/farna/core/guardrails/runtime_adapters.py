@@ -1,4 +1,4 @@
-"""Modulo-owned runtime-adapter table for the loop action descriptor.
+"""Farna Control-owned runtime-adapter table for the loop action descriptor.
 
 Maps a runtime family (the text before ``@`` in ``opencode@<version>``) to a
 table of tool ids that carry a shell command. A tool id present here yields

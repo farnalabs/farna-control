@@ -52,6 +52,7 @@ from farna.core.guardrails import (
     GuardrailConfigError,
     GuardrailLoopSelector,
     _resolve_detection,
+    loop_selector_error,
     resolve_guardrail_cap,
     resolve_guardrail_timeout,
 )
@@ -629,6 +630,10 @@ def config_item_from_engine_definition(engine_def: CheckDefinition) -> Guardrail
     detection = GuardrailDetection(type="json_schema", schema=effective_config.get("schema")) if detection_type == str(CheckType.JSON_SCHEMA) else GuardrailDetection(type="regex", pattern=effective_config.get("pattern"), field=effective_config.get("field"))
     redaction = [RedactionRule(path=str(raw.get("path") or ""), mode=raw.get("mode", "transform")) for raw in config.get("redaction") or [] if isinstance(raw, dict)]
     selector_raw = config.get("selector")
+    if selector_raw is not None:
+        selector_error = loop_selector_error(selector_raw)
+        if selector_error is not None:
+            raise GuardrailConfigError(f"Guardrail {engine_def.name!r} has a malformed selector: {selector_error}")
     try:
         return GuardrailConfigItem(
             id=engine_def.name,
@@ -641,7 +646,7 @@ def config_item_from_engine_definition(engine_def: CheckDefinition) -> Guardrail
             # Literal — a malformed interception_point must never silently
             # rebuild as "input" and hide the drift from the rebuild hash.
             interception_point=config.get("interception_point", "input"),
-            selector=GuardrailLoopSelector.model_validate(selector_raw) if isinstance(selector_raw, dict) else None,
+            selector=GuardrailLoopSelector.model_validate(selector_raw) if selector_raw is not None else None,
         )
     except pydantic.ValidationError as exc:
         # The shipped T1 engine allows org-level guardrail names the config id

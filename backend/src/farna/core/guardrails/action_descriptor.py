@@ -66,8 +66,12 @@ def build_action_descriptor(
     kind = ActionKind.TOOL
     subject = tool
     field = command_arg_field(runtime, tool)
-    if field is not None:
-        candidate = bounded.get(field)
+    # Classify kind/subject from the RAW args before bounding: an over-cap args
+    # payload is truncated to a marker, and classifying from the truncated copy
+    # would silently degrade an oversized command to kind=tool, letting a
+    # command-scoped or subject-anchored guardrail miss it.
+    if field is not None and isinstance(args, dict):
+        candidate = args.get(field)
         if isinstance(candidate, str) and candidate:
             kind = ActionKind.COMMAND
             subject = candidate
@@ -104,8 +108,11 @@ def _scan_escape(command: str, index: int, buf: list[str]) -> int:
 def _segment_break(command: str, index: int) -> int | None:
     char = command[index]
     nxt = command[index + 1] if index + 1 < len(command) else ""
-    if char in ("&", "|") and nxt == char:
-        return index + 2
+    if char in ("&", "|"):
+        # Both the doubled forms (&&, ||) and the single top-level forms
+        # (background &, pipe |) separate commands; quoted/escaped occurrences
+        # never reach here.
+        return index + 2 if nxt == char else index + 1
     if char in {";", "\n", "\r"}:
         return index + 2 if char == "\r" and nxt == "\n" else index + 1
     return None

@@ -42,6 +42,7 @@ from farna.core.check_engine.typed_judge import (
     is_typed_judge_config,
     reject_legacy_judge_write,
 )
+from farna.core.guardrails import loop_selector_error
 
 if TYPE_CHECKING:
     from farna.db.models.check import Check
@@ -82,28 +83,11 @@ def _reject_invalid_loop_selector(config_json: dict[str, Any]) -> None:
     selector = config_json.get("selector")
     if selector is None:
         return
-    if not isinstance(selector, dict):
+    error = loop_selector_error(selector)
+    if error is not None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Guardrail selector must be an object (got {type(selector).__name__}).",
-        )
-    unknown = sorted(set(selector) - {"kind", "tool"})
-    if unknown:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Guardrail selector has unknown keys: {', '.join(unknown)}.",
-        )
-    kind = selector.get("kind")
-    if kind is not None and kind not in ("command", "tool"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Guardrail selector kind must be command|tool (got {kind!r}).",
-        )
-    tool = selector.get("tool")
-    if tool is not None and (not isinstance(tool, str) or not tool):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Guardrail selector tool must be a non-empty string.",
+            detail=f"Guardrail {error}.",
         )
     point = config_json.get("interception_point")
     if point != "loop":

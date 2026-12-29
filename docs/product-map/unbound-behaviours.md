@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 935 of 1139 ticked behaviours (557 node, 150 feature, 228 module strength).
-Weak bindings (module-only): 228. This count is ratcheted shrink-only in the baseline.
+Bound today: 935 of 1139 ticked behaviours (558 node, 150 feature, 227 module strength).
+Weak bindings (module-only): 227. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -579,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 557  Feature: 150  Module (weak): 228
+Node: 558  Feature: 150  Module (weak): 227
 
 ### Weak (module-only) bindings
 
@@ -746,8 +746,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/integration/test_guardrail_pipeline_creation_freshness.py
 - `guardrails-10` - The bridge handoff is newline-safe (FAR-664): the rendered agent command
   - refs: backend/tests/unit/pipeline_engine/test_node_runner_residual.py
-- `guardrails-19` - The loop seam evaluates one canonical action descriptor produced at the
-  - refs: backend/tests/unit/core/guardrails/test_loop_action_descriptor.py
 - `health-checks-22` - Readiness-degradation email alert (FAR-1446): the `health_readiness_alert`
   - refs: backend/tests/unit/core/test_health_alerts.py
 - `health-checks-23` - Advisory / dead-sweep failures alert in-app (FAR-1571): the readiness

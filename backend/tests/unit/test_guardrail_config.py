@@ -870,6 +870,22 @@ def test_config_item_from_engine_definition_rejects_invalid_selector():
         config_item_from_engine_definition(definition)
 
 
+def test_config_item_from_engine_definition_rejects_malformed_non_dict_selector():
+    definition = _envelope_definition(
+        "bad-selector",
+        {
+            "action": "block",
+            "interception_point": "loop",
+            "type": "regex",
+            "pattern": "x",
+            "field": "subject",
+            "selector": "command",
+        },
+    )
+    with pytest.raises(GuardrailConfigError, match="malformed selector"):
+        config_item_from_engine_definition(definition)
+
+
 def test_diff_mentions_interception_point_and_selector_changes():
     from farna.core.guardrails.config import GuardrailConfigItem
 

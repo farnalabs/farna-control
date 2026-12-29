@@ -246,7 +246,8 @@ def test_descriptor_bounds_oversized_args():
         direction="before",
     )
     assert descriptor.args == {"_truncated": True, "_arg_count": 1}
-    assert descriptor.kind is ActionKind.TOOL
+    assert descriptor.kind is ActionKind.COMMAND
+    assert descriptor.subject == big["command"]
 
 
 def test_descriptor_stringifies_non_json_and_handles_non_dict_args():

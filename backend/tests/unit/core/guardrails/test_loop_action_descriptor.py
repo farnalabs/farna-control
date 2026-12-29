@@ -322,6 +322,36 @@ def test_split_command_segments_crlf_and_double_quote_escape():
     ]
 
 
+def test_oversized_command_keeps_command_kind_and_subject():
+    from farna.core.guardrails.action_descriptor import MAX_ACTION_DESCRIPTOR_ARGS_BYTES, build_action_descriptor
+
+    command = "git push origin main " + "x" * MAX_ACTION_DESCRIPTOR_ARGS_BYTES
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args={"command": command},
+        direction="before",
+    )
+    assert descriptor.kind.value == "command"
+    assert descriptor.subject == command
+    assert descriptor.args == {"_truncated": True, "_arg_count": 1}
+
+
+def test_single_pipe_and_background_are_top_level_separators():
+    from farna.core.guardrails.action_descriptor import split_command_segments
+
+    assert split_command_segments("echo x | git push origin main") == ["echo x", "git push origin main"]
+    assert split_command_segments("id & git push origin main") == ["id", "git push origin main"]
+
+
+async def test_piped_and_background_git_push_fire_subject_rule():
+    rule = _rule(name="git-push", selector={"kind": "command"})
+    for command in ("echo x | git push origin main", "id & git push origin main"):
+        outcome, _ = await run_loop_interception(CheckEngine(), [rule], _event("bash", {"command": command}), config=_cfg())
+        assert outcome.action == "block"
+
+
 async def test_selector_tool_only_mismatch_is_out_of_scope():
     rule = _rule(name="bash-tool", selector={"tool": "bash"})
     event = _event("shell", {"command": "git push origin main"})
