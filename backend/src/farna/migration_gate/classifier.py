@@ -160,6 +160,57 @@ def _first_keyword(sql: str) -> str:
 _DOLLAR_QUOTE_RE = re.compile(r"\$\w*\$", re.ASCII)
 
 
+def _strip_sql_comments(sql: str) -> str:
+    """Remove SQL line and block comments outside quoted literals."""
+    out: list[str] = []
+    i = 0
+    length = len(sql)
+    while i < length:
+        char = sql[i]
+        if char in ("'", '"'):
+            quote = char
+            out.append(char)
+            i += 1
+            while i < length:
+                out.append(sql[i])
+                if sql[i] == quote:
+                    if i + 1 < length and sql[i + 1] == quote:
+                        out.append(sql[i + 1])
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            continue
+        dollar = _DOLLAR_QUOTE_RE.match(sql, i)
+        if dollar is not None:
+            tag = dollar.group(0)
+            end = sql.find(tag, dollar.end())
+            if end == -1:
+                out.append(sql[i:])
+                break
+            out.append(sql[i : end + len(tag)])
+            i = end + len(tag)
+            continue
+        if sql.startswith("--", i):
+            end = sql.find("\n", i)
+            if end == -1:
+                break
+            out.append(" ")
+            i = end + 1
+            continue
+        if sql.startswith("/*", i):
+            end = sql.find("*/", i + 2)
+            if end == -1:
+                break
+            out.append(" ")
+            i = end + 2
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
 def _consume_quoted(sql: str, i: int, terminator: str, buffer: list[str]) -> tuple[int, str | None]:
     """Consume one step inside a quoted segment, returning the next index.
 
@@ -333,10 +384,10 @@ def _classify_add_column(op: RecordedOp, created_tables: set[str]) -> Violation 
     return None
 
 
-def _classify_create_index(op: RecordedOp, created_tables: set[str]) -> Violation | None:
+def _classify_create_index(op: RecordedOp, created_tables: set[str], revision: str) -> Violation | None:
     table = op.args[1] if len(op.args) > 1 else op.kwargs.get("table_name")
     concurrently = op.kwargs.get("postgresql_concurrently") is True
-    if concurrently or _is_created_table(table, created_tables):
+    if concurrently or _is_created_table(table, created_tables) or blocking_index_acceptance_rationale(revision) is not None:
         return None
     return Violation(
         path=Path(op.filename).name,
@@ -452,34 +503,52 @@ def _classify_execute(op: RecordedOp, created_tables: set[str], annotation_cache
     return _classify_execute_statements(op, sql, created_tables, revision)
 
 
+def _raw_created_tables(sql: str) -> set[str]:
+    tables: set[str] = set()
+    for statement in _split_sql_statements(sql):
+        parsed = _parse_create_table(_strip_sql_comments(statement).strip())
+        if parsed is None:
+            continue
+        table, if_not_exists = parsed
+        if not if_not_exists:
+            tables.add(table)
+    return tables
+
+
 def _raw_blocking_index(sql: str, created_tables: set[str]) -> tuple[bool, str | None]:
     """Find a raw non-concurrent index build on an existing table in *sql*.
 
     Returns ``(found, table)``; *table* is ``None`` when a CREATE INDEX target
-    could not be resolved. Raw ``CREATE TABLE`` statements in the text are added
-    to *created_tables* so a later index on a new table is allowed.
+    could not be resolved. Raw ``CREATE TABLE`` statements without
+    ``IF NOT EXISTS`` in the text are treated as new tables for a later index in
+    the same text without mutating the caller's set.
     """
+    tables = set(created_tables)
     blocking_table: str | None = None
     unresolved = False
     for statement in _split_sql_statements(sql):
-        stripped = statement.strip()
+        stripped = _strip_sql_comments(statement).strip()
         if _first_keyword(stripped) != "CREATE":
             continue
-        table_match = _CREATE_TABLE_RE.match(stripped)
+        table_match = _parse_create_table(stripped)
         if table_match is not None:
-            created_tables.add(_normalize_table_name(table_match.group("table")))
+            created_table, if_not_exists = table_match
+            if not if_not_exists:
+                tables.add(created_table)
             continue
         parsed = _parse_create_index(stripped)
         if parsed is None:
+            if re.match(r"^CREATE\s+(?:UNIQUE\s+)?INDEX\b", stripped, re.IGNORECASE) is not None:
+                unresolved = True
             continue
-        concurrent, table = parsed
+        concurrent, index_table = parsed
         if concurrent:
             continue
-        if table is None:
+        if index_table is None:
             unresolved = True
             continue
-        if table not in created_tables and blocking_table is None:
-            blocking_table = table
+        if index_table not in tables and blocking_table is None:
+            blocking_table = index_table
     if unresolved:
         return True, None
     if blocking_table is not None:
@@ -528,9 +597,21 @@ def _unresolved(op: RecordedOp, detail: str) -> Violation:
     )
 
 
+def _created_tables_for_ops(ops: list[RecordedOp]) -> set[str]:
+    tables = {_normalize_table_name(str(op.args[0])) for op in ops if op.name == "create_table" and op.args and isinstance(op.args[0], str)}
+    for op in ops:
+        if op.name not in {"execute", _BIND_EXECUTE}:
+            continue
+        raw = op.args[0] if op.args else getattr(op, "kwargs", {}).get("sqltext")
+        sql = _sql_text(raw)
+        if sql is not None:
+            tables.update(_raw_created_tables(sql))
+    return tables
+
+
 def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
-    created_tables = {_normalize_table_name(str(op.args[0])) for op in ops if op.name == "create_table" and op.args and isinstance(op.args[0], str)}
+    created_tables = _created_tables_for_ops(ops)
     annotation_cache: dict[str, list[str]] = {}
     violations: list[Violation] = []
 
@@ -543,10 +624,10 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
         elif op.name == "add_column":
             result = _classify_add_column(op, created_tables)
         elif op.name == "create_index":
-            result = _classify_create_index(op, created_tables)
+            result = _classify_create_index(op, created_tables, revision)
         elif op.name in {"create_check_constraint", "create_unique_constraint", "create_foreign_key", "create_exclude_constraint", "create_primary_key"}:
             result = _classify_create_constraint(op, created_tables)
-        elif op.name in {"execute", "bind.execute"}:
+        elif op.name in {"execute", _BIND_EXECUTE}:
             result = _classify_execute(op, created_tables, annotation_cache, revision)
         elif op.name in {"drop_column", "drop_table", "drop_index", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(
@@ -656,7 +737,7 @@ def classify_file(path: Path) -> list[Violation]:
 # Raw SQL DDL classification (runtime-managed DDL outside Alembic)
 # ---------------------------------------------------------------------------
 _CREATE_TABLE_RE = re.compile(
-    r'^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<table>[a-z0-9_."]+)',
+    r'^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?P<if_not_exists>IF\s+NOT\s+EXISTS\s+)?(?P<table>[a-z0-9_."]+)',
     re.IGNORECASE,
 )
 _CREATE_INDEX_HEAD_RE = re.compile(r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+", re.IGNORECASE)
@@ -693,6 +774,13 @@ _UNRESOLVED_REMEDY = "express the change as a recognised additive statement, or 
 def _normalize_table_name(token: str) -> str:
     """Stripped, unquoted, lower-cased table name (schema prefix dropped)."""
     return token.rsplit(".", maxsplit=1)[-1].strip('"').lower()
+
+
+def _parse_create_table(statement: str) -> tuple[str, bool] | None:
+    match = _CREATE_TABLE_RE.match(statement)
+    if match is None:
+        return None
+    return _normalize_table_name(match.group("table")), match.group("if_not_exists") is not None
 
 
 def _parse_create_index(statement: str) -> tuple[bool, str | None] | None:
@@ -816,9 +904,9 @@ def _classify_raw_create(
     path: str,
     revision: str,
 ) -> Violation | None:
-    table_match = _CREATE_TABLE_RE.match(statement)
+    table_match = _parse_create_table(statement)
     if table_match is not None:
-        table = _normalize_table_name(table_match.group("table"))
+        table, _ = table_match
         if table not in populated_tables:
             created_tables.add(table)
         return None

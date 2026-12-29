@@ -8,10 +8,14 @@ it. That package is the same single implementation the ``scripts/`` CLI and the
 release-stop generator use, so the installed artefact classifies migrations
 exactly as CI does.
 
-An annotation-only raw ``op.execute`` with no contraction token is additive SQL
-the gate cannot model, not a stop; :func:`farna.migration_gate.classify_stop`
-applies that rule, so this preflight and :mod:`farna.schema_release.record`
-agree by construction.
+A raw ``op.execute`` the gate cannot model, with no contraction token and no
+non-concurrent ``CREATE INDEX`` on an existing table, is additive and not a stop
+(this excludes the annotation-only false-positive class such as role-guarded
+``GRANT`` blocks). A raw statement with a contraction token or a non-concurrent
+index on an existing table is recorded unless the migration's revision carries a
+declared acceptance. :func:`farna.migration_gate.classify_stop` applies that
+rule, so this preflight and :mod:`farna.schema_release.record` agree by
+construction.
 """
 
 from __future__ import annotations

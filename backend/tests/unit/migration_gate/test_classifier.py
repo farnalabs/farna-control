@@ -9,6 +9,7 @@ shipped core is comprehensively exercised.
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -117,6 +118,7 @@ def test_annotation_for_reads_a_missing_file_and_out_of_range_line(tmp_path: Pat
     present = _write(tmp_path, "present.py", "x = 1\n")
     assert gate._annotation_for(str(present), 0, {}) is None
     assert gate._annotation_for(str(present), 1, {}) is None
+    assert gate._annotation_for(str(present), 7, {}) is None
 
 
 # ---------------------------------------------------------------------------
@@ -374,9 +376,21 @@ def test_execute_raw_create_table_then_index_is_allowed(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
         "raw_create_table.py",
-        'from alembic import op\n\ndef upgrade():\n    op.execute(\'CREATE TABLE IF NOT EXISTS "public"."Fresh" (id integer); CREATE INDEX ix_fresh ON fresh (id)\')  # migration-gate: additive-sql\n',
+        'from alembic import op\n\ndef upgrade():\n    op.execute(\'CREATE TABLE "public"."Fresh" (id integer); CREATE INDEX ix_fresh ON fresh (id)\')  # migration-gate: additive-sql\n',
     )
     assert not gate.classify_file(path)
+
+
+def test_execute_raw_create_table_if_not_exists_then_index_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_create_if_not_exists.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute('CREATE TABLE IF NOT EXISTS runs (id integer); CREATE INDEX ix_runs ON runs (id)')  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "create_index"
+    assert "runs" in violations[0].detail
 
 
 def test_execute_additive_sql_without_index_is_allowed(tmp_path: Path) -> None:
@@ -400,6 +414,48 @@ def test_execute_index_with_unresolvable_target_is_rejected(tmp_path: Path) -> N
     assert "could not resolve" in violations[0].detail
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "-- index for reconcile\nCREATE INDEX ix_runs ON runs (id)",
+        "/* idx */ CREATE INDEX ix_runs ON runs (id)",
+        "CREATE /* c */ INDEX ix_runs ON runs (id)",
+        "CREATE -- c\nINDEX ix_runs ON runs (id)",
+        "GRANT SELECT ON t TO app; -- c\nCREATE INDEX ix_runs ON runs (id)",
+    ],
+    ids=["leading-line", "leading-block", "between-create-index", "line-between-create-index", "batch-leading-comment"],
+)
+def test_execute_sql_comments_cannot_hide_a_blocking_index(tmp_path: Path, sql: str) -> None:
+    path = _write(
+        tmp_path,
+        "commented_index.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "create_index"
+    assert "runs" in violations[0].detail
+
+
+def test_execute_bare_create_index_fails_closed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "bare_index.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute('CREATE INDEX')  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "create_index"
+
+
+def test_strip_sql_comments_preserves_quoted_text_and_drops_comment_tails() -> None:
+    quoted = "CREATE INDEX ix ON t (id) WHERE note = '--not a comment' AND x = 'it''s' AND y = $$/*still*/$$"
+    assert gate._strip_sql_comments(quoted) == quoted
+    assert gate._strip_sql_comments("SELECT 1 -- trailing") == "SELECT 1 "
+    assert gate._strip_sql_comments("SELECT 1 /* open") == "SELECT 1 "
+    assert gate._strip_sql_comments("SELECT $x$ open") == "SELECT $x$ open"
+
+
 def test_execute_annotation_on_the_comment_block_above_is_accepted(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -409,14 +465,39 @@ def test_execute_annotation_on_the_comment_block_above_is_accepted(tmp_path: Pat
     assert not gate.classify_file(path)
 
 
-def test_declared_acceptance_allows_a_blocking_index_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(acceptances, "BLOCKING_INDEX_ACCEPTANCES", {"accepted_ok": "runs is small and the partial build is fast"})
+def test_declared_acceptance_is_required_for_raw_blocking_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = _write(
         tmp_path,
         "accepted_ok.py",
         "from alembic import op\n\ndef upgrade():\n    op.execute('CREATE INDEX ix_runs ON runs (id)')  # migration-gate: additive-sql\n",
     )
+    monkeypatch.setattr(acceptances, "BLOCKING_INDEX_ACCEPTANCES", {})
+    rejected = gate.classify_file(path)
+    assert len(rejected) == 1
+    assert rejected[0].operation == "create_index"
+    monkeypatch.setattr(acceptances, "BLOCKING_INDEX_ACCEPTANCES", {"accepted_ok": "runs is small and the partial build is fast"})
     assert not gate.classify_file(path)
+
+
+def test_declared_acceptance_applies_to_op_create_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(
+        tmp_path,
+        "accepted_ops.py",
+        "from alembic import op\n\ndef upgrade():\n    op.create_index('ix_runs', 'runs', ['id'])\n",
+    )
+    monkeypatch.setattr(acceptances, "BLOCKING_INDEX_ACCEPTANCES", {"accepted_ops": "runs is small and the partial build is fast"})
+    assert not gate.classify_file(path)
+
+
+def test_unaccepted_op_create_index_is_rejected_on_existing_table(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "rejected_ops.py",
+        "from alembic import op\n\ndef upgrade():\n    op.create_index('ix_runs', 'runs', ['id'])\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "create_index"
 
 
 def test_declared_acceptance_with_a_short_rationale_is_not_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -482,3 +563,16 @@ VERSIONS = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migra
 )
 def test_existing_accepted_index_migrations_classify_as_additive(filename: str) -> None:
     assert not gate.classify_file(VERSIONS / filename)
+
+
+_REVISION_RE = re.compile(r'^revision(?:\s*:\s*str)?\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+
+
+def test_acceptance_keys_name_existing_migration_revisions() -> None:
+    revisions = set()
+    for path in VERSIONS.glob("*.py"):
+        match = _REVISION_RE.search(path.read_text(encoding="utf-8"))
+        if match:
+            revisions.add(match.group(1))
+    missing = set(acceptances.BLOCKING_INDEX_ACCEPTANCES) - revisions
+    assert not missing

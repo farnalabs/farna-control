@@ -253,9 +253,11 @@ def _kind_for_violation(
 def classify_stop_from_ops(ops: list[RecordedOp], revision: str) -> StopImpact | None:
     """Map recorded operations to a stop impact, or ``None`` when additive.
 
-    An annotation-only raw ``op.execute`` (no contraction token) is the
-    false-positive class the record deliberately excludes; it is additive here.
-    A declared ``blocking-index-accepted`` plain build is treated as additive.
+    An annotation-only raw ``op.execute`` with no contraction token and no
+    non-concurrent ``CREATE INDEX`` on an existing table is the false-positive
+    class the record deliberately excludes; it is additive here. A plain index
+    build accepted by the revision's entry in the gate acceptance record is
+    additive too.
     """
     violations = classify_ops(ops, revision)
     sql_texts, sql_by_line = _sql_texts(ops)
