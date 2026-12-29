@@ -396,7 +396,6 @@ def _publish_onboarding_failure_event(broker: Any, *, run_id: uuid.UUID, error_c
 
 
 def _operation_record_from_item(item: Any) -> Any | None:
-    """Build one ``OperationRecord`` from a persisted item, or ``None`` if invalid."""
     from farna.core.onboarding_jobs.idempotency import OperationRecord
 
     if not isinstance(item, Mapping):
@@ -410,7 +409,6 @@ def _operation_record_from_item(item: Any) -> Any | None:
 
 
 def _operation_records_from_output(output: Any) -> list[Any]:
-    """Extract valid operation records from one persisted output mapping."""
     if not isinstance(output, Mapping):
         return []
     raw_records = output.get("operation_records")
@@ -425,7 +423,6 @@ def _operation_records_from_output(output: Any) -> list[Any]:
 
 
 def _operation_records_from_blobs(blobs: Any) -> tuple[Any, ...]:
-    """Collect operation records from every output of a persisted run-blobs row."""
     outputs = getattr(blobs, "outputs", None)
     if not isinstance(outputs, Mapping):
         return ()

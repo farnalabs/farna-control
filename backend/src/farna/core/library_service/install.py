@@ -1433,7 +1433,6 @@ async def _persist_collection_row(
 
 
 def _extend_embedded_redactions(redacted_credentials: list[dict[str, Any]], workflow_content: Any) -> None:
-    """Merge a workflow bundle's embedded credential-redaction record."""
     embedded_redactions = workflow_content.get("redacted_credentials")
     if isinstance(embedded_redactions, list):
         redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))

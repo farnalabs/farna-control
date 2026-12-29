@@ -389,7 +389,6 @@ async def _environment_profile_issues(
     nodes: list[dict[str, Any]],
     owner_team_id: uuid.UUID | None,
 ) -> list[PreflightIssue]:
-    """Return the environment-profile resolution issue for *nodes*, if any."""
     if not _declares_environment_profile_bindings(nodes):
         return []
     try:

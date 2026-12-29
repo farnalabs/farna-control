@@ -319,7 +319,6 @@ def _usable_backend(backend: Any, pipeline_owner_team_id: uuid.UUID | None) -> b
 
 
 def _agent_id_from_graph(graph_json: Mapping[str, Any]) -> uuid.UUID | None:
-    """Return the first parseable agent UUID referenced by a graph node."""
     for node in graph_json.get("nodes", []) or []:
         if not isinstance(node, Mapping):
             continue
@@ -340,7 +339,6 @@ async def _declared_usable_backend_id(
     agent_id: uuid.UUID,
     pipeline_owner_team_id: uuid.UUID | None,
 ) -> uuid.UUID | None:
-    """Return the agent's declared backend id when that backend is usable."""
     agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.id == agent_id))).scalar_one_or_none()
     if agent is None or agent.model_backend_id is None:
         return None
@@ -607,7 +605,6 @@ def _pruned_dirnames(dirnames: list[str]) -> list[str]:
 
 
 def _workspace_file_text(path: Path, relative: str) -> str | None:
-    """Read a workspace file's UTF-8 text, or ``None`` when it is excluded."""
     if path.is_symlink() or _sensitive_context_file(relative):
         return None
     if path.stat().st_size > _MAX_CONTEXT_FILE_BYTES:
