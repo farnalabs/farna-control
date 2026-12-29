@@ -3388,6 +3388,7 @@ export default {
         "errorState": "Gate save failed. The check was saved successfully.",
         "retry": "Retry",
         "badgeWarn": "warn",
+        "badgeEscalate": "escalate",
         "badgeBlock": "block",
         "deleteAriaLabel": "Delete policy gate",
         "retryAriaLabel": "Retry saving policy gate",
