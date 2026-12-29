@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "e5454fd2a2f1e7f38efeb5aa08b786cb1145af7b",
+  "batch_head_sha": "6110b1fb1274e4a8dbf8602554b537e02c1c7807",
   "batch_id": "1798560572-2bf31cc1",
   "branch": "batch/1798560572-2bf31cc1",
   "checkpointed_at": "2026-12-29T16:09:45Z",
@@ -295,13 +295,7 @@
       ],
       "number": 4950,
       "title": "feat(FAR-3683): group runs list by pipeline with filters and summary"
-    }
-  ],
-  "options": {
-    "batch_size": 22,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3721-config-digest-port",
       "head_sha": "614c0fb34aaffc84f9144e12952132ab8bab4a5c",
@@ -314,7 +308,13 @@
       ],
       "number": 4951,
       "title": "fix(FAR-3721): exclude ambiguous host-port URL prefixes from the config digest"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 22,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "improve-arch-1798551995",
       "head_sha": "30544a7e2cd801ba17251a1edf4c4b085fc780e9",
@@ -355,6 +355,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T17:37:20Z",
+  "updated_at": "2026-12-29T17:42:11Z",
   "version": 1
 }
