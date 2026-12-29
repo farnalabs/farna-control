@@ -462,7 +462,7 @@ The reference-integrity guard test (`tests/architecture/test_feature_flag_refere
    chain), leaving prior rows immutable so rollback is a pointer swap to a prior
    snapshot. A snapshot also carries a `channel` column (`none` | `stable` |
    `canary`, CHECK-constrained in `db/models/pipeline_snapshot.py`), which the
-   explicit save-edit endpoint (`POST /{pipeline_id}/snapshots`,
+   explicit save-edit endpoint (`POST /api/v1/pipelines/{pipeline_id}/snapshots`,
    `save_edit_snapshot_endpoint`) tags from an optional `channel` field, so the
    channel is a tag only today. `TriggerEngine.resolve_snapshot_id_for_trigger`
    is a release-channel resolver hook (a trigger bound to `stable`/`canary`
@@ -474,8 +474,8 @@ The reference-integrity guard test (`tests/architecture/test_feature_flag_refere
    cron, polling, ongoing and agent_signal fire paths). Unpinned, cron and
    polling freeze the live graph at fire time, ongoing and agent_signal use the
    pipeline's newest existing snapshot (ongoing auto-creates one from the live
-   graph only when none exists), and the other run paths freeze the live graph
-   at run start; no fire path consults `channel`.
+   graph only when none exists), and the other trigger fire paths freeze the
+   live graph at run start; no fire path consults `channel`.
    `diff_snapshots` surfaces port-signature deltas + a deterministic downstream
    impact oracle (`compute_port_change_impact`), and a save-time check
    (`check_port_change_breaking`) flags port changes that would drop/alter data
