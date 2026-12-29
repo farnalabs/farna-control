@@ -200,6 +200,8 @@ class TestCollectOrgExport:
             "connector_instances",
             "model_backends",
             "scim_rejected_writes",
+            "directory_group_links",
+            "directory_check_runs",
             "exported_at",
         ):
             assert key in summary

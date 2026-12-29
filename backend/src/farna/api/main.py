@@ -59,6 +59,7 @@ from farna.api.routes.admin import router as admin_router
 from farna.api.routes.admin_assistant import router as admin_assistant_router
 from farna.api.routes.admin_capacity import router as admin_capacity_router
 from farna.api.routes.admin_dev_mode import router as admin_dev_mode_router
+from farna.api.routes.admin_directory_check import router as admin_directory_check_router
 from farna.api.routes.admin_email import router as admin_email_router
 from farna.api.routes.admin_evidence_retention import router as admin_evidence_retention_router
 from farna.api.routes.admin_feature_flags import router as admin_feature_flags_router
@@ -1578,6 +1579,7 @@ app.add_middleware(
 app.include_router(health_router)
 app.include_router(admin_router)
 app.include_router(admin_scim_sync_router)
+app.include_router(admin_directory_check_router)
 app.include_router(admin_dev_mode_router)
 app.include_router(admin_email_router)
 app.include_router(admin_feature_flags_router)

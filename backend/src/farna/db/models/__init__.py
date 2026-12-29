@@ -49,6 +49,7 @@ from farna.db.models.continuous_improvement import (
 from farna.db.models.cost_component import CostComponent, CostComponentKind
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.detection_only_output import DetectionOnlyOutputRecord
+from farna.db.models.directory_check import DirectoryCheckRun, DirectoryConnection, DirectoryGroupLink
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.error_event import ErrorEvent
 from farna.db.models.error_forwarder_config import ErrorForwarderConfig
@@ -180,6 +181,9 @@ __all__ = [
     "CostComponentKind",
     "DeletedDefault",
     "DetectionOnlyOutputRecord",
+    "DirectoryCheckRun",
+    "DirectoryConnection",
+    "DirectoryGroupLink",
     "Dismissal",
     "EnvironmentProfile",
     "ErrorEvent",

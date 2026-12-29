@@ -299,6 +299,9 @@ PERMISSIONS: dict[str, str] = {
     # FAR-3656: rejected SCIM writes (list, and clear a possibly-out-of-sync warning)
     "scim_sync.list": "admin",
     "scim_sync.acknowledge": "admin",
+    # FAR-3735: report-only directory membership checks
+    "directory_check.read": "admin",
+    "directory_check.manage": "admin",
     "monitor_config.manage": "admin",
     "runtime_config.manage": "admin",
     "error_forwarder.manage": "admin",
