@@ -269,7 +269,7 @@ see the [`farna-control apply` GitHub Actions example](../../farna-control-apply
       (`backend/src/farna/cli/apply/models.py`,
       `backend/src/farna/cli/apply/pipeline_apply.py`,
       `backend/tests/unit/cli/test_apply_pipeline.py`)
-      <!-- behaviour: apply-18 | tests: backend/tests/unit/cli/test_apply_pipeline.py -->
+      <!-- behaviour: apply-18 | tests: backend/tests/unit/cli/test_apply_pipeline.py::test_managed_view_defaults_to_fail_and_one, backend/tests/unit/cli/test_apply_pipeline.py::test_invalid_policy_and_limit_are_rejected, backend/tests/unit/cli/test_apply_pipeline.py::test_requeue_policy_is_sent_and_converges, backend/tests/unit/cli/test_apply_pipeline.py::test_omitted_policy_sends_defaults_and_converges -->
 - [x] Per-pipeline lost-run requeue limit (FAR-1626): `farna-control apply`
       declares `lost_run_requeue_limit` as a whole number from 1 to 5
       (default 1; only meaningful when `lost_run_policy` is `requeue`).
@@ -279,7 +279,7 @@ see the [`farna-control apply` GitHub Actions example](../../farna-control-apply
       (`backend/src/farna/cli/apply/models.py`,
       `backend/src/farna/cli/apply/pipeline_apply.py`,
       `backend/tests/unit/cli/test_apply_pipeline.py`)
-      <!-- behaviour: apply-19 | tests: backend/tests/unit/cli/test_apply_pipeline.py -->
+      <!-- behaviour: apply-19 | tests: backend/tests/unit/cli/test_apply_pipeline.py::test_managed_view_defaults_to_fail_and_one, backend/tests/unit/cli/test_apply_pipeline.py::test_invalid_policy_and_limit_are_rejected, backend/tests/unit/cli/test_apply_pipeline.py::test_requeue_policy_is_sent_and_converges, backend/tests/unit/cli/test_apply_pipeline.py::test_omitted_policy_sends_defaults_and_converges -->
 
 ## Known Gaps
 
