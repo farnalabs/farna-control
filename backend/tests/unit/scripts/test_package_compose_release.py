@@ -215,7 +215,7 @@ def test_quickstart_executor_rollback_override_renders_valid_compose_yaml(tmp_pa
     if bash is not None:
         override = tmp_path / "override.yml"
         script = f"previous=v0.3.0\noverride={override.as_posix()}\n{override_line}\n"
-        result = subprocess.run([bash, "-lc", script], cwd=tmp_path, capture_output=True, text=True, check=False)  # noqa: S603 - resolved bash path
+        result = subprocess.run([bash, "-lc", script], cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - resolved bash path
         assert result.returncode == 0, result.stderr
         override_text = override.read_text(encoding="utf-8")
     else:
