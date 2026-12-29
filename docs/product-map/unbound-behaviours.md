@@ -968,7 +968,7 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_pipeline_snapshot_gating.py
 - `snapshot-versioning-12` - Snapshots carry FAR-402 P6 live-edit history + release-channel tagging:
   - refs: backend/tests/unit/api/test_pipeline_snapshot_gating.py
-- `snapshot-versioning-13` - A trigger bound to a routable channel (`stable`/`canary` in its
+- `snapshot-versioning-13` - Release channels are a snapshot tag plus an unwired resolver hook
   - refs: backend/tests/unit/db/crud/test_snapshot_versioning_far402.py
 - `support-diagnostics-03` - `farna-control support` builds the redacted bundle and prints the
   - refs: backend/tests/unit/cli/test_support_command.py
