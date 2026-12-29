@@ -109,6 +109,7 @@ _INSTALLED_PACKAGES = ("typescript", "vitest", "eslint")
 _PACKAGE_JSON: Final[str] = "package.json"
 _WINDOWS_SHIM_SUFFIXES: Final[frozenset[str]] = frozenset({".cmd", ".bat"})
 _CMD_EXE: Final[str] = "cmd.exe"
+_VERSION_FLAG: Final[str] = "--version"
 
 
 class StackProofError(RuntimeError):
@@ -319,7 +320,7 @@ def _resolve_pnpm(workdir: Path, pinned_version: str, timeout_seconds: int) -> t
     if on_path is not None:
         try:
             probe: subprocess.CompletedProcess[str] | None = _run_command(
-                ["pnpm", "--version"],
+                ["pnpm", _VERSION_FLAG],
                 cwd=workdir,
                 env=base_env,
                 timeout_seconds=smaller_timeout,
@@ -344,7 +345,7 @@ def _resolve_pnpm(workdir: Path, pinned_version: str, timeout_seconds: int) -> t
     bin_dir = tools_root / "node_modules" / ".bin"
     env = dict(base_env)
     env["PATH"] = f"{bin_dir}{os.pathsep}{base_env.get('PATH', '')}"
-    probe = _run_command(["pnpm", "--version"], cwd=workdir, env=env, timeout_seconds=smaller_timeout)
+    probe = _run_command(["pnpm", _VERSION_FLAG], cwd=workdir, env=env, timeout_seconds=smaller_timeout)
     if probe.returncode != 0 or _normalised_output(probe.stdout).splitlines()[-1:] != [pinned_version]:
         raise StackProofError(f"bootstrapped pnpm did not report the pinned version {pinned_version}")
     return env, _observed("toolchain.pnpm.resolution", f"pnpm {pinned_version} installed into the isolated proof workspace with npm")
@@ -484,9 +485,9 @@ def run_typescript_stack_proof(
             env=env,
             timeout_seconds=timeout_seconds,
         )
-        node_version = _version_output(["node", "--version"], cwd=workdir, env=env, timeout_seconds=min(timeout_seconds, SMALL_TIMEOUT_SECONDS), label="node")
+        node_version = _version_output(["node", _VERSION_FLAG], cwd=workdir, env=env, timeout_seconds=min(timeout_seconds, SMALL_TIMEOUT_SECONDS), label="node")
         node_major = _parse_node_major(node_version)
-        pnpm_version = _version_output(["pnpm", "--version"], cwd=workdir, env=env, timeout_seconds=min(timeout_seconds, SMALL_TIMEOUT_SECONDS), label="pnpm")
+        pnpm_version = _version_output(["pnpm", _VERSION_FLAG], cwd=workdir, env=env, timeout_seconds=min(timeout_seconds, SMALL_TIMEOUT_SECONDS), label="pnpm")
         installed_versions = {package: _read_package_version(workdir, package) for package in _INSTALLED_PACKAGES}
         typecheck = _run_command(["pnpm", "exec", "tsc6", "--noEmit"], cwd=workdir, env=env, timeout_seconds=timeout_seconds)
         typecheck_output = _normalised_output(typecheck.stderr) or _normalised_output(typecheck.stdout)
@@ -833,7 +834,7 @@ def _probe_tool_version(argv: Sequence[str], *, timeout_seconds: int = 10) -> tu
 
 def _pnpm_probe_failure(pnpm: str, pinned_pnpm: str) -> str | None:
     """Return why the resolved pnpm is unusable, or None when it matches the pin."""
-    probed, failure = _probe_tool_version([pnpm, "--version"])
+    probed, failure = _probe_tool_version([pnpm, _VERSION_FLAG])
     if probed is None:
         return f"pnpm --version {failure}"
     reported_lines = _normalised_output(probed.stdout).splitlines()
@@ -845,7 +846,7 @@ def _pnpm_probe_failure(pnpm: str, pinned_pnpm: str) -> str | None:
 
 def _npm_probe_failure(npm: str) -> str | None:
     """Return why the resolved npm is unusable, or None when it launches."""
-    probed, failure = _probe_tool_version([npm, "--version"])
+    probed, failure = _probe_tool_version([npm, _VERSION_FLAG])
     if probed is not None:
         return None
     return f"npm --version {failure}"
@@ -885,7 +886,7 @@ def live_toolchain_unavailable_reason() -> str | None:
     node = shutil.which("node")
     if node is None:
         return "node is not on PATH"
-    completed, node_failure = _probe_tool_version([node, "--version"])
+    completed, node_failure = _probe_tool_version([node, _VERSION_FLAG])
     if completed is None:
         return f"node --version {node_failure}"
     try:
