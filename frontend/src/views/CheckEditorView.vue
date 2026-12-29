@@ -672,6 +672,16 @@
                     <label class="flex items-center gap-2 text-sm">
                       <input
                         type="radio"
+                        value="escalate"
+                        v-model="policyGate.action"
+                        data-testid="policy-gate-action-escalate"
+                        class="accent-primary"
+                      />
+                      <span>{{ $t('views.CheckEditorView.policyGate.actionEscalateLabel') }}</span>
+                    </label>
+                    <label class="flex items-center gap-2 text-sm">
+                      <input
+                        type="radio"
                         value="block"
                         v-model="policyGate.action"
                         data-testid="policy-gate-action-block"
@@ -682,12 +692,9 @@
                   </div>
 
                    <p class="text-xs text-muted-foreground">
-                     {{ policyGate.action === 'block'
-                       ? $t('views.CheckEditorView.policyGate.actionBlockDescription')
-                       : $t('views.CheckEditorView.policyGate.actionWarnDescription')
-                     }}
+                     {{ $t(`views.CheckEditorView.policyGate.${policyGateDescriptionKey}`) }}
                    </p>
-                   <div v-if="policyGate.exists && gateSnapshot.action === 'block' && policyGate.action === 'warn'" class="space-y-1">
+                   <div v-if="isGateWeakening" class="space-y-1">
                      <label for="policy-gate-reason" class="mb-1 block text-xs font-medium">{{ $t('common.reason') }}</label>
                      <Input
                        id="policy-gate-reason"
@@ -696,7 +703,9 @@
                        required
                        data-testid="policy-gate-reason"
                        class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                       :placeholder="$t('views.CheckEditorView.policyGate.weakenReasonPlaceholder')"
+                       :placeholder="policyGate.action === 'escalate'
+                         ? $t('views.CheckEditorView.policyGate.weakenReasonEscalatePlaceholder')
+                         : $t('views.CheckEditorView.policyGate.weakenReasonPlaceholder')"
                      />
                    </div>
 
@@ -738,6 +747,9 @@
                         {{ $t('views.CheckEditorView.policyGate.toggleDisableConfirm') }}
                         <template v-if="policyGate.action === 'block'">
                           {{ $t('views.CheckEditorView.policyGate.toggleDisableBlockWarning') }}
+                        </template>
+                        <template v-else-if="policyGate.action === 'escalate'">
+                          {{ $t('views.CheckEditorView.policyGate.toggleDisableEscalateWarning') }}
                         </template>
                       </span>
                       <Button
@@ -797,6 +809,9 @@
                             {{ $t('views.CheckEditorView.policyGate.deleteConfirm') }}
                             <template v-if="policyGate.action === 'block'">
                               {{ $t('views.CheckEditorView.policyGate.deleteConfirmBlockWarning') }}
+                            </template>
+                            <template v-else-if="policyGate.action === 'escalate'">
+                              {{ $t('views.CheckEditorView.policyGate.deleteConfirmEscalateWarning') }}
                             </template>
                           </span>
                           <Button
@@ -1136,8 +1151,8 @@ const dirtyConfirmProceedBtnRef = ref<ButtonInstance | null>(null)
 // Policy Gate state, the two-phase save's gate half, the confirm strips, the
 // operator toggle, the retry path and the list badges (§3.2/§3.3/§6.1, CO-5).
 const {
+  isGateWeakening,
   policyGate,
-  gateSnapshot,
   gateError,
   gatePendingCheckId,
   gateDeleteConfirming,
@@ -1174,6 +1189,12 @@ const {
 // The toggle half is driven directly by the component instance in the
 // policy-gate spec (F9), so `doToggleGate` is exposed for it.
 defineExpose({ doToggleGate })
+
+const policyGateDescriptionKey = computed(() => {
+  if (policyGate.action === 'block') return 'actionBlockDescription'
+  if (policyGate.action === 'escalate') return 'actionEscalateDescription'
+  return 'actionWarnDescription'
+})
 
 const isTyped = computed(() => form.check_type === 'model_judge')
 
