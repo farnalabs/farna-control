@@ -450,6 +450,16 @@ def test_check_requirements_names_missing_connections_and_environment_profile() 
             "first_run.reference_stack.execution_environment_not_ready",
         ),
     ],
+    ids=[
+        "tracker-team-private",
+        "tracker-capability-missing",
+        "source-host-team-private",
+        "source-host-capability-missing",
+        "model-routing-missing",
+        "environment-profile-team-private",
+        "environment-not-ready-no-reason",
+        "environment-not-ready-with-reason",
+    ],
 )
 def test_check_requirements_names_every_refusal_branch(overrides: dict[str, Any], expected_code: str) -> None:
     with pytest.raises(ReferenceStackRunRefusedError) as excinfo:
