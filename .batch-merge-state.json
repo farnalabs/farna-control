@@ -487,8 +487,26 @@
     ],
     "run_id": 52527740891
   },
+  "repair_retries": {
+    "52527740891::job:Validation: backend unit (shard 1/6)": {
+      "agent_returncode": 124,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "f detection.type == \\\"regex\\\":\\n27:    dump_config_set,\\n118:def _pin(snapshot_yaml: str, *, applied_hash: str | None) -> GuardrailPin:\\n122:        serialized_snapshot=snapshot_yaml,\\n137:    def test_yaml_parses_all_fields(self) -> None:\\n170:        dumped = dump_config_set(config_set)\\n286:        serialized_snapshot=dump_config_set(config_set),\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-c0taeg0s/repo/backend && grep -n \\\"def dump_config_set\\\" -A 30 src/farna/core/guardrails/config.py; grep -n \\\"dump_config_set\\\\|== _BASE_YAML\\\\|yaml\\\" tests/unit/test_guardrail_config_autonomy_policy.py | head -30\",\"time\":{\"start\":1798553914745,\"end\":1798553914766}},\"id\":\"prt_2c22acc02001AcbPLBCFyuAcub\",\"sessionID\":\"ses_d3df07b0cffenaTrtGO23sE11J\",\"messageID\":\"msg_2c22a9c60001gvhER0ynRwrJls\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798553914843,\"sessionID\":\"ses_d3df07b0cffenaTrtGO23sE11J\",\"part\":{\"id\":\"prt_2c22acdab001GpSSNlHeKPC2Bk\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2c22a9c60001gvhER0ynRwrJls\",\"sessionID\":\"ses_d3df07b0cffenaTrtGO23sE11J\",\"type\":\"step-finish\",\"tokens\":{\"total\":346636,\"input\":1090,\"output\":114,\"reasoning\":88,\"cache\":{\"write\":0,\"read\":345344}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend unit (shard 1/6)",
+      "last_failure_at": "2026-12-29T14:18:36Z",
+      "last_reason": "repair_failed_agent_timeout",
+      "run_id": 52527740891,
+      "timed_out": true,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52527740891,
-  "updated_at": "2026-12-29T13:48:34Z",
+  "updated_at": "2026-12-29T14:18:36Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4953,
   "version": 1
