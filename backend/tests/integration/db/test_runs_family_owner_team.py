@@ -553,3 +553,29 @@ def test_0407_marks_children_of_legacy_runs_only(pre_change_db) -> None:
                 assert migration._backfill_table(conn, table) == 0, table
     finally:
         engine.dispose()
+
+
+_DOWNGRADE_TARGET = "0406_break_glass_function_ownership"
+
+
+def test_0407_downgrade_drops_the_child_marker_columns(pre_change_db) -> None:
+    sync_url, _config = pre_change_db
+    engine = sa.create_engine(sync_url)
+    try:
+        seed = _seed(engine)
+        for name in ("broken", "org_then_team", "org_level"):
+            _seed_child_rows(engine, seed.org, seed.runs[name])
+
+        command.upgrade(_alembic_config(sync_url), _CHILD_MARKER_HEAD)
+        engine.dispose()
+        engine = sa.create_engine(sync_url)
+        for table in _CHILD_MARKER_TABLES:
+            assert "owner_unresolved" in _column_names(engine, table), table
+
+        command.downgrade(_alembic_config(sync_url), _DOWNGRADE_TARGET)
+        engine.dispose()
+        engine = sa.create_engine(sync_url)
+        for table in _CHILD_MARKER_TABLES:
+            assert "owner_unresolved" not in _column_names(engine, table), table
+    finally:
+        engine.dispose()

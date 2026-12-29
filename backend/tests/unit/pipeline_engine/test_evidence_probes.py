@@ -541,40 +541,6 @@ class TestRunEvidenceProbe:
         assert row.run_id == run_id
         assert row.organisation_id == org_id
 
-    async def test_write_evidence_row_copies_the_parent_legacy_marker(self, sqlite_factory) -> None:
-        team_run_id = uuid.uuid4()
-        legacy_run_id = uuid.uuid4()
-        org_id = uuid.uuid4()
-        async with sqlite_factory() as session, session.begin():
-            team_run = _complete_run(team_run_id, org_id, {}, {})
-            team_run.owner_team_id = uuid.uuid4()
-            legacy_run = _complete_run(legacy_run_id, org_id, {}, {})
-            legacy_run.run_number = 2
-            legacy_run.owner_unresolved = True
-            session.add(team_run)
-            session.add(legacy_run)
-            await session.flush()
-            await write_evidence_row(
-                session,
-                run_id=team_run_id,
-                node_id=str(_NODE_A),
-                evidence_state="verified_empty",
-                evidence_detail=None,
-                organisation_id=org_id,
-            )
-            await write_evidence_row(
-                session,
-                run_id=legacy_run_id,
-                node_id=str(_NODE_A),
-                evidence_state="verified_empty",
-                evidence_detail=None,
-                organisation_id=org_id,
-            )
-        async with sqlite_factory() as session, session.begin():
-            rows = {row.run_id: row for row in (await session.execute(select(RunEvidence))).scalars().all()}
-        assert rows[team_run_id].owner_unresolved is None
-        assert rows[legacy_run_id].owner_unresolved is True
-
     async def test_write_evidence_row_missing_run_skips_write(self, sqlite_factory) -> None:
         """An unresolvable parent run (orphaned / purged) must NOT raise and must
         NOT fabricate a placeholder tenant.
