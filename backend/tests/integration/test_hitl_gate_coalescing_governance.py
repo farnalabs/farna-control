@@ -20,9 +20,10 @@ from farna.core.hitl_manager import HITLManager
 from farna.core.hitl_manager.gate_coalescing import evaluate_gate_coalescing
 from farna.core.hitl_manager.revision import revision_for_snapshot
 from farna.core.pipeline_engine.node_hitl import ApprovalRevisionStaleError, _validate_approved_revision
+from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.run import COALESCE_KEY_FIELD
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 from tests.integration.test_org_sandbox_capacity import _seed_org_account, _seed_pipeline
 
 pytestmark = [
@@ -223,3 +224,80 @@ async def test_resume_is_stale_after_a_governance_change(
             factory,
             org_id,
         )
+
+
+async def _seed_mintable_pipeline(
+    db_engine: AsyncEngine,
+    label: str,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    org_id, account_id = await _seed_org_account(db_engine, label, cap=None)
+    pipeline_id = await _seed_pipeline(db_engine, org_id, f"Pipe{label}", account_id)
+    agent_id = uuid.uuid4()
+    node_id = uuid.uuid4()
+    graph = [
+        {
+            "id": str(node_id),
+            "node_type": "agent",
+            "position": {"x": 0, "y": 0},
+            "agent_id": str(agent_id),
+        }
+    ]
+    guardrail_check_id = uuid.uuid4()
+    gate_check_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, "
+                "prompt_always_visible, prompt_version_history, connector_type_refs, "
+                "required_environment_capabilities, retry_policy, kind) "
+                "VALUES (:id, :oid, :aid, :name, 'legacy agent prompt', true, false, '[]'::jsonb, "
+                "'[]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'inline_llm')"
+            ),
+            {"id": str(agent_id), "oid": str(org_id), "aid": str(account_id), "name": f"Agent {agent_id.hex[:6]}"},
+        )
+        await conn.execute(
+            text("UPDATE pipelines SET graph_nodes_json = CAST(:graph AS json) WHERE id = :pid"),
+            {"graph": json.dumps(graph), "pid": str(pipeline_id)},
+        )
+        await conn.execute(
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, CAST(:nid AS uuid), 'guardrail-check', 'guardrail', '{}'::jsonb, :aid)"),
+            {"id": str(guardrail_check_id), "oid": str(org_id), "pid": str(pipeline_id), "nid": str(node_id), "aid": str(account_id)},
+        )
+        await conn.execute(
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, CAST(:nid AS uuid), 'gate-check', 'regex', '{}'::jsonb, :aid)"),
+            {"id": str(gate_check_id), "oid": str(org_id), "pid": str(pipeline_id), "nid": str(node_id), "aid": str(account_id)},
+        )
+        await conn.execute(
+            text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, evaluation_mode, version, enabled, enabled_at) VALUES (:id, :oid, :eid, CAST(:nid AS uuid), 'block', 'human', 1, true, now())"),
+            {"id": str(uuid.uuid4()), "oid": str(org_id), "eid": str(gate_check_id), "nid": str(node_id)},
+        )
+    return org_id, account_id, pipeline_id
+
+
+async def _mint_snapshot(
+    db_engine: AsyncEngine,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+) -> PipelineSnapshot:
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_user_context(session, account_id, "admin")
+        snapshot = await create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=account_id)
+    assert snapshot is not None
+    return snapshot
+
+
+async def test_two_minted_snapshots_for_an_unchanged_pipeline_share_a_revision(
+    db_engine: AsyncEngine,
+) -> None:
+    org_id, account_id, pipeline_id = await _seed_mintable_pipeline(db_engine, "MintedRevisionOrg")
+    first = await _mint_snapshot(db_engine, org_id, account_id, pipeline_id)
+    second = await _mint_snapshot(db_engine, org_id, account_id, pipeline_id)
+    assert first.id != second.id
+    assert first.snapshot_version != second.snapshot_version
+    assert first.guardrail_pins_json
+    assert first.policy_gate_pins_json
+    assert first.prompt_pins_json
+    assert revision_for_snapshot("a" * 64, first) == revision_for_snapshot("a" * 64, second)

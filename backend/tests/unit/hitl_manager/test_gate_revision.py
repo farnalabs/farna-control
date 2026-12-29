@@ -8,6 +8,8 @@ import pytest
 
 from farna.core.hitl_manager.revision import (
     GOVERNANCE_SNAPSHOT_FIELDS,
+    NON_GOVERNANCE_SNAPSHOT_FIELDS,
+    SET_LIKE_SNAPSHOT_FIELDS,
     compute_gate_revision,
     revision_for_snapshot,
     snapshot_governance_fingerprint,
@@ -180,3 +182,68 @@ def test_revision_for_snapshot_binds_input_hash_and_governance() -> None:
 
 def test_revision_for_missing_snapshot_is_none() -> None:
     assert revision_for_snapshot(INPUT_HASH, None) is None
+
+
+_SET_LIKE_ENTRIES: dict[str, list[dict[str, object]]] = {
+    "guardrail_pins_json": [
+        {"guardrail_id": "g1", "version": 1},
+        {"guardrail_id": "g2", "version": 2},
+    ],
+    "policy_gate_pins_json": [
+        {"policy_gate_id": "p1", "check_id": "c1", "action": "block", "node_id": "n1", "evaluation_mode": "human"},
+        {"policy_gate_id": "p2", "check_id": "c2", "action": "warn", "node_id": "n2", "evaluation_mode": "automatic"},
+    ],
+    "schema_pins_json": [
+        {"schema_id": "s1", "version": "1", "abstract_name": "Input"},
+        {"schema_id": "s2", "version": "2", "abstract_name": "Output"},
+    ],
+    "prompt_pins_json": [
+        {"agent_id": "a1", "prompt_version_hash": "h1", "prompt_version_at": "2026-01-01T00:00:00+00:00"},
+        {"agent_id": "a2", "prompt_version_hash": "h2", "prompt_version_at": "2026-02-01T00:00:00+00:00"},
+    ],
+    "model_backend_pins_json": [
+        {"agent_id": "a1", "model_backend_id": "b1", "model_id": "m1"},
+        {"agent_id": "a2", "model_backend_id": "b2", "model_id": "m2"},
+    ],
+    "connector_bindings_json": [
+        {"node_id": "n1", "connector_instance_id": "c1", "connector_type": "github", "instance_name": "Primary"},
+        {"node_id": "n2", "connector_instance_id": "c2", "connector_type": "jira", "instance_name": "Secondary"},
+    ],
+}
+
+
+@pytest.mark.parametrize("field", sorted(SET_LIKE_SNAPSHOT_FIELDS))
+def test_shuffling_a_set_like_pin_list_does_not_change_the_fingerprint(field: str) -> None:
+    entries = _SET_LIKE_ENTRIES[field]
+    forwards = _snapshot(**{field: list(entries)})
+    reversed_entries = list(reversed(entries))
+    backwards = _snapshot(**{field: reversed_entries})
+    assert getattr(forwards, field) != getattr(backwards, field)
+    assert snapshot_governance_fingerprint(forwards) == snapshot_governance_fingerprint(backwards)
+
+
+def test_prompt_version_at_metadata_does_not_change_the_fingerprint() -> None:
+    base = {
+        "agent_id": "a1",
+        "prompt_version_hash": "h1",
+        "prompt_version_at": "2026-01-01T00:00:00+00:00",
+    }
+    touched = {**base, "prompt_version_at": "2026-12-31T00:00:00+00:00"}
+    assert snapshot_governance_fingerprint(_snapshot(prompt_pins_json=[base])) == snapshot_governance_fingerprint(_snapshot(prompt_pins_json=[touched]))
+    changed = {**base, "prompt_version_hash": "h2"}
+    assert snapshot_governance_fingerprint(_snapshot(prompt_pins_json=[base])) != snapshot_governance_fingerprint(_snapshot(prompt_pins_json=[changed]))
+
+
+def test_connector_instance_name_metadata_does_not_change_the_fingerprint() -> None:
+    base = {"node_id": "n1", "connector_instance_id": "c1", "connector_type": "github", "instance_name": "Primary"}
+    renamed = {**base, "instance_name": "Renamed"}
+    assert snapshot_governance_fingerprint(_snapshot(connector_bindings_json=[base])) == snapshot_governance_fingerprint(_snapshot(connector_bindings_json=[renamed]))
+    rebound = {**base, "connector_instance_id": "c2"}
+    assert snapshot_governance_fingerprint(_snapshot(connector_bindings_json=[base])) != snapshot_governance_fingerprint(_snapshot(connector_bindings_json=[rebound]))
+
+
+def test_governance_and_non_governance_fields_partition_the_snapshot_model() -> None:
+    model_columns = {column.name for column in PipelineSnapshot.__table__.columns}
+    assert set(GOVERNANCE_SNAPSHOT_FIELDS) & NON_GOVERNANCE_SNAPSHOT_FIELDS == frozenset()
+    assert set(GOVERNANCE_SNAPSHOT_FIELDS) | NON_GOVERNANCE_SNAPSHOT_FIELDS == model_columns
+    assert set(GOVERNANCE_SNAPSHOT_FIELDS) >= SET_LIKE_SNAPSHOT_FIELDS
