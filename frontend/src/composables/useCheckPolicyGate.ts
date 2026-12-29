@@ -224,7 +224,7 @@ export function useCheckPolicyGate({
   // (§3.3): the check half reports its own success even when the gate half fails,
   // and the form is NOT reset so the retry stays available.
   async function persistPolicyGateIfModified(savedCheckId: string): Promise<boolean> {
-    const gateModified = policyGate.action !== gateSnapshot.action || !policyGate.exists || (isGateWeakening.value && policyGate.reason.trim().length > 0)
+    const gateModified = policyGate.action !== gateSnapshot.action || !policyGate.exists
     if (!gateModified) return true
     try {
       if (policyGate.exists && policyGate.id) return await updatePolicyGate(savedCheckId)

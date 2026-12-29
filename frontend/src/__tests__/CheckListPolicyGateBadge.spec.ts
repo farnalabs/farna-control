@@ -88,6 +88,17 @@ describe('CheckList policy-gate badge', () => {
     expect(badges[1].classes()).not.toContain('bg-destructive/10')
   })
 
+  it('falls back to the warn presentation for an unknown action', () => {
+    const wrapper = mountList({ 'check-warn': 'unexpected-action' })
+
+    const badges = wrapper.findAll('[data-testid="policy-gate-badge"]')
+    expect(badges).toHaveLength(1)
+    expect(badges[0].text()).toBe('warn')
+    expect(badges[0].classes()).toContain('bg-warning/10')
+    expect(badges[0].classes()).not.toContain('bg-primary/10')
+    expect(badges[0].classes()).not.toContain('bg-destructive/10')
+  })
+
   it('renders no badge for a check without a gate', () => {
     const wrapper = mountList({ 'check-warn': 'warn' })
 
