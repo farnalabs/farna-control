@@ -275,6 +275,7 @@ def test_split_command_segments_top_level_separators():
     assert split_command_segments('git commit -m "a && b; c"') == ['git commit -m "a && b; c"']
     assert split_command_segments("echo 'a || b'") == ["echo 'a || b'"]
     assert split_command_segments("echo `a && b`") == ["echo `a && b`"]
+    assert split_command_segments("a &&") == ["a"]
     assert not split_command_segments("   ")
 
 
@@ -1312,6 +1313,37 @@ async def test_load_guardrails_returns_empty_when_no_factory():
 async def test_load_guardrails_returns_empty_when_invalid_ids():
     result = await li.load_loop_intercept_guardrails(MagicMock(), org_id="bad", pipeline_id="bad")
     assert result == []
+
+
+async def test_load_guardrails_filters_to_loop_point_and_returns_definitions():
+    from unittest.mock import AsyncMock
+
+    class _Tx:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        def begin(self):
+            return _Tx()
+
+    loop_def = _guardrail(name="loop-rule", interception_point="loop")
+    input_def = _guardrail(name="input-rule", interception_point="input")
+    with (
+        patch("farna.db.rls.set_rls_org", AsyncMock()),
+        patch("farna.db.crud.guardrail_config.load_pipeline_guardrail_rows", AsyncMock(return_value=[object(), object()])),
+        patch("farna.core.guardrails.to_engine_definition", side_effect=[loop_def, input_def]),
+    ):
+        defs = await li.load_loop_intercept_guardrails(_Session, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
+    assert [d.name for d in defs] == ["loop-rule"]
 
 
 async def test_load_guardrails_returns_empty_on_exception():

@@ -362,3 +362,23 @@ async def test_out_of_scope_redact_guardrail_does_not_apply_policy():
     outcome, _ = await run_loop_interception(CheckEngine(), [rule], event, config=_cfg())
     assert outcome.action == "pass"
     assert outcome.guardrail_outcomes[0].outcome is GuardrailEventOutcome.OUT_OF_SCOPE
+
+
+async def test_multiple_errored_guardrails_keep_first_reason(monkeypatch):
+    async def _timeout(_engine, _payload, _check_def, _timeout_seconds):
+        raise TimeoutError
+
+    monkeypatch.setattr(li, "_detect_one_bounded", _timeout)
+    first = _rule(name="first", selector={"kind": "command"})
+    second = _rule(name="second", selector={"kind": "command"})
+    event = _event("bash", {"command": "git push origin main"})
+    outcome, _ = await run_loop_interception(CheckEngine(), [first, second], event, config=_cfg())
+    assert outcome.bridge_failed is True
+    assert [record.outcome for record in outcome.guardrail_outcomes] == [
+        GuardrailEventOutcome.ERRORED,
+        GuardrailEventOutcome.ERRORED,
+    ]
+    summary = outcome.guardrail_summary
+    assert summary is not None
+    assert summary.errored == 2
+    assert summary.evaluated + summary.errored + summary.skipped == summary.bound
