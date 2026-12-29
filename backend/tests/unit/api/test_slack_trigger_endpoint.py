@@ -1171,3 +1171,45 @@ async def test_create_slack_snapshot_maps_environment_profile_binding_error_to_4
 
     assert exc_info.value.status_code == 422
     assert "node_environment_profile_invalid" in exc_info.value.detail
+
+
+def test_app_mention_snapshot_mismatch_returns_409_and_records_validation_failed(client: TestClient) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    body = _event_body()
+    ts = str(int(time.time()))
+    with (
+        patch("farna.api.routes.slack.handle_app_mention", new_callable=AsyncMock) as m,
+        patch("farna.api.routes.slack._record_refused_delivery", new_callable=AsyncMock) as record,
+        patch("farna.api.routes.slack.set_rls_org"),
+        patch("farna.db.crud.pipeline_snapshot._dedicated_lock_engine", return_value=_lock_engine_stub()),
+    ):
+        m.side_effect = SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/slack",
+            content=body,
+            headers={**_headers(ts, body), "Content-Type": "application/json"},
+        )
+
+    assert resp.status_code == 409, resp.text
+    assert "does not belong to this pipeline" in resp.json()["detail"]
+    record.assert_awaited_once()
+    assert record.await_args.kwargs["validation_result"] == "validation_failed"
+    assert record.await_args.kwargs["trigger_type"] == "slack_app_mention"
+    assert record.await_args.kwargs["raw_body"] == body
+
+
+async def test_record_slack_snapshot_mismatch_without_org_records_nothing() -> None:
+    from farna.api.routes.slack import _record_slack_snapshot_mismatch
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    with patch("farna.api.routes.slack._record_refused_delivery", new_callable=AsyncMock) as record:
+        await _record_slack_snapshot_mismatch(
+            SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4()),
+            trigger_id=_TRIGGER_ID,
+            org_id=None,
+            raw_body=b"{}",
+            raw_payload={},
+        )
+
+    record.assert_not_awaited()

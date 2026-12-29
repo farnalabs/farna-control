@@ -133,6 +133,8 @@ class JenkinsConnector(ConnectorBase):
     validate the job path extracted from a run id the same way.
     """
 
+    ci_redaction_profile = "jenkins"
+
     def __init__(self, username: str, token: str, base_url: str = "http://localhost:8080") -> None:
         self._username = username
         self._token = token
@@ -289,11 +291,13 @@ class JenkinsConnector(ConnectorBase):
                         f"Jenkins accepted the build for {job_name!r} but returned an unrecognised Location {location!r} — refusing to return an unusable run id",
                     )
                 run_id = f"{build_match.group(1)}/{build_match.group(2)}"
-            return CIRun(
-                id=run_id,
-                pipeline_id=job_name,
-                status=CIRunStatus.QUEUED,
-                url=location,
+            return self._redact_retrieved_run(
+                CIRun(
+                    id=run_id,
+                    pipeline_id=job_name,
+                    status=CIRunStatus.QUEUED,
+                    url=location,
+                ),
             )
 
     async def _queue_executable(
@@ -344,16 +348,18 @@ class JenkinsConnector(ConnectorBase):
                     # Still waiting in the queue: a NON-terminal status under
                     # the SAME consumable queue-form id, so the await loop
                     # keeps polling until the build is dispatched.
-                    return CIRun(
-                        id=run_id,
-                        pipeline_id=job_name,
-                        status=CIRunStatus.QUEUED,
-                        url=f"{self._base_url}/queue/item/{queue_id}",
+                    return self._redact_retrieved_run(
+                        CIRun(
+                            id=run_id,
+                            pipeline_id=job_name,
+                            status=CIRunStatus.QUEUED,
+                            url=f"{self._base_url}/queue/item/{queue_id}",
+                        ),
                     )
                 build_number = str(executable["number"])
             r = await client.get(f"/job/{job_name}/{build_number}/api/json")
             r.raise_for_status()
-            return self._parse_build(r.json(), job_name=job_name)
+            return self._redact_retrieved_run(self._parse_build(r.json(), job_name=job_name))
 
     async def get_run_logs(self, run_id: str, cursor: str | None = None) -> CIRunLog:
         queue_match = _QUEUE_RUN_ID_RE.match(run_id)
@@ -377,10 +383,11 @@ class JenkinsConnector(ConnectorBase):
             r.raise_for_status()
             text = r.text
             lines = text.splitlines()
+            redacted_lines = self._redact_retrieved_lines(lines)
             start = int(cursor) if cursor and cursor.isdigit() else 0
             return CIRunLog(
                 run_id=run_id,
-                lines=lines[start:],
+                lines=redacted_lines[start:],
                 next_cursor=str(len(lines)) if start < len(lines) else None,
             )
 
@@ -406,7 +413,7 @@ class JenkinsConnector(ConnectorBase):
             runs = [self._parse_build(b, job_name=job_name) for b in builds]
             if status:
                 runs = [r for r in runs if r.status == status]
-            return runs
+            return self._redact_retrieved_runs(runs)
 
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         match q.resource:
@@ -416,7 +423,7 @@ class JenkinsConnector(ConnectorBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "jobs")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "builds":
                 job_name = q.filters.get("job_name", "")
                 # Caller-controlled (Any-typed) filter interpolated into a
@@ -430,14 +437,14 @@ class JenkinsConnector(ConnectorBase):
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "builds")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case "nodes":
                 async with self._client() as client:
                     r = await client.get("/computer/api/json", params={"tree": "computer[displayName,offline]"})
                     r.raise_for_status()
                     data = r.json()
                     records = _safe_records(data, "computer")
-                    return ConnectorResult(records=records, total=len(records))
+                    return self._redact_retrieved_result(ConnectorResult(records=records, total=len(records)))
             case _:
                 raise ValueError(f"Unsupported query resource: {q.resource!r}")
 

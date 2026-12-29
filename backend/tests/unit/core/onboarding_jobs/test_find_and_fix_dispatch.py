@@ -2220,7 +2220,7 @@ async def test_executor_malformed_snapshot_policy_fails_with_teardown() -> None:
     assert executor._run_post_stream_and_teardown.await_count == 1
     kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert kwargs["final_status"] == "failed"
-    assert kwargs["error_code"] == "harness.executor_failed"
+    assert kwargs["error_code"] == "onboarding.policy_invalid"
     assert "onboarding_job must be an object" in kwargs["error_detail"]
 
 

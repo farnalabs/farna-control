@@ -32,8 +32,9 @@ from farna.api.constants import (
     MSG_FEATURE_NOT_AVAILABLE,
     MSG_INTERNAL_SERVER_ERROR,
     MSG_TRIGGER_NOT_FOUND,
+    RETRY_AFTER_HEADER,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     _get_engine,
@@ -66,7 +67,12 @@ from farna.core.audit_logger import append_audit_event
 from farna.core.dispatch import dispatch_run
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.error_tracking import ErrorIngestionService
-from farna.core.exceptions import PipelineNotRunnableError, SnapshotLockNotAvailableError, TriggersPausedError
+from farna.core.exceptions import (
+    PipelineNotRunnableError,
+    SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 from farna.core.library.branch_fixer import PushMode, PushModeError, extract_push_mode
 from farna.core.logging_config import org_id_var
 from farna.core.pipeline_engine.error_codes import is_check_blocked_code
@@ -134,7 +140,6 @@ _CODE_TRACKER_RECEIVE = "webhooks.receive_tracker_event"
 _GUARDRAIL_BLOCKED_DETAIL = "Delivery rejected: payload violates a bound guardrail (run created as check_failed for visibility)"
 
 _FARNA_TIMESTAMP_HEADER = "X-Farna-Control-Timestamp"
-_RETRY_AFTER_HEADER = "Retry-After"
 
 # Body-shape refusal shared by the generic webhook parse and the tracker parse.
 _MSG_BODY_MUST_BE_JSON_OBJECT = "Request body must be a JSON object"
@@ -504,6 +509,31 @@ async def _record_rejected_delivery(
             alert_provider=alert_provider,
         )
     return True
+
+
+async def _refuse_snapshot_mismatch(
+    exc: SnapshotPipelineMismatchError,
+    *,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID | None,
+    raw_body: bytes | None,
+    raw_payload: dict[str, Any] | None,
+    source_event_id: uuid.UUID | None = None,
+) -> NoReturn:
+    _log.warning("webhooks.snapshot_pipeline_mismatch trigger=%s pipeline=%s", trigger_id, exc.pipeline_id)
+    if org_id is not None:
+        await _record_refused_delivery(
+            trigger_id=trigger_id,
+            org_id=org_id,
+            trigger_type="webhook",
+            validation_result="validation_failed",
+            error_detail=str(exc),
+            payload_hash=sha256_hex(raw_body) if raw_body is not None else None,
+            source_event_id=source_event_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
+    raise snapshot_mismatch_http(exc) from None
 
 
 def _dispatch_or_ack(
@@ -1339,7 +1369,7 @@ async def _raise_receive_refusal(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Concurrent run limit of {exc.limit} reached",
-            headers={_RETRY_AFTER_HEADER: "5"},
+            headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
     if isinstance(exc, PipelineBackpressureError):
         # FAR-604: the pipeline's pending queue is over the depth/age
@@ -1425,7 +1455,7 @@ async def _raise_replay_refusal(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Concurrent run limit of {exc.limit} reached",
-            headers={_RETRY_AFTER_HEADER: "5"},
+            headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
     # FAR-1916: the pipeline's configured rate limit refused the replay. The
     # engine's in-transaction ``rate_limited`` write rolls back with the
@@ -1451,7 +1481,7 @@ async def _raise_replay_refusal(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail=str(exc),
-        headers={_RETRY_AFTER_HEADER: "5"},
+        headers={RETRY_AFTER_HEADER: "5"},
     ) from exc
 
 
@@ -1494,7 +1524,7 @@ async def _receive_busy_ack(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail="Pipeline busy — delivery not accepted; retry",
-        headers={_RETRY_AFTER_HEADER: "5"},
+        headers={RETRY_AFTER_HEADER: "5"},
     ) from None
 
 
@@ -1582,7 +1612,7 @@ async def _handle_replay_dispatch_failure(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail="Pipeline busy — delivery not accepted; retry",
-        headers={_RETRY_AFTER_HEADER: "5"},
+        headers={RETRY_AFTER_HEADER: "5"},
     ) from None
 
 
@@ -1600,6 +1630,15 @@ async def _raise_unexpected_delivery_error(
     source_event_id: uuid.UUID | None = None,
 ) -> NoReturn:
     """The shared tail of both routes' ladders (refs refusal, DB map, 500)."""
+    if isinstance(exc, SnapshotPipelineMismatchError):
+        await _refuse_snapshot_mismatch(
+            exc,
+            trigger_id=trigger_id,
+            org_id=state.org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            source_event_id=source_event_id,
+        )
     if isinstance(exc, WorkItemRefsRequiredHTTPError):
         # FAR-1916: a ``work_item_refs_required`` pipeline refused the
         # delivery. The engine's in-transaction ``required_refs_missing``
@@ -2057,6 +2096,8 @@ async def _handle_tracker_unexpected_error(
     ``WorkItemRefsRequiredHTTPError`` is an ``HTTPException`` subclass, so it is
     handled before the generic passthrough.
     """
+    if isinstance(exc, SnapshotPipelineMismatchError):
+        await _refuse_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
     if isinstance(exc, WorkItemRefsRequiredHTTPError):
         _log.info("webhooks.receive_tracker_event.required_refs_missing trigger=%s pipeline=%s", trigger_id, exc.pipeline_id)
         await _record_rejected_delivery(
@@ -2121,7 +2162,7 @@ async def _run_tracker_intake(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Tracker delivery refused (concurrency, backpressure or rate limit); retry later",
-            headers={_RETRY_AFTER_HEADER: "5"},
+            headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
     except PipelineNotRunnableError as exc:
         raise pipeline_not_runnable_http(exc) from None
@@ -2143,7 +2184,7 @@ async def _run_tracker_intake(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Pipeline busy - delivery not accepted; retry",
-            headers={_RETRY_AFTER_HEADER: "5"},
+            headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None

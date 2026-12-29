@@ -49,6 +49,31 @@ a multi-tenant or shared-deployment feature.
 - There is no SCIM admin UI. Provisioning is driven entirely by the identity
   provider.
 
+## Protected accounts
+
+SCIM does not take over accounts it should not control.
+
+| Request | Target account | Result |
+|---|---|---|
+| `POST /Users` | A system admin | `409` `uniqueness`, no change |
+| `POST /Users` | A local-password account that is not a member of the target organisation | `409` `uniqueness`, no change |
+| `PUT`, `PATCH`, `DELETE /Users/{id}` | A system admin | `403`, no change |
+
+The `409` is the same response as any other `userName` collision. Each refusal
+is recorded in the audit log with the reason `system_admin_protected` or
+`local_account_protected`. System admins who are members stay readable and can
+still be added to or removed from SCIM groups. This changes their team
+membership and can change their team role: a group replace (`PUT`) re-adds each
+member as `viewer`. A `PUT` or `PATCH` on a system admin returns `403` even when
+it would change nothing, so an identity provider may report a sync error for
+that user. To deprovision a system admin, remove the system admin grant first.
+
+Accepting an invite link cannot reactivate a system admin's deactivated
+membership.
+
+Accounts created by SCIM or SSO without a local password, existing members, and
+re-creating a user after `DELETE` work as before.
+
 ## Enabling the surface
 
 The router is mounted only when all of the following hold:
@@ -435,6 +460,51 @@ In plain terms:
     wired);
   - it can never serve more than the one configured organisation, and per-tenant
     tokens are not built.
+
+## Rejected changes and possibly wrong memberships
+
+SCIM is push only. If a create, update or delete fails, your identity provider
+may never send that change again, and a later successful sync does not prove it
+did. A person can then keep access that was removed in the directory.
+
+Farna Control records every `POST`, `PUT`, `PATCH` or `DELETE` on a User or
+Group that carried the valid SCIM token and was answered with an error. Org
+admins see the warning at the top of the Users
+page (`/admin/users`), or through
+`GET /api/v1/admin/scim/rejected-writes`. They also get an in-app notification
+whenever no earlier one of these is still unexpired and undismissed, so dismissing
+it means the next failure notifies again. To check a warning:
+
+1. Open the named user or group in your identity provider.
+2. Compare its members (or the user's status and groups) with Farna Control.
+3. Fix any difference, then mark the warning as checked. Only an admin clears it.
+
+Throttled requests, and requests refused because SCIM is not included in your
+plan, do not name each user or group. They raise one warning for the whole
+organisation, so check all memberships. After it is written, further such refusals
+are only written to the server log for a minute. If you mark that warning as
+checked within that minute, a refusal that follows can be missing from the list.
+
+**An empty list is not proof that you are in sync.** Nothing is recorded for:
+
+- a change your identity provider never sends;
+- a request stopped before it reaches Farna Control, by a proxy or an outage;
+- a request refused during shutdown, by a request timeout or by a size limit;
+- a connection the provider drops before Farna Control answers;
+- any failure while the database is unreachable or too slow to save the warning;
+- a request that fails authentication, including when
+  `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` is missing or invalid.
+
+No automatic resync method has been verified against a live identity provider.
+
+### What a warning stores
+
+A warning can hold personal data: the `userName` (often an email address),
+`externalId` and `displayName` from the request. It never holds the token or the
+request body. An open warning is kept until an admin checks it. A checked warning
+is deleted 90 days later. Warnings are included in the organisation data export
+and deleted with the organisation. Deactivating or deleting a user over SCIM does
+not remove them sooner.
 
 ## Non-goals
 

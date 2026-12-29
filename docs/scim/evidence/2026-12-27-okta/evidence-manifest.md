@@ -40,9 +40,9 @@ started 21:34 UTC).
 
 The two `400` responses were a server defect (FAR-3644), fixed by PR #4835.
 The recording is kept as observed; each of the two exchanges carries
-`current_expectation` and the CI replay asserts `200`. **A live Okta re-run
-against a build with the fix is pending.** The fix first reached production
-after this recording.
+`current_expectation` and the CI replay asserts `200`. The fix first reached
+production after this recording; the live re-run on
+[2026-12-28](../2026-12-28-okta/evidence-manifest.md) passed.
 
 ## Criteria
 
@@ -52,7 +52,7 @@ No criterion is passed.
 |---|---|---|
 | AC1 Okta full cycle | blocked | Create, update, deactivate and reactivate observed. Not observed: `ServiceProviderConfig`, `DELETE`, re-push after delete, provisioning log. The update was a `PUT`, not the `PATCH` the contract names. |
 | AC3 Filters | blocked | Only `userName eq` observed. |
-| AC4 PATCH | blocked | Path-less `replace` observed. The two failing shapes have not been re-run live. |
+| AC4 PATCH | blocked | Path-less `replace` observed. The two failing shapes passed on 2026-12-28. |
 | AC5 Lifecycle | blocked | Deactivate and reactivate observed. No delete. |
 | AC6 Media type and errors | blocked | `application/scim+json` and two SCIM error documents observed. No `401`, `404` or `409`. |
 | AC7 Discovery | blocked | Okta requested no discovery document. |

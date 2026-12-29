@@ -2093,3 +2093,55 @@ async def test_create_tracker_snapshot_maps_environment_profile_binding_error_to
         await _create_tracker_snapshot(AsyncMock(), uuid.uuid4())
     assert exc_info.value.status_code == 422
     assert "node_environment_profile_invalid" in exc_info.value.detail
+
+
+def test_receive_webhook_snapshot_mismatch_returns_409_and_records_validation_failed(client: TestClient) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    session = _make_mock_session()
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_db_session] = override_session
+    try:
+        with (
+            patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock) as m,
+            patch("farna.api.routes.webhooks._record_refused_delivery", new_callable=AsyncMock) as record,
+            patch("farna.api.routes.webhooks.set_rls_org"),
+        ):
+            m.side_effect = SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+            resp = client.post(
+                f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+                json={"event": "test"},
+                headers={"X-Farna-Control-Timestamp": "1700000000"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
+
+    assert resp.status_code == 409, resp.text
+    assert "does not belong to this pipeline" in resp.json()["detail"]
+    record.assert_awaited_once()
+    assert record.await_args.kwargs["validation_result"] == "validation_failed"
+    assert record.await_args.kwargs["source_event_id"] is None
+    assert record.await_args.kwargs["payload_hash"]
+
+
+async def test_refuse_snapshot_mismatch_without_org_records_nothing() -> None:
+    from farna.api.routes.webhooks import _refuse_snapshot_mismatch
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    with (
+        patch("farna.api.routes.webhooks._record_refused_delivery", new_callable=AsyncMock) as record,
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await _refuse_snapshot_mismatch(
+            SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4()),
+            trigger_id=_TRIGGER_ID,
+            org_id=None,
+            raw_body=None,
+            raw_payload=None,
+        )
+
+    assert excinfo.value.status_code == 409
+    record.assert_not_awaited()

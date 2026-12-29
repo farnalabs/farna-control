@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
-from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+    PipelineNotRunnableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 from farna.core.trigger_engine.agent_signal import _log_signal_event, fire_agent_signal
 from farna.db.settings_resolver import PAUSE_SKIP_REASON
 from farna.ports import UnboundSlotError
@@ -303,10 +308,12 @@ class TestFireAgentSignal:
         assert all(r["status"] == "fired" for r in results)
         assert mock_create_run.await_count == 2
 
+    @pytest.mark.parametrize("pinned", ["not-a-uuid", 42, ["x"]], ids=["text", "number", "list"])
     async def test_invalid_snapshot_id_skips_fire(
         self,
         mock_session: MagicMock,
         mock_create_run: AsyncMock,
+        pinned: object,
     ) -> None:
         """Trigger with an invalid snapshot_id is skipped and logged as poll_error."""
         org_id = uuid.uuid4()
@@ -315,7 +322,7 @@ class TestFireAgentSignal:
             org_id=org_id,
             source_pipeline_id=source_pipeline_id,
             source_node_id="my-node",
-            snapshot_id="not-a-uuid",
+            snapshot_id=pinned,
         )
         _setup_session(mock_session, [trigger])
 
@@ -333,6 +340,36 @@ class TestFireAgentSignal:
         mock_create_run.assert_not_called()
         assert any(getattr(c[0][0], "validation_result", None) == "poll_error" for c in mock_session.add.call_args_list)
 
+    async def test_pin_to_a_missing_snapshot_skips_fire(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        pinned = uuid.uuid4()
+        trigger = _make_trigger(
+            org_id=org_id,
+            source_pipeline_id=source_pipeline_id,
+            source_node_id="my-node",
+            snapshot_id=str(pinned),
+        )
+        _setup_session(mock_session, [trigger], snapshot_id=None)
+
+        results = await fire_agent_signal(
+            mock_session,
+            org_id=org_id,
+            source_run_id=uuid.uuid4(),
+            source_pipeline_id=source_pipeline_id,
+            completed_node_id="my-node",
+        )
+
+        assert [r["reason"] for r in results] == ["pinned_snapshot_missing"]
+        mock_create_run.assert_not_called()
+        event = mock_session.add.call_args[0][0]
+        assert event.validation_result == "no_pipeline"
+        assert str(pinned) in event.error_detail
+
     async def test_valid_snapshot_id_passed_to_create_run(
         self,
         mock_session: MagicMock,
@@ -348,7 +385,7 @@ class TestFireAgentSignal:
             source_node_id="my-node",
             snapshot_id=str(snapshot_id),
         )
-        _setup_session(mock_session, [trigger])
+        _setup_session(mock_session, [trigger], snapshot_id=snapshot_id)
 
         await fire_agent_signal(
             mock_session,
@@ -571,6 +608,60 @@ class TestFireAgentSignal:
         # catch-all's ``validation_failed`` event (there is no
         # validation_result vocabulary value for a lifecycle refusal).
         assert not mock_session.add.call_args_list
+
+    async def test_create_run_without_child_or_skip_raises(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        trigger = _make_trigger(org_id=org_id, source_pipeline_id=source_pipeline_id, source_node_id="my-node")
+        _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+
+        with (
+            patch(
+                "farna.core.trigger_engine.agent_signal._create_child_run_in_savepoint",
+                new=AsyncMock(return_value=(None, None)),
+            ),
+            pytest.raises(RuntimeError, match="child run creation failed with no skip result"),
+        ):
+            await fire_agent_signal(
+                mock_session,
+                org_id=org_id,
+                source_run_id=uuid.uuid4(),
+                source_pipeline_id=source_pipeline_id,
+                completed_node_id="my-node",
+            )
+
+        mock_create_run.assert_not_called()
+
+    async def test_create_run_foreign_snapshot_is_logged_and_skipped(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        trigger = _make_trigger(
+            org_id=org_id,
+            source_pipeline_id=source_pipeline_id,
+            source_node_id="my-node",
+            snapshot_id=str(uuid.uuid4()),
+        )
+        _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+        mock_create_run.side_effect = SnapshotPipelineMismatchError(pipeline_id=trigger.pipeline_id)
+
+        results = await fire_agent_signal(
+            mock_session,
+            org_id=org_id,
+            source_run_id=uuid.uuid4(),
+            source_pipeline_id=source_pipeline_id,
+            completed_node_id="my-node",
+        )
+
+        assert results == [{"trigger_id": str(trigger.id), "status": "skipped", "reason": "snapshot_pipeline_mismatch"}]
+        assert [c[0][0].validation_result for c in mock_session.add.call_args_list] == ["validation_failed"]
 
 
 # ---------------------------------------------------------------------------

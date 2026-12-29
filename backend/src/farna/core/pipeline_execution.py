@@ -3316,19 +3316,25 @@ async def _write_node_completion(
                     )
                 )
             ).scalar_one_or_none()
-            if row is None:
-                from farna.db.run_ownership import resolve_run_owner_team_id
+            from farna.db.run_ownership import resolve_run_ownership
 
+            if row is None:
+                owner_team_id, owner_unresolved = await resolve_run_ownership(session, uuid.UUID(run_id))
                 row = RunNodeOutput(
                     run_id=uuid.UUID(run_id),
                     organisation_id=uuid.UUID(org_id),
                     # ADR 070 Phase 1A: a completion marker row inherits the parent
                     # RUN's team in this transaction (never the live pipeline's).
-                    owner_team_id=await resolve_run_owner_team_id(session, uuid.UUID(run_id)),
+                    owner_team_id=owner_team_id,
+                    owner_unresolved=owner_unresolved,
                     node_id=node_id,
                     attempt_key=_completion_attempt_key(run_id, node_id, claim_token),
                 )
                 session.add(row)
+            elif row.owner_unresolved is not True:
+                _, owner_unresolved = await resolve_run_ownership(session, uuid.UUID(run_id))
+                if owner_unresolved is True:
+                    row.owner_unresolved = True
             row.completed_at = datetime.now(UTC)
     except Exception:
         _log.warning(

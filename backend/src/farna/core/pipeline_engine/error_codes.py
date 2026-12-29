@@ -35,13 +35,29 @@ class ErrorCodeSpec:
     ``max_attempts`` (FAR-2562) is the class-level EXECUTION cap: the most
     executions of a run's graph this failure class may consume, the attempt that
     just failed included (so ``2`` means exactly one retry). ``None`` — the
-    default for every entry — means no class-specific cap: the run's retry
-    budgets alone bound the attempts, which is the pre-FAR-2562 behaviour.
+    default — means no class-specific cap: the run's retry budgets alone bound
+    the attempts. The capped entries are ``sandbox.no_output_json``, the
+    harness infrastructure classes ``harness.executor_failed``,
+    ``harness.dispatch_failed``, ``harness.heartbeat_stale`` and
+    ``harness.worker_lost``, and ``agent.stall`` (the stall failure class
+    written by both the in-execute stalled outcome and the zombie watchdog
+    kill, so its cap applies to in-execute stall re-dispatch through the
+    executor retry-policy path as well), each capped at two executions.
 
     It is a NARROWING on top of ``retryable``, never a widening: an entry marked
-    non-retryable is never re-enabled by also carrying a cap. Only the run-level
-    retry decision reads it (``pipeline_engine.retry_policy``); presentation,
-    notification and analytics code continue to read ``retryable`` alone.
+    non-retryable is never re-enabled by also carrying a cap (``agent.stall``
+    stays registry non-retryable while the pipeline ``stall`` retry policy
+    covers its re-dispatch). Presentation, notification and analytics code
+    continue to read ``retryable`` alone. The executor retry paths enforce the
+    cap directly through ``pipeline_engine.retry_policy``
+    (``_failure_class_attempt_cap`` / ``_attempt_cap_reached``); the worker
+    handoff re-run gate, the heartbeat-stale slot-reconciliation reset, the
+    dispatcher-reconcile re-enqueue backstop and the watchdog retry path
+    enforce it through the shared rule ``cron_helpers._spent_class_attempt_cap``.
+    The watchdog retry path reads the kill's error code, so it bounds
+    ``agent.stall`` while the other watchdog kill code
+    (``node.deadline_exceeded``) carries no cap. Direct terminalisation writers
+    grant no retry, so the cap does not apply to them.
     """
 
     error_class: str
@@ -331,6 +347,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="warning",
         guidance="Run claimed by a worker but never dispatched a node (wedged worker); recovered by re-dispatch.",
+        max_attempts=2,
     ),
     # --- contract (output) codes ----------------------------------------
     _CODE_CONTRACT_SCHEMA: ErrorCodeSpec(
@@ -417,6 +434,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Executor failed during dispatch.",
+        max_attempts=2,
     ),
     "harness.executor_heartbeat_lost": ErrorCodeSpec(
         error_class="harness",
@@ -429,6 +447,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Run was never dispatched.",
+        max_attempts=2,
     ),
     # FAR-604 P1: registered (and aliased in LEGACY_ALIASES as the raw
     # ``heartbeat_stale`` spelling the sweep writes) so the heartbeat-stale
@@ -442,6 +461,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Heartbeat stale past threshold; concurrency slot force-released by reconciliation.",
+        max_attempts=2,
     ),
     # FAR-1627: registered so the shutdown handoff's dotted spelling passes
     # through unchanged (never ``harness.unknown``) and analytics bucket it as
@@ -454,6 +474,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance=("Worker executing the run was shut down (deploy or restart); claim released and run handed back for re-dispatch."),
+        max_attempts=2,
     ),
     # FAR-2076: the reconcile re-enqueue backstop found a pending run whose
     # retry budget was already consumed, so it terminal-failed the row instead
@@ -1377,6 +1398,47 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="The find-and-fix connector branch or pull-request lookup exceeded its page or time bound.",
     ),
+    "onboarding.checks_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket checks failed; the branch and diff are preserved."),
+    "onboarding.publish_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket branch push failed; changed files and diff digest are recorded."),
+    "onboarding.pr_create_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket pull request creation failed; the branch is preserved."),
+    "onboarding.budget_exceeded": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket run exceeded its time or cost budget."),
+    "onboarding.input_invalid": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket input is invalid."),
+    "onboarding.missing_repository_context": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket repository context is missing."),
+    "onboarding.ambiguous_repository_context": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket repository context is ambiguous."),
+    "onboarding.invalid_workspace_path": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace path is invalid."),
+    "onboarding.workspace_not_allowlisted": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace is not in the organisation allowlist."),
+    "onboarding.workspace_read_only": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace is read-only."),
+    "onboarding.missing_worktree_path": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace preparation returned no worktree path."),
+    "onboarding.invalid_worktree_path": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local worktree path is invalid."),
+    "onboarding.validation_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket output or path failed validation."),
+    "onboarding.job_error": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket job failed."),
+    "onboarding.provider_mismatch": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket connector type does not match the selected code source."),
+    "onboarding.missing_credential_scope": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket credentials lack a required scope."),
+    "onboarding.credential_scope_exceeded": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket credentials exceed the allowed scope ceiling."),
+    "onboarding.git_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local git operation failed."),
+    "onboarding.git_timeout": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local git operation timed out."),
+    "onboarding.invalid_branch": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket branch or ref name is unsafe."),
+    "onboarding.branch_prepare_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket could not prepare the local branch."),
+    "onboarding.commit_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket could not commit local changes."),
+    "onboarding.workspace_not_git": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace is not a git repository."),
+    "onboarding.connector_unavailable": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket has no usable code-source connector."),
+    "onboarding.connector_ambiguous": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket found multiple active code-source connectors."),
+    "onboarding.tracker_unavailable": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket has no usable tracker connector."),
+    "onboarding.tracker_ambiguous": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket found multiple active tracker connectors."),
+    "onboarding.tracker_read_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket could not read the selected tracker ticket."),
+    "onboarding.model_backend_unavailable": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket has no usable model backend."),
+    "onboarding.model_backend_ambiguous": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket found multiple usable model backends."),
+    "onboarding.connector_team_mismatch": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket connector is not visible to the pipeline owner team."),
+    "onboarding.connector_permission_denied": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket connector denied the requested operation."),
+    "onboarding.code_source_error": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source operation failed."),
+    "onboarding.code_source_not_found": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source resource was not found."),
+    "onboarding.code_source_no_access": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source access was denied."),
+    "onboarding.code_source_rate_limited": ErrorCodeSpec(error_class="onboarding", retryable=True, alert_severity="warning", guidance="Deliver a Ticket code-source provider rate-limited the request."),
+    "onboarding.code_source_missing_scope": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source token lacks a required scope."),
+    "onboarding.code_source_provider_error": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source provider failed."),
+    "onboarding.code_source_validation_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source request failed validation."),
+    "onboarding.code_source_unsupported_capability": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket code-source provider does not support a required capability."),
+    "onboarding.policy_invalid": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket pipeline onboarding_job policy is invalid."),
 }
 
 

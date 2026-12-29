@@ -511,6 +511,35 @@ class TestReFireBatchHandler:
                 await re_fire_batch(uuid.uuid4(), session, principal)
             assert exc.value.status_code == 429
 
+    async def test_work_item_refs_cap_exceeded_returns_422_without_run(self) -> None:
+        from farna.db.crud.run import WorkItemRefsCapExceededError
+
+        org_id = uuid.uuid4()
+        principal = make_mock_principal(org_id=org_id)
+        session = make_session_mock()
+        state = MagicMock()
+        state.variant_group_id = uuid.uuid4()
+        state.input_payload = {"work_item_refs": [{"kind": "linear", "ref": "FAR-1"}] * 3}
+        group = MagicMock()
+        group.organisation_id = org_id
+        with (
+            _patch_rls()[0],
+            _patch_rls()[1],
+            patch("farna.api.routes.variant_batches.get_batch_state", new_callable=AsyncMock, return_value=state),
+            patch("farna.api.routes.variant_batches.get_variant_group", new_callable=AsyncMock, return_value=group),
+            patch(
+                "farna.api.routes.variant_batches.run_variant_batch",
+                new_callable=AsyncMock,
+                side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3),
+            ),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await re_fire_batch(uuid.uuid4(), session, principal)
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == "Too many work_item_refs: supplied 3, the cap is 2"
+        session.add.assert_not_called()
+
     async def test_missing_new_batch_id_returns_502(self) -> None:
         from fastapi import HTTPException
 

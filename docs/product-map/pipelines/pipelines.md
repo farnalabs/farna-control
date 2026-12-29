@@ -14,6 +14,7 @@ code:
   - backend/src/farna/core/pipeline_engine/graph_cache.py
   - backend/src/farna/core/graph_validator/__init__.py
   - backend/src/farna/connectors/base.py
+  - backend/src/farna/connectors/ci_log_redaction.py
   - backend/src/farna/connectors/ci_runner/base.py
   - scripts/run_validate_graph_schema.py
   - .semgrep/canonical-graph-write.yml
@@ -36,6 +37,7 @@ unit-tests:
   - backend/tests/unit/pipeline_engine/test_dispatch_guards.py
   - backend/tests/unit/pipeline_engine/test_dispatch_composed_e2e.py
   - backend/tests/unit/connectors/test_ci_runner.py
+  - backend/tests/unit/connectors/test_ci_log_redaction.py
   - backend/tests/unit/core/test_graph_cache.py
   - frontend/src/__tests__/graph-schema.spec.ts
 bdd:
@@ -213,6 +215,24 @@ pipeline CRUD and the versioned snapshot endpoints (`feat-pipelines-pipeline-ver
       backend/tests/unit/connectors/test_ci_runner.py,
       backend/tests/unit/graph_validator/test_graph_validator.py`)
       <!-- behaviour: pipelines-15 | tests: backend/tests/unit/pipeline_engine/test_dispatch_guards.py, backend/tests/unit/pipeline_engine/test_dispatch_composed_e2e.py, backend/tests/unit/connectors/test_ci_runner.py, backend/tests/unit/graph_validator/test_graph_validator.py -->
+- [x] CI-runner connector logs and status payloads are redacted per connector at
+      retrieval before persistence (FAR-1147, ADR-042 open item 1): the
+      per-connector table in `backend/src/farna/connectors/ci_log_redaction.py`
+      covers the seven shipped CI-runner connectors (GitHub Actions, GitLab CI,
+      CircleCI, Buildkite, Jenkins, TeamCity, Azure Pipelines) plus Woodpecker;
+      each adapter applies its profile in `get_run_logs` / `get_run_status` /
+      `list_runs` / `trigger_run`, `_TracedConnector` re-applies the helper at
+      the hub boundary, and an unknown profile fails closed to the generic rule
+      (provider token patterns, structural credential assignments, tokenised URL
+      query/userinfo, canonical secret values, exact connector credential values).
+      The run `id` is preserved as the run-id contract key; per-connector tests
+      prove a seeded secret in the retrieved log/status payload is absent from the
+      persisted node-output payload (`docs/architecture/ci-connector-log-redaction.md`,
+      `backend/src/farna/connectors/ci_log_redaction.py`,
+      `backend/src/farna/connectors/base.py`,
+      `backend/src/farna/core/connector_hub/__init__.py`;
+      `unit_test: backend/tests/unit/connectors/test_ci_log_redaction.py`)
+      <!-- behaviour: pipelines-16 | tests: backend/tests/unit/connectors/test_ci_log_redaction.py::test_seeded_secret_in_retrieved_log_does_not_reach_persistence, backend/tests/unit/connectors/test_ci_log_redaction.py::test_redaction_table_covers_every_shipped_ci_runner_connector, backend/tests/unit/connectors/test_ci_log_redaction.py::test_traced_hub_boundary_redacts_even_when_inner_connector_forgets -->
 
 ## Known Gaps
 

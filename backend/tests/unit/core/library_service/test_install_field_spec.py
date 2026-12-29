@@ -23,6 +23,7 @@ from farna.core.library_service.install import (
     _definition_from_field_spec,
     _schema_definition_from_content,
 )
+from farna.core.onboarding_jobs.deliver_ticket import DELIVER_RESULT_SCHEMA
 
 SCHEMA_SEEDS = [p for p in _BUILTIN_PRIMITIVES if p.primitive_type == "schema"]
 SCHEMA_SEEDS_BY_SLUG = {p.slug: p for p in SCHEMA_SEEDS}
@@ -81,6 +82,7 @@ EXPECTED_DEFINITIONS: dict[str, dict[str, Any]] = {
     "branch-fixer-failure-classification": FAILURE_CLASSIFICATION_SCHEMA,
     "branch-fixer-escalation-record": ESCALATION_RECORD_SCHEMA,
     onboarding_find_fix.SCHEMA_SLUG: onboarding_find_fix.FIND_FIX_RESULT_SCHEMA,
+    "onboarding-deliver-ticket-result": DELIVER_RESULT_SCHEMA,
 }
 
 

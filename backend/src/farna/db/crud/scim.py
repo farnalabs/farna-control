@@ -383,6 +383,44 @@ def _is_break_glass(account: Account) -> bool:
     return getattr(account, "is_break_glass", False) is True
 
 
+class ScimProtectedAccountError(Exception):
+    """The data-layer refusal to adopt or modify a protected account through SCIM.
+
+    System admin accounts are never written through SCIM, and a local-password
+    account that is not a member of the organisation is never adopted. The
+    routes refuse both first with a SCIM error envelope; like
+    :class:`ScimBreakGlassRefusedError`, this is the fail-loud second line of
+    defence and no route catches it.
+    """
+
+    def __init__(self, account_id: uuid.UUID, operation: str) -> None:
+        super().__init__(f"SCIM {operation} refused for protected account {account_id}")
+        self.account_id = account_id
+        self.operation = operation
+
+
+def scim_is_system_admin(account: Any) -> bool:
+    return getattr(account, "is_system_admin", False) is True
+
+
+def scim_has_local_password(account: Any) -> bool:
+    return getattr(account, "password_hash", None) is not None
+
+
+def _refuse_protected(account: Account, operation: str) -> None:
+    _log.warning(
+        "SCIM %s refused: protected account",
+        operation,
+        extra={"account_id": str(account.id), "operation": operation},
+    )
+    raise ScimProtectedAccountError(account.id, operation)
+
+
+def _refuse_if_system_admin(account: Account, operation: str) -> None:
+    if scim_is_system_admin(account):
+        _refuse_protected(account, operation)
+
+
 def scim_membership_is_deleted(membership: Any) -> bool:
     """Whether *membership* is in the SCIM-deleted state.
 
@@ -432,8 +470,11 @@ async def scim_create_user(
         # means the re-create branch below can never clear its tombstone or
         # reset its password.
         _refuse_if_break_glass(existing, "create")
+        _refuse_if_system_admin(existing, "create")
         membership = await get_membership_by_account_and_org(session, existing.id, org_id)
         if membership is None:
+            if scim_has_local_password(existing):
+                _refuse_protected(existing, "create")
             membership = await create_membership(
                 session,
                 account_id=existing.id,
@@ -501,6 +542,7 @@ async def scim_revive_user(
     that global flag is the operator-only ban.
     """
     _refuse_if_break_glass(account, "create")
+    _refuse_if_system_admin(account, "create")
     membership = await get_membership_by_account_and_org(session, account.id, org_id)
     if membership is None:
         raise ValueError(f"SCIM revive for account {account.id} has no membership in organisation {org_id}")
@@ -688,6 +730,7 @@ async def scim_update_user(
     single-organisation Beta.
     """
     _refuse_if_break_glass(account, "update")
+    _refuse_if_system_admin(account, "update")
     if active is False:
         raise ValueError("scim_update_user cannot deactivate a membership: deactivation must run through scim_deactivate_user (last-admin guard and credential revocation live there)")
     updates: dict[str, object] = {}
@@ -754,6 +797,7 @@ async def scim_deactivate_user(
     if account is None:
         return None
     _refuse_if_break_glass(account, "deactivate")
+    _refuse_if_system_admin(account, "deactivate")
     await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
@@ -790,6 +834,7 @@ async def scim_delete_user_by_id(
     if account is None:
         return False
     _refuse_if_break_glass(account, "delete")
+    _refuse_if_system_admin(account, "delete")
     # KEYS-05: IdP DELETE is a deprovisioning event too; revoke keys explicitly
     # with the deprovisioning reason before the definer tombstones the account.
     await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)

@@ -1,6 +1,6 @@
 # Agent Role Blueprints and Specialization
 
-Abstract role blueprints are non-executable harness agents that hold the shared role rules for a family of concrete agents. A concrete agent version extends exactly one published parent version and adds only stack-specific content; the built-in role blueprints are the non-executable base versions for the shipped role families.
+Abstract role blueprints are non-executable harness agents that hold the shared role rules for a family of concrete agents. A concrete agent version extends exactly one published parent version and adds only the small amount of stack-specific content that is genuinely useful; the built-in role blueprints are the non-executable base versions for the shipped role families.
 
 The three built-in blueprints live in the built-in library catalogue (`backend/src/farna/core/library_service/_seed_data.py`). A bare `agent` primitive is not installable as a library item: the library item installer accepts only collections, pipeline templates and legacy workflows. Built-in blueprints reach an organisation through a versioned agent-entry path that does not bind them to a pipeline node: an agent entry in a workflow bundle that no graph node references, or a non-executable agent pin in a library collection that also carries graph-producing pins (a collection pinning only the blueprint assembles no graph node; preflight and the library-item installer refuse it as an empty pipeline). Template companion-agent materialisation can create the non-executable agent, but a template node that binds it is then rejected by graph save and the transaction rolls back. Those paths preserve `is_executable: false`, and for a versioned entry materialise the non-executable agent with its published version:
 
@@ -10,37 +10,83 @@ The three built-in blueprints live in the built-in library catalogue (`backend/s
 | `reviewer-base` | Review a change and return a structured verdict | read allowed; edit and write denied; shell and MCP ask; network and task denied |
 | `fixer-base` | Diagnose a failure and apply the smallest safe fix | read, edit and write allowed; shell and MCP ask; network and task denied |
 
-Each base is a `kind: harness` agent version at `agent_version: 1` with `agent_version_status: published` and `is_executable: false`. A base carries only role-wide content: the role prompt, the shared work contract, evidence and honesty rules, scope discipline, stop and safety rules, least-privilege permission defaults, and the role output contract where one applies. The Reviewer base includes the structured verdict contract (`decision`, `summary`, and `findings` with severity, file, line, and comment). A base carries no stack vocabulary, repository path, model backend, secret reference, MCP server, or company-specific instruction.
+Each base is a `kind: harness` agent version at `agent_version: 1` with `agent_version_status: published` and `is_executable: false`. A base carries:
+
+- an identity-only prompt (`You are an Implementer.`, `You are a Reviewer.`, `You are a Fixer.`);
+- a short role contract in the role snippet with only the rules genuinely specific to that role;
+- the shared delivery work contract, evidence and honesty rules, scope discipline, and stop and safety rules;
+- least-privilege permission defaults;
+- the Reviewer base alone carries the structured verdict contract (`decision`, `summary`, and `findings` with severity, file, line, and comment), including the blocking standard below.
+
+A base carries no stack vocabulary, repository path, model backend, secret reference, MCP server, or company-specific instruction.
+
+## Minimum sufficient harness
+
+The shipped role definitions follow a minimum sufficient harness rule: include only the context that changes the agent's behaviour or encodes a rule the role genuinely needs, and keep one canonical place per rule.
+
+- **One canonical place per rule.** A rule appears once across an agent definition. The prompt carries only the identity; rules live in the role snippet or one guidance snippet, never copied into the prompt, another snippet, or a skill file. Within one definition no rule line is repeated across snippets.
+- **Short role contract.** Each base role snippet is a small number of role-defining bullets. Shared delivery rules stay in the shared snippets instead of being repeated per role.
+- **Small opinionated stack presets.** A stack specialization carries a small preset whose assumptions are explicitly labelled and that a customer can override for their repository. The preset is discover-first: it tells the agent to inspect the project configuration and CI workflows for the actual commands and conventions before falling back to common defaults. It never states one company's stack choices as universal facts.
+- **No generic always-on lenses.** Generic baseline-model checks are not attached as unconditional guidance. Only non-obvious or role-defining checks remain, and where they only matter for some paths they use scoped guidance (`load: scoped`) so the harness reads them only when the work touches those paths.
+- **Skill files only for real procedures.** A skill file is kept only when it carries a genuine multi-step procedure. One-line pseudo-skills that repeat the prompt or snippet are removed. The six shipped stack specializations attach no skill files.
+
+### Reviewer blocking standard
+
+The Reviewer base's verdict contract defines an explicit bar rather than a tautology:
+
+- **Severity definitions.** `critical` is data loss or corruption, a security vulnerability or credential exposure, a crash or wrong result on a real path, or a broken external contract. `major` is a correctness bug, missing required behaviour, a broken interface or migration, a test that cannot fail, or a required check with no evidence. `minor` is a style preference, optional refactor, hardening idea or nit with no correctness consequence.
+- **Must block.** Any critical or major finding requires `REQUEST_CHANGES`, listing every blocking finding and the evidence needed to clear it.
+- **Must not block.** Style preferences, naming taste, optional refactors and non-blocking suggestions do not block.
+- **Evidence sufficiency.** Every finding is based on the observed diff, code or command output, with file and line where applicable. A behavioural claim needs proof: a test that fails without the change or a traced code path. An unverifiable suspicion becomes a question or a minor note, never a blocking finding.
+- **When to approve.** `APPROVE` is correct when no critical or major finding remains, even when minor notes are listed; the summary says the approval carries minor notes.
+
+### Deliberately removed
+
+The trimmed catalogue deliberately removes:
+
+- the one-line pseudo-skill files (the six stack skill files and the starter example skill) that repeated snippet or prompt content;
+- duplicated role instructions from prompts, role snippets, guidance snippets and skill files;
+- generic always-on lenses (security review, SQL/migration safety, accessibility review, Python correctness and typing, and frontend performance) as unconditional attachments;
+- absolute company-specific stack rules: tenant scoping, specific frameworks (FastAPI, Pydantic), async PostgreSQL mandates, Vue 3 script-setup and `avoid any` rules, and mandatory locale-file rules;
+- fixed root-relative commands (`ruff check .`, `uv run mypy .`, `pnpm exec eslint .`) as instructions instead of repository-discovered commands.
+
+One non-obvious migration check survives as scoped guidance loaded only when the work touches migration paths.
 
 ## Built-in stack specializations
 
-Six executable harness specializations ship in the same built-in catalogue. Each extends exactly one published base version (`v1`) through the portable `extends: {agent: <base-slug>, version: 1}` reference in its seed content, and materialisation resolves that reference to `parent_version_id` when the base version already exists in the organisation. The child sets its own stack prompt, snippets, skill file, the harness launch `agent_commands` (`opencode run --model {{ model }}`) and permission refinements. The stack check commands live in the stack guidance and skill, never in `agent_commands`, because `agent_commands` is the command the sandbox runs to launch the harness. The child does not copy the base role prompt, work contract or role guidance, which are inherited through composition.
+Six executable harness specializations ship in the same built-in catalogue. Each extends exactly one published base version (`v1`) through the portable `extends: {agent: <base-slug>, version: 1}` reference in its seed content, and materialisation resolves that reference to `parent_version_id` when the base version already exists in the organisation. The child sets its own identity prompt, its small stack preset and any scoped guidance, the harness launch `agent_commands` (`opencode run --model {{ model }}`) and permission refinements. Stack check commands are never placed in `agent_commands`, because `agent_commands` is the command the sandbox runs to launch the harness; the preset tells the agent to discover the repository's real commands. The child does not copy the base role prompt, work contract or role guidance, which are inherited through composition.
 
 | Slug | Name | Extends | Stack additions |
 |---|---|---|---|
-| `python-implementer` | Python Implementer | `implementer-base` v1 | pytest, ruff and mypy guidance, FastAPI and PostgreSQL conventions, SQL and security lenses, Python implementation skill and stack check guidance |
-| `python-reviewer` | Python Reviewer | `reviewer-base` v1 | Python correctness and typing lenses, SQL and security lenses, Python review skill and stack check guidance |
-| `python-fixer` | Python Fixer | `fixer-base` v1 | Python failure-to-fix guidance, SQL and security lenses, Python fix skill and stack check guidance |
-| `vue-typescript-implementer` | TypeScript/Vue Implementer | `implementer-base` v1 | vitest, eslint and vue-tsc guidance, Vue 3 conventions, accessibility and security lenses, TypeScript and Vue implementation skill and stack check guidance |
-| `vue-typescript-reviewer` | TypeScript/Vue Reviewer | `reviewer-base` v1 | TypeScript and Vue correctness lens, frontend performance lens, accessibility and security lenses, TypeScript and Vue review skill and stack check guidance |
-| `vue-typescript-fixer` | TypeScript/Vue Fixer | `fixer-base` v1 | frontend failure-to-fix guidance, accessibility and security lenses, TypeScript and Vue fix skill and stack check guidance |
+| `python-implementer` | Python Implementer | `implementer-base` v1 | Small labelled Python stack preset with discover-first check guidance, plus scoped migration safety guidance |
+| `python-reviewer` | Python Reviewer | `reviewer-base` v1 | Small labelled Python stack preset with discover-first check guidance, plus scoped migration safety guidance |
+| `python-fixer` | Python Fixer | `fixer-base` v1 | Small labelled Python stack preset with discover-first check guidance, plus scoped migration safety guidance |
+| `vue-typescript-implementer` | TypeScript/Vue Implementer | `implementer-base` v1 | Small labelled TypeScript and Vue stack preset with discover-first check guidance |
+| `vue-typescript-reviewer` | TypeScript/Vue Reviewer | `reviewer-base` v1 | Small labelled TypeScript and Vue stack preset with discover-first check guidance |
+| `vue-typescript-fixer` | TypeScript/Vue Fixer | `fixer-base` v1 | Small labelled TypeScript and Vue stack preset with discover-first check guidance |
 
 All six specializations are `kind: harness`, `is_executable: true`, `harness: opencodev1`, `model_class: builder`, declare the `harness:opencodev1` capability and follow the base role permission posture. Reviewer specializations keep `edit` and `write` denied and narrow `mcp` to `deny`; implementer and fixer specializations keep the inherited edit and write posture.
 
-Cross-cutting lenses are shared guidance snippets attached to the relevant specializations, never a second parent:
+The reusable snippets are shared, never a second parent:
 
-- `security-review-lens` — attached to all six specializations;
-- `sql-migration-safety-lens` — attached to the Python implementer, reviewer and fixer;
-- `accessibility-review-lens` — attached to the TypeScript/Vue implementer, reviewer and fixer.
+- `python-stack-preset` — attached to the three Python specializations;
+- `vue-typescript-stack-preset` — attached to the three TypeScript/Vue specializations;
+- `migration-safety-guidance` — scoped guidance (`load: scoped`, `emit: router`, scope `**/migrations/**` and `**/alembic/**`) attached to the three Python specializations.
 
-The seed snippets for a shared lens carry the same slug, version and body wherever they are attached, so materialisation reuses one snippet version across the specializations.
+The seed snippets for a shared preset or scoped guidance carry the same slug, version and body wherever they are attached, so materialisation reuses one snippet version across the specializations. No generic always-on lens is attached.
+
+## Permissions and interactive versus unattended runs
+
+The agent permission schema has coarse per-category values only: `read`, `write`, `edit`, `shell`, `network`, `mcp` and `task`, each `allow`, `ask` or `deny`. It cannot express command-level rules such as "allow tests but deny destructive shell", and no product mechanism auto-approves or filters individual commands. The catalogue therefore states the limitation instead of pretending to enforce a narrower rule.
+
+`shell: ask` means the harness may ask an approver before running a shell command. In an interactive session a person can approve the command; in an unattended run there may be no approver, so a shell command can stall or be refused depending on the runner's policy. The shipped implementer and fixer bases default to `shell: ask` as the safe choice. A child version extending a base cannot widen an inherited permission (see the one-parent rule below), so setting `shell: allow` on a child of a shipped base has no effect and the narrower inherited `shell: ask` remains. An unattended deployment that needs non-interactive shell must instead publish a standalone (non-extending) agent version with `shell: allow` (accepting the broader capability), provide approval through its runner policy outside the agent definition, or use a base or version whose shell permission is already `allow`. The Reviewer posture is read-only for code through `edit: deny` and `write: deny`; it is not a promise that the reviewer cannot run a shell command if an approver allows one.
 
 ## Adding another stack
 
 To add a further stack, keep the one-parent rule and add only stack-specific material:
 
-1. Add the stack guidance snippets (reuse the shared lens snippets above rather than redefining them) and one skill file per specialization in `backend/src/farna/core/library_service/_seed_data.py`.
-2. Add the three agent seeds (`<stack>-implementer`, `<stack>-reviewer`, `<stack>-fixer`) with new deterministic seed ids, `is_executable: true`, the exact `extends: {agent: <role>-base, version: 1}` reference, the harness launch `agent_commands` (`["opencode run --model {{ model }}"]`), `harness:opencodev1`, `model_class: builder` and the `harness:opencodev1` capability. Put stack check commands in the stack guidance and skill, not in `agent_commands`. Do not include the base role or work-contract snippets, and refine permissions only in the narrowing direction.
+1. Add a small labelled stack preset guidance snippet in `backend/src/farna/core/library_service/_seed_data.py`, with discover-first instructions to inspect the project's configuration and CI for real commands and conventions, and only the non-obvious pitfalls that survive the minimum sufficient harness test. Reuse a shared preset snippet across roles instead of redefining it. Add scoped guidance only for checks that matter on specific paths (`load: scoped`). Do not attach generic always-on lenses, and do not add a skill file unless it carries a genuine multi-step procedure.
+2. Add the three agent seeds (`<stack>-implementer`, `<stack>-reviewer`, `<stack>-fixer`) with new deterministic seed ids, `is_executable: true`, the exact `extends: {agent: <role>-base, version: 1}` reference, the harness launch `agent_commands` (`["opencode run --model {{ model }}"]`), `harness:opencodev1`, `model_class: builder` and the `harness:opencodev1` capability. Keep the prompt to the role identity; put stack rules only in the preset snippet and never in `agent_commands`. Do not include the base role or work-contract snippets, and refine permissions only in the narrowing direction.
 3. Add the seeds to the catalogue counts and id pins, and add seed, composition, permission and round-trip tests in `backend/tests/unit/core/test_agent_role_blueprints.py` and `backend/tests/unit/library_service/test_catalogue_naming.py`.
 4. Materialise the base version before the child version; the child's `extends` resolves through the parent link at publish time. Do not add a second parent for a cross-cutting concern and do not duplicate a base snippet body in the child.
 
@@ -64,14 +110,15 @@ A specialization extends exactly one published parent version through the existi
 
 The parent version must already exist in the target organisation, so materialise or install the base version before installing or importing a child entry (for a built-in blueprint, include it as a non-executable agent entry in a workflow bundle or a library collection with graph-producing pins, as described above). The parent version must already exist in the target organisation before the child entry is installed or imported; a bundle or collection that relies on a parent created earlier in the same bundle is not a supported configuration. The parent must be a published version of the same kind in the same organisation. The model rejects an unpublished parent (`agent_version_unpublished`), a wrong-kind parent (`agent_kind_mismatch`), and a parent cycle (`agent_parent_cycle`); the composition resolver and the version service enforce these rules (`backend/src/farna/core/agent_composition.py`, `backend/src/farna/core/agent_version_service.py`, `backend/src/farna/core/agent_version_transfer.py`).
 
-A second parent is not supported. Cross-cutting lenses such as security review, accessibility review, and SQL or migration checks are attached as reusable snippets (guidance snippets) or published as dedicated specializations of the same base. They are never expressed as a second base.
+A second parent is not supported. Cross-cutting checks such as migration safety are attached as reusable guidance snippets (scoped where they apply to specific paths) or published as dedicated specializations of the same base. They are never expressed as a second base.
 
 ## Specializing a base
 
-A specialization adds only its stack-specific material:
+A specialization adds only its small stack-specific material:
 
-- snippets or guidance for stack conventions and check commands, including cross-cutting lenses;
-- skill files for stack-specific review or implementation procedures, including the stack check commands;
+- a short identity prompt (for example `You are the Python Reviewer.`) that does not repeat the inherited role rules;
+- a small labelled stack preset with discover-first guidance, and scoped guidance only for checks that apply to specific paths;
+- a skill file only when it carries a genuine multi-step procedure (the shipped specializations attach none);
 - the harness launch `agent_commands` (`opencode run --model {{ model }}`), the command the sandbox runs to start the harness — never a test or lint command;
 - the required environment capabilities and model class the specialization needs;
 - permission refinements that tighten the inherited role posture.
@@ -97,15 +144,15 @@ POST /api/v1/agents/{specialization_agent_id}/versions
   "parent_version_id": "<published reviewer-base version id>",
   "harness": "opencodev1",
   "model_class": "builder",
-  "prompt_template": "Review the change using the inherited Reviewer contract and the Python guidance.",
+  "prompt_template": "You are the Python Reviewer.",
   "required_environment_capabilities": ["harness:opencodev1"],
   "permissions_json": {"shell": "deny"},
   "agent_commands": ["opencode run --model {{ model }}"],
   "snippets": [
     {
       "mode": "include",
-      "target_key": "python-review-guidance",
-      "snippet_version_id": "<python-review-guidance version id>",
+      "target_key": "python-stack-preset",
+      "snippet_version_id": "<python-stack-preset version id>",
       "ordinal": 0
     },
     {
@@ -113,13 +160,6 @@ POST /api/v1/agents/{specialization_agent_id}/versions
       "target_key": "reviewer-verdict-contract",
       "snippet_version_id": "<python-verdict-contract version id>",
       "ordinal": 1
-    }
-  ],
-  "files": [
-    {
-      "path": "skill/python-review/SKILL.md",
-      "mode": "include",
-      "content": "---\nkind: skill\nid: python-review\ndescription: Review the change.\n---\n\nInspect the change.\n"
     }
   ]
 }
@@ -134,7 +174,7 @@ entities:
   agents:
     - slug: python-reviewer
       name: Python Reviewer
-      description: Reviews a change using the shared Reviewer role and stack-specific guidance.
+      description: Reviews a change using the shared Reviewer role and a small Python stack preset.
       kind: harness
       is_executable: true
       versions:
@@ -142,14 +182,11 @@ entities:
           extends: {agent: reviewer-base, version: 1}
           harness: opencodev1
           model_class: builder
-          prompt_template: "Review the change using the inherited Reviewer contract and the Python guidance."
+          prompt_template: "You are the Python Reviewer."
           permissions: {shell: deny}
           snippets:
-            - snippet: python-review-guidance
+            - snippet: python-stack-preset
               version: 1
-          files:
-            - path: skill/python-review/SKILL.md
-              content: "Review the change.\n"
 ```
 
 `farna-control apply` creates the base version if both are declared in the same config, in dependency order.

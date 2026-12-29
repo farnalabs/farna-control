@@ -8,8 +8,13 @@ on:
     branches: [main]
     paths:
       - "deploy/helm/**"
-      - "scripts/**"
       - "deploy/kind/**"
+      - "scripts/helm-runner-replicas-test.sh"
+      - "scripts/verify_helm_runner_replicas.py"
+      - "scripts/verify_helm_runner_replicas_distinct_engines.py"
+      - "scripts/helm_runner_replicas_common.py"
+      - "scripts/helm_runner_replicas_driver.py"
+      - "scripts/helm_runner_replicas_host.py"
       - "backend/Dockerfile"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
@@ -23,8 +28,13 @@ on:
     branches: [main]
     paths:
       - "deploy/helm/**"
-      - "scripts/**"
       - "deploy/kind/**"
+      - "scripts/helm-runner-replicas-test.sh"
+      - "scripts/verify_helm_runner_replicas.py"
+      - "scripts/verify_helm_runner_replicas_distinct_engines.py"
+      - "scripts/helm_runner_replicas_common.py"
+      - "scripts/helm_runner_replicas_driver.py"
+      - "scripts/helm_runner_replicas_host.py"
       - "backend/Dockerfile"
       - "backend/pyproject.toml"
       - "backend/uv.lock"

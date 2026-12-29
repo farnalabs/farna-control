@@ -1511,6 +1511,10 @@ def create_variant_group(client, request: pytest.FixtureRequest, patches: list[A
     patcher.start()
     patches.append(patcher)
 
+    patcher = patch("farna.api.routes.variants._require_variant_snapshot_pins", new_callable=AsyncMock)
+    patcher.start()
+    patches.append(patcher)
+
     resp = client.post(
         "/api/v1/variant-groups",
         json={

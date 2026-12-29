@@ -136,8 +136,8 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **thirteen `library_collection` entries among
-seventy built-in primitives**. Simplest Workflow is a `workflow` primitive,
+The shipped catalogue is **fourteen `library_collection` entries among
+seventy-three built-in primitives**. Simplest Workflow is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
@@ -186,6 +186,24 @@ duplicated. It is exercised by
 `backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
+
+The onboarding starter bundle **Deliver a Ticket** (`onboarding-deliver-ticket`)
+ships the deliver-a-ticket workflow: a result schema carrying observed facts
+separately from agent claims, a pipeline template whose `config_json` declares
+the `deliver-a-ticket` onboarding policy with scoped write credentials and whose
+manual placeholder node is executed by the onboarding job runtime,
+and the collection entry for the supported code sources (GitHub, GitLab, Gitea,
+Bitbucket, Azure Repos and an allowlisted local host workspace). The job takes
+a required freeform task text (an optional tracker reference is untrusted text
+only), creates a dedicated branch, implements the change, runs checks and opens
+a pull request/merge request, pushes a branch without a pull request, or leaves
+a local branch and worktree path. It never merges, tags, releases, force-pushes,
+changes workflow/CI settings or `.git` paths, or accesses secrets; missing or
+ambiguous repository context is refused, a failed check or publish preserves the
+branch and diff and reports the last successful step, and a retry detects an
+existing pull request or reuses an existing branch. It is exercised by
+`backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
+and `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.
 
 ## Known Gaps
 
