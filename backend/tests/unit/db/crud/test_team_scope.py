@@ -8,6 +8,8 @@ the query runs directly. The test double's bind reports ``sqlite`` to exercise
 that path without a database.
 """
 
+import asyncio
+import logging
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -119,6 +121,68 @@ async def test_team_blind_org_scope_widens_only_the_execution_context_for_a_matc
     assert widen_call.args[1] == {"oid": str(_ORG_ID)}, "the widened read must stay org-scoped"
     restore_call = session.execute.await_args_list[2]
     assert restore_call.args[1] == {"oid": str(_ORG_ID), "exec_ctx": ""}, "the caller's GUCs must be restored"
+
+
+async def test_team_blind_org_scope_preserves_the_block_error_when_restore_fails(caplog: pytest.LogCaptureFixture) -> None:
+    """A failing restore must not mask the error that aborted the block.
+
+    A Postgres transaction aborted by a failed statement rejects the restore
+    statement too (25P02), so an unguarded ``finally`` restore would replace
+    the caller's original exception. The block's error must propagate.
+    """
+    session = _pg_session((str(_ORG_ID), ""))
+    original_execute = session.execute
+    seen: list[str] = []
+
+    async def _execute(stmt: object, *args: object) -> object:
+        sql = str(stmt)
+        seen.append(sql)
+        if ":exec_ctx" in sql:
+            raise RuntimeError("25P02 current transaction is aborted")
+        return await original_execute(stmt, *args)
+
+    session.execute = AsyncMock(side_effect=_execute)
+
+    with caplog.at_level(logging.WARNING, logger="farna.db.crud.team_scope"), pytest.raises(ValueError, match="block failed"):
+        async with team_blind_org_scope(session, _ORG_ID):
+            raise ValueError("block failed")
+
+    assert any("set_config('app.execution_context', 'true', true)" in sql for sql in seen)
+    assert any("team_blind_restore_failed_after_error" in message for message in caplog.messages)
+
+
+async def test_team_blind_org_scope_propagates_a_restore_failure_on_success() -> None:
+    """A restore failure after a clean block still fails loudly."""
+    session = _pg_session((str(_ORG_ID), ""))
+    original_execute = session.execute
+
+    async def _execute(stmt: object, *args: object) -> object:
+        if ":exec_ctx" in str(stmt):
+            raise RuntimeError("restore failed")
+        return await original_execute(stmt, *args)
+
+    session.execute = AsyncMock(side_effect=_execute)
+
+    with pytest.raises(RuntimeError, match="restore failed"):
+        async with team_blind_org_scope(session, _ORG_ID):
+            pass
+
+
+async def test_team_blind_org_scope_re_raises_cancelled_error_from_restore() -> None:
+    """A cancelled restore propagates as cancellation."""
+    session = _pg_session((str(_ORG_ID), ""))
+    original_execute = session.execute
+
+    async def _execute(stmt: object, *args: object) -> object:
+        if ":exec_ctx" in str(stmt):
+            raise asyncio.CancelledError
+        return await original_execute(stmt, *args)
+
+    session.execute = AsyncMock(side_effect=_execute)
+
+    with pytest.raises(asyncio.CancelledError):
+        async with team_blind_org_scope(session, _ORG_ID):
+            pass
 
 
 def test_account_team_scope_clause_missing_account_is_fail_closed() -> None:
