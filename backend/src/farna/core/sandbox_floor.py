@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from farna.core.egress_broker import inspect_container_for_provider_credentials
+from farna.core.runtime_provider.workspace_layout import TMPFS_TMP
 from farna.policy_bundle_pin import CONTROL_PLANE_POLICY_BUNDLE_DIGEST
 
 _log = logging.getLogger(__name__)
@@ -67,12 +68,11 @@ _FLOOR_LABEL_KEY: Final[str] = "farna.sandbox.floor"
 _ROLE_LABEL_KEY: Final[str] = "farna.sandbox.role"
 _FLOOR_LABEL_VALUE: Final[str] = "enforced"
 _DOCKER_SOCKET_FRAGMENT: Final[str] = "docker.sock"
-_TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_WORKDIR: Final[str] = "/home/user"
 #: The only tmpfs destinations a floor container may declare. The fixed
 #: workdirs are the container-side scratch space; any other tmpfs destination is
 #: a restricted-mounts violation.
-SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({_TMPFS_TMP, _TMPFS_WORKDIR})
+SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({TMPFS_TMP, _TMPFS_WORKDIR})
 _EGRESS_ALLOWED_TOKEN: Final[str] = "EGRESS_ALLOWED"
 _EGRESS_BLOCKED_TOKEN: Final[str] = "EGRESS_BLOCKED"
 
@@ -197,7 +197,7 @@ class SandboxFloorSpec:
 
 def _default_tmpfs() -> dict[str, str]:
     return {
-        _TMPFS_TMP: "size=32m,mode=1777",
+        TMPFS_TMP: "size=32m,mode=1777",
         _TMPFS_WORKDIR: "size=32m,mode=0700,uid=1001,gid=1001",
     }
 
@@ -709,6 +709,8 @@ def _inspect_read_only_policy(role: str, spec: ContainerFloorSpec, snapshot: Map
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "policy bundle is not mounted")
     if mount.get("RW") is not False or "ro" not in str(mount.get("Mode", "")):
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "policy bundle mount is not read-only")
+    if not _mountinfo_has_read_only_mount(probes.mountinfo, "/"):
+        return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "root filesystem mount is not marked read-only")
     if not probes.root_write_blocked:
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "a write to the root filesystem succeeded")
     if not probes.policy_write_blocked:
@@ -739,11 +741,17 @@ def _inspect_no_ambient_credentials(
     proc_env = _parse_env_entries(list(probes.proc1_environ_lines))
     if not probes.proc1_environ_lines:
         return _result(role, SandboxFloorProperty.NO_AMBIENT_PROVIDER_CREDENTIALS, False, "process environment probe returned no data")
-    findings = inspect_container_for_provider_credentials(
-        environment={**config_env, **proc_env},
-        configuration={"Mounts": snapshot.get("Mounts")},
-        secret_values=secret_values,
-    )
+    findings = [
+        *inspect_container_for_provider_credentials(
+            environment=config_env,
+            secret_values=secret_values,
+        ),
+        *inspect_container_for_provider_credentials(
+            environment=proc_env,
+            configuration={"Mounts": snapshot.get("Mounts")},
+            secret_values=secret_values,
+        ),
+    ]
     if findings:
         first = findings[0]
         return _result(
