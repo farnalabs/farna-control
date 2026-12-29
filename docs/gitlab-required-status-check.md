@@ -1,10 +1,11 @@
 # GitLab required status check (Farna Control verdict)
 
-Farna Control does not merge merge requests. It publishes a delivery verdict to
-a GitLab project as a commit status named `farna-control/verdict`, and reads
-branch protection to report whether that status is actually required. This
-document is the GitLab contract (FAR-2917). The shared contract for all forges
-is [`required-status-check-contract.md`](./required-status-check-contract.md).
+Farna Control never merges GitLab merge requests. It publishes a delivery
+verdict to a GitLab project as a commit status named `farna-control/verdict`,
+and reads branch protection to report whether that status is actually
+required. This document is the GitLab contract (FAR-2917). The shared contract
+for all forges is
+[`required-status-check-contract.md`](./required-status-check-contract.md).
 
 GitLab differs from the other forges in one way that shapes every answer this
 connector gives: a plain commit status cannot be a required status check on

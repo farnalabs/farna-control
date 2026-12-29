@@ -108,7 +108,11 @@ apply these rules:
   it must be a non-empty string.
 - `state` must be one of `success` or `failure`.
 - `branch`, when supplied on a write or required on a query, must be a non-empty
-  string and a safe ref (no traversal, whitespace-only or query characters).
+  string. GitHub accepts any non-empty string and percent-encodes it into the
+  request path. Gitea, Forgejo and GitLab trim surrounding whitespace and
+  validate the branch with the shared `validate_code_source_ref` in
+  `backend/src/farna/connectors/base.py`, which rejects a leading `/`, a
+  backslash, `?`, `#`, `%`, CR, LF or tab, and empty, `.` or `..` segments.
 - `description` and `target_url`, when supplied, must be strings.
 
 Invalid input raises a `ValueError`. Most connector-specific messages name the
