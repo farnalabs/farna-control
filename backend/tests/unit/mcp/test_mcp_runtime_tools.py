@@ -18,6 +18,7 @@ from farna.api.mcp_server import (
     list_pipelines_tool,
     review_hitl,
 )
+from farna.auth.jwt import TenantPrincipal
 from farna.core.hitl_manager import (
     AlreadyClaimedError,
     ClaimTokenExpiredError,
@@ -36,6 +37,15 @@ from tests.unit.api.mock_session import configure_mock_session, make_session_sco
 _PLACEHOLDER_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _PLACEHOLDER_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _API_KEY = "mk_testprefix_testsecretkey1234567890abc"
+
+
+def _resume_principal() -> TenantPrincipal:
+    return TenantPrincipal(
+        username="mcp-test",
+        organisation_id=_PLACEHOLDER_ORG_ID,
+        account_id=_PLACEHOLDER_USER_ID,
+        org_role="runner",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -964,6 +974,7 @@ class TestReviewHitl(_AuthContext):
 
         run_id = uuid.uuid4()
         result = await _resume_run_after_mcp_approval(
+            principal=_resume_principal(),
             org_id=_PLACEHOLDER_ORG_ID,
             run_id=run_id,
             review_id="gate-1",
@@ -1017,6 +1028,7 @@ class TestReviewHitl(_AuthContext):
         _wire_restore_session(mock_sessionmaker, update_rowcount=0, row=("awaiting_human", "saq"))
 
         result = await _resume_run_after_mcp_approval(
+            principal=_resume_principal(),
             org_id=_PLACEHOLDER_ORG_ID,
             run_id=uuid.uuid4(),
             review_id="gate-1",
@@ -1049,6 +1061,7 @@ class TestReviewHitl(_AuthContext):
         _wire_restore_session(mock_sessionmaker, update_rowcount=0, row=("running", "saq"))
 
         result = await _resume_run_after_mcp_approval(
+            principal=_resume_principal(),
             org_id=_PLACEHOLDER_ORG_ID,
             run_id=uuid.uuid4(),
             review_id="gate-1",
@@ -1081,6 +1094,7 @@ class TestReviewHitl(_AuthContext):
         mock_build_resume_executor.return_value = executor
 
         result = await _resume_run_after_mcp_approval(
+            principal=_resume_principal(),
             org_id=_PLACEHOLDER_ORG_ID,
             run_id=uuid.uuid4(),
             review_id="gate-1",
@@ -1144,6 +1158,7 @@ class TestReviewHitl(_AuthContext):
         mock_build_resume_executor.return_value = executor
 
         result = await _resume_run_after_mcp_approval(
+            principal=_resume_principal(),
             org_id=_PLACEHOLDER_ORG_ID,
             run_id=run_id,
             review_id="gate-1",

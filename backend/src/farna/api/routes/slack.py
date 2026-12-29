@@ -118,6 +118,7 @@ async def _ingest_slack_dispatch_error(run_id: str, org_id: str, detail: str) ->
         )
         async with factory() as session, session.begin():
             await set_rls_org(session, oid)
+            await set_rls_execution_context(session)
             await ErrorIngestionService().ingest(
                 session,
                 oid,

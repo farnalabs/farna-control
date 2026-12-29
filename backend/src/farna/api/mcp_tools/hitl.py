@@ -38,6 +38,7 @@ from farna.api.mcp_server import (
     _RETRY_DB,
     _TEAM_SCOPE_ERROR,
     McpAuthContextError,
+    _ctx_authenticated_principal,
     _ctx_team_id_val,
     _hitl_decision_budget_allowed,
     _hitl_decision_rate_limited_response,
@@ -73,6 +74,7 @@ from farna.api.mcp_tools._patch_surface import (
     validate_hitl_answer,
 )
 from farna.api.routes.hitl import _capacity_deferred_response, _is_sandbox_capacity_exceeded, _pipeline_capacity_conflict_detail
+from farna.auth.jwt import TenantPrincipal
 from farna.core.hitl_email_alerts import normalize_hitl_email_prefs
 from farna.core.hitl_manager import AlreadyClaimedError, ClaimTokenExpiredError, ClaimTokenInvalidError, DecisionPayloadError, GateAlreadyDecidedError, GateNotFoundError, NotTeamMemberError, RunNotAwaitingError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
@@ -713,6 +715,7 @@ async def _dispatch_hitl_action(
 
 async def _resume_run_after_mcp_approval(
     *,
+    principal: TenantPrincipal,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
     review_id: str,
@@ -772,7 +775,7 @@ async def _resume_run_after_mcp_approval(
         try:
             recoverable = await _restore_failed_mcp_resume_for_reconcile(
                 engine=get_or_create_engine(get_settings()),
-                org_id=org_id,
+                principal=principal,
                 run_id=run_id,
                 claim_token=claim_token,
             )
@@ -808,6 +811,7 @@ def _mcp_resume_expected_claim_status(run: Any) -> str:
 
 async def _resume_missing_claim_token_response(
     *,
+    principal: TenantPrincipal,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
     decision: dict[str, Any],
@@ -820,7 +824,7 @@ async def _resume_missing_claim_token_response(
     try:
         recoverable = await _run_is_f6a_reconcile_candidate(
             engine=get_or_create_engine(get_settings()),
-            org_id=org_id,
+            principal=principal,
             run_id=run_id,
         )
     except SQLAlchemyError:
@@ -846,6 +850,7 @@ async def _resume_missing_claim_token_response(
 
 async def _resume_after_mcp_approval_decision(
     *,
+    principal: TenantPrincipal,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
     review_id: str,
@@ -863,6 +868,7 @@ async def _resume_after_mcp_approval_decision(
     resume_claim_token = getattr(run, "claim_token", None)
     if not isinstance(resume_claim_token, str) or not resume_claim_token:
         return await _resume_missing_claim_token_response(
+            principal=principal,
             org_id=org_id,
             run_id=run_id,
             decision=decision,
@@ -871,6 +877,7 @@ async def _resume_after_mcp_approval_decision(
     if not isinstance(decision_status, str):
         decision_status = "approved"
     return await _resume_run_after_mcp_approval(
+        principal=principal,
         org_id=org_id,
         run_id=run_id,
         review_id=review_id,
@@ -960,6 +967,7 @@ async def _review_hitl_impl(
         return _tool_auth_error(_MSG_TOKEN_REVOKED)
 
     org_id = _ctx_org_id_val()
+    principal = _ctx_authenticated_principal(org_id)
     # FAR-611 review fix: the audit actor / claimant must be the ACCOUNT id
     # (AuditEvent.account_id and hitl_claims.account_id are FK'd to
     # accounts.id — an org_api_keys row id or the uuid(int=0) OAuth sentinel
@@ -1060,6 +1068,7 @@ async def _review_hitl_impl(
     # own ``session.begin()``) before calling ``executor.resume``.
     if action in {"approve", "deliver_manual"} and decision.get("status") in {"approved", "delivered_manual"}:
         return await _resume_after_mcp_approval_decision(
+            principal=principal,
             org_id=org_id,
             run_id=rid,
             review_id=review_id,

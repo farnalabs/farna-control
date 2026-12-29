@@ -44,6 +44,8 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.auth.credential_scope import apply_principal_credential_scope
+from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import team_scope_condition
 from farna.core.analytics.service import (
     AnalyticsDatabaseError,
@@ -524,6 +526,7 @@ async def _run_scorecard_queries(
     account_id: uuid.UUID | None,
     org_role: str | None,
     settings: Settings,
+    principal: TenantPrincipal | None = None,
     team_ids: tuple[uuid.UUID, ...] | None = None,
 ) -> tuple[Any, Any, int, Any]:
     """Open a session and run the four scorecard aggregate queries.
@@ -536,7 +539,10 @@ async def _run_scorecard_queries(
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            if account_id is not None:
+            if principal is not None:
+                await set_rls_user_context(session, principal.account_id, principal.org_role)
+                await apply_principal_credential_scope(session, principal)
+            elif account_id is not None:
                 await set_rls_user_context(session, account_id, org_role or "")
             dialect = (await session.connection()).dialect.name
             if dialect == "postgresql":
@@ -561,6 +567,7 @@ async def run_guardrail_scorecard(
     settings: Settings,
     account_id: uuid.UUID | None = None,
     org_role: str | None = None,
+    principal: TenantPrincipal | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     team_ids: tuple[uuid.UUID, ...] | None = None,
@@ -594,6 +601,7 @@ async def run_guardrail_scorecard(
         account_id=account_id,
         org_role=org_role,
         settings=settings,
+        principal=principal,
         team_ids=team_ids,
     )
 

@@ -29,7 +29,7 @@ from farna.api.routes.hitl import (
     _session_row_is_f6a_reconcile_candidate,
 )
 from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.hitl_manager import (
     AlreadyClaimedError,
     ClaimTokenExpiredError,
@@ -1841,6 +1841,7 @@ async def test_f6a_candidate_true_for_decided_claimable_row() -> None:
 async def test_run_is_f6a_candidate_wrapper_opens_rls_session() -> None:
     session = AsyncMock()
     session.begin = MagicMock(return_value=_async_session_context(session))
+    principal = TenantPrincipal(username="hitl", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="operator")
     with (
         patch("farna.api.routes.hitl.async_sessionmaker") as sessionmaker,
         patch(
@@ -1849,12 +1850,16 @@ async def test_run_is_f6a_candidate_wrapper_opens_rls_session() -> None:
             return_value=True,
         ) as candidate,
         patch("farna.api.routes.hitl.set_rls_org", new_callable=AsyncMock) as set_rls,
+        patch("farna.api.routes.hitl.set_rls_user_context", new_callable=AsyncMock) as set_user,
+        patch("farna.api.routes.hitl.apply_principal_credential_scope", new_callable=AsyncMock) as apply_scope,
     ):
         sessionmaker.return_value = MagicMock(return_value=_async_session_context(session))
-        assert await _run_is_f6a_reconcile_candidate(engine=MagicMock(), org_id=_ORG_ID, run_id=_RUN_ID) is True
+        assert await _run_is_f6a_reconcile_candidate(engine=MagicMock(), principal=principal, run_id=_RUN_ID) is True
 
     candidate.assert_awaited_once()
-    set_rls.assert_awaited_once()
+    set_rls.assert_awaited_once_with(session, _ORG_ID)
+    set_user.assert_awaited_once_with(session, _USER_ID, "operator")
+    apply_scope.assert_awaited_once_with(session, principal)
 
 
 async def test_restore_bounds_lock_and_reports_row_recoverability() -> None:
@@ -1867,9 +1872,12 @@ async def test_restore_bounds_lock_and_reports_row_recoverability() -> None:
     update_result = MagicMock()
     session.execute = AsyncMock(return_value=update_result)
     session.begin = MagicMock(return_value=_async_session_context(session))
+    principal = TenantPrincipal(username="hitl", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="operator")
     with (
         patch("farna.api.routes.hitl.async_sessionmaker") as sessionmaker,
         patch("farna.api.routes.hitl.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.hitl.set_rls_user_context", new_callable=AsyncMock) as set_user,
+        patch("farna.api.routes.hitl.apply_principal_credential_scope", new_callable=AsyncMock) as apply_scope,
         patch("farna.api.routes.hitl.set_mutation_row_lock_timeout", new_callable=AsyncMock) as bound,
         patch(
             "farna.api.routes.hitl._session_row_is_f6a_reconcile_candidate",
@@ -1881,7 +1889,7 @@ async def test_restore_bounds_lock_and_reports_row_recoverability() -> None:
         assert (
             await _restore_failed_mcp_resume_for_reconcile(
                 engine=MagicMock(),
-                org_id=_ORG_ID,
+                principal=principal,
                 run_id=_RUN_ID,
                 claim_token="claim-old",
             )
@@ -1889,6 +1897,8 @@ async def test_restore_bounds_lock_and_reports_row_recoverability() -> None:
         )
 
     bound.assert_awaited_once_with(session)
+    set_user.assert_awaited_once_with(session, _USER_ID, "operator")
+    apply_scope.assert_awaited_once_with(session, principal)
     update_statement = session.execute.await_args.args[0]
     params = dict(update_statement.compile().params)
     assert "claim-old" in params.values()

@@ -37,6 +37,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 
 import farna.core.analytics.service as svc
+from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import AnalyticsDimension, AnalyticsGroupBy, AnalyticsStatus
 from farna.core.analytics.service import (
     EXPORT_COLUMN_NAMES,
@@ -193,6 +194,7 @@ def _guards_call(**kw: Any) -> Any:
         org_id=kw.get("org_id", _ORG),
         account_id=kw.get("account_id", _ACCOUNT),
         org_role=kw.get("org_role", "admin"),
+        principal=kw.get("principal"),
         stmt=kw.get("stmt", MagicMock()),
         params=kw.get("params", {}),
     )
@@ -216,6 +218,28 @@ class TestExecuteWithGuards:
         mock_user.assert_awaited_once()
         # Postgres preamble: timezone + statement_timeout set_configs ran before the query.
         assert len(session.executed) == 3
+
+    async def test_principal_binds_user_context_and_credential_scope(self) -> None:
+        session = _FakeSession(rows=[("a",)])
+        principal = TenantPrincipal(
+            username="key",
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            org_role="runner",
+            via_api_key=True,
+            key_scope="org",
+            team_id=None,
+        )
+        with (
+            patch.object(svc, "set_rls_org", new_callable=AsyncMock) as mock_rls,
+            patch.object(svc, "set_rls_user_context", new_callable=AsyncMock) as mock_user,
+            patch.object(svc, "apply_principal_credential_scope", new_callable=AsyncMock) as mock_scope,
+        ):
+            rows = await _guards_call(factory=_factory(session), principal=principal)
+        assert rows == [("a",)]
+        mock_rls.assert_awaited_once_with(session, _ORG)
+        mock_user.assert_awaited_once_with(session, _ACCOUNT, "runner")
+        mock_scope.assert_awaited_once_with(session, principal)
 
     async def test_skips_set_config_preamble_on_non_postgres(self) -> None:
         session = _FakeSession(dialect="sqlite", rows=[("a",)])

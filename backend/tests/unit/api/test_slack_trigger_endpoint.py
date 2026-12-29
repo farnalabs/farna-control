@@ -1213,3 +1213,28 @@ async def test_record_slack_snapshot_mismatch_without_org_records_nothing() -> N
         )
 
     record.assert_not_awaited()
+
+
+async def test_ingest_slack_dispatch_error_binds_execution_context() -> None:
+    """The background error-ingestion transaction carries the system grant."""
+    from farna.api.routes.slack import _ingest_slack_dispatch_error
+
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+
+    @asynccontextmanager
+    async def _factory_ctx() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    factory = MagicMock(return_value=_factory_ctx())
+    ingest = AsyncMock()
+    with (
+        patch("farna.api.routes.slack.get_or_create_engine", return_value=MagicMock()),
+        patch("farna.api.routes.slack.get_settings", return_value=_make_settings()),
+        patch("farna.api.routes.slack.async_sessionmaker", return_value=factory),
+        patch("farna.api.routes.slack.ErrorIngestionService") as service_cls,
+    ):
+        service_cls.return_value.ingest = ingest
+        await _ingest_slack_dispatch_error(str(_RUN_ID), str(_ORG_ID), "boom")
+
+    assert session.info["execution_context"] is True
+    ingest.assert_awaited_once()

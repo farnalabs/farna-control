@@ -38,7 +38,7 @@ from farna.api.main import app
 from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
 from farna.api.routes.pipelines import GraphValidationIssue, _finalize_locked_graph_save
 from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.db.crud.hitl_review_guard import (
     GuardrailBindingStripDenied,
@@ -340,6 +340,7 @@ async def test_deny_hitl_review_audits_and_raises_403() -> None:
     from farna.api.routes.pipelines import _deny_hitl_review
 
     session = _make_session()
+    principal = TenantPrincipal(username="hitl", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="operator")
     exc = HitlReviewWeakeningDenied(
         reason_code="gate-removal",
         correlation_keys=[("a", "b", "default")],
@@ -348,13 +349,14 @@ async def test_deny_hitl_review_audits_and_raises_403() -> None:
     )
     with (
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
+        patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock) as set_user,
+        patch(f"{_PREFIX}apply_principal_credential_scope", new_callable=AsyncMock) as apply_scope,
         patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock) as audit,
         pytest.raises(HTTPException) as excinfo,
     ):
         await _deny_hitl_review(
             session,
-            org_id=_ORG_ID,
-            account_id=_USER_ID,
+            principal=principal,
             pipeline_id=_PIPELINE_ID,
             exc=exc,
         )
@@ -362,22 +364,26 @@ async def test_deny_hitl_review_audits_and_raises_403() -> None:
     assert excinfo.value.status_code == denial_http_status("gate-removal")
     assert "Gate weakening denied (gate-removal)" in str(excinfo.value.detail)
     audit.assert_awaited_once()
+    set_user.assert_awaited_once_with(session, _USER_ID, "operator")
+    apply_scope.assert_awaited_once_with(session, principal)
 
 
 async def test_deny_hitl_review_audit_failure_still_raises() -> None:
     from farna.api.routes.pipelines import _deny_hitl_review
 
     session = _make_session()
+    principal = TenantPrincipal(username="hitl", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="operator")
     exc = HitlReviewWeakeningDenied(reason_code="gate-removal")
     with (
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
+        patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
+        patch(f"{_PREFIX}apply_principal_credential_scope", new_callable=AsyncMock),
         patch(f"{_PREFIX}append_audit_event", new=AsyncMock(side_effect=RuntimeError("audit down"))),
         pytest.raises(HTTPException) as excinfo,
     ):
         await _deny_hitl_review(
             session,
-            org_id=_ORG_ID,
-            account_id=_USER_ID,
+            principal=principal,
             pipeline_id=_PIPELINE_ID,
             exc=exc,
         )

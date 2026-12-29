@@ -36,6 +36,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.auth.credential_scope import apply_principal_credential_scope
+from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import (
     CONCURRENCY_MAX_RAW_ROWS,
     HOUR_GROUPBY_MAX_RANGE_DAYS,
@@ -333,6 +335,7 @@ async def _guarded_session(
     org_id: uuid.UUID,
     account_id: uuid.UUID | None,
     org_role: str | None,
+    principal: TenantPrincipal | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """Open a transaction with the RLS context and bounded statement timeout set.
 
@@ -342,7 +345,10 @@ async def _guarded_session(
     """
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
-        if account_id is not None:
+        if principal is not None:
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
+        elif account_id is not None:
             await set_rls_user_context(session, account_id, org_role or "")
         dialect = (await session.connection()).dialect.name
         if dialect == "postgresql":
@@ -362,6 +368,7 @@ async def _execute_with_guards(
     org_id: uuid.UUID,
     account_id: uuid.UUID | None,
     org_role: str | None,
+    principal: TenantPrincipal | None = None,
     stmt: Any,
     params: dict[str, Any],
 ) -> list[Any]:
@@ -372,7 +379,7 @@ async def _execute_with_guards(
     """
     try:
         try:
-            async with _guarded_session(factory, settings, org_id=org_id, account_id=account_id, org_role=org_role) as session:
+            async with _guarded_session(factory, settings, org_id=org_id, account_id=account_id, org_role=org_role, principal=principal) as session:
                 result = await session.execute(stmt, params)
                 return list(result.all())
         except asyncio.CancelledError:
@@ -404,6 +411,7 @@ async def run_analytics_query(
     settings: Settings,
     account_id: uuid.UUID | None = None,
     org_role: str | None = None,
+    principal: TenantPrincipal | None = None,
     team_ids: tuple[uuid.UUID, ...] | None = None,
 ) -> dict[str, Any]:
     """Execute the bucketed analytics query and return the response shape.
@@ -443,6 +451,7 @@ async def run_analytics_query(
         org_id=org_id,
         account_id=account_id,
         org_role=org_role,
+        principal=principal,
         stmt=stmt,
         params=bind,
     )
@@ -584,6 +593,7 @@ async def run_concurrency_query(
     settings: Settings,
     account_id: uuid.UUID | None = None,
     org_role: str | None = None,
+    principal: TenantPrincipal | None = None,
     team_ids: tuple[uuid.UUID, ...] | None = None,
 ) -> dict[str, Any]:
     """Slot-utilization series: per-bucket max/avg active + queued runs.
@@ -630,6 +640,7 @@ async def run_concurrency_query(
         org_id=org_id,
         account_id=account_id,
         org_role=org_role,
+        principal=principal,
         stmt=stmt,
         params=bind,
     )
@@ -832,6 +843,7 @@ async def export_facts(
     settings: Settings,
     account_id: uuid.UUID | None = None,
     org_role: str | None = None,
+    principal: TenantPrincipal | None = None,
     offset: int = _EXPORT_DEFAULT_LIMIT,
     limit: int = _EXPORT_DEFAULT_LIMIT,
     team_ids: tuple[uuid.UUID, ...] | None = None,
@@ -868,7 +880,7 @@ async def export_facts(
     rows: list[Any] = []
     try:
         try:
-            async with _guarded_session(factory, settings, org_id=org_id, account_id=account_id, org_role=org_role) as session:
+            async with _guarded_session(factory, settings, org_id=org_id, account_id=account_id, org_role=org_role, principal=principal) as session:
                 total = int((await session.execute(count_stmt, bind)).scalar_one())
                 result = await session.execute(rows_stmt, bind)
                 rows = list(result.all())
@@ -950,6 +962,7 @@ async def stream_export_facts(
     settings: Settings,
     account_id: uuid.UUID | None = None,
     org_role: str | None = None,
+    principal: TenantPrincipal | None = None,
     team_ids: tuple[uuid.UUID, ...] | None = None,
     page_size: int = _SCAN_PAGE_SIZE,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -1005,6 +1018,7 @@ async def stream_export_facts(
                 org_id=org_id,
                 account_id=account_id,
                 org_role=org_role,
+                principal=principal,
             )
         ) as pages:
             async for payload in pages:
@@ -1040,6 +1054,7 @@ async def _stream_scan_pages(
     org_id: uuid.UUID,
     account_id: uuid.UUID | None,
     org_role: str | None,
+    principal: TenantPrincipal | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Open one guarded session/transaction and stream every scan page.
 
@@ -1054,7 +1069,7 @@ async def _stream_scan_pages(
         # connection return) synchronously, so the page generator is closed
         # explicitly rather than abandoned.
         async with (
-            _guarded_session(factory, settings, org_id=org_id, account_id=account_id, org_role=org_role) as session,
+            _guarded_session(factory, settings, org_id=org_id, account_id=account_id, org_role=org_role, principal=principal) as session,
             aclosing(_stream_session_pages(session, rows_stmt, page_size, page_bind)) as pages,
         ):
             async for payload in pages:

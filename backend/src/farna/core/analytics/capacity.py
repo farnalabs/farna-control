@@ -64,6 +64,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import to_utc_aware
 from farna.core.analytics.service import (
     _ERR_DATABASE_UNAVAILABLE,
@@ -1026,6 +1027,7 @@ async def read_capacity_report(
     settings: Settings,
     account_id: uuid.UUID | None = None,
     org_role: str | None = None,
+    principal: TenantPrincipal | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Read the live queue + active-run health report WITHOUT the HTTP rate limiter.
@@ -1056,7 +1058,7 @@ async def read_capacity_report(
     stale_heartbeat_seconds = settings.slot_reconcile_stale_seconds
 
     try:
-        async with _guarded_session(factory, settings, org_id=org_id, account_id=account_id, org_role=org_role) as session:
+        async with _guarded_session(factory, settings, org_id=org_id, account_id=account_id, org_role=org_role, principal=principal) as session:
             rows = list((await session.execute(build_capacity_rows_query(org_id, params, window_start=window_start))).all())
             if len(rows) > CAPACITY_MAX_RAW_ROWS:
                 raise AnalyticsValidationError(f"capacity scan exceeded the {CAPACITY_MAX_RAW_ROWS}-row cap — narrow the window or add a pipeline filter")
@@ -1103,6 +1105,7 @@ async def run_capacity_query(
     settings: Settings,
     account_id: uuid.UUID | None = None,
     org_role: str | None = None,
+    principal: TenantPrincipal | None = None,
 ) -> dict[str, Any]:
     """The rate-limited HTTP front door for :func:`read_capacity_report` (FAR-1343).
 
@@ -1120,6 +1123,7 @@ async def run_capacity_query(
         settings=settings,
         account_id=account_id,
         org_role=org_role,
+        principal=principal,
     )
 
 

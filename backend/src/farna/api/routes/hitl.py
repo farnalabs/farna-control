@@ -369,20 +369,23 @@ async def _session_row_is_f6a_reconcile_candidate(
 async def _run_is_f6a_reconcile_candidate(
     *,
     engine: AsyncEngine,
-    org_id: uuid.UUID,
+    principal: TenantPrincipal,
     run_id: uuid.UUID,
 ) -> bool:
     """Open a short RLS session and evaluate the F6a reconcile-candidate state."""
+    org_id = principal.organisation_id
     factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         return await _session_row_is_f6a_reconcile_candidate(session, org_id=org_id, run_id=run_id)
 
 
 async def _restore_failed_mcp_resume_for_reconcile(
     *,
     engine: AsyncEngine,
-    org_id: uuid.UUID,
+    principal: TenantPrincipal,
     run_id: uuid.UUID,
     claim_token: str,
 ) -> bool:
@@ -403,9 +406,12 @@ async def _restore_failed_mcp_resume_for_reconcile(
     """
     stale_seconds = max(1, int(get_settings().saq_job_heartbeat) * 2)
     stale_heartbeat = datetime.now(UTC) - timedelta(seconds=stale_seconds)
+    org_id = principal.organisation_id
     factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         # FAR-1584/1592/1601/1610 caller-bound convention: this is a
         # request-path hot-row write, so bound the lock wait at the top of the
         # transaction — before the repair UPDATE's first lock.
@@ -614,7 +620,7 @@ async def _enforce_human_only_gate(
         )
 
 
-async def _emit_human_only_denial_audit(exc: HumanOnlyDenied) -> None:
+async def _emit_human_only_denial_audit(exc: HumanOnlyDenied, principal: TenantPrincipal) -> None:
     """Emit the ``hitl.human_only_denied`` audit event for a REST denial (FAR-634).
 
     The warning log fires on EVERY denial (denied-attempt visibility is cheap
@@ -650,8 +656,9 @@ async def _emit_human_only_denial_audit(exc: HumanOnlyDenied) -> None:
         engine = get_or_create_engine(get_settings())
         factory = get_or_create_session_factory(engine)
         async with factory() as audit_session, audit_session.begin():
-            await set_rls_org(audit_session, exc.org_id)
-            await set_rls_user_context(audit_session, exc.account_id, exc.org_role)
+            await set_rls_org(audit_session, principal.organisation_id)
+            await set_rls_user_context(audit_session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(audit_session, principal)
             await append_audit_event(
                 audit_session,
                 org_id=exc.org_id,
@@ -953,7 +960,7 @@ async def claim_review(
         # FAR-609: the claim transaction rolled back on the denial — emit the
         # failure-isolated audit event in a FRESH session, then re-raise the
         # byte-identical 403 (same contract as _run_hitl_manager).
-        await _emit_human_only_denial_audit(exc)
+        await _emit_human_only_denial_audit(exc, principal)
         raise
     except HTTPException:
         raise
@@ -1153,7 +1160,7 @@ async def _run_hitl_manager(
         # FAR-634: the decision transaction rolled back on the raise — emit
         # the denial audit event in a FRESH session (failure-isolated) so the
         # denied attempt is never lost, then re-raise the byte-identical 403.
-        await _emit_human_only_denial_audit(exc)
+        await _emit_human_only_denial_audit(exc, principal)
         raise
     except ProgrammingError as exc:
         logger.exception(_CODE_HITL_RUN_HITL_MANAGER)

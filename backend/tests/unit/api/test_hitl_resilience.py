@@ -20,7 +20,7 @@ from farna.api.hitl_answer_validation import AnswerValidationError
 from farna.api.main import app
 from farna.api.routes.hitl import HumanOnlyDenied, _emit_human_only_denial_audit, _run_hitl_manager
 from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.hitl_manager import NotTeamMemberError, RunNotAwaitingError
 from farna.core.run_admission import GateClaimAdmission
 from farna.db.crud.hitl_review_config import EVENT_HUMAN_ONLY_DENIED, MSG_HUMAN_ONLY_DENY, MSG_HUMAN_ONLY_UNRESOLVED
@@ -1623,6 +1623,7 @@ class TestHumanOnlyDenialAudit:
         session = _audit_session_double()
         factory = MagicMock(return_value=_audit_session_ctx(session))
         append = AsyncMock()
+        principal = TenantPrincipal(username="hitl", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
         emit_exc = HumanOnlyDenied(
             _HUMAN_ONLY_DETAIL,
             run_id=_RUN_ID,
@@ -1638,8 +1639,11 @@ class TestHumanOnlyDenialAudit:
             patch("farna.api.routes.hitl.get_or_create_engine", return_value=engine),
             patch("farna.api.routes.hitl.get_or_create_session_factory", return_value=factory),
             patch("farna.api.routes.hitl.append_audit_event", new=append),
+            patch("farna.api.routes.hitl.apply_principal_credential_scope", new=AsyncMock()) as apply_scope,
         ):
-            await _emit_human_only_denial_audit(emit_exc)
+            await _emit_human_only_denial_audit(emit_exc, principal)
+
+        apply_scope.assert_awaited_once_with(session, principal)
 
         append.assert_awaited_once()
         kwargs = append.await_args.kwargs
@@ -1660,6 +1664,7 @@ class TestHumanOnlyDenialAudit:
     async def test_emit_is_failure_isolated_when_audit_raises(self) -> None:
         """The emit helper swallows an audit failure (logged) — the caller's
         re-raise of the original 403 is never disturbed."""
+        principal = TenantPrincipal(username="hitl", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
         emit_exc = HumanOnlyDenied(
             _HUMAN_ONLY_DETAIL,
             run_id=_RUN_ID,
@@ -1674,7 +1679,7 @@ class TestHumanOnlyDenialAudit:
         # The autouse fixture fails the engine lookup with RuntimeError —
         # the helper must swallow it and return None (the caller then re-raises
         # the untouched HumanOnlyDenied).
-        outcome = await _emit_human_only_denial_audit(emit_exc)
+        outcome = await _emit_human_only_denial_audit(emit_exc, principal)
         assert outcome is None
 
 

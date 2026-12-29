@@ -388,7 +388,7 @@ async def set_rls_credential_scope(session: AsyncSession, scope: str) -> None:
     refused with ``ValueError`` before any statement is issued, so a
     client-supplied string can never be written through this setter. The value
     is derived from the resolved principal by
-    ``auth.dependencies.apply_principal_credential_scope`` — never from request
+    ``auth.credential_scope.apply_principal_credential_scope`` — never from request
     data. On generic (SQLite test-only) backends there is no GUC; the value is
     recorded on ``session.info`` as in-process bookkeeping only.
     """

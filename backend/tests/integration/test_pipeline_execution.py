@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 import farna.core.pipeline_execution as pe
 from farna.api.routes.hitl import _restore_failed_mcp_resume_for_reconcile
+from farna.auth.jwt import TenantPrincipal
 from farna.core.cron_helpers import (
     CAPACITY_REDISPATCH_SECONDS,
     RECONCILE_STALE_HEARTBEAT_FACTOR,
@@ -521,7 +522,7 @@ async def test_inline_resume_failure_recovery_does_not_rewrite_successor_real_pg
     engine = db_engine
     restored = await _restore_failed_mcp_resume_for_reconcile(
         engine=engine,
-        org_id=test_org,
+        principal=TenantPrincipal(username="integration", organisation_id=test_org, account_id=uuid.uuid4(), org_role="admin"),
         run_id=run_id,
         claim_token="stale-inline-token",
     )
@@ -584,7 +585,7 @@ async def test_inline_resume_restore_positive_is_f6a_recoverable_real_pg(
 
     restored = await _restore_failed_mcp_resume_for_reconcile(
         engine=db_engine,
-        org_id=test_org,
+        principal=TenantPrincipal(username="integration", organisation_id=test_org, account_id=uuid.uuid4(), org_role="admin"),
         run_id=run_id,
         claim_token="claim-inline",
     )

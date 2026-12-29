@@ -722,6 +722,7 @@ async def analytics_query(
             settings=settings,
             account_id=principal.account_id,
             org_role=principal.org_role,
+            principal=principal,
             team_ids=team_ids,
         )
     except Exception as exc:
@@ -781,6 +782,7 @@ async def analytics_concurrency(
             settings=settings,
             account_id=principal.account_id,
             org_role=principal.org_role,
+            principal=principal,
             team_ids=team_ids,
         )
     except Exception as exc:
@@ -839,6 +841,7 @@ async def analytics_capacity(
             settings=settings,
             account_id=principal.account_id,
             org_role=principal.org_role,
+            principal=principal,
         )
     except Exception as exc:
         if isinstance(exc, HTTPException):
@@ -875,6 +878,7 @@ async def analytics_guardrails(
             settings=settings,
             account_id=principal.account_id,
             org_role=principal.org_role,
+            principal=principal,
             date_from=date_from,
             date_to=date_to,
             team_ids=team_ids,
@@ -1099,6 +1103,7 @@ async def analytics_scan(
         settings=settings,
         account_id=principal.account_id,
         org_role=principal.org_role,
+        principal=principal,
         team_ids=team_ids,
     )
     # Prime the generator so validation / rate-limit / migration / database

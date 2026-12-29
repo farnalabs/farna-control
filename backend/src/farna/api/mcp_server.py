@@ -1207,6 +1207,22 @@ def _get_session_factory() -> async_sessionmaker[AsyncSession]:
     return get_or_create_session_factory(get_or_create_engine(settings))
 
 
+def _ctx_authenticated_principal(org_id: uuid.UUID) -> Any:
+    """Build the resolved MCP principal from the request ContextVars."""
+    from farna.auth.jwt import AuthenticatedPrincipal
+
+    account_id = _ctx_user_id.get(None) or uuid.UUID(int=0)
+    return AuthenticatedPrincipal(
+        username="mcp",
+        organisation_id=org_id,
+        account_id=account_id,
+        org_role=_ctx_role_val() or "",
+        via_api_key=_ctx_auth_type.get(None) == "api_key",
+        key_scope=_ctx_key_scope.get(None),
+        team_id=_ctx_team_id_val(),
+    )
+
+
 @asynccontextmanager
 async def _session(org_id: uuid.UUID) -> AsyncGenerator[AsyncSession, None]:
     from farna.composition_root.binding_validation import drain_pending_capability_refusal_audits

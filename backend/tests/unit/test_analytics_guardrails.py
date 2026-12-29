@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 
+from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics import guardrails as gr
 from farna.core.analytics.service import (
     AnalyticsDatabaseError,
@@ -500,6 +501,34 @@ class TestRunGuardrailScorecard:
         mock_user.assert_awaited_once()
         # Postgres preamble: timezone + statement_timeout + 4 statements.
         assert len(session.executed) == 6
+
+    async def test_principal_binds_user_context_and_credential_scope(self) -> None:
+        session = _FakeSession(row_batches=_default_batches())
+        principal = TenantPrincipal(
+            username="key",
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            org_role="runner",
+            via_api_key=True,
+            key_scope="org",
+            team_id=None,
+        )
+        with (
+            patch.object(gr, "set_rls_org", new_callable=AsyncMock) as mock_rls,
+            patch.object(gr, "set_rls_user_context", new_callable=AsyncMock) as mock_user,
+            patch.object(gr, "apply_principal_credential_scope", new_callable=AsyncMock) as mock_scope,
+            patch.object(gr, "_rate_limited", return_value=False),
+        ):
+            result = await gr.run_guardrail_scorecard(
+                org_id=_ORG,
+                factory=_factory(session),
+                settings=_settings(),
+                principal=principal,
+            )
+        assert result["advisory_only"] is True
+        mock_rls.assert_awaited_once_with(session, _ORG)
+        mock_user.assert_awaited_once_with(session, _ACCOUNT, "runner")
+        mock_scope.assert_awaited_once_with(session, principal)
 
     async def test_rate_limited_raises(self) -> None:
         session = _FakeSession(row_batches=_default_batches())

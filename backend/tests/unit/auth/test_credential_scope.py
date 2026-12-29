@@ -8,7 +8,7 @@ policy flip, but its binding is a security boundary in its own right:
 * the value is derived from the RESOLVED ``TenantPrincipal`` — never from
   request data, because request bodies carry a team field;
 * the raw GUC write exists only in ``db/rls.py`` and only
-  ``auth/dependencies.py`` calls the setter (the ``apply_principal_credential_scope``
+  ``auth/credential_scope.py`` calls the setter (the ``apply_principal_credential_scope``
   binding), so a route that bypasses the principal binding fails these tests.
 """
 
@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.auth.dependencies import (
+from farna.auth.credential_scope import (
     apply_principal_credential_scope,
     credential_scope_for_principal,
 )
@@ -88,6 +88,11 @@ _REQUIRED_DISCOVERY_MODULES = frozenset(
         "farna.api.routes.viewmodel",
         "farna.api.routes.webhooks",
         "farna.api.routes.workspace_rules",
+        "farna.api.mcp_tools.admin",
+        "farna.api.mcp_tools.hitl",
+        "farna.api.mcp_tools.pipelines",
+        "farna.api.mcp_tools.runs",
+        "farna.api.mcp_tools.triggers",
     }
 )
 
@@ -307,7 +312,7 @@ def test_only_rls_module_carries_the_credential_scope_set_config_sql() -> None:
 
 
 def test_only_the_principal_binding_calls_the_credential_scope_setter() -> None:
-    """``set_rls_credential_scope`` has ONE caller: auth/dependencies.py.
+    """``set_rls_credential_scope`` has ONE caller: auth/credential_scope.py.
 
     A route that calls the raw setter itself has bypassed the principal
     binding (and could pass a client-influenced value); this guard fails.
@@ -320,7 +325,7 @@ def test_only_the_principal_binding_calls_the_credential_scope_setter() -> None:
                 continue
             func = node.func
             name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-            if name == "set_rls_credential_scope" and _relative(path) != "auth/dependencies.py":
+            if name == "set_rls_credential_scope" and _relative(path) != "auth/credential_scope.py":
                 offenders.append(f"{_relative(path)}:{node.lineno}")
 
     assert not offenders, f"set_rls_credential_scope called outside the principal binding: {offenders}"
@@ -351,16 +356,20 @@ def test_any_credential_markers_remain_defined_in_the_dependency_modules() -> No
 def test_every_request_path_run_reader_binds_user_context_and_credential_scope() -> None:
     """Sweep every request-path reader of the four flipping run tables.
 
-    Discovery covers browser-JWT routes, API-key routes and websocket handlers:
-    any route handler whose call graph (including imported functions and class
-    methods) reaches the run-family tables. Every transaction in that handler's
-    closure must bind org, user and credential context, so a newly added reader
-    fails here until it threads the resolved principal.
+    Discovery covers REST, websocket and MCP entrypoints and follows local,
+    cross-module and dispatched forwarder calls to any function reaching the
+    run-family tables. Every run-related transaction in that closure must bind
+    principal context (or the explicit execution/background arm used by system
+    transactions). A reader that resolves to no transaction, unless it is a
+    BYPASSRLS system-session endpoint, fails the guard.
     """
     modules = _module_sources()
     defs, class_methods = _function_defs(modules)
-    run_functions = _run_reading_functions(modules, defs, class_methods)
-    readers = _discovered_run_readers(modules, defs, run_functions)
+    roots = _reader_roots(modules)
+    run_functions, edges = _run_reading_functions(modules, defs, class_methods, roots)
+    readers = _discovered_run_readers(roots, run_functions)
+    forwarders = set(_patch_surface_forward_edges(modules, defs))
+    providers = _transaction_providers(defs)
 
     discovered_modules = {reader.module for reader in readers}
     missing = sorted(_REQUIRED_DISCOVERY_MODULES - discovered_modules)
@@ -369,8 +378,23 @@ def test_every_request_path_run_reader_binds_user_context_and_credential_scope()
     offenders: list[str] = []
     for reader in readers:
         handler = defs[(reader.module, reader.handler)]
-        for key, transaction in _local_transaction_functions(handler, reader.module, defs):
+        transactions = _local_transaction_functions(
+            handler,
+            reader.module,
+            defs,
+            edges,
+            run_functions=run_functions,
+            providers=providers,
+            forwarders=forwarders,
+        )
+        if not transactions:
+            if not _uses_system_db_session(handler, reader.module, modules):
+                offenders.append(f"{reader.module}.{reader.handler}: discovered reader yielded zero checked transactions")
+            continue
+        for key, transaction in transactions:
             for names in _transaction_context_blocks(transaction):
+                if _is_system_context(names):
+                    continue
                 if "set_rls_user_context" not in names:
                     offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing direct set_rls_user_context")
                 if "apply_principal_credential_scope" not in names:
@@ -488,7 +512,8 @@ def test_credential_scope_calls_pass_the_resolved_principal_not_client_input() -
     assert not offenders, f"credential-scope call not threaded a resolved principal: {offenders}"
 
 
-_TRANSACTION_CONTEXT_CALLS = frozenset({"set_rls_org", "set_rls_user_context", "apply_principal_credential_scope"})
+_TRANSACTION_CONTEXT_CALLS = frozenset({"set_rls_org", "apply_background_grant", "set_rls_execution_context", "set_rls_user_context", "apply_principal_credential_scope"})
+_SYSTEM_CONTEXT_CALLS = frozenset({"apply_background_grant", "set_rls_execution_context"})
 
 
 def _awaited_statement_call(statement: ast.stmt) -> str | None:
@@ -505,13 +530,24 @@ def _is_optional_principal_guard(statement: ast.If) -> bool:
     return isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id == "principal" and len(test.ops) == 1 and isinstance(test.ops[0], ast.IsNot) and len(test.comparators) == 1 and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value is None
 
 
+def _is_execution_context_guard(statement: ast.If) -> bool:
+    return isinstance(statement.test, ast.Name) and statement.test.id == "execution_context"
+
+
+def _is_system_context(names: set[str]) -> bool:
+    return bool(names & _SYSTEM_CONTEXT_CALLS)
+
+
 def _context_calls_in_statements(statements: list[ast.stmt]) -> set[str]:
     names: set[str] = set()
     for statement in statements:
         name = _awaited_statement_call(statement)
         if name in _TRANSACTION_CONTEXT_CALLS:
             names.add(name)
-        if isinstance(statement, ast.If) and _is_optional_principal_guard(statement):
+        if isinstance(statement, ast.If) and (_is_optional_principal_guard(statement) or _is_execution_context_guard(statement)):
+            names.update(_context_calls_in_statements(statement.body))
+            names.update(_context_calls_in_statements(statement.orelse))
+        if isinstance(statement, ast.Try):
             names.update(_context_calls_in_statements(statement.body))
     return names
 
@@ -521,7 +557,7 @@ def _transaction_context_blocks(transaction: ast.FunctionDef | ast.AsyncFunction
     for node in ast.walk(transaction):
         if isinstance(node, ast.AsyncWith):
             names = _context_calls_in_statements(node.body)
-            if "set_rls_org" in names:
+            if names & {"set_rls_org", "apply_background_grant"}:
                 blocks.append(names)
     if blocks:
         return blocks
@@ -735,16 +771,70 @@ def _function_edge_targets(
     return targets
 
 
+def _is_route_handler(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and decorator.func.attr in _ROUTE_METHODS for decorator in node.decorator_list)
+
+
+def _is_mcp_entrypoint(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and decorator.func.attr in {"tool", "resource", "prompt"} for decorator in node.decorator_list)
+
+
+def _reader_roots(modules: dict[str, tuple[ast.Module, Path, bool]]) -> set[tuple[str, str]]:
+    roots: set[tuple[str, str]] = set()
+    for module, (tree, _path, _is_package) in modules.items():
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            is_route = module.startswith("farna.api.routes.") and _is_route_handler(node)
+            is_mcp = (module == "farna.api.mcp_server" or module.startswith("farna.api.mcp_tools.")) and _is_mcp_entrypoint(node)
+            if is_route or is_mcp:
+                roots.add((module, node.name))
+    return roots
+
+
+def _patch_surface_forward_edges(
+    modules: dict[str, tuple[ast.Module, Path, bool]],
+    defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+) -> dict[tuple[str, str], set[tuple[str, str]]]:
+    patch_module = "farna.api.mcp_tools._patch_surface"
+    if patch_module not in modules or "farna.api.mcp_server" not in modules:
+        return {}
+    mcp_tree, _mcp_path, mcp_is_package = modules["farna.api.mcp_server"]
+    mcp_aliases = _module_import_aliases(mcp_tree, "farna.api.mcp_server", mcp_is_package)
+    forwards: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    tree = modules[patch_module][0]
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or node.name == "_resolve":
+            continue
+        for child in ast.walk(node):
+            if not isinstance(child, ast.Call) or not isinstance(child.func, ast.Name) or child.func.id != "_resolve":
+                continue
+            if len(child.args) != 1 or not isinstance(child.args[0], ast.Constant) or not isinstance(child.args[0].value, str):
+                continue
+            name = child.args[0].value
+            alias = mcp_aliases.get(name)
+            target: tuple[str, str] | None = None
+            if alias is not None and alias[1] is not None and (alias[0], alias[1]) in defs:
+                target = (alias[0], alias[1])
+            elif ("farna.api.mcp_server", name) in defs:
+                target = ("farna.api.mcp_server", name)
+            if target is not None:
+                forwards.setdefault((patch_module, node.name), set()).add(target)
+            break
+    return forwards
+
+
 def _run_reading_functions(
     modules: dict[str, tuple[ast.Module, Path, bool]],
     defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
     class_methods: dict[tuple[str, str], set[str]],
-) -> set[tuple[str, str]]:
+    roots: set[tuple[str, str]],
+) -> tuple[set[tuple[str, str]], dict[tuple[str, str], set[tuple[str, str]]]]:
     def aliases_for(module: str) -> dict[str, tuple[str, str | None]]:
         tree, _path, is_package = modules[module]
         return _module_import_aliases(tree, module, is_package)
 
-    roots = {(module, node.name) for module, (tree, _path, _is_package) in modules.items() if module.startswith("farna.api.routes.") for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and _is_route_handler(node)}
+    forwards = _patch_surface_forward_edges(modules, defs)
     edges: dict[tuple[str, str], set[tuple[str, str]]] = {}
     run_functions: set[tuple[str, str]] = set()
     visited: set[tuple[str, str]] = set(roots)
@@ -758,6 +848,7 @@ def _run_reading_functions(
         if _direct_run_reference(node, aliases):
             run_functions.add(key)
         targets = _function_edge_targets(node, key[0], aliases, defs, class_methods)
+        targets |= forwards.get(key, set())
         edges[key] = targets
         for target in targets:
             if target in defs and target not in visited:
@@ -772,37 +863,84 @@ def _run_reading_functions(
             if edges.get(key, set()) & run_functions:
                 run_functions.add(key)
                 changed = True
-    return run_functions
-
-
-def _is_route_handler(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and decorator.func.attr in _ROUTE_METHODS for decorator in node.decorator_list)
+    return run_functions, edges
 
 
 def _discovered_run_readers(
-    modules: dict[str, tuple[ast.Module, Path, bool]],
-    defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+    roots: set[tuple[str, str]],
     run_functions: set[tuple[str, str]],
 ) -> list[_DiscoveredReader]:
-    del defs
     readers: list[_DiscoveredReader] = []
-    for module, (tree, _path, _is_package) in modules.items():
-        if not module.startswith("farna.api.routes."):
+    for module, name in roots:
+        if (module, name) in run_functions:
+            readers.append(_DiscoveredReader(module=module, handler=name, line=0))
+    return sorted(readers, key=lambda reader: (reader.module, reader.handler))
+
+
+def _is_asynccontextmanager(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for decorator in node.decorator_list:
+        if isinstance(decorator, ast.Name) and decorator.id == "asynccontextmanager":
+            return True
+        if isinstance(decorator, ast.Attribute) and decorator.attr == "asynccontextmanager":
+            return True
+    return False
+
+
+def _transaction_providers(
+    defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+) -> set[tuple[str, str]]:
+    providers: set[tuple[str, str]] = set()
+    for key, node in defs.items():
+        if _is_asynccontextmanager(node) and set(_call_names(node)) & {"set_rls_org", "apply_background_grant"}:
+            providers.add(key)
+    return providers
+
+
+def _uses_system_db_session(
+    handler: ast.FunctionDef | ast.AsyncFunctionDef,
+    module: str,
+    modules: dict[str, tuple[ast.Module, Path, bool]],
+) -> bool:
+    """True for a route whose DB session is the BYPASSRLS system-role dependency."""
+    tree, _path, is_package = modules[module]
+    aliases = _module_import_aliases(tree, module, is_package)
+    for node in ast.walk(handler):
+        if not isinstance(node, ast.Call) or _call_name(node) != "Depends" or len(node.args) != 1:
             continue
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            if not _is_route_handler(node):
-                continue
-            if (module, node.name) in run_functions:
-                readers.append(_DiscoveredReader(module=module, handler=node.name, line=node.lineno))
-    return readers
+        dependency = node.args[0]
+        if not isinstance(dependency, ast.Name):
+            continue
+        if dependency.id == "get_system_db_session":
+            return True
+        if aliases.get(dependency.id) == ("farna.api.dependencies", "get_system_db_session"):
+            return True
+    return False
+
+
+def _follow_edge(
+    source: tuple[str, str],
+    target: tuple[str, str],
+    reader_module: str,
+    run_functions: set[tuple[str, str]],
+    providers: set[tuple[str, str]],
+    forwarders: set[tuple[str, str]],
+) -> bool:
+    if source in forwarders or target in forwarders:
+        return True
+    if target[0] == reader_module:
+        return True
+    return target in run_functions or target in providers
 
 
 def _local_transaction_functions(
     handler: ast.FunctionDef | ast.AsyncFunctionDef,
     module: str,
     defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
+    edges: dict[tuple[str, str], set[tuple[str, str]]],
+    *,
+    run_functions: set[tuple[str, str]],
+    providers: set[tuple[str, str]],
+    forwarders: set[tuple[str, str]],
 ) -> list[tuple[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef]]:
     transactions: list[tuple[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef]] = []
     seen: set[tuple[str, str]] = set()
@@ -813,18 +951,11 @@ def _local_transaction_functions(
             continue
         seen.add(key)
         node = handler if key == (module, handler.name) else defs[key]
-        if "set_rls_org" in _call_names(node):
+        if set(_call_names(node)) & {"set_rls_org", "apply_background_grant"}:
             transactions.append((key, node))
-        pending: list[ast.AST] = list(node.body)
-        while pending:
-            child = pending.pop()
-            if isinstance(child, ast.ExceptHandler):
-                continue
-            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
-                target = (module, child.func.id)
-                if target in defs and target not in seen:
-                    stack.append(target)
-            pending.extend(ast.iter_child_nodes(child))
+        for target in edges.get(key, set()):
+            if target in defs and target not in seen and _follow_edge(key, target, module, run_functions, providers, forwarders):
+                stack.append(target)
     return transactions
 
 

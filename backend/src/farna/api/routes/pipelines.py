@@ -575,8 +575,7 @@ def _edge_field(edge: Any, name: str, default: Any = None) -> Any:
 async def _deny_hitl_review(
     session: AsyncSession,
     *,
-    org_id: uuid.UUID,
-    account_id: uuid.UUID,
+    principal: TenantPrincipal,
     pipeline_id: uuid.UUID,
     exc: HitlReviewWeakeningDenied,
     request_id: str | None = None,
@@ -589,7 +588,9 @@ async def _deny_hitl_review(
     """
     try:
         async with session.begin():
-            await set_rls_org(session, org_id)
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             payload = exc.payload_json or {
                 "caller_type": "rest",
                 "reason_code": exc.reason_code,
@@ -606,9 +607,9 @@ async def _deny_hitl_review(
             }
             await append_audit_event(
                 session,
-                org_id=org_id,
+                org_id=principal.organisation_id,
                 event_type="hitl_review_removal_denied",
-                actor_user_id=account_id,
+                actor_user_id=principal.account_id,
                 resource_type="pipeline",
                 resource_id=pipeline_id,
                 payload_json=payload,
@@ -678,8 +679,7 @@ async def _handle_graph_write_denials(
     if isinstance(exc, HitlReviewWeakeningDenied):
         await _deny_hitl_review(
             session,
-            org_id=principal.organisation_id,
-            account_id=principal.account_id,
+            principal=principal,
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
@@ -7349,8 +7349,7 @@ async def _finalize_locked_graph_save(
     if isinstance(exc, HitlReviewWeakeningDenied):
         await _deny_hitl_review(
             session,
-            org_id=principal.organisation_id,
-            account_id=principal.account_id,
+            principal=principal,
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
