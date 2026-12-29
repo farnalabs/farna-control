@@ -112,6 +112,17 @@ class TestResolveScopedTeamIds:
         factory.assert_not_called()
 
     @pytest.mark.anyio
+    async def test_org_scoped_teamless_api_key_is_unscoped_without_session(self) -> None:
+        factory = _factory()
+        principal = _principal()
+        principal.via_api_key = True
+        principal.key_scope = "org"
+        principal.team_id = None
+        result = await analytics_routes._resolve_scoped_team_ids(factory, org_id=_ORG, principal=principal)
+        assert result is None
+        factory.assert_not_called()
+
+    @pytest.mark.anyio
     async def test_team_scoped_credential_sees_only_its_own_team(self) -> None:
         """A team-scoped credential is NARROWER than the account's membership.
 

@@ -1141,6 +1141,31 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "global_search_api_v1_admin_search_get",
     },
     {
+        "path": "/api/v1/analytics/query",
+        "method": "get",
+        "operation_id": "analytics_query_api_v1_analytics_query_get",
+    },
+    {
+        "path": "/api/v1/analytics/concurrency",
+        "method": "get",
+        "operation_id": "analytics_concurrency_api_v1_analytics_concurrency_get",
+    },
+    {
+        "path": "/api/v1/analytics/capacity",
+        "method": "get",
+        "operation_id": "analytics_capacity_api_v1_analytics_capacity_get",
+    },
+    {
+        "path": "/api/v1/analytics/guardrails",
+        "method": "get",
+        "operation_id": "analytics_guardrails_api_v1_analytics_guardrails_get",
+    },
+    {
+        "path": "/api/v1/analytics/scan",
+        "method": "get",
+        "operation_id": "analytics_scan_api_v1_analytics_scan_get",
+    },
+    {
         "path": "/api/v1/analytics/export",
         "method": "get",
         "operation_id": "analytics_export_api_v1_analytics_export_get",
@@ -3693,6 +3718,125 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "total_by_type": {"pipeline": 1},
     },
+    "/api/v1/analytics/query": {
+        "group_by": "day",
+        "facts_stale": False,
+        "buckets": [
+            {
+                "date": "2026-01-02",
+                "count": 1,
+                "failure_count": 0,
+                "stall_count": 0,
+                "capacity_failure_count": 0,
+                "node_deadline_watchdog_fired_count": 0,
+            }
+        ],
+    },
+    "/api/v1/analytics/concurrency": {
+        "group_by": "day",
+        "buckets": [
+            {
+                "date": "2026-01-02",
+                "max_active": 0,
+                "avg_active": 0.0,
+                "max_queued": 0,
+                "avg_queued": 0.0,
+            }
+        ],
+    },
+    "/api/v1/analytics/capacity": {
+        "generated_at": "2026-01-02T03:04:05Z",
+        "window_start": "2026-01-02T02:04:05Z",
+        "window_seconds": 3600,
+        "interval_seconds": 300,
+        "limits": {"sandbox_limit_is_default": False},
+        "pending": {"total": 0, "by_pipeline": []},
+        "drain": {
+            "created": 0,
+            "started": 0,
+            "completed": 0,
+            "baseline_depth": 0,
+            "final_depth": 0,
+            "depth_change": 0,
+            "verdict": "stable",
+        },
+        "binding": {"scope": "none", "pending_blocked": 0, "admissible_if_raised": 0},
+        "queue_if_raised": {
+            "pending_now": 0,
+            "admissible_if_binding_raised": 0,
+            "pending_after_raise": 0,
+        },
+        "active_health": {
+            "gate_total": 0,
+            "executing_total": 0,
+            "running_total": 0,
+            "parked_total": 0,
+            "cancelling_total": 0,
+            "cap_held": False,
+            "completions_in_window": 0,
+            "zero_completion_intervals": 0,
+            "stall_intervals": 3,
+            "stall_suspected": False,
+            "stale_heartbeat_threshold_seconds": 1800,
+            "stale_heartbeat_count": 0,
+            "attribution": [],
+        },
+        "series": [
+            {
+                "interval_start": "2026-01-02T02:04:05Z",
+                "interval_end": "2026-01-02T02:09:05Z",
+                "created": 0,
+                "started": 0,
+                "completed": 0,
+                "pending_depth": 0,
+                "complete": False,
+                "by_pipeline": [],
+            }
+        ],
+    },
+    "/api/v1/analytics/guardrails": {
+        "advisory_only": True,
+        "date_from": "2026-01-02T00:00:00Z",
+        "date_to": "2026-01-03T00:00:00Z",
+        "scope": {
+            "runs_with_guardrail": 0,
+            "runs_with_violations": 0,
+            "runs_blocked": 0,
+            "first_try_pass_runs": 0,
+        },
+        "fire_counts": {
+            "bound": 0,
+            "evaluated": 0,
+            "passed": 0,
+            "violated": 0,
+            "observed": 0,
+            "errored": 0,
+            "redacted": 0,
+            "skipped": 0,
+            "expected_skips": 0,
+            "unexpected_skips": 0,
+        },
+        "rates": {"note": ""},
+        "self_correction": {
+            "corrections_total": 0,
+            "converged_clean": 0,
+            "escalated_hitl": 0,
+            "budget_exhausted": 0,
+            "dismissed": 0,
+            "in_flight": 0,
+            "note": "",
+        },
+        "evasion_band_drift": {
+            "baseline_window_days": 0,
+            "unexpected_skips_total": 0,
+            "drift_detected": False,
+            "drift_indicator": "in_band",
+            "advisory_only": True,
+            "note": "",
+        },
+        "generated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/analytics/scan": {},
     "/api/v1/analytics/export": {
         "items": [
             {

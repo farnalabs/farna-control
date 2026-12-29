@@ -24,8 +24,9 @@ entirely (they also bypass the SQLite tenant filter), so a caller that builds
 its own SQL is out of scope by construction — the tripwire is aimed at the ORM
 read paths, which is where the Phase 1B under-reads live.
 
-Evidence source: ``session.info``.  ``set_rls_user_context`` and
-``set_rls_execution_context`` record their grants there on EVERY dialect
+Evidence source: ``session.info``.  ``set_rls_user_context``,
+``set_rls_execution_context`` and ``set_rls_credential_scope`` record their
+grants there on EVERY dialect
 (in-process bookkeeping only — never an authorisation input), because a sync
 listener cannot read the server-side GUCs.  That marker is exactly as good as
 "this session object was told it has a grant", which is what a call site bug
@@ -217,7 +218,7 @@ def _rls_context_tripwire(execute_state: ORMExecuteState) -> None:
     _REPORTED.add(key)
 
     _log.error(
-        "rls_context_tripwire.team_table_without_context tables=[%s] — this session has neither app.user_id nor app.execution_context; it reads team-scoped rows TEAM-BLIND (zero rows for other teams' data). Use farna.db.background.background_session for background code: %s",
+        "rls_context_tripwire.team_table_without_context tables=[%s] — this session has no app.user_id, app.execution_context or app.credential_scope marker; it reads team-scoped rows TEAM-BLIND (zero rows for other teams' data). Use farna.db.background.background_session for background code: %s",
         _describe_targets(key),
         execute_state.statement,
     )

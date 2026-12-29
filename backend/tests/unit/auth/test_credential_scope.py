@@ -44,6 +44,7 @@ _RUN_MODEL_MODULES = frozenset(
     }
 )
 _RUN_TABLE_LITERALS = frozenset({"run_evidence", "run_attempts", "run_node_outputs"})
+_RUN_TABLE_SQL_RE = re.compile(r"\b(?:FROM|JOIN|UPDATE|INTO|TABLE)\s+(?:public\.)?runs\b", re.IGNORECASE)
 _GRAPH_SOURCE_RE = re.compile(r"Run|run_evidence|run_attempts|run_node_outputs|set_rls_org")
 _ANY_CREDENTIAL_AUTH_MARKERS = frozenset(
     {
@@ -319,14 +320,27 @@ def test_only_the_principal_binding_calls_the_credential_scope_setter() -> None:
     """
     offenders: list[str] = []
     for path in _python_sources():
+        rel = _relative(path)
+        if rel == "auth/credential_scope.py":
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        aliases: set[str] = set()
+        module_aliases: set[str] = set()
+        for import_node in ast.walk(tree):
+            if isinstance(import_node, ast.ImportFrom) and import_node.module == "farna.db.rls":
+                for alias in import_node.names:
+                    if alias.name == "set_rls_credential_scope":
+                        aliases.add(alias.asname or alias.name)
+            elif isinstance(import_node, ast.Import):
+                for alias in import_node.names:
+                    if alias.name == "farna.db.rls":
+                        module_aliases.add(alias.asname or alias.name)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-            if name == "set_rls_credential_scope" and _relative(path) != "auth/credential_scope.py":
-                offenders.append(f"{_relative(path)}:{node.lineno}")
+            if (isinstance(func, ast.Name) and func.id in aliases) or (isinstance(func, ast.Attribute) and func.attr == "set_rls_credential_scope" and isinstance(func.value, ast.Name) and func.value.id in module_aliases):
+                offenders.append(f"{rel}:{node.lineno}")
 
     assert not offenders, f"set_rls_credential_scope called outside the principal binding: {offenders}"
 
@@ -514,6 +528,8 @@ def test_credential_scope_calls_pass_the_resolved_principal_not_client_input() -
 
 _TRANSACTION_CONTEXT_CALLS = frozenset({"set_rls_org", "apply_background_grant", "set_rls_execution_context", "set_rls_user_context", "apply_principal_credential_scope"})
 _SYSTEM_CONTEXT_CALLS = frozenset({"apply_background_grant", "set_rls_execution_context"})
+_PRINCIPAL_CONTEXT_CALLS = frozenset({"set_rls_user_context", "apply_principal_credential_scope"})
+_PRINCIPAL_GUARD_MARKER = "__principal_guard__"
 
 
 def _awaited_statement_call(statement: ast.stmt) -> str | None:
@@ -527,7 +543,16 @@ def _awaited_statement_call(statement: ast.stmt) -> str | None:
 
 def _is_optional_principal_guard(statement: ast.If) -> bool:
     test = statement.test
-    return isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id == "principal" and len(test.ops) == 1 and isinstance(test.ops[0], ast.IsNot) and len(test.comparators) == 1 and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value is None
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.left, ast.Name)
+        and test.left.id in {"principal", "current_user", "user", "org_id"}
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.IsNot)
+        and len(test.comparators) == 1
+        and isinstance(test.comparators[0], ast.Constant)
+        and test.comparators[0].value is None
+    )
 
 
 def _is_execution_context_guard(statement: ast.If) -> bool:
@@ -535,7 +560,7 @@ def _is_execution_context_guard(statement: ast.If) -> bool:
 
 
 def _is_system_context(names: set[str]) -> bool:
-    return bool(names & _SYSTEM_CONTEXT_CALLS)
+    return bool(names & _SYSTEM_CONTEXT_CALLS) and not (names & (_PRINCIPAL_CONTEXT_CALLS | {_PRINCIPAL_GUARD_MARKER}))
 
 
 def _context_calls_in_statements(statements: list[ast.stmt]) -> set[str]:
@@ -544,7 +569,10 @@ def _context_calls_in_statements(statements: list[ast.stmt]) -> set[str]:
         name = _awaited_statement_call(statement)
         if name in _TRANSACTION_CONTEXT_CALLS:
             names.add(name)
-        if isinstance(statement, ast.If) and (_is_optional_principal_guard(statement) or _is_execution_context_guard(statement)):
+        if isinstance(statement, ast.If) and _is_optional_principal_guard(statement):
+            names.add(_PRINCIPAL_GUARD_MARKER)
+            names.update(_context_calls_in_statements(statement.body))
+        elif isinstance(statement, ast.If) and _is_execution_context_guard(statement):
             names.update(_context_calls_in_statements(statement.body))
             names.update(_context_calls_in_statements(statement.orelse))
         if isinstance(statement, ast.Try):
@@ -663,7 +691,7 @@ def _direct_run_reference(node: ast.AST, aliases: dict[str, tuple[str, str | Non
             return True
         if isinstance(child, ast.Attribute) and child.attr in _RUN_MODELS:
             return True
-        if isinstance(child, ast.Constant) and isinstance(child.value, str) and child.value in _RUN_TABLE_LITERALS:
+        if isinstance(child, ast.Constant) and isinstance(child.value, str) and (child.value in _RUN_TABLE_LITERALS or _RUN_TABLE_SQL_RE.search(child.value)):
             return True
     return False
 

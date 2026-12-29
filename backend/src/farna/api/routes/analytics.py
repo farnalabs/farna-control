@@ -44,6 +44,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
 )
 from farna.api.pagination_params import MAX_PAGE
+from farna.auth.credential_scope import credential_scope_for_principal
 from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import (
@@ -70,7 +71,7 @@ from farna.core.analytics.service import (
 )
 from farna.core.triage import query_fallback_rate
 from farna.db.models.team_membership import TeamMembership
-from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.db.rls import CREDENTIAL_SCOPE_ORG, set_rls_org, set_rls_user_context
 from farna.settings import Settings, get_settings
 
 _CODE_ANALYTICS_QUERY = "analytics.query"
@@ -629,6 +630,8 @@ async def _resolve_scoped_team_ids(
     """
     if principal.org_role == "admin":
         return None
+    if credential_scope_for_principal(principal) == CREDENTIAL_SCOPE_ORG:
+        return None
     account_id = principal.account_id
     if account_id is None:
         return ()
@@ -988,6 +991,7 @@ async def analytics_export(
             settings=settings,
             account_id=principal.account_id,
             org_role=principal.org_role,
+            principal=principal,
             offset=offset,
             limit=params.limit,
             team_ids=team_ids,

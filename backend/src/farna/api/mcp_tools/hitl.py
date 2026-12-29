@@ -967,7 +967,7 @@ async def _review_hitl_impl(
         return _tool_auth_error(_MSG_TOKEN_REVOKED)
 
     org_id = _ctx_org_id_val()
-    principal = _ctx_authenticated_principal(org_id)
+    principal = _ctx_authenticated_principal(org_id, require_account=False)
     # FAR-611 review fix: the audit actor / claimant must be the ACCOUNT id
     # (AuditEvent.account_id and hitl_claims.account_id are FK'd to
     # accounts.id — an org_api_keys row id or the uuid(int=0) OAuth sentinel

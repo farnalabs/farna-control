@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import farna.core.analytics.service as svc
+from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import AnalyticsGroupBy
 from farna.core.analytics.service import (
     AnalyticsValidationError,
@@ -22,6 +23,8 @@ from farna.core.analytics.service import (
     _normalise_bounds,
     _rate_limited,
 )
+
+_ACCOUNT = uuid.uuid4()
 
 
 class TestRateLimiter:
@@ -219,6 +222,38 @@ class TestResolvePoolReference:
         assert mock_org.await_args.args[1] is not None, "the org id must be passed to the org-limit reader"
         mock_rls.assert_awaited_once()
         mock_user.assert_awaited_once()
+
+    async def test_principal_binds_user_context_and_credential_scope(self) -> None:
+        session = _FakePoolSession(pipeline_max_concurrent=None)
+        factory = MagicMock(return_value=session)
+        principal = TenantPrincipal(
+            username="key",
+            organisation_id=uuid.uuid4(),
+            account_id=_ACCOUNT,
+            org_role="runner",
+            via_api_key=True,
+            key_scope="org",
+            team_id=None,
+        )
+        with (
+            patch.object(svc, "set_rls_org", new_callable=AsyncMock) as mock_rls,
+            patch.object(svc, "set_rls_user_context", new_callable=AsyncMock) as mock_user,
+            patch.object(svc, "apply_principal_credential_scope", new_callable=AsyncMock) as mock_scope,
+            patch.object(svc, "get_org_run_concurrency_limit", new=AsyncMock(return_value=20)),
+        ):
+            value = await svc._resolve_pool_reference(
+                factory,
+                self._settings(),
+                org_id=principal.organisation_id,
+                account_id=_ACCOUNT,
+                org_role="runner",
+                pipeline_ids=(),
+                principal=principal,
+            )
+        assert value == 20
+        mock_rls.assert_awaited_once_with(session, principal.organisation_id)
+        mock_user.assert_awaited_once_with(session, _ACCOUNT, "runner")
+        mock_scope.assert_awaited_once_with(session, principal)
 
     async def test_single_pipeline_filter_reads_pipeline_max_concurrent_runs(self) -> None:
         session = _FakePoolSession(pipeline_max_concurrent=7)

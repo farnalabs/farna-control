@@ -28,12 +28,19 @@ from urllib.parse import urlencode
 
 from sqlalchemy.exc import ProgrammingError
 
-from farna.api.mcp_server import _MSG_DB_MIGRATION_REQUIRED, _MSG_TOKEN_REVOKED, _RETRY_DB, _ctx_team_id_val, _tool_auth_error, _tool_exception_error, mcp
+from farna.api.mcp_server import (
+    _MSG_DB_MIGRATION_REQUIRED,
+    _MSG_TOKEN_REVOKED,
+    _RETRY_DB,
+    _ctx_authenticated_principal,
+    _ctx_team_id_val,
+    _tool_auth_error,
+    _tool_exception_error,
+    mcp,
+)
 from farna.api.mcp_tools._patch_surface import (
     _check_agent_tool_scope,
     _ctx_org_id_val,
-    _ctx_role_val,
-    _ctx_user_id_val,
     _get_session_factory,
     _log,
     _require_plan_feature,
@@ -264,6 +271,7 @@ async def _query_analytics_impl(input: _AnalyticsQueryInput) -> dict[str, Any]:
     _check_agent_tool_scope("query_analytics")
 
     org_id = _ctx_org_id_val()
+    principal = _ctx_authenticated_principal(org_id)
     settings = get_settings()
 
     feat_err = await _require_analytics_feature(org_id, settings)
@@ -293,8 +301,9 @@ async def _query_analytics_impl(input: _AnalyticsQueryInput) -> dict[str, Any]:
         params=params,
         factory=_get_session_factory(),
         settings=settings,
-        account_id=_ctx_user_id_val(),
-        org_role=_ctx_role_val() or "",
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        principal=principal,
     )
     result["deep_link"] = _analytics_deep_link(result, params)
     return result
@@ -380,6 +389,7 @@ async def _query_analytics_concurrency_impl(input: _AnalyticsQueryInput) -> dict
     _check_agent_tool_scope("query_analytics_concurrency")
 
     org_id = _ctx_org_id_val()
+    principal = _ctx_authenticated_principal(org_id)
     settings = get_settings()
 
     feat_err = await _require_analytics_feature(org_id, settings)
@@ -407,8 +417,9 @@ async def _query_analytics_concurrency_impl(input: _AnalyticsQueryInput) -> dict
         params=params,
         factory=_get_session_factory(),
         settings=settings,
-        account_id=_ctx_user_id_val(),
-        org_role=_ctx_role_val() or "",
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        principal=principal,
     )
 
 

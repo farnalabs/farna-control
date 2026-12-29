@@ -106,6 +106,7 @@ class TestQueryAnalyticsConcurrency(AuthContext):
         kwargs = mock_run.await_args.kwargs
         params = kwargs["params"]
         assert kwargs["org_id"] == PLACEHOLDER_ORG_ID
+        assert kwargs["principal"].organisation_id == PLACEHOLDER_ORG_ID
         assert params.pipeline_ids == (pid_a, pid_b)
         assert params.trigger_type is not None
         assert params.trigger_type.value == "manual"

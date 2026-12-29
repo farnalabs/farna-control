@@ -1207,11 +1207,18 @@ def _get_session_factory() -> async_sessionmaker[AsyncSession]:
     return get_or_create_session_factory(get_or_create_engine(settings))
 
 
-def _ctx_authenticated_principal(org_id: uuid.UUID) -> Any:
-    """Build the resolved MCP principal from the request ContextVars."""
+def _ctx_authenticated_principal(org_id: uuid.UUID, *, require_account: bool = True) -> Any:
+    """Build the resolved MCP principal from the request ContextVars.
+
+    ``require_account`` defaults to fail-closed: most tools require an
+    authenticated account context. The HITL review path deliberately supports
+    a missing account id (it omits the actor for non-claim actions and fails a
+    claim closed in ``_dispatch_hitl_action``), so it passes
+    ``require_account=False`` and receives the existing zero-UUID sentinel.
+    """
     from farna.auth.jwt import AuthenticatedPrincipal
 
-    account_id = _ctx_user_id.get(None) or uuid.UUID(int=0)
+    account_id = _ctx_user_id_val() if require_account else (_ctx_user_id.get(None) or uuid.UUID(int=0))
     return AuthenticatedPrincipal(
         username="mcp",
         organisation_id=org_id,
@@ -1234,20 +1241,8 @@ async def _session(org_id: uuid.UUID) -> AsyncGenerator[AsyncSession, None]:
             closed_session = s
             await set_rls_org(s, org_id)
             try:
-                uid = _ctx_user_id_val()
-                role = _ctx_role_val() or ""
-                await set_rls_user_context(s, uid, role)
-                from farna.auth.jwt import AuthenticatedPrincipal
-
-                principal = AuthenticatedPrincipal(
-                    username="mcp",
-                    organisation_id=org_id,
-                    account_id=uid,
-                    org_role=role,
-                    via_api_key=_ctx_auth_type.get(None) == "api_key",
-                    key_scope=_ctx_key_scope.get(None),
-                    team_id=_ctx_team_id_val(),
-                )
+                principal = _ctx_authenticated_principal(org_id)
+                await set_rls_user_context(s, principal.account_id, principal.org_role)
                 await apply_principal_credential_scope(s, principal)
             except (LookupError, ValueError):
                 _log.warning("mcp.session_user_context_failed", exc_info=True)

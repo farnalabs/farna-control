@@ -824,6 +824,7 @@ async def global_search(
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
+            await apply_principal_credential_scope(session, current_user)
 
             params = _SearchParams(
                 org_id=current_user.organisation_id,
@@ -3424,6 +3425,8 @@ async def check_regressions(
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
+            await set_rls_user_context(session, current_user.account_id, current_user.org_role)
+            await apply_principal_credential_scope(session, current_user)
             alerts = await detect_regressions(
                 session,
                 org_id=current_user.organisation_id,

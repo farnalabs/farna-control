@@ -149,11 +149,12 @@ def _resolve_org_id(principal: TenantPrincipal, organisation_id: uuid.UUID | Non
 
 
 async def _run_scoped(session: AsyncSession, principal: TenantPrincipal, org_id: uuid.UUID | None) -> None:
-    """Establish RLS scope. ``None`` (system admin, all orgs) skips RLS."""
+    """Establish RLS scope. ``None`` (system admin, all orgs) leaves context unbound."""
 
     await set_rls_org(session, org_id)
-    await set_rls_user_context(session, principal.account_id, principal.org_role)
-    await apply_principal_credential_scope(session, principal)
+    if org_id is not None:
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
 
 
 def _delete_run_artifacts(runs: list[Run], org_id: uuid.UUID | None) -> None:

@@ -60,7 +60,7 @@ BOOTSTRAP_CONTEXT_GUC = "app.bootstrap_context"
 #: :data:`CREDENTIAL_SCOPE_ORG` (the policy arm is
 #: ``current_setting('app.credential_scope', true) = 'org'`` — NULL or '' fails
 #: closed). Written ONLY by :func:`set_rls_credential_scope`, and called ONLY
-#: from the server-side principal binding (``auth.dependencies``).
+#: from the server-side principal binding (``auth.credential_scope``).
 CREDENTIAL_SCOPE_GUC = "app.credential_scope"
 
 #: The closed vocabulary of the credential-scope GUC. An org-scoped API key

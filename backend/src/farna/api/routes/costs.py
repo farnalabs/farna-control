@@ -24,7 +24,7 @@ from farna.api.db_error_handling import (
     raise_session_contract_error,
 )
 from farna.api.dependencies import get_db_session, require_entitlement, require_permission
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.facts_window import facts_window
 from farna.core.audit_coverage import audited
@@ -308,6 +308,8 @@ async def get_costs(
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
+            await set_rls_user_context(session, current_user.account_id, current_user.org_role)
+            await apply_principal_credential_scope(session, current_user)
             rows = await get_cost_report(
                 session,
                 org_id=current_user.organisation_id,

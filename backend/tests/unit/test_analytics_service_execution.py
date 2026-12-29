@@ -848,6 +848,36 @@ class TestFactsFreshness:
         assert stale is False, "a ~24-36h lag (e.g. the daily cron cadence) is not yet stale"
         assert hours == 30.0
 
+    async def test_principal_binds_user_context_and_credential_scope(self) -> None:
+        today = datetime.now(UTC).date()
+        session = _ScalarSession(scalar=today)
+        principal = TenantPrincipal(
+            username="key",
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            org_role="runner",
+            via_api_key=True,
+            key_scope="org",
+            team_id=None,
+        )
+        with (
+            patch.object(svc, "set_rls_org", new_callable=AsyncMock) as mock_rls,
+            patch.object(svc, "set_rls_user_context", new_callable=AsyncMock) as mock_user,
+            patch.object(svc, "apply_principal_credential_scope", new_callable=AsyncMock) as mock_scope,
+        ):
+            _hours, stale = await svc._facts_freshness(
+                _factory(session),
+                _settings(),
+                org_id=_ORG,
+                account_id=_ACCOUNT,
+                org_role="runner",
+                principal=principal,
+            )
+        assert stale is False
+        mock_rls.assert_awaited_once_with(session, _ORG)
+        mock_user.assert_awaited_once_with(session, _ACCOUNT, "runner")
+        mock_scope.assert_awaited_once_with(session, principal)
+
     async def test_no_terminal_facts_reads_as_no_data_not_stale(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._freeze_now(monkeypatch, datetime(2026, 8, 14, 12, 0, tzinfo=UTC))
         hours, stale = await self._call(None)

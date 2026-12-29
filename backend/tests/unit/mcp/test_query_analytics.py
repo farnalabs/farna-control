@@ -105,6 +105,7 @@ class TestQueryAnalytics(AuthContext):
         kwargs = mock_run.await_args.kwargs
         params = kwargs["params"]
         assert kwargs["org_id"] == PLACEHOLDER_ORG_ID
+        assert kwargs["principal"].organisation_id == PLACEHOLDER_ORG_ID
         assert params.pipeline_ids == (pid_a, pid_b)
         assert params.error_code == "agent.stall"
         assert params.dimension is not None

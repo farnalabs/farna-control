@@ -261,6 +261,7 @@ async def _facts_freshness(
     org_id: uuid.UUID,
     account_id: uuid.UUID | None,
     org_role: str | None,
+    principal: TenantPrincipal | None = None,
 ) -> tuple[float | None, bool]:
     """How long since the org's newest RELIABLE fact day, and whether it is stale.
 
@@ -289,7 +290,10 @@ async def _facts_freshness(
             try:
                 async with session.begin():
                     await set_rls_org(session, org_id)
-                    if account_id is not None:
+                    if principal is not None:
+                        await set_rls_user_context(session, principal.account_id, principal.org_role)
+                        await apply_principal_credential_scope(session, principal)
+                    elif account_id is not None:
                         await set_rls_user_context(session, account_id, org_role or "")
                     dialect = (await session.connection()).dialect.name
                     if dialect == "postgresql":
@@ -469,6 +473,7 @@ async def run_analytics_query(
         org_id=org_id,
         account_id=account_id,
         org_role=org_role,
+        principal=principal,
     )
     return {
         "group_by": effective_group_by.value,
@@ -538,6 +543,7 @@ async def _resolve_pool_reference(
     account_id: uuid.UUID | None,
     org_role: str | None,
     pipeline_ids: tuple[uuid.UUID, ...],
+    principal: TenantPrincipal | None = None,
 ) -> int | None:
     """Best-effort concurrency-cap reference for the response (FAR-134, FAR-604).
 
@@ -572,7 +578,10 @@ async def _resolve_pool_reference(
             try:
                 async with session.begin():
                     await set_rls_org(session, org_id)
-                    if account_id is not None:
+                    if principal is not None:
+                        await set_rls_user_context(session, principal.account_id, principal.org_role)
+                        await apply_principal_credential_scope(session, principal)
+                    elif account_id is not None:
                         await set_rls_user_context(session, account_id, org_role or "")
                     return await _resolve_pool_reference_value(session, org_id=org_id, pipeline_ids=pipeline_ids)
             except asyncio.CancelledError:
@@ -660,6 +669,7 @@ async def run_concurrency_query(
         account_id=account_id,
         org_role=org_role,
         pipeline_ids=params.pipeline_ids,
+        principal=principal,
     )
     return {
         "group_by": effective_group_by.value,
