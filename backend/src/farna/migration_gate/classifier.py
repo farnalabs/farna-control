@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from .acceptances import blocking_index_acceptance_rationale
 from .model import RecordedOp, Violation
 
 _ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql)\b")
@@ -270,7 +271,7 @@ def _annotation_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> 
             return match.group(1)
 
     probe = idx - 1
-    while probe >= 0:
+    while 0 <= probe < len(lines):
         stripped = lines[probe].strip()
         if not stripped or not stripped.startswith("#"):
             break
@@ -284,13 +285,17 @@ def _annotation_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> 
 # ---------------------------------------------------------------------------
 # Classification
 # ---------------------------------------------------------------------------
+def _is_created_table(table: Any, created_tables: set[str]) -> bool:
+    return isinstance(table, str) and _normalize_table_name(table) in created_tables
+
+
 def _classify_add_column(op: RecordedOp, created_tables: set[str]) -> Violation | None:
     table = op.args[0] if op.args and isinstance(op.args[0], str) else op.kwargs.get("table_name")
     column = op.args[1] if len(op.args) > 1 else op.kwargs.get("column")
     if column is None:
         return _unresolved(op, "add_column has no column argument")
     nullable = getattr(column, "nullable", True)
-    if nullable is not True and table not in created_tables:
+    if nullable is not True and not _is_created_table(table, created_tables):
         return Violation(
             path=Path(op.filename).name,
             revision="",
@@ -331,7 +336,7 @@ def _classify_add_column(op: RecordedOp, created_tables: set[str]) -> Violation 
 def _classify_create_index(op: RecordedOp, created_tables: set[str]) -> Violation | None:
     table = op.args[1] if len(op.args) > 1 else op.kwargs.get("table_name")
     concurrently = op.kwargs.get("postgresql_concurrently") is True
-    if concurrently or (isinstance(table, str) and table in created_tables):
+    if concurrently or _is_created_table(table, created_tables):
         return None
     return Violation(
         path=Path(op.filename).name,
@@ -345,7 +350,7 @@ def _classify_create_index(op: RecordedOp, created_tables: set[str]) -> Violatio
 
 def _classify_create_constraint(op: RecordedOp, created_tables: set[str]) -> Violation | None:
     table = op.args[1] if len(op.args) > 1 and isinstance(op.args[1], str) else op.kwargs.get("source_table")
-    if op.kwargs.get("postgresql_not_valid") is True or table in created_tables:
+    if op.kwargs.get("postgresql_not_valid") is True or _is_created_table(table, created_tables):
         return None
     return Violation(
         path=Path(op.filename).name,
@@ -406,9 +411,14 @@ def _data_only_violation(op: RecordedOp, label: str, sql: str) -> Violation | No
     return None
 
 
-def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) -> Violation | None:
-    # Report the public Alembic spelling for op.execute; keep bind.execute
-    # distinct so a raw-SQL hole on the connection is visible for what it is.
+def _classify_execute(op: RecordedOp, created_tables: set[str], annotation_cache: dict[str, list[str]], revision: str) -> Violation | None:
+    """Classify an ``op.execute`` / bind execute statement.
+
+    Annotated additive SQL is checked for contraction tokens and for a raw
+    non-concurrent ``CREATE INDEX`` / ``CREATE UNIQUE INDEX`` on a table the
+    migration does not itself create; a justified plain build needs a declared
+    acceptance for the migration revision.
+    """
     label = "op.execute" if op.name == "execute" else op.name
     raw = op.args[0] if op.args else op.kwargs.get("sqltext")
     sql = _sql_text(raw)
@@ -429,7 +439,6 @@ def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) ->
     if annotation == "data-only":
         return _data_only_violation(op, label, sql)
 
-    # additive-sql: the statement must not contain a contraction token.
     contraction = _find_contraction(sql)
     if contraction is not None:
         return Violation(
@@ -438,6 +447,71 @@ def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) ->
             operation=label,
             detail=f"declared additive-sql but contains contraction token {contraction!r}",
             remedy="contraction belongs to a later release behind a declared upgrade stop; remove it from the pre-deploy path",
+            lineno=op.lineno,
+        )
+    return _classify_execute_statements(op, sql, created_tables, revision)
+
+
+def _raw_blocking_index(sql: str, created_tables: set[str]) -> tuple[bool, str | None]:
+    """Find a raw non-concurrent index build on an existing table in *sql*.
+
+    Returns ``(found, table)``; *table* is ``None`` when a CREATE INDEX target
+    could not be resolved. Raw ``CREATE TABLE`` statements in the text are added
+    to *created_tables* so a later index on a new table is allowed.
+    """
+    blocking_table: str | None = None
+    unresolved = False
+    for statement in _split_sql_statements(sql):
+        stripped = statement.strip()
+        if _first_keyword(stripped) != "CREATE":
+            continue
+        table_match = _CREATE_TABLE_RE.match(stripped)
+        if table_match is not None:
+            created_tables.add(_normalize_table_name(table_match.group("table")))
+            continue
+        parsed = _parse_create_index(stripped)
+        if parsed is None:
+            continue
+        concurrent, table = parsed
+        if concurrent:
+            continue
+        if table is None:
+            unresolved = True
+            continue
+        if table not in created_tables and blocking_table is None:
+            blocking_table = table
+    if unresolved:
+        return True, None
+    if blocking_table is not None:
+        return True, blocking_table
+    return False, None
+
+
+def _classify_execute_statements(
+    op: RecordedOp,
+    sql: str,
+    created_tables: set[str],
+    revision: str,
+) -> Violation | None:
+    found, table = _raw_blocking_index(sql, created_tables)
+    if found and table is None:
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation="create_index",
+            detail="could not resolve the table targeted by CREATE INDEX",
+            remedy="name the index and table in the standard `CREATE INDEX name ON [schema.]table (columns)` form, build it CONCURRENTLY, or create the table in the same migration",
+            lineno=op.lineno,
+        )
+    if found:
+        if blocking_index_acceptance_rationale(revision) is not None:
+            return None
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation="create_index",
+            detail=f"non-concurrent index on existing table {table!r} blocks writes for the duration of the build",
+            remedy="build it CONCURRENTLY (CREATE INDEX CONCURRENTLY), create the table in the same migration, or add the migration revision and rationale to farna.migration_gate.acceptances",
             lineno=op.lineno,
         )
     return None
@@ -456,7 +530,7 @@ def _unresolved(op: RecordedOp, detail: str) -> Violation:
 
 def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
-    created_tables = {op.args[0] for op in ops if op.name == "create_table" and op.args and isinstance(op.args[0], str)}
+    created_tables = {_normalize_table_name(str(op.args[0])) for op in ops if op.name == "create_table" and op.args and isinstance(op.args[0], str)}
     annotation_cache: dict[str, list[str]] = {}
     violations: list[Violation] = []
 
@@ -473,7 +547,7 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
         elif op.name in {"create_check_constraint", "create_unique_constraint", "create_foreign_key", "create_exclude_constraint", "create_primary_key"}:
             result = _classify_create_constraint(op, created_tables)
         elif op.name in {"execute", "bind.execute"}:
-            result = _classify_execute(op, annotation_cache)
+            result = _classify_execute(op, created_tables, annotation_cache, revision)
         elif op.name in {"drop_column", "drop_table", "drop_index", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(
                 path=Path(op.filename).name,
@@ -621,6 +695,30 @@ def _normalize_table_name(token: str) -> str:
     return token.rsplit(".", maxsplit=1)[-1].strip('"').lower()
 
 
+def _parse_create_index(statement: str) -> tuple[bool, str | None] | None:
+    """Parse a ``CREATE [UNIQUE] INDEX`` statement; ``None`` when it is not one.
+
+    Returns ``(concurrent, table)`` where *table* is the normalized target
+    table, or ``None`` when the target cannot be resolved.
+    """
+    index_head = _CREATE_INDEX_HEAD_RE.match(statement)
+    if index_head is None:
+        return None
+    remainder = statement[index_head.end() :]
+    concurrent = False
+    concurrent_match = _INDEX_CONCURRENTLY_RE.match(remainder)
+    if concurrent_match is not None:
+        concurrent = True
+        remainder = remainder[concurrent_match.end() :]
+    if_not_exists = _INDEX_IF_NOT_EXISTS_RE.match(remainder)
+    if if_not_exists is not None:
+        remainder = remainder[if_not_exists.end() :]
+    target = _CREATE_INDEX_TARGET_RE.match(remainder)
+    if target is None:
+        return concurrent, None
+    return concurrent, _normalize_table_name(target.group("table"))
+
+
 def _raw_violation(path: str, revision: str, operation: str, detail: str, remedy: str) -> Violation:
     return Violation(path=path, revision=revision, operation=operation, detail=detail, remedy=remedy)
 
@@ -724,27 +822,17 @@ def _classify_raw_create(
         if table not in populated_tables:
             created_tables.add(table)
         return None
-    index_head = _CREATE_INDEX_HEAD_RE.match(statement)
-    if index_head is not None:
-        remainder = statement[index_head.end() :]
-        concurrent = False
-        concurrent_match = _INDEX_CONCURRENTLY_RE.match(remainder)
-        if concurrent_match is not None:
-            concurrent = True
-            remainder = remainder[concurrent_match.end() :]
-        if_not_exists = _INDEX_IF_NOT_EXISTS_RE.match(remainder)
-        if if_not_exists is not None:
-            remainder = remainder[if_not_exists.end() :]
-        target = _CREATE_INDEX_TARGET_RE.match(remainder)
-        if target is not None:
-            table = _normalize_table_name(target.group("table"))
-            if concurrent or table in created_tables:
+    parsed = _parse_create_index(statement)
+    if parsed is not None:
+        concurrent, index_table = parsed
+        if index_table is not None:
+            if concurrent or index_table in created_tables:
                 return None
             return _raw_violation(
                 path,
                 revision,
                 "create_index",
-                f"non-concurrent index on existing table {table!r} blocks writes for the duration of the build",
+                f"non-concurrent index on existing table {index_table!r} blocks writes for the duration of the build",
                 "build it CONCURRENTLY (CREATE INDEX CONCURRENTLY), or move it to a later release",
             )
     return _raw_contraction(statement, path, revision) or _raw_violation(

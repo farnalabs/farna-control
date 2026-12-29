@@ -601,7 +601,19 @@ op.execute(_CREATE_IF_MISSING_SQL)
 | Category | Means | Rejected when |
 |---|---|---|
 | `data-only` | Bounded, idempotent DML: EVERY statement in the block (a batch may hold several) starts with `INSERT`, `UPDATE`, `DELETE`, `WITH`, `SELECT` or `MERGE` | Any statement is DDL/DCL rather than DML - including a trailing or batched DDL statement - or any contraction token appears |
-| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE` |
+| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE`, or a non-concurrent `CREATE [UNIQUE] INDEX` on a table the same migration does not create |
+
+A raw `CREATE [UNIQUE] INDEX` is classified like `op.create_index`: `CONCURRENTLY`
+and an index on a table created in the same migration are accepted; a
+non-concurrent index on any other table is a `create_index` violation and a
+`blocking-index` upgrade stop. Quoted identifiers, schema-qualified names,
+`IF NOT EXISTS` and multi-line statements are recognised. A justified plain build
+is accepted by declaring the migration revision with a rationale of at least 10
+characters in `backend/src/farna/migration_gate/acceptances.py`; an unlisted
+revision is rejected, and the declaration does not waive contraction checks. The
+accepted plain build passes the pre-deploy gate and is treated as additive for
+the upgrade-stop record. Migrations 0378, 0380, 0384, 0386, 0393, 0399 and 0408
+carry a declared acceptance entry.
 
 **Which signal the gate reads.** It imports each added migration and runs
 `upgrade()` against a recording stand-in for `alembic.op`, so it reads the
