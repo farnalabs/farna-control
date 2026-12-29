@@ -72,7 +72,7 @@ from farna.core.pipeline_engine.retry_policy import (
 from farna.core.pipeline_engine.sandbox_errors import SandboxCapacityExceededError
 from farna.db.models.check import Check
 from farna.db.models.hitl_claim import HitlClaim
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.run import Run
@@ -313,7 +313,7 @@ def _resolve_onboarding_policy(snapshot: Any) -> tuple[Any, Any, bool]:
     from farna.core.onboarding_jobs.policy import OnboardingJobPolicyError, parse_onboarding_job_policy
 
     try:
-        policy = parse_onboarding_job_policy(getattr(snapshot, "config_json", None))
+        policy = parse_onboarding_job_policy(read_pipeline_config(snapshot))
     except OnboardingJobPolicyError as exc:
         return None, exc, True
     if policy is None:
