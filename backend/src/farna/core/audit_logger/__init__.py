@@ -779,12 +779,10 @@ async def list_audit_events(
             principal_kind=principal_kind,
         )
 
-        # Total count (before pagination)
         count_query = select(func.count()).select_from(query.subquery())
         total_result = await session.execute(count_query)
         total = total_result.scalar() or 0
 
-        # Composite cursor: decode created_at + id from JSON
         if cursor:
             try:
                 cursor_data = json.loads(cursor)

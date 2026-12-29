@@ -26,7 +26,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, NamedTuple, ParamSpec
+from typing import TYPE_CHECKING, Any, NamedTuple, ParamSpec
 from urllib.parse import quote
 
 from jwt import InvalidTokenError as JWTError
@@ -88,6 +88,9 @@ from farna.api.routes.triggers import (
     _streak_status_for,  # noqa: F401
 )
 from farna.api.run_scope import team_boundary_blocked
+
+if TYPE_CHECKING:
+    from farna.auth.jwt import TenantPrincipal
 
 # Re-exported for the documented patch surface: `api/mcp_tools/secrets_api_keys.py`
 # resolves these names from THIS module at call time, so
@@ -1209,7 +1212,7 @@ def _get_session_factory() -> async_sessionmaker[AsyncSession]:
     return get_or_create_session_factory(get_or_create_engine(settings))
 
 
-def _ctx_authenticated_principal(org_id: uuid.UUID, *, require_account: bool = True) -> Any:
+def _ctx_authenticated_principal(org_id: uuid.UUID, *, require_account: bool = True) -> "TenantPrincipal":
     from farna.auth.jwt import TenantPrincipal
 
     if require_account:
