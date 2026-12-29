@@ -7,23 +7,6 @@
   "checkpointed_at": "2026-12-29T11:00:48Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798542035-4ac3b843::4905": {
-      "agent_returncode": 124,
-      "attempts": 2,
-      "batch_id": "1798542035-4ac3b843",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 1200s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-29T11:49:53Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4905,
-      "timed_out": true,
-      "timeout_seconds": 1200.0
-    }
-  },
   "continuation_run_id": "bab5c338-53e5-413b-9b3b-46a758954503",
   "created_at": "2026-12-29T11:00:35Z",
   "dispatched_at": null,
@@ -81,6 +64,19 @@
       "number": 4947,
       "reason": "not approved",
       "title": "feat(FAR-3657): OAuth 2.0 client credentials for SCIM"
+    },
+    {
+      "agent_returncode": 124,
+      "agent_stderr": "agent timed out after 1200s",
+      "agent_timed_out": true,
+      "conflict_failure_reason": "conflict_agent_timeout",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "drop_notice_status": "posted",
+      "head_sha": "ef146be4eee17f921ab41b17277666341d5eb1a4",
+      "number": 4905,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3668): add the credential-scope GUC and team-blind org reads"
     }
   ],
   "included": [
@@ -119,18 +115,6 @@
     "max_batch_size": 100
   },
   "pending_prs": [
-    {
-      "head_ref": "deliver/far-3668-credential-scope",
-      "head_sha": "ef146be4eee17f921ab41b17277666341d5eb1a4",
-      "labels": [
-        "agent-generated",
-        "changelog: none",
-        "risk: high",
-        "area: backend"
-      ],
-      "number": 4905,
-      "title": "feat(FAR-3668): add the credential-scope GUC and team-blind org reads"
-    },
     {
       "head_ref": "deliver/far-3613-budget-reservation",
       "head_sha": "ecc8444d06f6cb01bf7bc97eac3e4fa5fb9d1989",
@@ -271,6 +255,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T11:50:21Z",
+  "updated_at": "2026-12-29T12:11:10Z",
   "version": 1
 }
