@@ -159,7 +159,6 @@ backend/src/farna/core/guardrails/sandbox_bridge.py	17
 backend/src/farna/core/library_service/__init__.py	2
 backend/src/farna/core/library_service/_seed_data.py	7
 backend/src/farna/core/library_service/install.py	1
-backend/src/farna/core/library_service/onboarding_deliver_ticket.py	1
 backend/src/farna/core/lifecycle_map/reconcile.py	17
 backend/src/farna/core/lifecycle_map/self_report.py	2
 backend/src/farna/core/logging_config.py	1
@@ -575,7 +574,6 @@ backend/tests/unit/launcher/test_supervisor_platform.py	4
 backend/tests/unit/launcher/test_upgrade.py	18
 backend/tests/unit/library/test_dogfood_input_schemas.py	3
 backend/tests/unit/library_service/test_library_seed_pr_review_decision.py	1
-backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py	1
 backend/tests/unit/mcp/test_library_detail_resource.py	5
 backend/tests/unit/mcp/test_library_list_resource.py	1
 backend/tests/unit/mcp/test_library_search_team_scope.py	1
