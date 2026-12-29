@@ -18,12 +18,15 @@
 #      (deploy/docker/runner-opencode.Dockerfile). The *published* image is
 #      pinned by digest in backend/src/farna/core/bundled_runner/profile.py;
 #      this target exists so self-hosters can build their own copy.
-#   3. modulo-runner-workspace — the dedicated bridge network workspace
-#      containers attach to at create-time (NetworkingConfig; no /networks/*
-#      API calls needed). It is declared + referenced by the holder service
-#      because `--profile` never creates unreferenced networks (phase-0
-#      spike note 1) — without the reference the first provision-by-API
-#      start fails with "network not found".
+#   3. farna-runner-mediated + farna-egress-control — the internal job network
+#      and the private mediator/broker control network (FAR-3369). Mediated jobs
+#      attach only to farna-runner-mediated and reach the outside through
+#      egress-mediator; the mediator reaches the broker over
+#      farna-egress-control. The bridge network modulo-runner-workspace remains
+#      the explicit unmediated opt-out and is declared + referenced by the
+#      holder service because `--profile` never creates unreferenced networks.
+#   4. egress-mediator — the forward proxy for mediated job egress, attached
+#      only to farna-runner-mediated and farna-egress-control.
 #
 # CI guard scope (plan D4): no privileged: true, no host network/pid/ipc, and
 # no unrestricted cap_add anywhere in this overlay; the proxy publishes no
@@ -85,10 +88,11 @@ services:
       LOG_LEVEL: "info"
     networks:
       - default
-    # NOTE: workspaces never join `default` (they get modulo-runner-workspace
-    # at create-time), so a provisioned workspace CANNOT reach the proxy
-    # endpoint — spike-verified (name-blocked by alias absence AND IP-blocked
-    # by docker bridge isolation rules); re-asserted by the docker-marked
+    # NOTE: workspaces never join `default` (mediated workspaces join only
+    # farna-runner-mediated and unmediated workspaces get modulo-runner-workspace
+    # at create-time), so a provisioned workspace CANNOT reach the proxy endpoint
+    # — spike-verified (name-blocked by alias absence AND IP-blocked by docker
+    # bridge isolation rules); re-asserted by the docker-marked
     # workspace-isolation test.
 
   egress-mediator:

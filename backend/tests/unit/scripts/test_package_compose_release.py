@@ -8,6 +8,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -34,6 +36,7 @@ from package_compose_release import (  # noqa: E402
     generate_quickstart_md,
     transform_compose_content,
     validate_release_tag,
+    validate_runner_overlay,
 )
 
 #: The compose service that runs the application (and is the only writer). This
@@ -200,6 +203,48 @@ def test_quickstart_executor_rollback_override_moves_both_pinned_services() -> N
     assert "egress-mediator:" in override_line
     assert override_line.count("ghcr.io/farnalabs/farna-control:%s") == 2
     assert override_line.count('"$previous"') == 2
+
+
+def test_quickstart_executor_rollback_override_renders_valid_compose_yaml(tmp_path: Path) -> None:
+    md = generate_quickstart_md("0.4.0", "v0.4.0")
+    override_line = next(line for line in md.splitlines() if "printf 'services:" in line and "egress-mediator" in line)
+    match = re.fullmatch(r"printf '(.*)' \"\$previous\" \"\$previous\" > \"\$override\"", override_line)
+    assert match is not None
+    format_text = match.group(1)
+    bash = shutil.which("bash") if sys.platform != "win32" else None
+    if bash is not None:
+        override = tmp_path / "override.yml"
+        script = f"previous=v0.3.0\noverride={override.as_posix()}\n{override_line}\n"
+        result = subprocess.run([bash, "-lc", script], cwd=tmp_path, capture_output=True, text=True, check=False)  # noqa: S603 - resolved bash path
+        assert result.returncode == 0, result.stderr
+        override_text = override.read_text(encoding="utf-8")
+    else:
+        decoded = format_text.encode("utf-8").decode("unicode_escape")
+        override_text = decoded.replace("%s", "v0.3.0")
+    parsed = yaml.safe_load(override_text)
+    assert set(parsed["services"]) == {"farna-control", "egress-mediator"}
+    assert parsed["services"]["farna-control"]["image"] == "ghcr.io/farnalabs/farna-control:v0.3.0"
+    assert parsed["services"]["egress-mediator"]["image"] == "ghcr.io/farnalabs/farna-control:v0.3.0"
+
+
+def test_validate_runner_overlay_rejects_extra_mediator_network() -> None:
+    overlay = yaml.safe_load(_bundled_files()["runner-all-in-one.yml"])
+    overlay["services"]["egress-mediator"]["networks"].append("modulo-runner-workspace")
+
+    with pytest.raises(ValueError, match="only to farna-egress-control"):
+        validate_runner_overlay(yaml.safe_dump(overlay))
+
+
+def test_validate_runner_overlay_rejects_malformed_network_lists() -> None:
+    overlay = yaml.safe_load(_bundled_files()["runner-all-in-one.yml"])
+    overlay["services"]["egress-mediator"]["networks"] = "farna-egress-control"
+    with pytest.raises(ValueError, match="networks must be a list of names"):
+        validate_runner_overlay(yaml.safe_dump(overlay))
+
+    overlay = yaml.safe_load(_bundled_files()["runner-all-in-one.yml"])
+    overlay["services"]["farna-control"]["networks"] = "default"
+    with pytest.raises(ValueError, match="attach farna-control to farna-egress-control"):
+        validate_runner_overlay(yaml.safe_dump(overlay))
 
 
 def test_quickstart_names_only_files_the_bundle_ships() -> None:

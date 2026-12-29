@@ -1095,10 +1095,19 @@ def _runner_mediation_required() -> bool:
         return True
 
 
+def _mediator_probe_label(gateway: str) -> str:
+    import os
+
+    from farna.core.egress_mediation import EGRESS_MEDIATOR_PROBE_URL_ENV
+    from farna.core.egress_mediator import LISTEN_PORT
+
+    explicit = os.environ.get(EGRESS_MEDIATOR_PROBE_URL_ENV, "").strip()
+    return explicit.rstrip("/") if explicit else f"{gateway}:{LISTEN_PORT}"
+
+
 def _append_runner_mediator_result(results: list[tuple[str, CheckResult]], mediated_report: "WorkspaceNetworkReport | None", probes: DoctorProbes) -> None:
     if mediated_report is None or mediated_report.state not in ("present", "created") or not probes.launcher_running() or not _runner_mediation_required():
         return
-    from farna.core.egress_mediator import LISTEN_PORT
 
     gateway = mediated_report.gateway
     if not gateway:
@@ -1111,10 +1120,11 @@ def _append_runner_mediator_result(results: list[tuple[str, CheckResult]], media
     except Exception:
         _log.warning("runner_mediator_health probe failed", exc_info=True)
         healthy = False
+    label = _mediator_probe_label(gateway)
     if healthy:
-        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, True, f"egress mediator healthy on {gateway}:{LISTEN_PORT}")))
+        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, True, f"egress mediator healthy on {label}")))
     else:
-        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, False, f"egress mediator is not healthy on {gateway}:{LISTEN_PORT} - mediated Docker jobs will fail closed")))
+        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, False, f"egress mediator is not healthy on {label} - mediated Docker jobs will fail closed")))
 
 
 def _combine_runner_network_results(results: list[tuple[str, CheckResult]]) -> CheckResult:
@@ -1184,19 +1194,36 @@ def _runner_mediated_network_probe() -> "WorkspaceNetworkReport":
 def _runner_mediator_health_probe(gateway: str) -> bool:
     import http.client
     import json
+    import os
     from ipaddress import ip_address
+    from urllib.parse import urlsplit
 
-    from farna.core.egress_mediation import MEDIATOR_HEALTH_PATH, MEDIATOR_SERVICE_NAME
+    from farna.core.egress_mediation import EGRESS_MEDIATOR_PROBE_URL_ENV, MEDIATOR_HEALTH_PATH, MEDIATOR_SERVICE_NAME
     from farna.core.egress_mediator import LISTEN_PORT
 
+    explicit = os.environ.get(EGRESS_MEDIATOR_PROBE_URL_ENV, "").strip()
+    if explicit:
+        parsed = urlsplit(explicit)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        https = parsed.scheme == "https"
+        port = parsed.port or (443 if https else 80)
+        base_path = parsed.path.rstrip("/")
+        path = f"{base_path}{MEDIATOR_HEALTH_PATH}" if base_path else MEDIATOR_HEALTH_PATH
+    else:
+        try:
+            address = ip_address(gateway)
+        except ValueError:
+            return False
+        host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+        https = False
+        port = LISTEN_PORT
+        path = MEDIATOR_HEALTH_PATH
+    connection_cls = http.client.HTTPSConnection if https else http.client.HTTPConnection
+    connection = connection_cls(host, port=port, timeout=3.0)
     try:
-        address = ip_address(gateway)
-    except ValueError:
-        return False
-    host = f"[{address.compressed}]" if address.version == 6 else address.compressed
-    connection = http.client.HTTPConnection(host, port=LISTEN_PORT, timeout=3.0)
-    try:
-        connection.request("GET", MEDIATOR_HEALTH_PATH)
+        connection.request("GET", path)
         response = connection.getresponse()
         status = response.status
         body = json.loads(response.read())

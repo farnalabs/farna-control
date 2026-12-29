@@ -184,6 +184,37 @@ def test_mediator_health_probe_checks_service_identity(monkeypatch: pytest.Monke
     assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
 
 
+def test_mediator_health_probe_uses_configured_probe_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+
+    calls: list[tuple[str, int, str]] = []
+
+    class _Connection:
+        def __init__(self) -> None:
+            self._status = 200
+
+        def request(self, _method: str, path: str) -> None:
+            calls[-1] = (*calls[-1][:2], path)
+
+        def getresponse(self) -> Any:
+            return type("_Response", (), {"status": self._status, "read": lambda self: b'{"service": "farna-egress-mediator", "status": "ok"}'})()
+
+        def close(self) -> None:
+            return None
+
+    def _connect(host: str, port: int, timeout: float) -> _Connection:
+        calls.append((host, port, ""))
+        return _Connection()
+
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL", "http://mediator.remote:4128/base")
+    monkeypatch.setattr(http.client, "HTTPConnection", _connect)
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is True
+    assert calls == [("mediator.remote", 4128, "/base/health")]
+
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL", "ftp://mediator.remote")
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
+
+
 def test_mediator_health_probe_exception_is_reported_as_unhealthy(tmp_path: Path) -> None:
     def _explode(_gateway: str) -> bool:
         raise RuntimeError("probe socket failed")

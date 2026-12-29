@@ -54,6 +54,23 @@ def _bypass_platform_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _portable_upgrade_swap(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform != "win32":
+        return
+
+    def _swap(link_path: Path, target_value: str) -> None:
+        temp_link = link_path.parent / f".{link_path.name}.new.{os.getpid()}"
+        if temp_link.is_symlink() or temp_link.exists():
+            temp_link.unlink()
+        temp_link.symlink_to(target_value)
+        if link_path.is_symlink() or link_path.exists():
+            link_path.unlink()
+        temp_link.replace(link_path)
+
+    monkeypatch.setattr(upgrade_module, "atomic_symlink_swap", _swap)
+
+
 def _raise_boot_error(message: str) -> Path:
     raise BootError(message)
 
@@ -632,7 +649,6 @@ def _seed_upgrade_marker(
     return install_root, data_dir, marker, previous.resolve()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: Path) -> None:
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
     launcher = _assert_upgrade_marker_allows_start(data_dir)
@@ -646,7 +662,6 @@ def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: 
         _assert_upgrade_marker_allows_start(data_dir)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_check_only_upgrade_marker_gate_is_read_only(tmp_path: Path) -> None:
     """Systemd ExecStartPre must not consume the one-shot fallback."""
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
@@ -672,7 +687,6 @@ def test_in_flight_upgrade_boot_passes_gate_without_fallback(tmp_path: Path, mon
     assert payload["fallback_used"] is False
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_upgrade_boot_flag_does_not_bypass_gate_for_another_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path)
     monkeypatch.setattr(entry_module, "__file__", str(install_root / "versions" / "0.9.0" / "backend" / "src" / "farna" / "launcher" / "entry.py"))
@@ -703,7 +717,6 @@ def test_run_start_forwards_upgrade_boot_to_marker_gate(tmp_path: Path, monkeypa
     assert calls == [{"upgrade_boot": True}]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap and re-exec")
 def test_fallback_boot_reexecs_the_previous_release_launcher(tmp_path: Path) -> None:
     """The one-shot fallback runs the previous release, not the already-imported new one."""
     import subprocess
@@ -715,9 +728,38 @@ def test_fallback_boot_reexecs_the_previous_release_launcher(tmp_path: Path) -> 
     src_root = Path(__file__).resolve().parents[3] / "src"
     env = dict(os.environ)
     env["PYTHONPATH"] = str(src_root) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    if sys.platform == "win32":
+        child_script = (
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "import farna.launcher.upgrade as upgrade\n"
+            "def _swap(link_path, target_value):\n"
+            "    temp = link_path.parent / f'.{link_path.name}.new.{os.getpid()}'\n"
+            "    if temp.is_symlink() or temp.exists():\n"
+            "        temp.unlink()\n"
+            "    temp.symlink_to(target_value)\n"
+            "    if link_path.is_symlink() or link_path.exists():\n"
+            "        link_path.unlink()\n"
+            "    temp.replace(link_path)\n"
+            "upgrade.atomic_symlink_swap = _swap\n"
+            "import farna.launcher.entry as entry\n"
+            "def _reexec(launcher, **kwargs):\n"
+            "    Path(sys.argv[2]).write_text('start\\n--data-dir\\n' + str(kwargs['data_dir']) + '\\n')\n"
+            "    raise SystemExit(0)\n"
+            "entry._reexec_previous_release = _reexec\n"
+            "raise SystemExit(entry.run_start(Path(sys.argv[1])))\n"
+        )
+        command = [sys.executable, "-c", child_script, str(data_dir), str(record)]
+    else:
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; from farna.launcher.entry import run_start; raise SystemExit(run_start(Path(sys.argv[1])))",
+            str(data_dir),
+        ]
 
     result = subprocess.run(  # noqa: S603 - resolved interpreter and test-owned paths
-        [sys.executable, "-c", "import sys; from pathlib import Path; from farna.launcher.entry import run_start; raise SystemExit(run_start(Path(sys.argv[1])))", str(data_dir)],
+        command,
         capture_output=True,
         text=True,
         env=env,
@@ -878,7 +920,6 @@ def test_upgrade_marker_gate_refuses_previous_release_without_a_launcher(tmp_pat
     assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "intent"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap and re-exec")
 def test_run_start_reexecs_previous_release_for_a_fallback_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
     calls: list[tuple[Path, dict[str, Any]]] = []
@@ -947,7 +988,6 @@ def test_check_only_upgrade_marker_gate_refuses_fallback_without_mutating(tmp_pa
     assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "fallback"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_uncommitted_marker_uses_recorded_install_root_over_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path)
     monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(tmp_path / "somewhere-else"))
@@ -1032,14 +1072,12 @@ def test_upgrade_marker_gate_refuses_fallback_used_flag(tmp_path: Path) -> None:
         _assert_upgrade_marker_allows_start(data_dir)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_upgrade_marker_gate_uses_explicit_install_root_argument(tmp_path: Path) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
     _assert_upgrade_marker_allows_start(data_dir, install_root=install_root)
     assert (install_root / "current").resolve() == previous
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_unrecorded_marker_root_falls_back_to_the_default_install_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
     monkeypatch.setattr("farna.launcher.upgrade.default_install_root", lambda: install_root)
@@ -1047,7 +1085,6 @@ def test_unrecorded_marker_root_falls_back_to_the_default_install_root(tmp_path:
     assert (install_root / "current").resolve() == previous
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_unrecorded_marker_root_falls_back_to_running_bundle_location(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
     monkeypatch.setattr(

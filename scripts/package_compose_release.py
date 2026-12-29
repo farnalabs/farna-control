@@ -136,9 +136,14 @@ def _require_mediator_image(image: object) -> None:
 
 
 def _require_mediator_network_contract(mediator: dict[str, object], app_service: dict[str, object]) -> None:
-    mediator_nets = mediator.get("networks") or []
-    _require(_EGRESS_CONTROL_NETWORK in mediator_nets and _MEDIATED_NETWORK in mediator_nets and "default" not in mediator_nets, "Bundled Runner overlay must attach the egress mediator only to farna-egress-control and farna-runner-mediated")
-    _require(_EGRESS_CONTROL_NETWORK in (app_service.get("networks") or []), "Bundled Runner overlay must attach farna-control to farna-egress-control")
+    mediator_nets = mediator.get("networks")
+    _require(isinstance(mediator_nets, list) and all(isinstance(name, str) for name in mediator_nets), "Bundled Runner overlay egress-mediator networks must be a list of names")
+    _require(
+        len(mediator_nets) == 2 and set(mediator_nets) == {_EGRESS_CONTROL_NETWORK, _MEDIATED_NETWORK},
+        "Bundled Runner overlay must attach the egress mediator only to farna-egress-control and farna-runner-mediated",
+    )
+    app_nets = app_service.get("networks")
+    _require(isinstance(app_nets, list) and _EGRESS_CONTROL_NETWORK in app_nets, "Bundled Runner overlay must attach farna-control to farna-egress-control")
 
 
 def validate_runner_overlay(content: str) -> str:
