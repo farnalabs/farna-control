@@ -74,7 +74,9 @@ def _strip_url(match: re.Match[str]) -> str:
     head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
     tail = rest[len(head) :]
     host = head.rpartition("@")[2]
-    if ":" in host and not _HOST_PORT_RE.fullmatch(host) and tail.startswith(("?", "#")) and "@" in tail:
+    if ":" in host and tail.startswith(("?", "#")) and "@" in tail:
+        if _HOST_PORT_RE.fullmatch(host):
+            return _EXCLUDED
         rest = tail.partition("@")[2]
         head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
         tail = rest[len(head) :]
