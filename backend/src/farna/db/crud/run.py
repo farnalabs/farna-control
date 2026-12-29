@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
-from farna.binding_snapshot import mint_run_binding_snapshot_in_session
+from farna.binding_snapshot import RunSnapshotReference, mint_run_binding_snapshot_in_session
 from farna.capture.redaction import capture_tombstone_payload, scrub_capture_payload
 from farna.connectors.base import connector_binding_operation
 from farna.core.exceptions import (
@@ -2665,8 +2665,10 @@ async def create_run(
             model_backend_pins_json=model_backend_pins_json,
             environment_profile_id=environment_profile_id,
             variant_config_snapshot=opts.variant_config_snapshot,
-            snapshot_id=snapshot_id,
-            snapshot_version=await _snapshot_version(session, snapshot_id),
+            snapshot_reference=RunSnapshotReference(
+                snapshot_id=snapshot_id,
+                snapshot_version=await _snapshot_version(session, snapshot_id),
+            ),
             onboarding_source=session.info.get("_onboarding_source") if trigger_type == _MANUAL_TRIGGER_TYPE else None,
             connector_binding_resolver=opts.connector_binding_resolver,
         )
