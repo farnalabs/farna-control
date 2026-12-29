@@ -3415,6 +3415,7 @@ def _runs_list_attribute_filters(
     status: str | None,
     trigger_type: str | None,
     search: str | None,
+    created_after: datetime | None = None,
     variant_group_id: uuid.UUID | None,
     batch_id: uuid.UUID | None,
 ) -> list[Any]:
@@ -3429,6 +3430,11 @@ def _runs_list_attribute_filters(
     if search is not None:
         escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         clauses.append(Pipeline.name.ilike(f"%{escaped}%", escape="\\"))
+    if created_after is not None:
+        # A naive datetime is interpreted as UTC so the comparison is a single
+        # deterministic instant regardless of the database session timezone.
+        cutoff = created_after if created_after.tzinfo is not None else created_after.replace(tzinfo=UTC)
+        clauses.append(Run.created_at >= cutoff)
     if variant_group_id is not None:
         clauses.append(Run.variant_group_id == variant_group_id)
     if batch_id is not None:
@@ -3444,6 +3450,7 @@ async def list_runs(
     status: str | None = None,
     trigger_type: str | None = None,
     search: str | None = None,
+    created_after: datetime | None = None,
     page: int = 1,
     page_size: int = 20,
     cursor: str | None = None,
@@ -3478,6 +3485,7 @@ async def list_runs(
         status=status,
         trigger_type=trigger_type,
         search=search,
+        created_after=created_after,
         variant_group_id=variant_group_id,
         batch_id=batch_id,
     )

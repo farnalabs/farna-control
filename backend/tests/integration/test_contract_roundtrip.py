@@ -776,6 +776,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     # the two sample sets are disjoint
     # (``test_the_two_sample_sets_are_not_conflated``).
     {
+        # FAR-3683 added the created_after time-window filter to the runs list.
+        # The handler answers an inline mapping, so its list envelope wire shape
+        # is pinned deterministically against the inline response type.
+        "path": "/api/v1/runs",
+        "method": "get",
+        "operation_id": "list_runs_endpoint_api_v1_runs_get",
+    },
+    {
         "path": "/api/v1/runs",
         "method": "post",
         "operation_id": "trigger_run_api_v1_runs_post",
@@ -2418,6 +2426,16 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
         "execution_attempt_count": 0,
+    },
+    # FAR-3683: the runs LIST read answers a keyset-paginated envelope, distinct
+    # from the POST trigger response above on the same path.
+    "get /api/v1/runs": {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "page_size": 20,
+        "next_cursor": None,
+        "has_more": False,
     },
     "/api/v1/pipelines/{pipeline_id}/triggers": {
         "id": "00000000-0000-0000-0000-000000000010",

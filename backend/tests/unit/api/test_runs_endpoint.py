@@ -2316,6 +2316,71 @@ def test_list_runs_without_cursor_leaves_cursor_none(client: TestClient) -> None
     assert mock_list.await_args.kwargs["cursor"] is None
 
 
+def test_list_runs_passes_created_after_through_to_crud(client: TestClient) -> None:
+    """FAR-3683: the created_after time-window filter reaches the CRUD query."""
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ) as mock_list,
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs", params={"created_after": "2026-01-02T03:04:05Z"})
+
+    assert resp.status_code == 200
+    assert mock_list.await_args.kwargs["created_after"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+
+
+def test_list_runs_omits_created_after_when_not_supplied(client: TestClient) -> None:
+    """FAR-3683: an absent time filter leaves the CRUD filter as None."""
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ) as mock_list,
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs")
+
+    assert resp.status_code == 200
+    assert mock_list.await_args.kwargs["created_after"] is None
+
+
+def test_list_runs_rejects_malformed_created_after(client: TestClient) -> None:
+    """FAR-3683: an unparseable timestamp is a client error, never a 500."""
+    resp = client.get("/api/v1/runs", params={"created_after": "not-a-timestamp"})
+
+    assert resp.status_code == 422
+
+
 def test_list_runs_invalid_cursor_returns_422(client: TestClient) -> None:
     """A malformed cursor is a client error (422), never a 500."""
 

@@ -837,6 +837,7 @@ class _ListRunsQuery:
     run_status: str | None = None
     trigger_type: str | None = None
     search: str | None = None
+    created_after: datetime | None = None
     page: int = 1
     page_size: int = 20
     cursor: str | None = None
@@ -1083,6 +1084,7 @@ async def _do_list_runs(
             status=query.run_status,
             trigger_type=query.trigger_type,
             search=query.search,
+            created_after=query.created_after,
             page=query.page,
             page_size=query.page_size,
             cursor=query.cursor,
@@ -1163,6 +1165,7 @@ async def list_runs_endpoint(
     run_status: str | None = Query(None, alias="status"),
     trigger_type: str | None = Query(None),
     search: str | None = Query(None, max_length=200),
+    created_after: datetime | None = Query(None, description="Only runs created at or after this timestamp (ISO 8601)"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None, max_length=256, description="Cursor from previous response"),
@@ -1186,6 +1189,7 @@ async def list_runs_endpoint(
             run_status=run_status,
             trigger_type=trigger_type,
             search=search,
+            created_after=created_after,
             page=page,
             page_size=page_size,
             cursor=cursor,
