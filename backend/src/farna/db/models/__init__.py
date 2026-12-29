@@ -139,6 +139,7 @@ from farna.db.models.token_family import TokenFamily
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.trigger_event_finding import TriggerEventFinding
+from farna.db.models.typed_judge_backend import TypedJudgeBackend
 from farna.db.models.variant_batch_state import VariantBatchState
 from farna.db.models.variant_group import VariantGroup
 from farna.db.models.web_vital_event import WebVitalEvent
@@ -283,6 +284,7 @@ __all__ = [
     "Trigger",
     "TriggerEvent",
     "TriggerEventFinding",
+    "TypedJudgeBackend",
     "VariantBatchState",
     "VariantGroup",
     "WebVitalEvent",

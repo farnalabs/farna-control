@@ -234,6 +234,10 @@ PERMISSIONS: dict[str, str] = {
     "model_backend.update": "operator",
     "model_backend.delete": "operator",
     "model_backend.list": "viewer",
+    # typed judge backends (ADR 066 S3): namespace-qualified keys chosen to
+    # avoid one-character near-collisions with existing permissions.
+    "judge.backend.read": "viewer",
+    "judge.backend.manage": "operator",
     # agent runner bindings (FAR-592 / D6): standing-credential injection —
     # guarded at the operator level, same as model-credential management.
     "model_backend.binding.manage": "operator",
