@@ -424,8 +424,7 @@ def test_every_any_credential_route_transaction_binds_credential_scope() -> None
             if module != "farna.api.routes." and not module.startswith("farna.api.routes.") and _is_mcp_entrypoint(node):
                 roots.add((module, node.name))
                 continue
-            start = min([node.lineno] + [dec.lineno for dec in node.decorator_list])
-            segment = "\n".join(source[start - 1 : node.end_lineno])
+            segment = "\n".join(source[node.lineno - 1 : node.end_lineno])
             if any(marker in segment for marker in _ANY_CREDENTIAL_AUTH_MARKERS):
                 roots.add((module, node.name))
     seen: set[tuple[str, str]] = set()

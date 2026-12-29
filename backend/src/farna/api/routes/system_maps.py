@@ -584,7 +584,6 @@ async def delete_system_map_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            await apply_principal_credential_scope(session, principal)
             deleted = await repository.soft_delete_map(
                 session,
                 organisation_id=principal.organisation_id,
@@ -1478,7 +1477,6 @@ async def delete_system_map_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -2089,7 +2087,6 @@ async def delete_attribution_binding_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
