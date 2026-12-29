@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.guardrails import GuardrailAction, GuardrailConfigError
 from farna.core.guardrails.config import (
+    AutonomyPolicy,
     GuardrailConfigSet,
     GuardrailDetection,
     GuardrailPin,
@@ -29,6 +30,7 @@ from farna.core.guardrails.config import (
     load_config_set,
     mask_config_set,
     mask_engine_config,
+    pin_autonomy_policy,
     to_check_config,
     validate_config_set,
 )
@@ -373,6 +375,34 @@ def test_drift_clean_when_rows_match_pin():
 def test_drift_clean_when_empty_config():
     pin = GuardrailPin(org_id=_ORG_ID, applied_hash=hash_config_set(GuardrailConfigSet()), status="clean")
     assert check_guardrail_drift([], pin) is False
+
+
+def test_default_autonomy_policy_is_excluded_from_content_hash():
+    """FAR-1176: pre-S2 applied pins carry no autonomy_policy block and keep
+    their content hash; only a non-default policy changes the digest."""
+    legacy = load_config_set(_REGEX_YAML)
+    explicit_default = load_config_set(_REGEX_YAML.rstrip() + "\nautonomy_policy:\n  rolling_window_days: 30\n")
+    assert explicit_default.autonomy_policy == AutonomyPolicy()
+    assert hash_config_set(explicit_default) == hash_config_set(legacy)
+
+    non_default = load_config_set(_REGEX_YAML.rstrip() + "\nautonomy_policy:\n  rolling_window_days: 14\n")
+    assert non_default.autonomy_policy != AutonomyPolicy()
+    assert hash_config_set(non_default) != hash_config_set(legacy)
+
+
+def test_drift_clean_when_pin_carries_a_non_default_autonomy_policy():
+    """FAR-1176: the policy lives only in the applied pin snapshot, so drift
+    recomputation must restore it from the pin instead of reading the rows."""
+    non_default = load_config_set(_REGEX_YAML.rstrip() + "\nautonomy_policy:\n  rolling_window_days: 14\n")
+    pin = GuardrailPin(
+        org_id=_ORG_ID,
+        applied_hash=hash_config_set(non_default),
+        serialized_snapshot=dump_config_set(non_default),
+        status="clean",
+    )
+    definitions = _definitions([non_default])
+    assert pin_autonomy_policy(pin) == non_default.autonomy_policy
+    assert check_guardrail_drift(definitions, pin) is False
 
 
 def test_drift_detected_when_row_mutated():
