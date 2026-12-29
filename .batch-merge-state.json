@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
   "batch_head_sha": "88cd4bee68538564e328c1ebc2f25ba9c0b6f419",
   "batch_id": "1798560572-2bf31cc1",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-29T16:09:45Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "fc6f589d-4c8f-4065-9b5c-28941c6cc4ac",
   "created_at": "2026-12-29T16:09:33Z",
   "deterministic_repair": {
     "at": "2026-12-29T18:43:08Z",
@@ -157,7 +156,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-29T18:39:53Z",
+  "dispatched_at": "2026-12-29T18:47:13Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -214,37 +213,6 @@
       "title": "feat(FAR-1694): in-loop and policy-gate escalate outcomes"
     }
   ],
-  "failed_at": "2026-12-29T18:42:22Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 162721752019,
-      "name": "Validation: backend lint"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162723107159,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 162721752019,
-        "name": "Validation: backend lint"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162723107159,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52587975291
-  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -530,9 +498,10 @@
     "batch_size": 22,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52580198993
+    52580198993,
+    52587975291
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -601,25 +570,8 @@
     }
   ],
   "repair_commit": "88cd4bee68538564e328c1ebc2f25ba9c0b6f419",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend lint"
-        ],
-        "key": "job:Validation: backend lint",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend lint"
-    ],
-    "run_id": 52587975291
-  },
-  "run_id": 52587975291,
-  "updated_at": "2026-12-29T18:47:09Z",
-  "validation_conclusion": "failure",
+  "run_id": 52589309235,
+  "updated_at": "2026-12-29T18:47:44Z",
   "validation_pr_number": 4962,
   "version": 1
 }
