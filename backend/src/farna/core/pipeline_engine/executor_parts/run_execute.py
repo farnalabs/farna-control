@@ -395,6 +395,43 @@ def _publish_onboarding_failure_event(broker: Any, *, run_id: uuid.UUID, error_c
         _log.exception("pipeline.run_failed_publish_failed", extra={"run_id": str(run_id)})
 
 
+def _operation_record_from_item(item: Any) -> Any | None:
+    from farna.core.onboarding_jobs.idempotency import OperationRecord
+
+    if not isinstance(item, Mapping):
+        return None
+    key = item.get("key")
+    operation = item.get("operation")
+    if not (isinstance(key, str) and key and isinstance(operation, str) and operation):
+        return None
+    identifier = item.get("identifier")
+    return OperationRecord(key=key, operation=operation, identifier=identifier if isinstance(identifier, str) else None)
+
+
+def _operation_records_from_output(output: Any) -> list[Any]:
+    if not isinstance(output, Mapping):
+        return []
+    raw_records = output.get("operation_records")
+    if not isinstance(raw_records, list):
+        return []
+    records: list[Any] = []
+    for item in raw_records:
+        record = _operation_record_from_item(item)
+        if record is not None:
+            records.append(record)
+    return records
+
+
+def _operation_records_from_blobs(blobs: Any) -> tuple[Any, ...]:
+    outputs = getattr(blobs, "outputs", None)
+    if not isinstance(outputs, Mapping):
+        return ()
+    records: list[Any] = []
+    for output in outputs.values():
+        records.extend(_operation_records_from_output(output))
+    return tuple(records)
+
+
 class RunExecuteMixin(_ExecutorHost):
     """``execute`` / ``resume`` entry points and transient-failure recovery."""
 
@@ -1589,49 +1626,13 @@ class RunExecuteMixin(_ExecutorHost):
             node_ids=node_ids,
         )
 
-    @staticmethod
-    def _operation_record_from_item(item: Any) -> Any | None:
-        from farna.core.onboarding_jobs.idempotency import OperationRecord
-
-        if not isinstance(item, Mapping):
-            return None
-        key = item.get("key")
-        operation = item.get("operation")
-        if not (isinstance(key, str) and key and isinstance(operation, str) and operation):
-            return None
-        identifier = item.get("identifier")
-        return OperationRecord(
-            key=key,
-            operation=operation,
-            identifier=identifier if isinstance(identifier, str) else None,
-        )
-
-    @classmethod
-    def _operation_records_from_output(cls, output: Any) -> list[Any]:
-        if not isinstance(output, Mapping):
-            return []
-        raw_records = output.get("operation_records")
-        if not isinstance(raw_records, list):
-            return []
-        records: list[Any] = []
-        for item in raw_records:
-            record = cls._operation_record_from_item(item)
-            if record is not None:
-                records.append(record)
-        return records
-
     async def _load_onboarding_operation_records(self, *, run_id: uuid.UUID, org_id: uuid.UUID) -> tuple[Any, ...]:
         """Load idempotency records persisted by a previous attempt of this run."""
         async with self._session_factory() as session, session.begin():
             await _ref("set_rls_org")(session, org_id)
             await _ref("set_rls_execution_context")(session)
             blobs = await _ref("read_run_blobs")(session, run_id=run_id, organisation_id=org_id)
-        outputs = getattr(blobs, "outputs", None)
-        records: list[Any] = []
-        if isinstance(outputs, Mapping):
-            for output in outputs.values():
-                records.extend(self._operation_records_from_output(output))
-        return tuple(records)
+        return _operation_records_from_blobs(blobs)
 
     async def _execute_admit_pre_stream(
         self,

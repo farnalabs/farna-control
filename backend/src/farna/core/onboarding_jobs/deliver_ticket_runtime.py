@@ -18,6 +18,7 @@ from typing import Any, cast
 
 from langchain_core.messages import HumanMessage
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.connectors.base import ConnectorPermissionError
 from farna.connectors.code_source import (
@@ -354,6 +355,22 @@ async def _declared_backend_id(
     return None
 
 
+async def _active_model_backends(session: AsyncSession, *, org_id: uuid.UUID) -> list[ModelBackend]:
+    rows = (
+        (
+            await session.execute(
+                select(ModelBackend).where(
+                    ModelBackend.organisation_id == org_id,
+                    ModelBackend.status == "active",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return list(rows)
+
+
 async def _resolve_backend_id(
     *,
     org_id: uuid.UUID,
@@ -372,18 +389,7 @@ async def _resolve_backend_id(
             )
             if declared_id is not None:
                 return declared_id
-        rows = (
-            (
-                await session.execute(
-                    select(ModelBackend).where(
-                        ModelBackend.organisation_id == org_id,
-                        ModelBackend.status == "active",
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        rows = await _active_model_backends(session, org_id=org_id)
     usable = [row for row in rows if _usable_backend(row, pipeline_owner_team_id)]
     if not usable:
         raise DeliverJobError("no usable model backend is configured for the deliver-a-ticket agent", error_code="deliver_model_backend_unavailable")
@@ -594,6 +600,10 @@ def _unified_diff(path: str, before: str, after: str) -> str:
     )
 
 
+def _pruned_dirnames(dirnames: list[str]) -> list[str]:
+    return sorted(name for name in dirnames if name not in _PRUNED_DIRS)
+
+
 def _read_context_file(path: Path, relative: str) -> str | None:
     if path.is_symlink() or _sensitive_context_file(relative):
         return None
@@ -609,7 +619,7 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
     files: list[tuple[str, str]] = []
     total = 0
     for current_dir, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(name for name in dirnames if name not in _PRUNED_DIRS)
+        dirnames[:] = _pruned_dirnames(dirnames)
         for filename in sorted(filenames):
             if len(files) >= _MAX_CONTEXT_FILES:
                 return files

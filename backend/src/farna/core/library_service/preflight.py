@@ -383,6 +383,21 @@ def _declares_environment_profile_bindings(nodes: list[dict[str, Any]]) -> bool:
     return any(node.get("environment_profile_id") is not None or node.get("composite_ref") is not None or node.get("composite_template_id") is not None for node in nodes)
 
 
+async def _environment_profile_issues(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    nodes: list[dict[str, Any]],
+    owner_team_id: uuid.UUID | None,
+) -> list[PreflightIssue]:
+    if not _declares_environment_profile_bindings(nodes):
+        return []
+    try:
+        await validate_node_environment_profile_bindings(session, nodes, org_id, owner_team_id)
+    except EnvironmentProfileBindingError as exc:
+        return [PreflightIssue(code="environment_profile_unresolved", detail=str(exc))]
+    return []
+
+
 async def _analyze_preflight_bundle(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -419,11 +434,7 @@ async def _analyze_preflight_bundle(
             secret_use_allowed=secret_use_allowed,
         )
     )
-    if _declares_environment_profile_bindings(nodes):
-        try:
-            await validate_node_environment_profile_bindings(session, nodes, org_id, primitive.owner_team_id)
-        except EnvironmentProfileBindingError as exc:
-            issues.append(PreflightIssue(code="environment_profile_unresolved", detail=str(exc)))
+    issues.extend(await _environment_profile_issues(session, org_id, nodes, primitive.owner_team_id))
     pipeline_info = bundle.get("pipeline")
     pipeline_config = pipeline_info.get("config_json") if isinstance(pipeline_info, dict) else None
     model_backend: ModelBackendRequirement | None = None
