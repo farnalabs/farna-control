@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from farna.core.egress_broker import inspect_container_for_provider_credentials
-from farna.core.runtime_provider.workspace_layout import TMPFS_TMP
+from farna.core.runtime_provider.workspace_layout import TMPFS_TMP_PATH
 from farna.policy_bundle_pin import CONTROL_PLANE_POLICY_BUNDLE_DIGEST
 
 _log = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ _TMPFS_WORKDIR: Final[str] = "/home/user"
 #: The only tmpfs destinations a floor container may declare. The fixed
 #: workdirs are the container-side scratch space; any other tmpfs destination is
 #: a restricted-mounts violation.
-SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({TMPFS_TMP, _TMPFS_WORKDIR})
+SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({TMPFS_TMP_PATH, _TMPFS_WORKDIR})
 _EGRESS_ALLOWED_TOKEN: Final[str] = "EGRESS_ALLOWED"
 _EGRESS_BLOCKED_TOKEN: Final[str] = "EGRESS_BLOCKED"
 
@@ -197,7 +197,7 @@ class SandboxFloorSpec:
 
 def _default_tmpfs() -> dict[str, str]:
     return {
-        TMPFS_TMP: "size=32m,mode=1777",
+        TMPFS_TMP_PATH: "size=32m,mode=1777",
         _TMPFS_WORKDIR: "size=32m,mode=0700,uid=1001,gid=1001",
     }
 
@@ -678,7 +678,7 @@ def _network_container_ids(network_snapshot: Mapping[str, Any]) -> frozenset[str
     return frozenset(str(container_id) for container_id in raw)
 
 
-def _mountinfo_has_read_only_mount(mountinfo: str, destination: str) -> bool:
+def mountinfo_has_read_only_mount(mountinfo: str, destination: str) -> bool:
     for line in mountinfo.splitlines():
         fields = line.split()
         if len(fields) < 6:
@@ -704,13 +704,13 @@ def _inspect_read_only_policy(role: str, spec: ContainerFloorSpec, snapshot: Map
     host_config = _mapping_field(snapshot, "HostConfig")
     if host_config.get("ReadonlyRootfs") is not True:
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "root filesystem is not read-only")
+    if not mountinfo_has_read_only_mount(probes.mountinfo, "/"):
+        return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "root filesystem is not shown read-only in the container mount table")
     mount = _find_snapshot_mount(snapshot, spec.policy_bundle_path)
     if mount is None:
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "policy bundle is not mounted")
     if mount.get("RW") is not False or "ro" not in str(mount.get("Mode", "")):
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "policy bundle mount is not read-only")
-    if not _mountinfo_has_read_only_mount(probes.mountinfo, "/"):
-        return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "root filesystem mount is not marked read-only")
     if not probes.root_write_blocked:
         return _result(role, SandboxFloorProperty.READ_ONLY_POLICY, False, "a write to the root filesystem succeeded")
     if not probes.policy_write_blocked:
@@ -744,11 +744,11 @@ def _inspect_no_ambient_credentials(
     findings = [
         *inspect_container_for_provider_credentials(
             environment=config_env,
+            configuration={"Mounts": snapshot.get("Mounts")},
             secret_values=secret_values,
         ),
         *inspect_container_for_provider_credentials(
             environment=proc_env,
-            configuration={"Mounts": snapshot.get("Mounts")},
             secret_values=secret_values,
         ),
     ]
@@ -811,7 +811,7 @@ def _inspect_restricted_mounts(role: str, spec: ContainerFloorSpec, snapshot: Ma
         return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, tmpfs_violation)
     if _DOCKER_SOCKET_FRAGMENT in probes.mountinfo:
         return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, "docker socket mount is visible in the container mount table")
-    if not _mountinfo_has_read_only_mount(probes.mountinfo, spec.policy_bundle_path):
+    if not mountinfo_has_read_only_mount(probes.mountinfo, spec.policy_bundle_path):
         return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, "policy bundle mount is not shown read-only in the container mount table")
     return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, True, "only the single read-only policy bundle file is the host-backed mount and tmpfs is limited to the fixed workdirs")
 
@@ -889,6 +889,7 @@ __all__ = [
     "build_job_container_spec",
     "build_sandbox_floor_spec",
     "inspect_sandbox_floor",
+    "mountinfo_has_read_only_mount",
     "parse_direct_egress_probe_output",
     "start_sandbox_floor",
     "stop_sandbox_floor",

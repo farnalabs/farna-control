@@ -29,7 +29,7 @@ from farna.core.runtime_provider.endpoint_tls import (
 )
 from farna.core.runtime_provider.workspace_layout import (
     CONTROL_HOME,
-    TMPFS_TMP,
+    TMPFS_TMP_PATH,
     WORKSPACE_DIR_ENV,
     WORKSPACE_MOUNT,
     InvalidManagedInputDestError,
@@ -401,7 +401,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             "ReadonlyRootfs": True,
             "Tmpfs": {
                 _TMPFS_WORKDIR: workdir_tmpfs,
-                TMPFS_TMP: _TMPFS_TMP_SIZE,
+                TMPFS_TMP_PATH: _TMPFS_TMP_SIZE,
             },
             "CapDrop": list(_CAP_DROP),
             "SecurityOpt": list(_SECURITY_OPT),

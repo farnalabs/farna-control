@@ -1906,19 +1906,21 @@ exists outside the fixed `/tmp` and `/home/user` workdirs (no Docker socket, no
 host root). The launcher starts the internal per-run network, the job
 container and the enforcement sidecar, and removes the exact containers and
 network it started. Live inspection maps Docker inspect snapshots plus
-in-container probe outputs (`/proc/1/environ`, `/proc/self/mountinfo` including
-the root mount `ro` flag, `id -u`, root and policy write probes, and a direct
-external egress attempt against a reachable target listener, with a missing
-probe tool reported as a probe error rather than a blocked connection) to met
-or missing per property, and a missing
+in-container probe outputs (`/proc/1/environ`, `/proc/self/mountinfo`, `id -u`,
+root and policy write probes, and a direct external egress attempt against a
+reachable target listener, with a missing probe tool reported as a probe error
+rather than a blocked connection) to met or missing per property, and a missing
 property raises the named `sandbox.floor_violation` error naming that property.
 The live base-cell proof in
 `backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
 container and the enforcement sidecar on a live Docker engine and asserts each
-property in both, with a non-internal control container on a separate bridge
-reaching the published host port of the egress target via the host gateway
-that the internal-only floor containers are blocked from; a plain container
-started without the floor is the live negative control. What ships
+property in both: the read-only root is proven by the root mount `ro` flag in
+`/proc/self/mountinfo`, and a control container on a separate non-internal
+bridge reaches a host default-route TCP listener (an off-subnet host address,
+not the bridge gateway) through its default route that the internal-only floor
+containers (whose network configures no default route) are blocked from; a plain
+container started without the floor is the live
+negative control. What ships
 today is this contract module, its start-time refusal and the live base-cell
 proof. Per-run sandbox dispatch wiring is not built yet: no governed-run
 dispatch starts the job container and enforcement sidecar through

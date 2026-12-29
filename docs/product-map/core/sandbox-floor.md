@@ -34,13 +34,16 @@ naming the missing property. The live base-cell proof in
 `backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
 container and the enforcement sidecar on a live Docker engine and asserts each
 property in both containers, with a plain-container negative control. Its
-mediated-egress probe targets a listener published on the host port and
-reachable via the host gateway from a non-internal control container on a
-separate bridge, so the blocked result on the internal-only floor network is
-not ordinary cross-bridge unreachability, and a missing probe tool is reported
-as a probe error rather than a blocked connection. The read-only rootfs proof
-also verifies the root mount `ro` flag in `/proc/self/mountinfo` rather than
-relying only on a uid-1001 write probe.
+read-only-root proof checks the root mount is `ro` in `/proc/self/mountinfo`
+(not only a uid-1001 write denial, which a root-owned 0755 `/` also produces on
+a writable rootfs). Its mediated-egress probe targets a TCP listener on the
+Docker host's default-route address: a control container on a separate
+non-internal bridge reaches it through its default route, while the internal-only
+floor network configures no default route and cannot route to that off-subnet
+host address (the bridge gateway itself would not discriminate, because Docker
+allows internal containers to reach it), so the blocked result is not ordinary
+unreachability and a missing probe tool is reported as a probe error rather than
+a blocked connection.
 
 What ships today is this contract module, its start-time refusal and the live
 base-cell proof. Per-run sandbox dispatch wiring is not built yet: a governed
@@ -68,9 +71,8 @@ about host compromise or escape. This infra-only surface has no UI route.
       <!-- behaviour: sandbox-floor-01 | tests: backend/tests/unit/core/test_sandbox_floor.py::test_vocabulary_is_the_closed_six_property_floor_and_scope_is_limited -->
 - [x] Live base-cell runtime inspection asserts every floor property in the
       started job container and the started enforcement sidecar, reports every
-      property met, and proves mediated egress by blocking a listener published
-      on the host port that a non-internal control container on a separate
-      bridge reaches via the host gateway
+      property met, and proves mediated egress by blocking a target listener
+      that a non-internal control container reaches
       <!-- behaviour: sandbox-floor-02 | tests: backend/tests/integration/test_sandbox_floor_base_cell.py::test_live_base_cell_floor_properties_hold_for_job_container_and_sidecar, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_reports_every_property_met_for_both_containers, backend/tests/unit/core/test_sandbox_floor.py::test_parse_direct_egress_probe_output_distinguishes_blocked_allowed_and_probe_error -->
 - [x] A missing floor property fails inspection and raises the named
       `sandbox.floor_violation` error naming that property: one negative case
