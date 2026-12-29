@@ -59,6 +59,7 @@ __all__ = [
     "reject_unsupported_workspace_selection",
     "resolve_selected_workspace",
     "validate_profile_workspace_selection",
+    "validate_profile_workspace_selection_for_dispatch",
 ]
 
 _log = logging.getLogger(__name__)
@@ -340,7 +341,7 @@ async def _resolve_allowlisted_folder(
         # (the raw validation message names the host path) and let the caller
         # emit the refusal audit.
         raise WorkspaceSelectionRefusedError(
-            "workspace_allowlist_unavailable",
+            _WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE,
             f"The organisation's runner workspace allowlist could not be initialised because the default workspace folder is misconfigured ({exc.code}); correct the default workspace path configuration.",
             folder_id=folder_id,
         ) from None
@@ -383,22 +384,68 @@ async def validate_profile_workspace_selection(
     re-validated at dispatch. Raises :class:`WorkspaceSelectionRefusedError`
     with a typed, path-free detail. No selection is a no-op.
     """
-    folder_id = _parse_workspace_selection(profile_config, provider_type)
-    if folder_id is None:
+    selection = _parse_dispatch_selection(profile_config, org_id=org_id, provider_type=provider_type)
+    if selection is None:
         return
-    org_uuid = _parse_uuid(org_id)
-    if org_uuid is None:
-        raise WorkspaceSelectionRefusedError(
-            "workspace_allowlist_unavailable",
-            "The organisation context is missing, so the workspace allowlist cannot be checked.",
-            folder_id=folder_id,
-        )
+    org_uuid, folder_id = selection
     await _resolve_allowlisted_folder(
         session,
         org_uuid=org_uuid,
         folder_id=folder_id,
         provider_type=provider_type,
     )
+
+
+async def _resolve_selected_workspace_in_session(
+    session: Any,
+    *,
+    org_uuid: uuid.UUID,
+    folder_id: uuid.UUID,
+    provider_type: str,
+) -> SelectedWorkspaceFolder:
+    """Resolve one parsed folder selection in the caller's session/RLS context."""
+    validated = await _resolve_allowlisted_folder(
+        session,
+        org_uuid=org_uuid,
+        folder_id=folder_id,
+        provider_type=provider_type,
+    )
+    selected = SelectedWorkspaceFolder(
+        id=validated.id,
+        name=validated.name,
+        path=validated.path,
+        read_only=validated.read_only,
+        is_default=validated.is_default,
+    )
+    if provider_type == _RUNNER_DOCKER_PROVIDER:
+        selected = await _docker_host_path_for_selected(selected, org_uuid)
+        if not await asyncio.to_thread(_docker_runner_can_access, selected):
+            raise WorkspaceSelectionRefusedError(
+                "workspace_folder_not_accessible_to_runner",
+                f"Allowlisted workspace folder '{selected.name}' is not accessible to the Docker runner user (uid/gid 1001). Grant uid/gid 1001 read/write access (for example chgrp 1001 and chmod 0770) or select a folder it can access.",
+                folder_id=selected.id,
+            )
+    return selected
+
+
+def _parse_dispatch_selection(
+    profile_config: Any,
+    *,
+    org_id: Any,
+    provider_type: str,
+) -> tuple[uuid.UUID, uuid.UUID] | None:
+    """Parse a profile selection and resolve the org UUID, refusing a missing context."""
+    folder_id = _parse_workspace_selection(profile_config, provider_type)
+    if folder_id is None:
+        return None
+    org_uuid = _parse_uuid(org_id)
+    if org_uuid is None:
+        raise WorkspaceSelectionRefusedError(
+            _WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE,
+            _ORG_CONTEXT_MISSING_MESSAGE,
+            folder_id=folder_id,
+        )
+    return org_uuid, folder_id
 
 
 async def resolve_selected_workspace(
@@ -415,39 +462,52 @@ async def resolve_selected_workspace(
     selection is present but invalid, no longer allowlisted, unavailable, or
     unsupported by the selected provider.
     """
-    folder_id = _parse_workspace_selection(profile_config, provider_type)
-    if folder_id is None:
+    selection = _parse_dispatch_selection(profile_config, org_id=org_id, provider_type=provider_type)
+    if selection is None:
         return None
-    org_uuid = _parse_uuid(org_id)
-    if org_uuid is None:
-        raise WorkspaceSelectionRefusedError(
-            "workspace_allowlist_unavailable",
-            "The organisation context is missing, so the workspace allowlist cannot be checked.",
-            folder_id=folder_id,
-        )
+    org_uuid, folder_id = selection
 
     from farna.db.background import background_session
 
     async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
-        validated = await _resolve_allowlisted_folder(
+        return await _resolve_selected_workspace_in_session(
             session,
             org_uuid=org_uuid,
             folder_id=folder_id,
             provider_type=provider_type,
         )
-    selected = SelectedWorkspaceFolder(
-        id=validated.id,
-        name=validated.name,
-        path=validated.path,
-        read_only=validated.read_only,
-        is_default=validated.is_default,
+
+
+async def validate_profile_workspace_selection_for_dispatch(
+    session: Any,
+    *,
+    org_id: Any,
+    profile_config: Any,
+    provider_type: str,
+) -> None:
+    """Validate a profile workspace selection with the dispatch-time runtime checks.
+
+    Mirrors :func:`resolve_selected_workspace` (including Docker host mapping
+    and runner-user access) on the caller's session/RLS context so a preflight
+    cannot report ready for a workspace dispatch will refuse. No selection is a
+    no-op.
+    """
+    selection = _parse_dispatch_selection(profile_config, org_id=org_id, provider_type=provider_type)
+    if selection is None:
+        return
+    org_uuid, folder_id = selection
+    await _resolve_selected_workspace_in_session(
+        session,
+        org_uuid=org_uuid,
+        folder_id=folder_id,
+        provider_type=provider_type,
     )
-    if provider_type == "runner_docker":
-        selected = await _docker_host_path_for_selected(selected, org_uuid)
-        if not await asyncio.to_thread(_docker_runner_can_access, selected):
-            raise WorkspaceSelectionRefusedError(
-                "workspace_folder_not_accessible_to_runner",
-                f"Allowlisted workspace folder '{selected.name}' is not accessible to the Docker runner user (uid/gid 1001). Grant uid/gid 1001 read/write access (for example chgrp 1001 and chmod 0770) or select a folder it can access.",
-                folder_id=selected.id,
-            )
-    return selected
+
+
+_RUNNER_DOCKER_PROVIDER = "runner_docker"
+
+
+_WORKSPACE_ALLOWLIST_UNAVAILABLE_CODE = "workspace_allowlist_unavailable"
+
+
+_ORG_CONTEXT_MISSING_MESSAGE = "The organisation context is missing, so the workspace allowlist cannot be checked."
