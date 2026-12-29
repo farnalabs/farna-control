@@ -6,6 +6,7 @@ import itertools
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -184,3 +185,23 @@ async def test_parked_row_gets_pipeline_capacity_marker_and_explicit_detail(make
     assert stored.error_detail is not None
     assert str(ahead_id) in stored.error_detail
     assert "higher-priority" in stored.error_detail
+
+
+class _FailOnUseSession:
+    async def execute(self, *args: object, **kwargs: object) -> object:
+        raise AssertionError("non-pending run must not touch the session")
+
+
+@pytest.mark.parametrize(
+    "run",
+    [None, SimpleNamespace(status="running")],
+    ids=["missing-run", "non-pending-run"],
+)
+async def test_parking_helper_noops_when_run_is_not_pending(run: object) -> None:
+    result = await dispatch._park_behind_higher_priority(
+        _FailOnUseSession(),  # type: ignore[arg-type]
+        uuid.uuid4(),
+        run,
+        uuid.uuid4(),
+    )
+    assert result is None

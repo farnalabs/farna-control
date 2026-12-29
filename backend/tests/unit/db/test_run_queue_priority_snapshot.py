@@ -174,3 +174,63 @@ async def test_a_child_inherits_parent_priority_even_when_pipeline_is_higher_tha
 def test_hitl_resume_claim_never_rewrites_queue_priority() -> None:
     assert "queue_priority" not in str(pe._RESUME_CLAIM_UPDATE_SQL)
     assert "queue_priority" not in str(pe._RESUME_CLAIM_UPDATE_SQL_WITH_TOKEN)
+
+
+class _ResolveSession:
+    def __init__(self, row: Any) -> None:
+        self.row = row
+
+    async def execute(self, statement: Any) -> Any:
+        row = self.row
+
+        class _Result:
+            def one_or_none(self) -> Any:
+                return row
+
+        return _Result()
+
+
+async def test_resolve_priority_raises_when_parent_row_is_missing() -> None:
+    from farna.db.crud.run import _resolve_run_queue_priority
+    from farna.queue_priority import QueuePriorityError
+
+    with pytest.raises(QueuePriorityError, match=r"parent run .* was not found"):
+        await _resolve_run_queue_priority(
+            _ResolveSession(None),  # type: ignore[arg-type]
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            parent_run_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+        )
+
+
+async def test_resolve_priority_defaults_when_pipeline_row_is_missing(caplog: pytest.LogCaptureFixture) -> None:
+    from farna.db.crud.run import _resolve_run_queue_priority
+    from farna.queue_priority import QUEUE_PRIORITY_DEFAULT
+
+    caplog.set_level("WARNING")
+    result = await _resolve_run_queue_priority(
+        _ResolveSession(None),  # type: ignore[arg-type]
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        parent_run_id=None,
+        run_id=uuid.uuid4(),
+    )
+    assert result == QUEUE_PRIORITY_DEFAULT
+    assert "queue_priority_pipeline_absent" in caplog.text
+
+
+async def test_resolve_priority_rejects_invalid_stored_pipeline_priority() -> None:
+    from farna.db.crud.run import _resolve_run_queue_priority
+    from farna.queue_priority import QueuePriorityError
+
+    pipeline_id = uuid.uuid4()
+    row = type("Row", (), {"id": pipeline_id, "queue_priority": 10})()
+    with pytest.raises(QueuePriorityError, match="pipeline"):
+        await _resolve_run_queue_priority(
+            _ResolveSession(row),  # type: ignore[arg-type]
+            org_id=_ORG,
+            pipeline_id=pipeline_id,
+            parent_run_id=None,
+            run_id=uuid.uuid4(),
+        )

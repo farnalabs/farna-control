@@ -374,3 +374,36 @@ def test_raw_sql_default_null_and_quoted_constraint_words_are_allowed() -> None:
         "ALTER TABLE existing_table ADD COLUMN quoted_unique TEXT DEFAULT 'UNIQUE';",
     ]
     assert not gate.classify_raw_sql(statements)
+
+
+# ---------------------------------------------------------------------------
+# Same-name index replacement helpers
+# ---------------------------------------------------------------------------
+
+
+def test_recreated_index_names_handles_kwargs_and_non_string_names() -> None:
+    ops = [
+        _op("create_index", index_name="ix_kwarg"),
+        _op("create_index", 123),
+        _op("execute", 123),
+    ]
+    assert gate._recreated_index_names(ops) == {"ix_kwarg"}
+
+
+def test_dropped_index_name_returns_none_for_other_and_nameless_ops() -> None:
+    assert gate._dropped_index_name(_op("create_index", "ix")) is None
+    assert gate._dropped_index_name(_op("drop_index")) is None
+
+
+def test_execute_only_replaces_indexes_rejects_non_replacement_shapes() -> None:
+    assert gate._execute_only_replaces_indexes("DROP INDEX ix_a", set()) is False
+    assert gate._execute_only_replaces_indexes("DROP TABLE t; DROP INDEX ix_a", {"ix_a"}) is False
+    assert gate._execute_only_replaces_indexes("CREATE INDEX ix_a ON t (a)", {"ix_a"}) is False
+    assert gate._execute_only_replaces_indexes("DROP INDEX;", {"ix_a"}) is False
+    assert gate._execute_only_replaces_indexes("DROP INDEX ix_other; CREATE INDEX ix_a ON t (a)", {"ix_a"}) is False
+    assert gate._execute_only_replaces_indexes("DROP INDEX public.ix_a; CREATE INDEX ix_a ON t (a)", {"ix_a"}) is True
+
+
+def test_drop_constraint_is_still_a_contraction() -> None:
+    violations = gate.classify_ops([_op("drop_constraint", "ck_t", "t")], "r")
+    assert violations[0].operation == "drop_constraint"

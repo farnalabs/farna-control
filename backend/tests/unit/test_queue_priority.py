@@ -85,3 +85,39 @@ def test_read_pipeline_queue_priority_fails_hard_when_attribute_missing() -> Non
     pipeline = SimpleNamespace(id=uuid.uuid4())
     with pytest.raises(QueuePriorityError):
         read_pipeline_queue_priority(pipeline)
+
+
+@pytest.mark.parametrize("bad_priority", [10, -1, True], ids=["above-range", "below-range", "bool"])
+def test_mcp_create_validation_rejects_invalid_queue_priority(bad_priority: Any) -> None:
+    from farna.api.mcp_tools.pipelines import _validate_create_pipeline_args
+
+    result = _validate_create_pipeline_args(
+        folder_id=None,
+        hitl_review_window_seconds=None,
+        queue_timeout_seconds=None,
+        queue_priority=bad_priority,
+        circuit_breaker_threshold=None,
+        business_owner_id=None,
+        reliability_owner_id=None,
+        default_autonomy_level="manual_approval",
+        max_autonomy_level=None,
+    )
+    assert result == {
+        "error": "validation_failed",
+        "field": "queue_priority",
+        "detail": f"queue_priority must be an integer between 0 and 9, got {bad_priority!r}",
+    }
+
+
+async def test_pipeline_update_rejects_invalid_queue_priority() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from farna.db.crud.pipeline import update_pipeline
+
+    pipeline = SimpleNamespace(id=uuid.uuid4())
+    with patch("farna.db.crud.pipeline.get_pipeline", new=AsyncMock(return_value=pipeline)), pytest.raises(QueuePriorityError, match="queue_priority"):
+        await update_pipeline(
+            object(),  # type: ignore[arg-type]
+            pipeline.id,
+            {"queue_priority": 10},
+        )
