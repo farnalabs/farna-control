@@ -190,10 +190,16 @@ centralized authorization cleanup.
 - The FAR-402 P6 release-channel follow-ups stay out of scope by design
   (`backend/src/farna/core/release_channels.py` contract): the channel metrics
   pipeline, the promotion/rollback dashboard, and the channel-promotion reducer
-  do not exist - snapshots can be tagged per channel and triggers resolve to
-  the latest channel snapshot, but nothing promotes a channel or auto-rolls one
-  back on error-rate signal (`should_rollback` is a pure, unit-tested oracle
-  with no caller yet).
+  do not exist - snapshots can be tagged per channel (`channel` set on explicit
+  save), but the trigger release-channel resolver hook
+  (`TriggerEngine.resolve_snapshot_id_for_trigger` / `resolve_channel_binding`)
+  has no caller on any trigger fire path and `release_channel` is not a
+  recognised trigger `config_json` key (the write gate rejects it,
+  `backend/src/farna/core/trigger_validation.py::validate_trigger_config_keys`),
+  so a trigger cannot bind to a channel; the pin-capable trigger types (cron,
+  polling, ongoing, agent_signal) can pin a concrete `snapshot_id` instead.
+  Nothing promotes a channel or auto-rolls one back on error-rate signal
+  (`should_rollback` is a pure, unit-tested oracle with no caller yet).
 - Lens-9 evaluation 2026-10-12: `diff_snapshots` indexes nodes by `n["id"]`
   (KeyError on an id-less node) while `rollback_to_snapshot` tolerates
   schemaless historic nodes via `node.get("id")`. Judged not actionable: the
