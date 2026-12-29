@@ -188,6 +188,7 @@ async def test_alert_sent_once_on_confirmed_degradation_then_silent() -> None:
     assert "redis: degraded (read timeout)" in alert["html"]
     # The healthy advisory check is not reported as a problem.
     assert "break_glass" not in alert["html"]
+    assert isinstance(alert["subject"], str)
 
 
 async def test_recovery_email_on_confirmed_recovery_then_silent() -> None:
