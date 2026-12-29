@@ -7,6 +7,25 @@
   "checkpointed_at": "2026-12-29T16:09:45Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1798560572-2bf31cc1::4950": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798560572-2bf31cc1",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": ",\"type\":\"text\",\"text\":\"Resolved both conflicted paths and the colliding behaviour id:\\n\\n- `backend/tests/architecture/behaviour_bindings_baseline.json` \u2014 kept batch `runs-35` (`ebdd3f9ef23bdf51`) and added incoming legibility behaviour as `runs-36` (`e18ad955247c180b`).\\n- `docs/product-map/unbound-behaviours.md` \u2014 merged counts to `942 of 1146` (`565 node, 150 feature, 227 module`).\\n- `docs/product-map/build/runs.md` \u2014 renumbered the incoming duplicate `runs-35` marker to `runs-36` so both behaviours coexist with unique ids.\\n\\nVerified via the baseline script that the generated report matches the resolved file exactly, counts align, no duplicate ids remain, and the two touched fingerprints match. `git diff --check` exit 0, JSON parses, no conflict markers.\",\"time\":{\"start\":1798565232437,\"end\":1798565233346}}}\n{\"type\":\"step_finish\",\"timestamp\":1798565233417,\"sessionID\":\"ses_d3d2aa145ffeGOJ0AHVnl3zEpO\",\"part\":{\"id\":\"prt_2c2d782c6001vdY9xwMVfqWchB\",\"reason\":\"stop\",\"messageID\":\"msg_2c2d770fb001jXGwDA5yG39rbU\",\"sessionID\":\"ses_d3d2aa145ffeGOJ0AHVnl3zEpO\",\"type\":\"step-finish\",\"tokens\":{\"total\":59260,\"input\":771,\"output\":201,\"reasoning\":48,\"cache\":{\"write\":0,\"read\":58240}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "last_failure_at": "2026-12-29T17:27:13Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4950,
+      "timed_out": false,
+      "timeout_seconds": 1200.0
+    }
+  },
   "continuation_run_id": "b283317c-eb28-4525-bdb8-556b2b154001",
   "created_at": "2026-12-29T16:09:33Z",
   "dispatched_at": null,
@@ -355,6 +374,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T17:21:23Z",
+  "updated_at": "2026-12-29T17:27:13Z",
   "version": 1
 }
