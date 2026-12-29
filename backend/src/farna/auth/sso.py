@@ -8,6 +8,7 @@ import secrets
 import time
 import urllib.parse
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -41,17 +42,21 @@ from farna.db.crud.org_membership import (
     list_account_org_ids,
     reactivate_membership,
 )
+from farna.db.crud.organisation import count_organisations
 from farna.db.crud.sso_provider import get_enabled_saml_provider, get_provider_by_provider_id
 from farna.db.crud.team_membership import add_team_member, get_membership_by_team_and_account, update_member_role
 from farna.db.crud.token_family import create_family
 from farna.db.models.account import Account
 from farna.db.models.invitation import Invitation
-from farna.db.models.organisation import Organisation
-from farna.db.models.sso_provider import SsoProvider
+from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
+from farna.db.models.sso_provider import SsoProvider, db_provider_key
 from farna.db.rls import set_rls_org
 from farna.settings import Settings
 
 _log = logging.getLogger(__name__)
+
+# Seeded by migration on every install; they are not tenants.
+_RESERVED_ORG_IDS = (SYSTEM_ORG_ID, REGISTRY_ORG_ID)
 
 # Default OIDC scopes requested when a provider configures none (same default
 # in every branch of the scope resolution below).
@@ -312,8 +317,13 @@ async def jit_provision_user(
     *,
     sso_provider: SsoProvider | None = None,
     email_verified: bool = False,
+    env_provider_id: str = "",
 ) -> tuple[Account, uuid.UUID, str]:
     """Find or create an Account + OrgMembership for an SSO-authenticated identity.
+
+    The link stored on the account names the issuing provider: the DB
+    row's id, or for an env-var provider its protocol plus ``env_provider_id``
+    (the configured slug; SAML has a single env provider and passes none).
 
     Returns (account, org_id, org_role). The target org is resolved BEFORE any
     ``create_account`` write so a zero-org deployment (env-path JIT, no provider
@@ -343,13 +353,15 @@ async def jit_provision_user(
     SSO callback surfaces a clean 401 rather than a 500.
     """
     org_id = await _resolve_jit_org_id(session, default_org_id)
+    provider_key = db_provider_key(sso_provider.id) if sso_provider is not None else env_provider_key(auth_provider, env_provider_id)
+    identity = SsoIdentity(auth_provider, sso_subject, provider_key)
 
     if sso_provider is None:
         # Legacy env-var provider path: no DB row means no policy surface to
         # configure allowed_domains/auto_provision against. Kept as-is with a
         # loud log until env-var providers are migrated to DB rows.
         _log.warning("sso.jit_policy_not_applicable", extra={"auth_provider": auth_provider})
-        account, org_role, _invitation_used = await _provision_membership(session, settings, email, display_name, auth_provider, sso_subject, org_id)
+        account, org_role, _invitation_used = await _provision_membership(session, settings, email, display_name, identity, org_id)
         return account, org_id, org_role
 
     # Pre-provision eligibility check: NOTHING is written below unless the
@@ -357,7 +369,7 @@ async def jit_provision_user(
     existing_role = await _jit_existing_member_role(session, email, org_id)
     if existing_role is not None:
         # Already a member (e.g. SCIM/admin-provisioned): never change their role.
-        account = await _upsert_sso_identity(session, email, display_name, auth_provider, sso_subject, org_id)
+        account = await _upsert_sso_identity(session, settings, email, display_name, identity, org_id)
         return account, org_id, existing_role
 
     invitation = await get_live_for_email(session, org_id=org_id, email=email)
@@ -380,8 +392,7 @@ async def jit_provision_user(
         settings,
         email,
         display_name,
-        auth_provider,
-        sso_subject,
+        identity,
         org_id,
         provider=sso_provider,
         invitation=invitation,
@@ -444,8 +455,10 @@ class SsoPrivilegedLinkDeniedError(SsoLinkDeniedError):
     minted an access token carrying ``is_system_admin=True`` — an in-product
     path to instance root. A privileged (``is_system_admin`` or
     ``is_break_glass``) account may now only be linked when it ALREADY carries
-    the matching ``sso_subject`` (an explicit pre-link); otherwise this refusal
-    fails the sign-in and the account must use its local password.
+    the matching ``sso_subject`` from the same provider; otherwise
+    this refusal fails the sign-in and the account must use its local password.
+    It is also raised when SSO would reactivate a privileged account's
+    deactivated membership.
 
     A ``ValueError`` (via :class:`SsoLinkDeniedError`) but deliberately NOT a
     ``SsoProvisioningDeniedError``: the SSO callback maps a plain ``ValueError`` to the generic
@@ -544,18 +557,101 @@ def _sso_default_role(provider: SsoProvider, settings: Settings) -> str:
     return provider.default_role or settings.sso_default_role
 
 
-async def _may_link_sso_identity(session: AsyncSession, account: Account, sso_subject: str, org_id: uuid.UUID) -> bool:
+@dataclass(frozen=True)
+class SsoIdentity:
+    """What a sign-in asserts, plus which configured provider asserted it."""
+
+    auth_provider: str
+    subject: str
+    provider_key: str
+
+
+def env_provider_key(auth_provider: str, env_provider_id: str = "") -> str:
+    """Link identity of an env-var provider (operator-configured, outside the DB)."""
+    return ":".join(part for part in ("env", auth_provider, env_provider_id) if part)
+
+
+async def _providers_of_protocol(session: AsyncSession, auth_provider: str, org_id: uuid.UUID) -> list[SsoProvider]:
+    """Provider rows of this protocol in *org_id* and the reserved organisations.
+
+    RLS shows one organisation at a time, and a boot-seeded row can sit in a
+    reserved one. Leaves the session scoped to *org_id*.
+    """
+    rows: list[SsoProvider] = []
+    for scope in dict.fromkeys((org_id, *_RESERVED_ORG_IDS)):
+        await set_rls_org(session, scope)
+        result = await session.execute(select(SsoProvider).where(SsoProvider.provider_type == auth_provider, SsoProvider.organisation_id == scope))
+        rows.extend(result.scalars().all())
+    await set_rls_org(session, org_id)
+    return rows
+
+
+def _configured_provider_keys(rows: list[SsoProvider], settings: Settings, auth_provider: str) -> set[str]:
+    """Keys of the DB and env-var providers of this protocol.
+
+    An env OIDC entry that the boot seed copied into a DB row (same slug and
+    discovery URL) is the same provider, not a second one.
+    """
+    keys = {db_provider_key(row.id) for row in rows}
+    if auth_provider == "oidc":
+        mirrored = {(row.provider_id, row.discovery_url) for row in rows}
+        keys |= {env_provider_key("oidc", entry["provider_id"]) for entry in _parse_oidc_providers(settings) if (entry["provider_id"], entry["discovery_url"]) not in mirrored}
+    elif settings.saml_enabled and (settings.saml_idp_metadata_url or settings.saml_idp_metadata_xml):
+        keys.add(env_provider_key("saml"))
+    return keys
+
+
+def _unchanged_since(rows: list[SsoProvider], provider_key: str, moment: datetime | None) -> bool:
+    """Whether the DB provider behind *provider_key* predates *moment* untouched.
+
+    An env-var provider has no row (only the operator can change it).
+    """
+    row = next((r for r in rows if db_provider_key(r.id) == provider_key), None)
+    if row is None:
+        return True
+    return moment is not None and max(row.created_at, row.updated_at) <= moment
+
+
+async def _is_only_possible_issuer(session: AsyncSession, settings: Settings, account: Account, identity: SsoIdentity, org_id: uuid.UUID) -> bool:
+    """Whether a link with no recorded provider can only have come from this one.
+
+    True only with exactly one tenant organisation and exactly one provider of
+    the protocol, whose row has not been created or changed since the account
+    last signed in (so a replaced or repointed provider cannot adopt the link).
+    """
+    if await count_organisations(session, exclude_ids=_RESERVED_ORG_IDS) != 1:
+        return False
+    rows = await _providers_of_protocol(session, identity.auth_provider, org_id)
+    if _configured_provider_keys(rows, settings, identity.auth_provider) != {identity.provider_key}:
+        return False
+    return _unchanged_since(rows, identity.provider_key, account.last_login)
+
+
+async def _holds_sso_link(session: AsyncSession, settings: Settings, account: Account, identity: SsoIdentity, org_id: uuid.UUID) -> bool:
+    """Whether *account* is already linked to this subject from this provider.
+
+    A link made before the provider was recorded is honoured only when no other
+    provider could have made it.
+    """
+    if account.sso_subject != identity.subject:
+        return False
+    if account.sso_provider_key is not None:
+        return account.sso_provider_key == identity.provider_key
+    return await _is_only_possible_issuer(session, settings, account, identity, org_id)
+
+
+async def _may_link_sso_identity(session: AsyncSession, account: Account, org_id: uuid.UUID, *, linked: bool) -> bool:
     """Whether the sign-in through *org_id*'s provider may bind to *account*.
 
     * Every membership (removed ones included) is in the provider's org: yes.
       That org's admin can already reset the password, so linking adds no power
       (this keeps password-to-SSO migration working).
-    * Otherwise only an identity already linked (same subject), and only when the
-      account is also a member of the provider's org: a subject match alone does
-      not reach an account that belongs only to other orgs.
+    * Otherwise only an identity already linked (``linked``: same subject from the
+      same provider), and only when the account is also a member of the
+      provider's org: a link alone does not reach an account that belongs only
+      to other orgs.
     * No memberships at all: only an already-linked identity.
     """
-    linked = account.sso_subject == sso_subject
     org_ids = await list_account_org_ids(session, account.id)
     if not org_ids:
         return linked
@@ -566,10 +662,10 @@ async def _may_link_sso_identity(session: AsyncSession, account: Account, sso_su
 
 async def _upsert_sso_identity(
     session: AsyncSession,
+    settings: Settings,
     email: str,
     display_name: str,
-    auth_provider: str,
-    sso_subject: str,
+    identity: SsoIdentity,
     org_id: uuid.UUID,
 ) -> Account:
     """Create the account for a JIT join, or bind the SSO identity to an existing one."""
@@ -581,24 +677,26 @@ async def _upsert_sso_identity(
         # token carrying ``is_system_admin=True`` — an in-product path to
         # instance root. A privileged account (``is_system_admin`` or
         # ``is_break_glass``) is therefore only linked when it ALREADY carries
-        # the matching ``sso_subject`` (an explicit pre-link); otherwise the
+        # the matching ``sso_subject`` from the same provider; otherwise the
         # link is refused and the identity must use its local password. Every
         # account is then also subject to the FAR-3688 ownership rule below.
         privileged = bool(account.is_system_admin) or bool(account.is_break_glass)
-        if privileged and account.sso_subject != sso_subject:
+        linked = await _holds_sso_link(session, settings, account, identity, org_id)
+        if privileged and not linked:
             _log.warning(
                 "sso.privileged_account_link_denied",
-                extra={"account_id": str(account.id), "auth_provider": auth_provider},
+                extra={"account_id": str(account.id), "auth_provider": identity.auth_provider},
             )
             raise SsoPrivilegedLinkDeniedError(org_id=org_id, account_id=account.id) from None
-        if not await _may_link_sso_identity(session, account, sso_subject, org_id):
+        if not await _may_link_sso_identity(session, account, org_id, linked=linked):
             _log.warning(
                 "sso.account_link_denied",
-                extra={"account_id": str(account.id), "auth_provider": auth_provider, "organisation_id": str(org_id)},
+                extra={"account_id": str(account.id), "auth_provider": identity.auth_provider, "organisation_id": str(org_id)},
             )
             raise SsoLinkDeniedError(org_id=org_id, account_id=account.id) from None
-        account.sso_subject = sso_subject
-        account.auth_provider = auth_provider
+        account.sso_subject = identity.subject
+        account.sso_provider_key = identity.provider_key
+        account.auth_provider = identity.auth_provider
         await session.flush()
         return account
     account = await create_account(
@@ -606,13 +704,14 @@ async def _upsert_sso_identity(
         email=email,
         display_name=display_name,
         password_hash=None,
-        auth_provider=auth_provider,
+        auth_provider=identity.auth_provider,
     )
-    account.sso_subject = sso_subject
+    account.sso_subject = identity.subject
+    account.sso_provider_key = identity.provider_key
     await session.flush()
     _log.info(
         "sso.jit_provisioned",
-        extra={"email": email, "auth_provider": auth_provider, "sso_subject": sso_subject},
+        extra={"email": email, "auth_provider": identity.auth_provider, "sso_subject": identity.subject},
     )
     return account
 
@@ -622,8 +721,7 @@ async def _provision_membership(
     settings: Settings,
     email: str,
     display_name: str,
-    auth_provider: str,
-    sso_subject: str,
+    identity: SsoIdentity,
     org_id: uuid.UUID,
     *,
     provider: SsoProvider | None = None,
@@ -637,7 +735,8 @@ async def _provision_membership(
     ``provider.default_role`` then ``settings.sso_default_role``.
     An existing LIVE membership is left untouched; a tombstoned one is
     reactivated with the join role (an invitation to a deactivated member
-    must restore their access, mirroring accept-invite).
+    must restore their access, mirroring accept-invite). A privileged account is
+    the exception: SSO never reactivates its membership.
 
     Returns ``(account, role, invitation_used)`` where ``invitation_used`` is
     True only when the invitation actually granted the join (created the
@@ -645,10 +744,13 @@ async def _provision_membership(
     invitation in exactly that case, so an existing live member never burns
     one.
     """
-    account = await _upsert_sso_identity(session, email, display_name, auth_provider, sso_subject, org_id)
+    account = await _upsert_sso_identity(session, settings, email, display_name, identity, org_id)
     existing = await get_membership_by_account_and_org(session, account.id, org_id)
     if existing is not None and existing.deactivated_at is None:
         return account, existing.role, False
+    if existing is not None and (account.is_system_admin or account.is_break_glass):
+        _log.warning("sso.privileged_reactivation_denied", extra={"account_id": str(account.id), "organisation_id": str(org_id)})
+        raise SsoPrivilegedLinkDeniedError(org_id=org_id, account_id=account.id)
 
     if invitation is not None:
         role = invitation.org_role
@@ -658,7 +760,7 @@ async def _provision_membership(
         role = settings.sso_default_role
 
     _log.info("sso.jit_membership")
-    if existing is not None and existing.deactivated_at is not None:
+    if existing is not None:
         await reactivate_membership(session, existing, role)
         return account, role, invitation is not None
     membership = await create_membership(session, account_id=account.id, org_id=org_id, role=role)
@@ -1076,6 +1178,7 @@ async def _oidc_jit_provision(
     default_org_id: uuid.UUID | None,
     db_provider: SsoProvider | None,
     claims: dict[str, Any],
+    provider_id: str,
 ) -> tuple[Account, uuid.UUID, str]:
     """JIT-provision the OIDC identity, mapping provisioning failures to ValueError."""
     try:
@@ -1091,6 +1194,7 @@ async def _oidc_jit_provision(
             # FAR-855: a domain-allowlist join requires a VERIFIED email — the
             # IdP's email_verified claim; a missing claim is NOT verified.
             email_verified=bool(claims.get("email_verified")),
+            env_provider_id=provider_id,
         )
     except RuntimeError as exc:
         raise ValueError(str(exc)) from None
@@ -1157,7 +1261,7 @@ async def oidc_process_callback(
         raise RuntimeError("No app session available for OIDC JIT provisioning")
 
     default_org_id = await _scope_app_session_org(app_session, db_provider)
-    account, org_id, org_role = await _oidc_jit_provision(app_session, settings, email, name, sso_subject, default_org_id, db_provider, claims)
+    account, org_id, org_role = await _oidc_jit_provision(app_session, settings, email, name, sso_subject, default_org_id, db_provider, claims, provider_id)
     await _apply_oidc_group_mappings(app_session, claims, account, org_id, client_id)
 
     return await issue_sso_tokens(account, org_id, org_role, app_session, settings)

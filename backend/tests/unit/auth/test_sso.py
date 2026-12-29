@@ -1148,7 +1148,7 @@ class TestPrivilegedAccountSsoLinkGuard:
         from farna.auth.sso import issue_sso_tokens
 
         settings = _override()
-        account = _sso_existing_account(is_system_admin=True, sso_subject=_SSO_INCOMING_SUBJECT, auth_provider="oidc")
+        account = _sso_existing_account(is_system_admin=True, sso_subject=_SSO_INCOMING_SUBJECT, sso_provider_key="env:oidc", auth_provider="oidc")
 
         account_out, org_id, role = await self._link(account, settings)
 
@@ -2267,6 +2267,7 @@ class TestSystemSessionProviderResolution:
             default_org_id=org_id,
             sso_provider=ANY,
             email_verified=ANY,
+            env_provider_id="auth0",
         )
         mock_tok.assert_awaited_once()
 
@@ -2705,6 +2706,7 @@ class TestOidcMultiHostIdp:
 
 def _gate_provider(**overrides: object) -> SimpleNamespace:
     base: dict[str, object] = {
+        "id": uuid.uuid4(),
         "provider_id": "corporate",
         "name": "Corporate",
         "provider_type": "oidc",

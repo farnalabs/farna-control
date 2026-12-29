@@ -4,8 +4,8 @@ Adds ``scim_rejected_writes`` (FAR-3656): one coalesced row per organisation,
 resource and method for a SCIM write that was answered with an error, with
 org-isolation RLS and the application role grants.
 
-Revision ID: 0409_scim_rejected_writes
-Revises: 0408_runs_reconcile_candidate_page_index
+Revision ID: 0410_scim_rejected_writes
+Revises: 0409_work_item_refs_reported_backfill
 Create Date: 2026-12-28
 """
 
@@ -14,8 +14,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0409_scim_rejected_writes"
-down_revision: str | None = "0408_runs_reconcile_candidate_page_index"
+revision: str = "0410_scim_rejected_writes"
+down_revision: str | None = "0409_work_item_refs_reported_backfill"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
