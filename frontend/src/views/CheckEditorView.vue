@@ -658,38 +658,10 @@
                 <h3 class="mb-3 text-sm font-semibold" data-testid="policy-gate-heading">{{ $t('views.CheckEditorView.policyGate.heading') }}</h3>
 
                 <div class="space-y-3">
-                  <div class="flex items-center gap-4">
-                    <label class="flex items-center gap-2 text-sm">
-                      <input
-                        type="radio"
-                        value="warn"
-                        v-model="policyGate.action"
-                        data-testid="policy-gate-action-warn"
-                        class="accent-primary"
-                      />
-                      <span>{{ $t('views.CheckEditorView.policyGate.actionWarnLabel') }}</span>
-                    </label>
-                    <label class="flex items-center gap-2 text-sm">
-                      <input
-                        type="radio"
-                        value="escalate"
-                        v-model="policyGate.action"
-                        data-testid="policy-gate-action-escalate"
-                        class="accent-primary"
-                      />
-                      <span>{{ $t('views.CheckEditorView.policyGate.actionEscalateLabel') }}</span>
-                    </label>
-                    <label class="flex items-center gap-2 text-sm">
-                      <input
-                        type="radio"
-                        value="block"
-                        v-model="policyGate.action"
-                        data-testid="policy-gate-action-block"
-                        class="accent-primary"
-                      />
-                      <span>{{ $t('views.CheckEditorView.policyGate.actionBlockLabel') }}</span>
-                    </label>
-                  </div>
+                  <RadioGroup
+                    v-model="policyGate.action" :options="policyGateActionOptions" :aria-label="$t('views.CheckEditorView.policyGate.heading')"
+                    class="flex items-center gap-4" option-class="flex items-center gap-2 text-sm" control-class="accent-primary"
+                  />
 
                    <p class="text-xs text-muted-foreground">
                      {{ $t(`views.CheckEditorView.policyGate.${policyGateDescriptionKey}`) }}
@@ -946,7 +918,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useDataFetch } from '../composables/useDataFetch'
-import { useCheckPolicyGate } from '../composables/useCheckPolicyGate'
+import { useCheckPolicyGate, type PolicyGateAction } from '../composables/useCheckPolicyGate'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
@@ -963,6 +935,7 @@ import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Input from '../components/ui/Input.vue'
+import RadioGroup, { type RadioOption } from '../components/ui/RadioGroup.vue'
 import Select from '../components/shared/AppSelect.vue'
 import CheckList from '../components/check/CheckList.vue'
 import { Trash2 } from '@lucide/vue'
@@ -1190,6 +1163,11 @@ const {
 // policy-gate spec (F9), so `doToggleGate` is exposed for it.
 defineExpose({ doToggleGate })
 
+const policyGateActionOptions = computed<RadioOption<PolicyGateAction>[]>(() => [
+  { value: 'warn', label: t('views.CheckEditorView.policyGate.actionWarnLabel'), testid: 'policy-gate-action-warn' },
+  { value: 'escalate', label: t('views.CheckEditorView.policyGate.actionEscalateLabel'), testid: 'policy-gate-action-escalate' },
+  { value: 'block', label: t('views.CheckEditorView.policyGate.actionBlockLabel'), testid: 'policy-gate-action-block' },
+])
 const policyGateDescriptionKey = computed(() => {
   if (policyGate.action === 'block') return 'actionBlockDescription'
   if (policyGate.action === 'escalate') return 'actionEscalateDescription'
