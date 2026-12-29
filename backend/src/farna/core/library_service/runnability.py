@@ -276,6 +276,33 @@ def _unmet_tier_backend_requirements(
     ]
 
 
+def _connector_checklist_entry(entry: Any) -> tuple[str, str | None, bool] | None:
+    if not isinstance(entry, dict):
+        return None
+    connector_type_id = str(entry.get("connector_type_id") or "unknown")
+    raw_group = entry.get("alternative_group")
+    group = raw_group if isinstance(raw_group, str) and raw_group else None
+    return connector_type_id, group, entry.get("status") == "configured+bound"
+
+
+def _connector_unbound_requirement(connector_type_id: str) -> ReadinessRequirement:
+    return ReadinessRequirement(
+        code=CODE_CONNECTOR_UNBOUND,
+        detail=f"Connector '{connector_type_id}' is not configured and bound in this organisation",
+    )
+
+
+def _connector_group_requirement(group: str, connector_types: list[str]) -> ReadinessRequirement:
+    return ReadinessRequirement(
+        code=CODE_CONNECTOR_UNBOUND,
+        detail=f"One connector from alternative group '{group}' must be configured and bound in this organisation ({', '.join(connector_types)})",
+    )
+
+
+def _unmet_pending_group_requirements(pending_groups: dict[str, list[str]], met_groups: set[str]) -> list[ReadinessRequirement]:
+    return [_connector_group_requirement(group, connector_types) for group, connector_types in pending_groups.items() if group not in met_groups]
+
+
 def _unmet_connector_requirements(
     connector_checklist: list[dict[str, Any]] | None,
 ) -> list[ReadinessRequirement]:
@@ -289,33 +316,19 @@ def _unmet_connector_requirements(
     pending_groups: dict[str, list[str]] = {}
     met_groups: set[str] = set()
     for entry in connector_checklist or []:
-        if not isinstance(entry, dict):
+        parsed = _connector_checklist_entry(entry)
+        if parsed is None:
             continue
-        connector_type_id = str(entry.get("connector_type_id") or "unknown")
-        group = entry.get("alternative_group")
-        if isinstance(group, str) and group:
-            if entry.get("status") == "configured+bound":
+        connector_type_id, group, met = parsed
+        if group is not None:
+            if met:
                 met_groups.add(group)
             else:
                 pending_groups.setdefault(group, []).append(connector_type_id)
             continue
-        if entry.get("status") == "configured+bound":
-            continue
-        unmet.append(
-            ReadinessRequirement(
-                code=CODE_CONNECTOR_UNBOUND,
-                detail=f"Connector '{connector_type_id}' is not configured and bound in this organisation",
-            )
-        )
-    for group, connector_types in pending_groups.items():
-        if group in met_groups:
-            continue
-        unmet.append(
-            ReadinessRequirement(
-                code=CODE_CONNECTOR_UNBOUND,
-                detail=f"One connector from alternative group '{group}' must be configured and bound in this organisation ({', '.join(connector_types)})",
-            )
-        )
+        if not met:
+            unmet.append(_connector_unbound_requirement(connector_type_id))
+    unmet.extend(_unmet_pending_group_requirements(pending_groups, met_groups))
     return unmet
 
 
