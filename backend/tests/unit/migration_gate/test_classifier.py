@@ -407,3 +407,16 @@ def test_execute_only_replaces_indexes_rejects_non_replacement_shapes() -> None:
 def test_drop_constraint_is_still_a_contraction() -> None:
     violations = gate.classify_ops([_op("drop_constraint", "ck_t", "t")], "r")
     assert violations[0].operation == "drop_constraint"
+
+
+@pytest.mark.parametrize("default", [sa.text("NULL"), sa.text("NULL::text")])
+def test_add_not_null_column_with_null_default_on_existing_table_is_rejected(default: sa.TextClause) -> None:
+    column = SimpleNamespace(nullable=False, server_default=default)
+    violations = gate.classify_ops([_op("add_column", "existing_table", column)], "r")
+    assert violations[0].operation == "add_column"
+    assert "NULL server default" in violations[0].detail
+
+
+def test_add_not_null_column_with_string_literal_null_default_on_existing_table_is_allowed() -> None:
+    column = SimpleNamespace(nullable=False, server_default=sa.text("'NULL'"))
+    assert not gate.classify_ops([_op("add_column", "existing_table", column)], "r")

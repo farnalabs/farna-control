@@ -246,10 +246,6 @@ class Run(OrgScoped):
             CK_RUNS_STATUS_SQL,
             name="ck_runs_status",
         ),
-        # FAR-3739: capacity-queue priority snapshot (0..9, lower runs sooner).
-        # Resolved once inside create_run (parent run's value when parent_run_id
-        # is set, else the pipeline's value) and never rewritten afterwards.
-        # Migration 0412.
         CheckConstraint(
             "queue_priority BETWEEN 0 AND 9",
             name="ck_runs_queue_priority",
@@ -355,10 +351,6 @@ class Run(OrgScoped):
             postgresql_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
             sqlite_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
         ),
-        # FAR-3739 (migration 0412): the dispatcher_reconcile candidate-page
-        # keyset order is the static triple (queue_priority, created_at, id),
-        # so the partial index was replaced in place with the priority-first
-        # four-column key under the same REDISPATCHABLE_STATUSES predicate.
         Index(
             "ix_runs_reconcile_candidate_page",
             "organisation_id",
@@ -463,12 +455,6 @@ class Run(OrgScoped):
     run_group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True, index=True)
     run_group_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     run_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    # FAR-3739: capacity-queue priority snapshot (0..9, lower runs sooner;
-    # 5 = Normal default). Resolved once inside create_run (child inherits its
-    # parent run; otherwise copies the pipeline row's value) and never
-    # rewritten afterwards, so later pipeline edits do not reorder queued
-    # runs and a HITL resume keeps the stored value. CHECK
-    # ck_runs_queue_priority; migration 0412.
     queue_priority: Mapped[int] = mapped_column(Integer, nullable=False, default=5, server_default="5")
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
     # ADR 070 §4 / Phase 1A - the LEGACY-UNOWNED marker.

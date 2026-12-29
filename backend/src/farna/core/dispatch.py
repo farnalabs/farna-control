@@ -310,18 +310,6 @@ async def _higher_priority_queue_ahead(
     run_id: uuid.UUID,
     org_id: uuid.UUID,
 ) -> uuid.UUID | None:
-    """Return the id of a better-key queued run ahead of this one, else None.
-
-    FAR-3739 leapfrog guard: asks whether the same organisation has a pending
-    capacity-marked row (status pending, error_code in the capacity markers)
-    with a better key ``(queue_priority, created_at, id)`` whose pipeline is
-    not at its own cap. A head row blocked by its own pipeline cap does not
-    block a dispatchable run from another pipeline.
-
-    Reads the target run's key and the candidate's priority from the database
-    (never from the caller-supplied object) and validates both with the shared
-    fail-hard validator so a corrupt row surfaces instead of ordering as 5.
-    """
     from farna.db.crud.run import CAPACITY_MARKERS
     from farna.db.models.pipeline import Pipeline
     from farna.db.models.run import Run
@@ -401,7 +389,6 @@ async def _park_behind_higher_priority(
     run: Any,
     ahead_run_id: uuid.UUID,
 ) -> None:
-    """Park the new pending run behind higher-priority queued work."""
     if run is None or getattr(run, "status", None) != "pending":
         return
     from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, update_run_status

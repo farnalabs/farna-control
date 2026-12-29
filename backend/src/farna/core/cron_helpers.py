@@ -10386,8 +10386,6 @@ def _dispatcher_summary() -> dict[str, Any]:
         # retry_policy budget and terminal-failed instead of re-dispatching.
         "retry_budget_exhausted": 0,
         "capacity_deferred": 0,
-        # FAR-3739: capacity-queued rows expired by the shared queue-expiry
-        # helper inside this tick's per-org transaction before row selection.
         "queue_expired_swept": 0,
         # FAR-1649: running/pending rows whose durable phase proves a node
         # STARTED that the row-level belt held back from ``execute_run``
@@ -10545,9 +10543,6 @@ async def _read_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID) -> _R
         return None
     try:
         payload = json.loads(raw)
-        # FAR-3739: the cursor is the static triple (queue_priority,
-        # created_at, id). A legacy cursor without the priority field is
-        # discarded so the sweep restarts from the head.
         queue_priority = payload["queue_priority"]
         if isinstance(queue_priority, bool) or not isinstance(queue_priority, int) or not (0 <= queue_priority <= 9):
             return None
@@ -10588,15 +10583,6 @@ async def _write_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID, curs
 
 
 async def expire_timed_out_queue_runs(conn: Any, org_id: uuid.UUID) -> list[Any]:
-    """Expire capacity-queued runs past their pipeline's queue_timeout.
-
-    Shared by the dispatcher reconcile per-org transaction (before row
-    selection) and the stale-run recovery sweep (before stranded re-dispatch),
-    so neither path can dispatch a pending capacity row past its timeout. Ends
-    the row as a supersession: status ``rejected`` with ``queue.expired``,
-    anchored on ``created_at`` (the time it was queued). Returns the expired
-    run ids.
-    """
     result = await conn.execute(
         text(
             "UPDATE runs "

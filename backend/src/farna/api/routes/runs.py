@@ -1032,7 +1032,6 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
         # serializer (FAR-1565) so this surface can never hand-roll its own copy.
         **run_provenance_fields(run),
         "run_number": run.run_number,
-        # FAR-3739: the priority snapshot resolved at run creation.
         "queue_priority": read_run_queue_priority(run),
         # FAR-490: snapshot the run executes (None only for legacy/pre-FK rows)
         # so run→snapshot verification is one GET, not pagination archaeology.
@@ -1365,8 +1364,6 @@ class RunResponse(BaseModel):
     status: str
     pipeline_id: uuid.UUID
     run_number: int | None = None
-    # FAR-3739: the run's queue_priority snapshot resolved at creation (0..9,
-    # lower runs sooner). Read from the run row, never the live pipeline.
     queue_priority: int
     pipeline_name: str | None = None
     langgraph_thread_id: str

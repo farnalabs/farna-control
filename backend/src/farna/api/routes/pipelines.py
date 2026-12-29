@@ -3517,8 +3517,6 @@ def _pipeline_response(pipeline: Pipeline) -> PipelineResponse:
     the attribute (tests, internal callers).
     """
     response = PipelineResponse.model_validate(pipeline)
-    # Fail-hard read validation: an out-of-range stored priority must never
-    # surface as 5/coerced data on the read path.
     response.queue_priority = read_pipeline_queue_priority(pipeline)
     nodes = getattr(pipeline, "graph_nodes_json", None)
     response.node_count = len(nodes) if isinstance(nodes, list) else 0

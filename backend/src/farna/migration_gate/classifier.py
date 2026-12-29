@@ -60,6 +60,7 @@ _NON_VOLATILE_DEFAULT_RE = re.compile(
     r"(?:" + _TYPE_CAST + r")*$",
     re.IGNORECASE | re.DOTALL,
 )
+_NULL_DEFAULT_RE = re.compile(r"^null(?:\s*::.*)?$", re.IGNORECASE | re.DOTALL)
 
 
 # ---------------------------------------------------------------------------
@@ -306,6 +307,15 @@ def _classify_add_column(op: RecordedOp, created_tables: set[str]) -> Violation 
     default_sql = _sql_text(raw_default) if not isinstance(raw_default, str) else raw_default
     if default_sql is None:
         default_sql = str(raw_default)
+    if nullable is not True and table not in created_tables and _NULL_DEFAULT_RE.match(default_sql.strip()):
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation="add_column",
+            detail="adds a NOT NULL column with a NULL server default to an existing table; inserts still have no value",
+            remedy="add the column nullable, backfill in bounded batches, and add NOT NULL in a later release",
+            lineno=op.lineno,
+        )
     if _VOLATILE_DEFAULT_RE.search(default_sql):
         return Violation(
             path=Path(op.filename).name,
@@ -367,7 +377,6 @@ _DROP_INDEX_NAME_RE = re.compile(
 
 
 def _index_name_key(raw: str) -> str:
-    """Normalise a possibly schema-qualified index name for same-name matching."""
     return raw.rsplit(".", maxsplit=1)[-1].strip('"').lower()
 
 
@@ -383,7 +392,6 @@ def _sql_texts_of(ops: list[RecordedOp]) -> list[str]:
 
 
 def _recreated_index_names(ops: list[RecordedOp]) -> set[str]:
-    """Index names created anywhere in this migration (structured or raw SQL)."""
     names: set[str] = set()
     for op in ops:
         if op.name == "create_index":
@@ -404,11 +412,6 @@ def _dropped_index_name(op: RecordedOp) -> str | None:
 
 
 def _execute_only_replaces_indexes(sql: str, recreated_index_names: set[str]) -> bool:
-    """True when every contraction in *sql* is a DROP INDEX of a recreated name.
-
-    A same-name index replacement is atomic inside one migration transaction:
-    the index name is never absent for a still-running previous release.
-    """
     if not recreated_index_names:
         return False
     found_contraction = False
@@ -502,10 +505,6 @@ def _classify_execute(
     if annotation == "data-only":
         return _data_only_violation(op, label, sql)
 
-    # additive-sql: the statement must not contain a contraction token. The
-    # one exception is a same-name index replacement (DROP INDEX then CREATE
-    # INDEX of the same name in this migration), which is atomic inside the
-    # migration transaction so the previous release never sees the name absent.
     contraction = _find_contraction(sql)
     if contraction is not None:
         if recreated_index_names and _execute_only_replaces_indexes(sql, recreated_index_names):

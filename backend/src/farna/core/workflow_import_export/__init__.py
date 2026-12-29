@@ -630,9 +630,6 @@ async def export_pipeline_bundle(
                 # default "never expire"). Without this a bounded queue timeout
                 # silently reverted to "wait forever" on import.
                 "queue_timeout_seconds": getattr(pipeline, "queue_timeout_seconds", None),
-                # FAR-3739: the capacity-queue priority round-trips; absent on
-                # bundles exported before this column existed -> import gets
-                # the documented default 5.
                 "queue_priority": read_pipeline_queue_priority(pipeline),
                 "retry_policy": dict(pipeline.retry_policy or {}),
                 "visibility": "org",  # Always strip team scoping

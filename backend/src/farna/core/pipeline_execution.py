@@ -4084,9 +4084,6 @@ async def _sweep_org_stale_runs(
     # thresholds or paging. Anchored on ``created_at`` ("time queued",
     # documented as such); a pending->running->pending demote bounce does not
     # reset it.
-    # FAR-3739: shared with the dispatcher reconcile's per-org transaction so
-    # both paths apply the exact same expiry SQL in the same position (before
-    # any re-dispatch) and neither can dispatch a past-timeout queued row.
     from farna.core.cron_helpers import expire_timed_out_queue_runs
 
     queue_expired_ids = await expire_timed_out_queue_runs(conn, org_id)

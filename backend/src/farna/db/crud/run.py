@@ -2624,8 +2624,6 @@ async def create_run(
         pipeline_id=pipeline_id,
         trigger_type=trigger_type,
     )
-    # Resolve the queue priority once at creation so child runs inherit the
-    # parent's stored value and every other run copies its pipeline's value.
     queue_priority = await _resolve_run_queue_priority(
         session,
         org_id=org_id,
@@ -3024,15 +3022,6 @@ async def _resolve_run_queue_priority(
     parent_run_id: uuid.UUID | None,
     run_id: uuid.UUID,
 ) -> int:
-    """Resolve the run's queue_priority snapshot once, at create time.
-
-    A child run (``parent_run_id`` set) inherits the parent run's stored
-    ``queue_priority``; every other run copies its pipeline row's value. A
-    missing parent row or an out-of-range stored value fails hard. A missing
-    pipeline row keeps ``create_run``'s existing tolerant contract (the state
-    gate already logs it and leaves existence to the FK) with the documented
-    default plus a loud log, never a silent substitution.
-    """
     if parent_run_id is not None:
         parent_row = (await session.execute(select(Run.id, Run.queue_priority).where(Run.id == parent_run_id, Run.organisation_id == org_id))).one_or_none()
         if parent_row is None:
