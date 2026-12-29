@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "f59fa8f54f13c628a6e87cf78754487d8bd448e3",
-  "batch_head_sha": "c21fcc238ceec0505a47904ea82721a60fb434e6",
+  "batch_head_sha": "8f47c2ab2bf9234957d8563cf8330f511c014c32",
   "batch_id": "1798509633-289f32d1",
   "branch": "batch/1798509633-289f32d1",
-  "checkpointed_at": "2026-12-29T02:00:49Z",
+  "checkpointed_at": "2026-12-29T02:00:53Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 1,
       "pr_number": 4927
+    },
+    {
+      "checkpointed_at": "2026-12-29T02:00:53Z",
+      "head_sha": "8f47c2ab2bf9234957d8563cf8330f511c014c32",
+      "included_count": 2,
+      "pending_count": 0,
+      "pr_number": 4928
     }
   ],
   "created_at": "2026-12-29T02:00:34Z",
@@ -139,13 +146,7 @@
       ],
       "number": 4927,
       "title": "perf(FAR-1355) [partial]: bound the dispatcher_reconcile sweep with per-org keyset pagination"
-    }
-  ],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3293-next5",
       "head_sha": "bb642f11ed78b66a344e9d4cb311f21398540597",
@@ -158,8 +159,13 @@
       "title": "refactor(FAR-3293) [partial]: extract viewport fit from PipelineEditorView"
     }
   ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-29T02:00:49Z",
+  "updated_at": "2026-12-29T02:00:53Z",
   "version": 1
 }
