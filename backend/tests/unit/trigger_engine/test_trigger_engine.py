@@ -3302,3 +3302,44 @@ class TestResolveChildNodeOutputSplitDetection:
 
         assert resolved == {"legacy": "return"}
         assert len(calls) == 1
+
+
+async def test_handle_webhook_budget_reservation_refusal() -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    trigger = _make_trigger()
+    session = _make_session(trigger=trigger, active_run_count=0)
+    exc = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+
+    with (
+        patch("farna.core.trigger_engine.create_run", side_effect=exc),
+        pytest.raises(BudgetReservationHTTPError) as raised,
+    ):
+        await TriggerEngine().handle_webhook(
+            session,
+            trigger_id=trigger.id,
+            org_id=_ORG,
+            raw_body=_RAW_BODY,
+            raw_payload=_RAW_PAYLOAD,
+            hmac_signature=None,
+            modulo_timestamp=str(_VALID_TS),
+            snapshot_id=_SNAP,
+        )
+
+    assert raised.value.status_code == 409
+    assert raised.value.detail_payload["error"] == "budget.reservation_exceeded"
+    events = [c[0][0] for c in session.add.call_args_list if getattr(c[0][0], "validation_result", None) == "spend_limit_reached"]
+    assert len(events) == 1
+    assert "scope=organisation" in events[0].error_detail

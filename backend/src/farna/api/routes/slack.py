@@ -21,7 +21,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
@@ -55,6 +55,7 @@ from farna.core.exceptions import (
 )
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.trigger_engine import (
+    BudgetReservationHTTPError,
     DuplicateWebhookError,
     PipelineRateLimitError,
     TriggerBusyError,
@@ -76,6 +77,9 @@ from farna.core.trigger_engine.slack_app_mention import (
     verify_slack_timestamp,
 )
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
+from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+)
 from farna.db.crud.pipeline_snapshot import SNAPSHOT_LOCK_ATTEMPTS, create_snapshot_from_live_graph
 from farna.db.crud.trigger import load_trigger_and_org_global
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -538,6 +542,32 @@ async def _record_slack_snapshot_mismatch(
     )
 
 
+async def _raise_slack_delivery_refusal(
+    exc: SnapshotPipelineMismatchError | BudgetReservationHTTPError,
+    *,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID | None,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+) -> NoReturn:
+    if isinstance(exc, BudgetReservationHTTPError):
+        if org_id is not None:
+            detail = exc.detail_payload.get("detail")
+            await _record_refused_delivery(
+                trigger_id=trigger_id,
+                org_id=org_id,
+                trigger_type="slack_app_mention",
+                validation_result="spend_limit_reached",
+                error_detail=detail if isinstance(detail, str) else BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+                payload_hash=sha256_hex(raw_body),
+                raw_body=raw_body,
+                raw_payload=raw_payload,
+            )
+        raise exc
+    await _record_slack_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
+    raise snapshot_mismatch_http(exc) from None
+
+
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): the principal here
 # is OPTIONAL - the event authenticates with Slack's X-Slack-Signature, not a
 # Modulo credential, so there is no guaranteed actor for
@@ -709,9 +739,14 @@ async def receive_slack_event(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(exc),
         ) from exc
-    except SnapshotPipelineMismatchError as exc:
-        await _record_slack_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
-        raise snapshot_mismatch_http(exc) from None
+    except (SnapshotPipelineMismatchError, BudgetReservationHTTPError) as exc:
+        await _raise_slack_delivery_refusal(
+            exc,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
     except ProgrammingError:
         _log.exception(_CODE_SLACK_RECEIVE_EVENT)
         raise HTTPException(

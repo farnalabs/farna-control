@@ -80,6 +80,7 @@ from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 # Deprecated private aliases — kept importable so legacy patch targets and
 # callers referencing the underscore names keep working (M5 public-API fix).
 from farna.core.trigger_engine import (  # noqa: F401
+    BudgetReservationHTTPError,
     CiFailureCoalescedError,
     ConcurrentRunLimitError,
     DuplicateWebhookError,
@@ -114,6 +115,10 @@ from farna.core.trigger_engine.tracker_intake import TrackerIntakeError, Tracker
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
 from farna.core.wire_keys import ALERT_PROVIDER_KEY, PAUSED, RUN_ID_KEY, SIGNATURE_VERIFIED, STATUS_KEY
 from farna.db.crud import pipeline_snapshot
+from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_REFUSAL_CODE,
+    BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+)
 from farna.db.crud.trigger import load_trigger_and_org_global
 from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE, Trigger
 from farna.db.models.trigger_event import TriggerEvent
@@ -362,9 +367,15 @@ _REQUIRED_REFS_REFUSAL_VALIDATION_RESULT = "required_refs_missing"
 _REQUIRED_REFS_REFUSAL_ERROR_DETAIL = "Required work-item refs missing — delivery not executed"
 
 
+def _budget_refusal_error_detail(exc: BudgetReservationHTTPError) -> str:
+    payload = exc.detail_payload
+    detail = payload.get("detail")
+    return detail if isinstance(detail, str) else BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL
+
+
 async def _record_rejected_delivery(
     *,
-    kind: Literal["backpressure", "busy", "concurrency", "rate_limited", "required_refs_missing"],
+    kind: Literal["backpressure", "busy", "concurrency", "rate_limited", "required_refs_missing", "budget_reservation"],
     trigger_id: uuid.UUID,
     org_id: uuid.UUID | None,
     raw_body: bytes | None = None,
@@ -491,6 +502,19 @@ async def _record_rejected_delivery(
             trigger_type="webhook",
             validation_result=_REQUIRED_REFS_REFUSAL_VALIDATION_RESULT,
             error_detail=_REQUIRED_REFS_REFUSAL_ERROR_DETAIL,
+            payload_hash=payload_hash,
+            source_event_id=source_event_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            alert_provider=alert_provider,
+        )
+    elif kind == "budget_reservation":
+        await _record_refused_delivery(
+            trigger_id=trigger_id,
+            org_id=org_id,
+            trigger_type="webhook",
+            validation_result="spend_limit_reached",
+            error_detail=reason or BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
             payload_hash=payload_hash,
             source_event_id=source_event_id,
             raw_body=raw_body,
@@ -1675,6 +1699,41 @@ async def _raise_unexpected_delivery_error(
     ) from None
 
 
+async def _raise_webhook_delivery_refusal(
+    exc: UnboundSlotError | BindingRefusedError | BudgetReservationHTTPError,
+    *,
+    trigger_id: uuid.UUID,
+    state: _WebhookState,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+    principal: TenantPrincipal | None,
+) -> NoReturn:
+    if not isinstance(exc, BudgetReservationHTTPError):
+        raise mint_refusal_http(exc) from None
+    await _record_rejected_delivery(
+        kind="budget_reservation",
+        trigger_id=trigger_id,
+        org_id=state.org_id,
+        raw_body=raw_body,
+        raw_payload=raw_payload,
+        reason=_budget_refusal_error_detail(exc),
+        alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
+    )
+    if principal is None:
+        payload = exc.detail_payload
+        scope = payload.get("scope")
+        error = payload.get("error")
+        safe_detail = f"budget reservation exceeded: scope={scope}" if isinstance(scope, str) else "budget reservation exceeded"
+        safe_payload: dict[str, Any] = {
+            "error": error if isinstance(error, str) else BUDGET_RESERVATION_REFUSAL_CODE,
+            "detail": safe_detail,
+        }
+        if isinstance(scope, str):
+            safe_payload["scope"] = scope
+        raise BudgetReservationHTTPError(safe_payload) from None
+    raise exc
+
+
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): the principal here
 # is OPTIONAL - HMAC-less triggers accept unauthenticated calls by design, and
 # an HMAC-verified caller carries no user credential. audited() takes a
@@ -1809,8 +1868,15 @@ async def receive_webhook(
             raw_body=raw_body,
             raw_payload=raw_payload,
         )
-    except (UnboundSlotError, BindingRefusedError) as exc:
-        raise mint_refusal_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError, BudgetReservationHTTPError) as exc:
+        await _raise_webhook_delivery_refusal(
+            exc,
+            trigger_id=trigger_id,
+            state=state,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+            principal=principal,
+        )
     except Exception as exc:
         await _raise_unexpected_delivery_error(
             exc,
@@ -2166,6 +2232,16 @@ async def _run_tracker_intake(
         ) from exc
     except PipelineNotRunnableError as exc:
         raise pipeline_not_runnable_http(exc) from None
+    except BudgetReservationHTTPError as exc:
+        await _record_rejected_delivery(
+            kind="budget_reservation",
+            trigger_id=trigger_id,
+            org_id=state.org_id,
+            raw_body=raw_body,
+            raw_payload=state.raw_payload or {},
+            reason=_budget_refusal_error_detail(exc),
+        )
+        raise
     except SnapshotLockNotAvailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2452,6 +2528,17 @@ async def replay_webhook(
         )
     except (ConcurrentRunLimitError, PipelineRateLimitError) as exc:
         await _raise_replay_refusal(exc, trigger_id=trigger_id, state=state, event_id=event_id)
+    except BudgetReservationHTTPError as exc:
+        _log.info("webhooks.replay_webhook.budget_reservation_refused trigger=%s", trigger_id)
+        await _record_rejected_delivery(
+            kind="budget_reservation",
+            trigger_id=trigger_id,
+            org_id=state.org_id,
+            source_event_id=event_id,
+            reason=_budget_refusal_error_detail(exc),
+            alert_provider=getattr(state.trigger, ALERT_PROVIDER_KEY, None),
+        )
+        raise
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None
     except Exception as exc:
