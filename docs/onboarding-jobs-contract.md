@@ -97,13 +97,15 @@ test/check allowlist are refused.
 
 Test and check commands are validated against an explicit executable and
 argument allowlist (`pytest`, `python -m pytest`, `ruff`, `mypy`, `npm`/`pnpm`
-test and run scripts, `git` read/checkout/branch commands, etc.); shell
-wrappers, arbitrary binaries, path escapes, absolute paths, environment
-assignments and unsafe flags are refused. Git command validation blocks both
-the built-in default branch names and the configured policy `default_branch`
-(including its `origin/` form), rejects `-b`/`-B` branch creation/switching
-flags, and `_LocalGitSandbox.commit` verifies the workspace `HEAD` is still on
-the prepared dedicated branch before staging or committing. `prepare` reuses
+test and run scripts, read-only `git` commands such as `status`, `diff`, `log`,
+`show`, `rev-parse`, `ls-files` and branch listing, etc.); shell wrappers,
+arbitrary binaries, path escapes, absolute paths, environment assignments and
+unsafe flags are refused. Git command validation rejects `checkout`, `switch`
+and branch creation/mutation so a test or check command cannot change `HEAD` or
+refs (the sandbox also treats a `HEAD`/ref/config/attribute modification as a
+violation), default-branch writes are refused, and `_LocalGitSandbox.commit`
+verifies the workspace `HEAD` is still on the prepared dedicated branch before
+staging or committing. `prepare` reuses
 an existing dedicated branch; before verification `_deliver_verified_change`
 resets a reused dedicated branch back to the source ref so the failing-test
 check runs against the base tree, preserving the previous attempt commit under

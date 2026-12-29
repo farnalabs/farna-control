@@ -22,7 +22,6 @@ from farna.connectors.code_source import (
 )
 from farna.core.onboarding_jobs.audit import AuditEvent, AuditEventType, build_audit_event
 from farna.core.onboarding_jobs.branch_safety import (
-    DEFAULT_BRANCH_NAMES,
     BranchSafetyError,
     assert_changed_paths_in_scope,
     assert_clean_start,
@@ -120,7 +119,7 @@ _ALLOWED_TEST_EXECUTABLES = frozenset(
     }
 )
 _ALLOWED_PYTHON_MODULES = frozenset({"pytest", "unittest", "ruff", "mypy", "flake8", "coverage", "compileall"})
-_ALLOWED_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "show", "rev-parse", "ls-files", "branch", "checkout", "switch"})
+_ALLOWED_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "show", "rev-parse", "ls-files", "branch"})
 _ALLOWED_GIT_READ_FLAGS = frozenset(
     {
         "--porcelain",
@@ -137,7 +136,6 @@ _ALLOWED_GIT_READ_FLAGS = frozenset(
     }
 )
 _ALLOWED_GIT_BRANCH_FLAGS = frozenset({"-a", "-r", "--list", "--show-current"})
-_ALLOWED_GIT_CHECKOUT_FLAGS = frozenset({"--quiet", "-q"})
 _ALLOWED_RUFF_SUBCOMMANDS = frozenset({"check", "format"})
 _ALLOWED_PACKAGE_SUBCOMMANDS = frozenset({"test", "run"})
 _ALLOWED_GO_SUBCOMMANDS = frozenset({"test", "vet", "build", "version"})
@@ -789,31 +787,8 @@ def _validate_ruff_command(args: Sequence[str], command: str, label: str) -> Non
     _validate_tool_args("ruff", args[1:], command, label)
 
 
-def _validate_git_ref_args(
-    args: Sequence[str],
-    allowed_flags: frozenset[str],
-    command: str,
-    label: str,
-    *,
-    default_branch: str | None = None,
-) -> None:
-    blocked = set(DEFAULT_BRANCH_NAMES)
-    configured = (default_branch or "").strip().lower()
-    if configured:
-        blocked.add(configured)
-    blocked_refs = blocked | {f"origin/{name}" for name in blocked}
-    for arg in args:
-        if arg in allowed_flags:
-            continue
-        if arg.startswith("-") or not _is_safe_positional(arg) or arg.lower() in blocked_refs:
-            _reject_forbidden_command(command, label)
-        try:
-            assert_valid_ref_name(arg)
-        except BranchSafetyError as exc:
-            raise FindFixValidationError(f"{label} requests an invalid git ref: {arg!r}") from exc
-
-
 def _validate_git_command(args: Sequence[str], command: str, label: str, *, default_branch: str | None = None) -> None:
+    del default_branch
     if not args:
         _reject_forbidden_command(command, label)
     subcommand = args[0].lower()
@@ -825,10 +800,8 @@ def _validate_git_command(args: Sequence[str], command: str, label: str, *, defa
         _reject_forbidden_command(command, label)
     rest = args[1:]
     if subcommand == "branch":
-        _validate_git_ref_args(rest, _ALLOWED_GIT_BRANCH_FLAGS, command, label, default_branch=default_branch)
-        return
-    if subcommand in {"checkout", "switch"}:
-        _validate_git_ref_args(rest, _ALLOWED_GIT_CHECKOUT_FLAGS, command, label, default_branch=default_branch)
+        if any(arg not in _ALLOWED_GIT_BRANCH_FLAGS for arg in rest):
+            _reject_forbidden_command(command, label)
         return
     _validate_tool_args("git", rest, command, label)
 

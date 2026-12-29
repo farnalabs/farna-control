@@ -299,7 +299,9 @@ class _LocalGitSandbox:
                 if name == ".git":
                     continue
                 if name in _SNAPSHOT_PRUNED_DIRS:
-                    paths.append(Path(dirpath) / name / ".gitattributes")
+                    candidate = Path(dirpath) / name / ".gitattributes"
+                    if candidate.is_file():
+                        paths.append(candidate)
                 else:
                     kept.append(name)
             dirnames[:] = kept

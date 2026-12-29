@@ -854,7 +854,7 @@ def test_local_git_sandbox_uses_linked_worktree_common_config(tmp_path: Path) ->
 async def test_local_git_sandbox_rejects_nested_gitattributes_tampering(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
-    nested = tmp_path / "node_modules" / "pkg" / ".gitattributes"
+    nested = tmp_path / "src" / "pkg" / ".gitattributes"
 
     class _TamperingSandbox(_RecordingSandbox):
         async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
@@ -866,6 +866,81 @@ async def test_local_git_sandbox_rejects_nested_gitattributes_tampering(tmp_path
     with pytest.raises(FindFixError) as exc_info:
         await sandbox.run_command("python3 --version")
     assert exc_info.value.error_code == "find_fix_sandbox_violation"
+
+
+async def test_local_git_sandbox_rejects_pruned_top_level_gitattributes_tampering(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    (tmp_path / "node_modules").mkdir()
+    nested = tmp_path / "node_modules" / ".gitattributes"
+
+    class _TamperingSandbox(_RecordingSandbox):
+        async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+            await asyncio.to_thread(nested.write_text, "*.dat filter=evil\n", "utf-8")
+            return await super().run(policy, command, container_id=container_id, abort_event=abort_event)
+
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _TamperingSandbox()))
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.run_command("python3 --version")
+    assert exc_info.value.error_code == "find_fix_sandbox_violation"
+
+
+async def test_local_git_sandbox_accepts_cache_directory_creation(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+
+    class _CacheWritingSandbox(_RecordingSandbox):
+        async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+            cache = tmp_path / ".pytest_cache"
+            await asyncio.to_thread(cache.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread((cache / "README.md").write_text, "cache", "utf-8")
+            return await super().run(policy, command, container_id=container_id, abort_event=abort_event)
+
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _CacheWritingSandbox()))
+    observation = await sandbox.run_command("python3 --version")
+    assert observation.exit_code == 0
+
+
+async def test_local_git_sandbox_reset_reused_branch_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    calls: list[tuple[str, ...]] = []
+
+    async def _head_fails(*args: str, **kwargs: Any) -> tuple[int, str, str]:
+        del kwargs
+        calls.append(args)
+        return 1, "", "head failed"
+
+    monkeypatch.setattr(sandbox, "_git", _head_fails)
+    sandbox._reused_existing_branch = True
+    with pytest.raises(FindFixError) as head_exc:
+        await sandbox.reset_reused_branch_to("main")
+    assert head_exc.value.error_code == "find_fix_prepare_failed"
+    assert all(args[0] != "reset" for args in calls)
+
+    async def _head_empty(*args: str, **kwargs: Any) -> tuple[int, str, str]:
+        del kwargs
+        calls.append(args)
+        return 0, "", ""
+
+    calls.clear()
+    monkeypatch.setattr(sandbox, "_git", _head_empty)
+    with pytest.raises(FindFixError) as empty_exc:
+        await sandbox.reset_reused_branch_to("main")
+    assert empty_exc.value.error_code == "find_fix_prepare_failed"
+
+    async def _update_fails(*args: str, **kwargs: Any) -> tuple[int, str, str]:
+        del kwargs
+        calls.append(args)
+        if args[0] == "rev-parse":
+            return 0, "abc123\n", ""
+        return 1, "", "ref update failed"
+
+    calls.clear()
+    monkeypatch.setattr(sandbox, "_git", _update_fails)
+    with pytest.raises(FindFixError) as update_exc:
+        await sandbox.reset_reused_branch_to("main")
+    assert update_exc.value.error_code == "find_fix_prepare_failed"
+    assert all(args[0] != "reset" for args in calls)
 
 
 async def test_local_git_sandbox_rejects_ref_tampering(tmp_path: Path) -> None:

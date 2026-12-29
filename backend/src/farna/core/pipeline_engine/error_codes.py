@@ -1203,7 +1203,6 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Agent node references an agent with no model backend configured.",
     ),
-    # --- onboarding find-and-fix job codes -------------------------------
     "find_fix_error": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,

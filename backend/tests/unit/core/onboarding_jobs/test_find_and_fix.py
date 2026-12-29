@@ -1775,10 +1775,17 @@ async def test_allowed_paths_scope_accepts_defect_without_file() -> None:
 
 
 def test_more_command_validation_branches() -> None:
-    for command in ("git --version", "git checkout feature", "git branch feature"):
+    for command in ("git --version", "git branch -a", "git status --porcelain"):
         accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
         assert accepted.test_command == command
-    for command in ("git checkout -b main", "FOO=bar", 'pytest -q "unterminated'):
+    for command in (
+        "git checkout feature",
+        "git switch feature",
+        "git branch feature",
+        "git checkout -b main",
+        "FOO=bar",
+        'pytest -q "unterminated',
+    ):
         with pytest.raises(FindFixValidationError):
             validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
 
@@ -1928,7 +1935,7 @@ def test_command_allowlist_covers_allowed_tools_and_refuses_invalid_shapes() -> 
         "vitest run",
         "jest test",
         "git branch -a",
-        "git checkout -q feature",
+        "git branch --list",
         "git status --untracked-files=all",
     ]
     for command in accepted_commands:
@@ -1938,10 +1945,13 @@ def test_command_allowlist_covers_allowed_tools_and_refuses_invalid_shapes() -> 
         "''",
         "git",
         "git --version extra",
+        "git branch feature",
         "git branch refs/heads/x",
+        "git checkout feature",
         "git checkout refs/heads/x",
         "git checkout -b feature",
         "git checkout -B feature",
+        "git switch feature",
         "ruff",
         "ruff --version extra",
         "ruff lint src/calc.py",
@@ -1972,11 +1982,8 @@ def test_command_allowlist_covers_allowed_tools_and_refuses_invalid_shapes() -> 
         validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": "git checkout release/1.0"}, default_branch="release/1.0")
     with pytest.raises(FindFixValidationError):
         validate_find_fix_proposal({**VALID_PROPOSAL, "checks": ["git switch origin/release/1.0"]}, default_branch="release/1.0")
-    custom_default_accepted = validate_find_fix_proposal(
-        {**VALID_PROPOSAL, "test_command": "git checkout feature"},
-        default_branch="release/1.0",
-    )
-    assert custom_default_accepted.test_command == "git checkout feature"
+    with pytest.raises(FindFixValidationError):
+        validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": "git checkout feature"}, default_branch="release/1.0")
 
 
 def test_parse_source_wraps_code_source_validation_errors() -> None:

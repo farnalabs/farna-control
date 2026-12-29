@@ -71,8 +71,6 @@ def test_builtin_trust_header_source_is_frozen() -> None:
 
     headers = [primitive.content_json.get("trust_header") for primitive in _BUILTIN_BY_SLUG.values()]
     headers = [header for header in headers if isinstance(header, dict)]
-    # Freeze counter: bump only when a builtin primitive legitimately gains a
-    # trust_header.
     assert len(headers) == 13
     for header in headers:
         assert header == {"source": _KEPT_TRUST_SOURCE, "verified": True}
