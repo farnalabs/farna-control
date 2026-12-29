@@ -79,6 +79,127 @@
       "title": "feat(FAR-3668): add the credential-scope GUC and team-blind org reads"
     }
   ],
+  "failed_at": "2026-12-29T13:27:38Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 162514241940,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "cancelled",
+      "id": 162514242169,
+      "name": "Validation: integration shard 1/4"
+    },
+    {
+      "conclusion": "cancelled",
+      "id": 162514242208,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162514242218,
+      "name": "Validation: integration shard 3/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162514242223,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "cancelled",
+      "id": 162514242249,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "cancelled",
+      "id": 162514242260,
+      "name": "Validation: backend unit (shard 6/6)"
+    },
+    {
+      "conclusion": "cancelled",
+      "id": 162514242261,
+      "name": "Validation: integration shard 2/4"
+    },
+    {
+      "conclusion": "cancelled",
+      "id": 162514242284,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "cancelled",
+      "id": 162514242336,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162522503947,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 162514241940,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "cancelled",
+        "id": 162514242169,
+        "name": "Validation: integration shard 1/4"
+      },
+      {
+        "conclusion": "cancelled",
+        "id": 162514242208,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162514242218,
+        "name": "Validation: integration shard 3/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162514242223,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "cancelled",
+        "id": 162514242249,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "cancelled",
+        "id": 162514242260,
+        "name": "Validation: backend unit (shard 6/6)"
+      },
+      {
+        "conclusion": "cancelled",
+        "id": 162514242261,
+        "name": "Validation: integration shard 2/4"
+      },
+      {
+        "conclusion": "cancelled",
+        "id": 162514242284,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "cancelled",
+        "id": 162514242336,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162522503947,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52527740891
+  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -251,10 +372,11 @@
     "batch_size": 14,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52527740891,
-  "updated_at": "2026-12-29T13:11:17Z",
+  "updated_at": "2026-12-29T13:27:38Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4953,
   "version": 1
 }
