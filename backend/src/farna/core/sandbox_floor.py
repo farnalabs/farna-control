@@ -67,12 +67,12 @@ _FLOOR_LABEL_KEY: Final[str] = "farna.sandbox.floor"
 _ROLE_LABEL_KEY: Final[str] = "farna.sandbox.role"
 _FLOOR_LABEL_VALUE: Final[str] = "enforced"
 _DOCKER_SOCKET_FRAGMENT: Final[str] = "docker.sock"
-_TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
+_FLOOR_TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_WORKDIR: Final[str] = "/home/user"
 #: The only tmpfs destinations a floor container may declare. The fixed
 #: workdirs are the container-side scratch space; any other tmpfs destination is
 #: a restricted-mounts violation.
-SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({_TMPFS_TMP, _TMPFS_WORKDIR})
+SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({_FLOOR_TMPFS_TMP, _TMPFS_WORKDIR})
 _EGRESS_ALLOWED_TOKEN: Final[str] = "EGRESS_ALLOWED"
 _EGRESS_BLOCKED_TOKEN: Final[str] = "EGRESS_BLOCKED"
 
@@ -197,7 +197,7 @@ class SandboxFloorSpec:
 
 def _default_tmpfs() -> dict[str, str]:
     return {
-        _TMPFS_TMP: "size=32m,mode=1777",
+        _FLOOR_TMPFS_TMP: "size=32m,mode=1777",
         _TMPFS_WORKDIR: "size=32m,mode=0700,uid=1001,gid=1001",
     }
 
