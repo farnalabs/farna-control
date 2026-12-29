@@ -28,6 +28,7 @@ bundle's graph uses a model (FAR-2840). A model-free bundle never touches the
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,7 +43,8 @@ from farna.auth.permissions import (
     resolve_required,
 )
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
-from farna.core.agent_version_transfer import plan_agent_version_import, validate_agent_entry_content_pins
+from farna.core.agent_composition import AgentCompositionError, validate_identifier
+from farna.core.agent_version_transfer import AgentVersionImportPlan, PlannedParentVersion, plan_agent_version_import, validate_agent_entry_content_pins
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
 from farna.core.feature_flags import get_registry
 from farna.core.library_service import get_primitive_by_slug
@@ -357,13 +359,14 @@ async def _agent_definition_issues(
     agents = bundle.get("agents")
     if not isinstance(agents, list):
         return issues
+    planned_parents: dict[tuple[str, int], PlannedParentVersion] = {}
     for agent in agents:
         if not isinstance(agent, dict):
             continue
         agent_name = str(agent.get("name") or "Imported Agent")
         try:
             validate_agent_entry_content_pins(agent_name, agent)
-            await plan_agent_version_import(
+            plan = await plan_agent_version_import(
                 session,
                 org_id,
                 agent_name,
@@ -371,12 +374,56 @@ async def _agent_definition_issues(
                 created_by=uuid.uuid4(),
                 resolved_agent_fields={},
                 secret_use_allowed=secret_use_allowed,
+                planned_parents=planned_parents,
             )
         except PermissionDenied as exc:
             issues.append(PreflightIssue(code="secret_use_required", detail=str(exc)))
+            continue
         except ValueError as exc:
             issues.append(PreflightIssue(code="agent_definition_invalid", detail=str(exc)))
+            continue
+        if plan is not None and plan.publish and plan.kind == "harness":
+            slug = _planned_parent_slug(agent, agent_name)
+            planned_parents.setdefault((slug, plan.version_no), _planned_parent_from_plan(slug, plan))
     return issues
+
+
+def _planned_parent_slug(agent: Mapping[str, Any], agent_name: str) -> str:
+    """Return the slug an installed bundle agent will claim, for parent lookup."""
+    declared = agent.get("slug")
+    if isinstance(declared, str) and declared:
+        try:
+            return validate_identifier(declared, "agent slug")
+        except AgentCompositionError:
+            pass
+    slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in agent_name.lower()).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    return slug[:64].strip("-") or "agent"
+
+
+def _planned_parent_from_plan(slug: str, plan: AgentVersionImportPlan) -> PlannedParentVersion:
+    raw_parent = plan.version_fields.get("parent_version_id")
+    parent_version_id = raw_parent if isinstance(raw_parent, uuid.UUID) else None
+    return PlannedParentVersion(
+        version_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        slug=slug,
+        version_no=plan.version_no,
+        kind=plan.kind,
+        published=plan.publish,
+        effective_harness=plan.effective_harness,
+        effective_model_class=plan.effective_model_class,
+        parent_version_id=parent_version_id,
+        version_fields=dict(plan.version_fields),
+        snippet_rows=plan.snippet_rows,
+        snippet_inputs=plan.snippet_inputs,
+        file_rows=plan.file_rows,
+        mcp_rows=plan.mcp_rows,
+        secret_rows=plan.secret_ref_rows,
+        composition_ancestors=plan.composition_ancestors,
+        parent_snippet_inputs=plan.parent_snippet_inputs,
+    )
 
 
 def _declares_environment_profile_bindings(nodes: list[dict[str, Any]]) -> bool:

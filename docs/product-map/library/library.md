@@ -136,8 +136,8 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **thirteen `library_collection` entries among
-seventy built-in primitives**. Simplest Workflow is a `workflow` primitive,
+The shipped catalogue is **fourteen `library_collection` entries among
+seventy-two built-in primitives**. Simplest Workflow is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
@@ -179,6 +179,20 @@ branch and diff and reports the last successful step, and a retry detects an
 existing pull request or reuses an existing branch. It is exercised by
 `backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
 and `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.
+
+The reviewer-only starter bundle **Reviewer Starter** (`reviewer-starter`) ships
+the passing reviewer slice only: the non-executable `reviewer-base` v1 blueprint,
+the `python-reviewer` v1 and `vue-typescript-reviewer` v1 specializations (shared
+reviewer role/work/evidence/safety/verdict-contract snippets plus the Python and
+TypeScript/Vue stack presets and scoped migration safety guidance) and the
+`reviewer-starter-review-pipeline` template. A fresh organisation with only a
+model backend preflights and installs it idempotently; the base materialises
+before the children with parent links resolved and is never bound to a node; the
+review node binds `python-reviewer` by default and the documented `reviewer_picker`
+mapping installs `vue-typescript-reviewer` for the TypeScript/Vue choice. The
+bundle declares no connector requirement, secret reference or hosted endpoint.
+Pinned by `backend/tests/unit/core/test_reviewer_starter_bundle.py` and
+`backend/tests/unit/library_service/test_catalogue_naming.py`.
 
 ## Known Gaps
 

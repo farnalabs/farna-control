@@ -75,6 +75,45 @@ The reusable snippets are shared, never a second parent:
 
 The seed snippets for a shared preset or scoped guidance carry the same slug, version and body wherever they are attached, so materialisation reuses one snippet version across the specializations. No generic always-on lens is attached.
 
+
+## Reviewer Starter bundle and review pipeline
+
+The reviewer-only slice also ships as an installable built-in collection so a fresh
+organisation can install the two passing reviewer specializations and a valid Review
+pipeline with only a model backend and a sandbox runner:
+
+| Primitive | Slug | Notes |
+|---|---|---|
+| Collection | `reviewer-starter` | Name `Reviewer Starter`. Installs the reviewers only, not an implementer or fixer roster. |
+| Pipeline template | `reviewer-starter-review-pipeline` | Name `Reviewer Starter Review Pipeline`. One `sandbox_agent` review node (`template_id: opencode`, `timeout_seconds: 1200`, `model_class: builder`, `read_only: true`) with no `environment_profile_id`, so the existing default route applies (Bundled Runner when bound/configured, otherwise the legacy E2B default). |
+
+The collection pins two entries in order: the non-executable `reviewer-base` v1
+blueprint first, then the review pipeline template. The template embeds the two
+executable reviewer agents (`python-reviewer` v1 and `vue-typescript-reviewer` v1)
+from the catalogue's single agent definitions, each with its pinned `slug` and
+`agent_version` and `extends: {agent: reviewer-base, version: 1}`. Materialisation
+therefore creates `reviewer-base` before the children and resolves each child's
+`parent_version_id`; the base blueprint is never bound to a graph node. The bundle
+carries the shared reviewer role, work, evidence, scope, safety and
+`reviewer-verdict-contract` snippets through the base, the Python stack preset and
+scoped migration safety guidance on the Python reviewer, and the TypeScript/Vue
+stack preset on the TypeScript/Vue reviewer. It declares no connector requirement,
+no secret reference and no MCP server, and ships no telemetry or hosted endpoint.
+
+The review node binds the Python reviewer by default. Because one template cannot
+choose Python or TypeScript/Vue for the repository automatically, both reviewers
+are installed and the collection and template carry a documented `reviewer_picker`
+mapping: `python` maps to `python-reviewer` v1 and `typescript-vue` maps to
+`vue-typescript-reviewer` v1. The operator switches the node's agent to the
+TypeScript/Vue reviewer in the pipeline editor (the installed agent is already
+available in the picker); no API edit is needed. Install is idempotent per
+(organisation, collection, version), and the installed agents and versions are
+ordinary editable rows and the catalogue agent primitives remain copyable.
+Preflight validates a bundle-internal parent (an earlier bundle agent that a later
+bundle agent extends) against the earlier agent's validated plan without writing,
+so a fresh organisation sees the collection as installable; a child extending a
+missing, unpublished or wrong-kind parent is still refused.
+
 ## Permissions and interactive versus unattended runs
 
 The agent permission schema has coarse per-category values only: `read`, `write`, `edit`, `shell`, `network`, `mcp` and `task`, each `allow`, `ask` or `deny`. It cannot express command-level rules such as "allow tests but deny destructive shell", and no product mechanism auto-approves or filters individual commands. The catalogue therefore states the limitation instead of pretending to enforce a narrower rule.
