@@ -187,6 +187,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "primitive_abuse_reports",
         "primitive_ratings",
         "publishers",
+        "release_evidence_records",
         "assistant_context_sources",
         "assistant_skills",
         "run_attempts",
