@@ -53,6 +53,7 @@ _log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/egress/broker", tags=["egress-broker"])
 
+_X_API_KEY_HEADER = "x-api-key"
 _UPSTREAM_TIMEOUT_SECONDS = 120.0
 _SAFE_UPSTREAM_PATH = re.compile(r"^[A-Za-z0-9._~:/-]+$")
 _SAFE_CREDENTIAL_SELECTOR = re.compile(r"^\w+$", re.ASCII)
@@ -130,10 +131,10 @@ def _inject_provider_credential(
     credential_value: str,
 ) -> dict[str, str]:
     """Copy forwardable request headers and inject the host-side credential."""
-    forwarded = {key: value for key, value in incoming_headers.items() if key.lower() not in {"host", "content-length", "connection", "authorization", "x-farna-egress-token", "accept-encoding", "x-api-key"}}
+    forwarded = {key: value for key, value in incoming_headers.items() if key.lower() not in {"host", "content-length", "connection", "authorization", "x-farna-egress-token", "accept-encoding", _X_API_KEY_HEADER}}
     forwarded["accept-encoding"] = "identity"
     if credential_name == "ANTHROPIC_API_KEY":
-        forwarded["x-api-key"] = credential_value
+        forwarded[_X_API_KEY_HEADER] = credential_value
         forwarded.setdefault("anthropic-version", "2023-06-01")
     else:
         forwarded["Authorization"] = f"Bearer {credential_value}"
@@ -186,7 +187,7 @@ async def proxy_model_egress(
     upstream_path: str,
     request: Request,
     authorization: Annotated[str | None, Header()] = None,
-    x_api_key: Annotated[str | None, Header(alias="x-api-key")] = None,
+    x_api_key: Annotated[str | None, Header(alias=_X_API_KEY_HEADER)] = None,
 ) -> StreamingResponse:
     """Mediate one model call: verify the run token and inject the selected host credential."""
     _token, claims, credentials = _verify_broker_token(authorization, x_api_key, run_id=run_id)

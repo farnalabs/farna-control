@@ -52,6 +52,7 @@ from farna.core.egress_mediation import MEDIATOR_HEALTH_PATH, MEDIATOR_SERVICE_N
 from farna.core.ssrf import resolve_pinned_ip
 
 _log = logging.getLogger(__name__)
+_LATIN1_ENCODING = "latin-1"
 
 EGRESS_MEDIATOR_LISTEN_HOST_ENV = "FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST"
 #: Optional host override for reaching the broker origin from the mediator
@@ -168,7 +169,7 @@ def _origin_key(url: str) -> str | None:
 
 
 def _parse_head(raw: bytes) -> _Request:
-    lines = raw.decode("latin-1").split("\r\n")
+    lines = raw.decode(_LATIN1_ENCODING).split("\r\n")
     parts = lines[0].split(" ")
     if len(parts) != 3 or not (parts[0].isascii() and parts[0].isalpha()) or not parts[2].startswith("HTTP/1."):
         raise _bad_request("the request line is not valid")
@@ -216,7 +217,7 @@ def _http_destination(request: _Request) -> _Destination:
     return _Destination(
         host=host,
         port=port,
-        head="\r\n".join(lines).encode("latin-1"),
+        head="\r\n".join(lines).encode(_LATIN1_ENCODING),
         method=request.method,
         path=path_only,
     )
@@ -241,7 +242,7 @@ def _response(status: HTTPStatus, body: dict[str, str]) -> bytes:
     extra = 'Proxy-Authenticate: Basic realm="farna-egress"\r\n' if status is HTTPStatus.PROXY_AUTHENTICATION_REQUIRED else ""
     code = f"X-Farna-Error-Code: {body['error_code']}\r\n" if "error_code" in body else ""
     head = f"HTTP/1.1 {status.value} {status.phrase}\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\n{extra}{code}Connection: close\r\n\r\n"
-    return head.encode("latin-1") + payload
+    return head.encode(_LATIN1_ENCODING) + payload
 
 
 async def _close(writer: asyncio.StreamWriter) -> None:

@@ -34,6 +34,8 @@ _COMPOSE_FILENAME = "docker-compose.prod.yml"
 _COMPOSE_RESTORE_FILENAME = "compose-restore.sh"
 _COMPOSE_ROLLBACK_FILENAME = "compose-rollback.sh"
 _BUNDLED_OVERLAY_FILENAME = "runner-all-in-one.yml"
+_FARNA_CONTROL_SERVICE = "farna-control"
+_MEDIATED_NETWORK = "farna-runner-mediated"
 
 
 def validate_release_tag(tag: str) -> str:
@@ -94,10 +96,10 @@ def transform_compose_content(content: str, tag: str) -> str:
         raise ValueError("Transformed compose is missing 'postgres' service")
     if "redis" not in services:
         raise ValueError("Transformed compose is missing 'redis' service")
-    if "farna-control" not in services:
+    if _FARNA_CONTROL_SERVICE not in services:
         raise ValueError("Transformed compose is missing 'farna-control' service")
 
-    app_image = services["farna-control"].get("image", "")
+    app_image = services[_FARNA_CONTROL_SERVICE].get("image", "")
     expected_image = f"ghcr.io/farnalabs/farna-control:{valid_tag}"
     if app_image != expected_image:
         raise ValueError(f"Expected application image '{expected_image}', got '{app_image}'")
@@ -152,7 +154,7 @@ def validate_runner_overlay(content: str) -> str:
 
     services = data.get("services", {})
     _require("docker-socket-proxy" in services, "Bundled Runner overlay is missing the 'docker-socket-proxy' service")
-    _require("farna-control" in services, "Bundled Runner overlay does not target the packaged 'farna-control' service")
+    _require(_FARNA_CONTROL_SERVICE in services, "Bundled Runner overlay does not target the packaged 'farna-control' service")
     _require("egress-mediator" in services, "Bundled Runner overlay is missing the 'egress-mediator' service")
 
     proxy = services["docker-socket-proxy"]
@@ -160,7 +162,7 @@ def validate_runner_overlay(content: str) -> str:
     proxy_env = proxy.get("environment") or {}
     _require(proxy_env.get("LOG_LEVEL") == "info", "Bundled Runner overlay must keep the filtered proxy at LOG_LEVEL=info")
 
-    app_env = services["farna-control"].get("environment") or {}
+    app_env = services[_FARNA_CONTROL_SERVICE].get("environment") or {}
     expected_endpoint = "tcp://docker-socket-proxy:2375"
     _require(app_env.get("FARNA_CONTROL_DOCKER_HOST") == expected_endpoint, f"Bundled Runner overlay must set FARNA_CONTROL_DOCKER_HOST={expected_endpoint} on 'farna-control'")
     expected_broker = "http://farna-control:80"
@@ -177,16 +179,16 @@ def validate_runner_overlay(content: str) -> str:
     _require("FERNET_KEY" in mediator_env and bool(mediator_env.get("FERNET_KEY")), "Bundled Runner overlay must pass FERNET_KEY to the egress mediator")
     _require(mediator_env.get("FARNA_CONTROL_EGRESS_BROKER_URL") == expected_broker, f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL={expected_broker} on 'egress-mediator'")
     mediator_nets = mediator.get("networks") or []
-    _require("default" in mediator_nets and "farna-runner-mediated" in mediator_nets, "Bundled Runner overlay must attach the egress mediator to default and farna-runner-mediated")
+    _require("default" in mediator_nets and _MEDIATED_NETWORK in mediator_nets, "Bundled Runner overlay must attach the egress mediator to default and farna-runner-mediated")
 
     networks = data.get("networks") or {}
     pinned = [key for key, value in networks.items() if isinstance(value, dict) and value.get("name") == key]
-    _require(set(pinned) == {"modulo-runner-workspace", "farna-runner-mediated"}, "Bundled Runner overlay must declare both the workspace and mediated networks with explicit 'name:' pins")
-    mediated_network = networks.get("farna-runner-mediated") or {}
-    _require(mediated_network.get("internal") is True and mediated_network.get("name") == "farna-runner-mediated", "Bundled Runner overlay must declare farna-runner-mediated as an internal name-pinned network")
+    _require(set(pinned) == {"modulo-runner-workspace", _MEDIATED_NETWORK}, "Bundled Runner overlay must declare both the workspace and mediated networks with explicit 'name:' pins")
+    mediated_network = networks.get(_MEDIATED_NETWORK) or {}
+    _require(mediated_network.get("internal") is True and mediated_network.get("name") == _MEDIATED_NETWORK, "Bundled Runner overlay must declare farna-runner-mediated as an internal name-pinned network")
 
     referenced_networks = {name for service in services.values() for name in (service.get("networks") or [])}
-    missing_networks = [name for name in ("modulo-runner-workspace", "farna-runner-mediated") if name not in referenced_networks]
+    missing_networks = [name for name in ("modulo-runner-workspace", _MEDIATED_NETWORK) if name not in referenced_networks]
     _require(not missing_networks, f"Bundled Runner overlay declares pinned network(s) no service references (compose will not create them): {missing_networks}")
 
     return content

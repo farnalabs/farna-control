@@ -165,6 +165,7 @@ from farna.launcher.state import STATE_FILENAME
 _log = logging.getLogger(__name__)
 
 LOCK_SUFFIX = ".lock"
+_SAQ_RUNS_COMPONENT = "saq-runs"
 RUNTIME_FILENAME = "runtime.json"
 DEGRADED_FILENAME = "degraded.json"
 UPGRADE_MARKER_FILENAME = "upgrade.json"
@@ -4060,17 +4061,17 @@ def _apply_component_status(
         }
         if failure is not None:
             status["components"][name]["remediation"] = _non_transient_remediation(name, failure)
-    status["components"]["saq-runs"] = _saq_runs_component_status(pids, failures, saq_runs_expected)
+    status["components"][_SAQ_RUNS_COMPONENT] = _saq_runs_component_status(pids, failures, saq_runs_expected)
 
 
 def _is_saq_runs_child(name: str) -> bool:
-    return name == "saq-runs" or name.startswith("saq-runs-")
+    return name == _SAQ_RUNS_COMPONENT or name.startswith("saq-runs-")
 
 
 def _saq_runs_worker_names(expected: int) -> list[str]:
     if expected <= 1:
-        return ["saq-runs"]
-    return ["saq-runs", *(f"saq-runs-{number}" for number in range(2, expected + 1))]
+        return [_SAQ_RUNS_COMPONENT]
+    return [_SAQ_RUNS_COMPONENT, *(f"saq-runs-{number}" for number in range(2, expected + 1))]
 
 
 def _saq_runs_remediation(missing: list[str], dead: list[str]) -> str:
@@ -4094,7 +4095,7 @@ def _saq_runs_component_status(
     missing = [name for name in names if name not in pids]
     dead = [name for name in names if name in pids and name not in alive_observed]
     alive = not missing and not dead
-    primary_pid = observed.get("saq-runs")
+    primary_pid = observed.get(_SAQ_RUNS_COMPONENT)
     if primary_pid is None and observed:
         primary_pid = next(iter(observed.values()))
     component: dict[str, Any] = {

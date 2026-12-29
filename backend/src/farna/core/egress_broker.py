@@ -60,6 +60,7 @@ EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
 #: explicit/public URL; setting the global variable to a compose service name
 #: would leak an unresolvable hostname into those sandboxes.
 EGRESS_BROKER_URL_DOCKER_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"
+_OPENCODE_GO_PROVIDER_ID = "opencode-go"
 EGRESS_BROKER_PROXY_PATH_TEMPLATE = "/api/v1/egress/broker/{run_id}/proxy"
 DOCKER_PROVIDER_TYPES = frozenset({"runner_docker", "docker", "local_docker"})
 
@@ -86,8 +87,8 @@ DENIAL_RETENTION_SECONDS = 3600
 #: EGRESS-03 deliverable; a credential that is not in this table has no mediated
 #: endpoint and is refused, never forwarded to a different provider.
 _MEDIATED_PROVIDERS: tuple[tuple[str, tuple[str, ...], str], ...] = (
-    ("OPENCODE_API_KEY", ("opencode-go", "opencode"), PROVIDER_BASE_URLS["opencode"]),
-    ("FARNA_CONTROL_OPENCODE_API_KEY", ("opencode-go", "opencode"), PROVIDER_BASE_URLS["opencode"]),
+    ("OPENCODE_API_KEY", (_OPENCODE_GO_PROVIDER_ID, "opencode"), PROVIDER_BASE_URLS["opencode"]),
+    ("FARNA_CONTROL_OPENCODE_API_KEY", (_OPENCODE_GO_PROVIDER_ID, "opencode"), PROVIDER_BASE_URLS["opencode"]),
     ("OPENAI_API_KEY", ("openai",), PROVIDER_BASE_URLS["openai"]),
     ("ANTHROPIC_API_KEY", ("anthropic",), f"{PROVIDER_BASE_URLS['anthropic']}/v1"),
     ("OPENROUTER_API_KEY", ("openrouter",), PROVIDER_BASE_URLS["openrouter"]),
@@ -937,7 +938,7 @@ def _is_allowed_opencode_api_key(value: Any, broker_token: str | None) -> bool:
 
 def _provider_credential_env_map(credential_env_names: Iterable[str] | None) -> dict[str, str]:
     if credential_env_names is None:
-        return {"opencode-go": "OPENCODE_API_KEY", "opencode": "OPENCODE_API_KEY"}
+        return {_OPENCODE_GO_PROVIDER_ID: "OPENCODE_API_KEY", "opencode": "OPENCODE_API_KEY"}
     names = {str(name) for name in credential_env_names}
     ordered_names = [name for name in _CREDENTIAL_PRIORITY if name in names]
     ordered_names.extend(sorted(name for name in names if name not in _CREDENTIAL_PRIORITY))
