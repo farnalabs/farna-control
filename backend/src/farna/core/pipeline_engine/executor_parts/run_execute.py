@@ -334,10 +334,39 @@ def _onboarding_exception_code(exc: BaseException) -> str:
     return str(code or type(exc).__name__)
 
 
-def _build_onboarding_node_result(outcome: Any, sorted_node_ids: list[str]) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
-    node_id = sorted_node_ids[0] if sorted_node_ids else None
-    if node_id is None:
-        return None, None, None
+def _resolve_onboarding_placeholder_node(graph_json: Any) -> str:
+    """Resolve the single placeholder node an onboarding job executes.
+
+    The onboarding job runtime replaces the graph's execution, so any other
+    node, edge or unexpected node shape would be silently skipped while the
+    run is marked complete. Fail closed unless the graph is exactly the one
+    shipped manual placeholder node.
+    """
+    from farna.core.onboarding_jobs.deliver_ticket import DELIVER_INPUT_SCHEMA, DeliverValidationError
+
+    if not isinstance(graph_json, Mapping):
+        raise DeliverValidationError("onboarding job pipeline graph must be an object")
+    nodes = graph_json.get("nodes")
+    if not isinstance(nodes, list) or len(nodes) != 1:
+        raise DeliverValidationError("onboarding job pipeline graph must contain exactly one placeholder node")
+    edges = graph_json.get("edges")
+    if edges not in (None, []):
+        raise DeliverValidationError("onboarding job pipeline graph must not contain edges")
+    node = nodes[0]
+    if not isinstance(node, Mapping):
+        raise DeliverValidationError("onboarding job placeholder node must be an object")
+    node_id = node.get("id")
+    if not isinstance(node_id, str) or not node_id.strip():
+        raise DeliverValidationError("onboarding job placeholder node must have a non-empty id")
+    if node.get("node_type") != "manual":
+        raise DeliverValidationError("onboarding job placeholder node must be a manual node")
+    schema = node.get("input_schema_json")
+    if schema is not None and schema != DELIVER_INPUT_SCHEMA:
+        raise DeliverValidationError("onboarding job placeholder node carries an unexpected input schema")
+    return node_id
+
+
+def _build_onboarding_node_result(outcome: Any, node_id: str) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
     output = outcome.to_dict()
     output["model_cost_usd"] = outcome.model_cost_usd
     if outcome.operation_records:
@@ -1386,7 +1415,6 @@ class RunExecuteMixin(_ExecutorHost):
         policy: Any,
         policy_error: Any,
         graph_json: dict[str, Any],
-        node_ids: set[str],
         completed_node_outputs: dict[str, Any],
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
@@ -1408,6 +1436,7 @@ class RunExecuteMixin(_ExecutorHost):
         try:
             if policy_error is not None:
                 raise policy_error
+            node_id = _resolve_onboarding_placeholder_node(graph_json)
             records = (await self._load_onboarding_operation_records(run_id=run_id, org_id=org_id)) if scope is not None else ()
             outcome = await run_deliver_ticket_onboarding_job(
                 run_id=str(run_id),
@@ -1421,9 +1450,8 @@ class RunExecuteMixin(_ExecutorHost):
                 pipeline_owner_team_id=pipeline_owner_team_id,
                 records=records,
             )
-            node_id, output, node_token_usage = _build_onboarding_node_result(outcome, sorted(node_ids))
-            if node_id is not None and output is not None:
-                completed_node_outputs[node_id] = output
+            node_id, output, node_token_usage = _build_onboarding_node_result(outcome, node_id)
+            completed_node_outputs[node_id] = output
             if outcome.status in {
                 DELIVER_STATUS_CHECKS_FAILED,
                 DELIVER_STATUS_PUBLISH_FAILED,
@@ -1463,7 +1491,8 @@ class RunExecuteMixin(_ExecutorHost):
         policy, policy_error, applies = _resolve_onboarding_policy(snapshot)
         if not applies:
             return None
-        node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
+        raw_nodes = graph_json.get("nodes") if isinstance(graph_json, Mapping) else None
+        node_ids = {str(node.get("id")) for node in raw_nodes if isinstance(node, Mapping) and node.get("id") is not None} if isinstance(raw_nodes, list) else set()
         completed_node_outputs: dict[str, Any] = stream_config.completed_node_outputs if stream_config is not None else {}
         progress = getattr(self, "on_first_progress", None)
         if progress is not None:
@@ -1476,7 +1505,6 @@ class RunExecuteMixin(_ExecutorHost):
             policy=policy,
             policy_error=policy_error,
             graph_json=graph_json,
-            node_ids=node_ids,
             completed_node_outputs=completed_node_outputs,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,

@@ -320,6 +320,19 @@ def redact_secrets(value: str) -> str:
     return _redact_keyed_values(result)
 
 
+def mask_prompt_secrets(value: str) -> str:
+    """Mask credential-shaped VALUES in untrusted prompt content.
+
+    Prompt content is repository source code and task/tracker text, which
+    legitimately contains identifiers such as ``api_key: str``,
+    ``key=lambda item: ...`` and ``token_budget = 1000``. The keyed scrubber
+    used for audit/log strings would treat those identifier keys as secrets and
+    delete the value to end of line, silently corrupting the prompt. Only the
+    high-confidence secret VALUE patterns are masked here.
+    """
+    return mask_secret_values_in_text(value).replace(SENSITIVE_VALUE_MASK, _REDACTED)
+
+
 def _canonical_value(value: Any) -> Any:
     """Project *value* onto a JSON-safe canonical form, rejecting non-JSON types.
 

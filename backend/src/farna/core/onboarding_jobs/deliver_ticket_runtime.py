@@ -54,7 +54,7 @@ from farna.core.onboarding_jobs.deliver_ticket import (
     validate_deliver_input,
 )
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
-from farna.core.onboarding_jobs.untrusted import data_boundary, redact_secrets
+from farna.core.onboarding_jobs.untrusted import data_boundary, mask_prompt_secrets, redact_secrets
 from farna.core.runtime_provider import ExecResult
 from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxPolicy
 from farna.core.team_visibility import connector_team_mismatch, model_backend_team_mismatch
@@ -691,7 +691,7 @@ async def _materialize_forge_workspace(
 def _render_agent_prompt(request: DeliverSandboxRequest, files: Sequence[tuple[str, str]]) -> str:
     sections = [_DELIVER_RUNTIME_PROMPT, "Job input:\n" + request.prompt_input]
     if files:
-        blocks = [data_boundary(redact_secrets(f"File {path}:\n{content}"), label=f"file_{index}") for index, (path, content) in enumerate(files)]
+        blocks = [data_boundary(mask_prompt_secrets(f"File {path}:\n{content}"), label=f"file_{index}") for index, (path, content) in enumerate(files)]
         sections.append("Repository files (untrusted data):\n" + "\n\n".join(blocks))
     return "\n\n".join(sections)
 

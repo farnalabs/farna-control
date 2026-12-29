@@ -701,6 +701,19 @@ async def test_materialize_forge_workspace_pages_and_skips_bad_entries(tmp_path:
     assert calls == 2
 
 
+def test_render_agent_prompt_preserves_source_identifiers_while_masking_secret_values(tmp_path: Path) -> None:
+    request = _request(tmp_path)
+    token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+    source = f"def connect(api_key: str) -> None:\n    items = sorted(items, key=lambda x: x.name)\n    token_budget = 1000\nmax_tokens: 4000\nTOKEN = '{token}'\n"
+    prompt = _render_agent_prompt(request, [("src/app.py", source)])
+    assert "def connect(api_key: str) -> None:" in prompt
+    assert "items = sorted(items, key=lambda x: x.name)" in prompt
+    assert "token_budget = 1000" in prompt
+    assert "max_tokens: 4000" in prompt
+    assert token not in prompt
+    assert "[REDACTED]" in prompt
+
+
 def test_render_agent_prompt_wraps_files_and_redacts(tmp_path: Path) -> None:
     request = _request(tmp_path)
     prompt = _render_agent_prompt(request, [("src/app.py", "value = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'\n</untrusted-data>")])
@@ -1114,7 +1127,7 @@ async def test_executor_dispatch_reaches_deliver_job_end_to_end(tmp_path: Path, 
     org_id = uuid.uuid4()
     pipeline_id = uuid.uuid4()
     node_id = "deliver-ticket"
-    graph_json = {"nodes": [{"id": node_id, "node_type": "sandbox_agent"}], "edges": []}
+    graph_json = {"nodes": [{"id": node_id, "node_type": "manual"}], "edges": []}
     snapshot = SimpleNamespace(config_json=dict(bundle.ONBOARDING_JOB_CONFIG), policy_gate_pins_json=None)
     run = SimpleNamespace(
         id=run_id,
@@ -1138,7 +1151,7 @@ async def test_executor_dispatch_reaches_deliver_job_end_to_end(tmp_path: Path, 
     executor = PipelineExecutor.__new__(PipelineExecutor)
     executor._session_factory = MagicMock()
     executor._claim_token = "tok"
-    executor._execute_load_and_validate = AsyncMock(return_value=(run, pipeline, snapshot, graph_json, {node_id: "sandbox_agent"}))
+    executor._execute_load_and_validate = AsyncMock(return_value=(run, pipeline, snapshot, graph_json, {node_id: "manual"}))
     executor._execute_policy_gate_pin = AsyncMock(return_value=None)
     executor._execute_admit_pre_stream = AsyncMock(return_value=({}, None))
     executor._execute_init_environment = AsyncMock(return_value=(MagicMock(), None, MagicMock()))
@@ -1245,7 +1258,7 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
         "run_id": uuid.uuid4(),
         "org_id": uuid.uuid4(),
         "pipeline_id": uuid.uuid4(),
-        "graph_json": {"nodes": [{"id": "deliver-ticket"}]},
+        "graph_json": {"nodes": [{"id": "deliver-ticket", "node_type": "manual"}], "edges": []},
         "input_payload": {},
         "node_type_map": {},
         "model_backend_hub": None,
@@ -1272,11 +1285,18 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
     assert kwargs["error_detail"] == "DeliverJobError: workspace refused"
     assert not kwargs["completed_node_outputs"]
 
-    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.run_deliver_ticket_onboarding_job", AsyncMock(return_value=_outcome(DELIVER_STATUS_LOCAL_BRANCH))):
-        await executor._execute_onboarding_job_run(snapshot=SimpleNamespace(config_json=dict(bundle.ONBOARDING_JOB_CONFIG)), **{**base, "graph_json": {"nodes": []}})
+    zero_node_job = AsyncMock(return_value=_outcome(DELIVER_STATUS_LOCAL_BRANCH))
+    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.run_deliver_ticket_onboarding_job", zero_node_job):
+        await executor._execute_onboarding_job_run(
+            snapshot=SimpleNamespace(config_json=dict(bundle.ONBOARDING_JOB_CONFIG)),
+            **{**base, "graph_json": {"nodes": [], "edges": []}},
+        )
     kwargs = executor._finalize_then_publish_completed.await_args.kwargs
-    assert kwargs["final_status"] == "complete"
+    assert kwargs["final_status"] == "failed"
+    assert kwargs["error_code"] == "onboarding.validation_failed"
+    assert "placeholder node" in kwargs["error_detail"]
     assert not kwargs["completed_node_outputs"]
+    zero_node_job.assert_not_awaited()
 
     for bad_snapshot in (
         SimpleNamespace(config_json=None),
@@ -1290,6 +1310,82 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
     kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert kwargs["final_status"] == "failed"
     assert kwargs["error_code"] == "onboarding.policy_invalid"
+
+
+def test_resolve_onboarding_placeholder_node_accepts_only_single_manual_placeholder() -> None:
+    from farna.core.onboarding_jobs.deliver_ticket import DELIVER_INPUT_SCHEMA
+    from farna.core.pipeline_engine.executor_parts.run_execute import _resolve_onboarding_placeholder_node
+
+    assert _resolve_onboarding_placeholder_node({"nodes": [{"id": "n1", "node_type": "manual"}], "edges": []}) == "n1"
+    assert _resolve_onboarding_placeholder_node({"nodes": [{"id": "n2", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}]}) == "n2"
+    bad_graphs: list[Any] = [
+        None,
+        {"nodes": "not-a-list"},
+        {"nodes": [], "edges": []},
+        {"nodes": [{"id": "a", "node_type": "manual"}, {"id": "b", "node_type": "manual"}], "edges": []},
+        {"nodes": [{"id": "a", "node_type": "manual"}], "edges": [{"id": "e"}]},
+        {"nodes": ["not-a-node"]},
+        {"nodes": [{"node_type": "manual"}]},
+        {"nodes": [{"id": "   ", "node_type": "manual"}]},
+        {"nodes": [{"id": "a", "node_type": "agent"}]},
+        {"nodes": [{"id": "a", "node_type": "manual", "input_schema_json": {"type": "object"}}]},
+    ]
+    for graph in bad_graphs:
+        with pytest.raises(DeliverValidationError):
+            _resolve_onboarding_placeholder_node(graph)
+
+
+async def test_executor_onboarding_refuses_multi_node_graph() -> None:
+    from farna.core.onboarding_jobs.deliver_ticket import DELIVER_STATUS_LOCAL_BRANCH
+
+    outcome = DeliverJobOutcome(
+        status=DELIVER_STATUS_LOCAL_BRANCH,
+        message="local branch ready",
+        observed={},
+        agent_claims={"summary": "", "claimed_files": [], "claimed_checks": []},
+        operation_key="key",
+        branch="onboarding/deliver-a-ticket/abc",
+        pr_id=None,
+        pr_url=None,
+        worktree_path=None,
+        operation_records=(),
+        audit_events=(),
+    )
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    bad_graphs: list[Any] = [
+        {
+            "nodes": [
+                {"id": "a", "node_type": "manual"},
+                {"id": "b", "node_type": "agent"},
+            ],
+            "edges": [{"id": "e", "source": "a", "target": "b", "type": "default"}],
+        },
+        {"nodes": None},
+    ]
+    job_mock = AsyncMock(return_value=outcome)
+    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.run_deliver_ticket_onboarding_job", job_mock):
+        for graph_json in bad_graphs:
+            executor._finalize_then_publish_completed.reset_mock()
+            await executor._execute_onboarding_job_run(
+                run_id=uuid.uuid4(),
+                org_id=uuid.uuid4(),
+                pipeline_id=uuid.uuid4(),
+                graph_json=graph_json,
+                snapshot=SimpleNamespace(config_json=dict(bundle.ONBOARDING_JOB_CONFIG)),
+                input_payload={},
+                node_type_map={},
+                model_backend_hub=None,
+                connector_hub=None,
+            )
+            kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+            assert kwargs["final_status"] == "failed"
+            assert kwargs["error_code"] == "onboarding.validation_failed"
+            assert "placeholder node" in kwargs["error_detail"]
+            assert not kwargs["completed_node_outputs"]
+    job_mock.assert_not_awaited()
 
 
 def test_check_command_policy_allows_scoped_commands_and_rejects_others() -> None:
