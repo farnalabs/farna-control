@@ -11,11 +11,11 @@ exactly as CI does.
 A raw ``op.execute`` the gate cannot model, with no contraction token and no
 non-concurrent ``CREATE INDEX`` on an existing table, is additive and not a stop
 (this excludes the annotation-only false-positive class such as role-guarded
-``GRANT`` blocks). A raw statement with a contraction token or a non-concurrent
-index on an existing table is recorded unless the migration's revision carries a
-declared acceptance. :func:`farna.migration_gate.classify_stop` applies that
-rule, so this preflight and :mod:`farna.schema_release.record` agree by
-construction.
+``GRANT`` blocks). A raw statement with a contraction token is always recorded;
+a non-concurrent index on an existing table is recorded unless the migration's
+revision carries a declared acceptance. :func:`farna.migration_gate.classify_stop`
+applies that rule, so this preflight and :mod:`farna.schema_release.record`
+agree by construction.
 """
 
 from __future__ import annotations

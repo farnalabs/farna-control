@@ -160,6 +160,23 @@ def _first_keyword(sql: str) -> str:
 _DOLLAR_QUOTE_RE = re.compile(r"\$\w*\$", re.ASCII)
 
 
+def _skip_nested_block_comment(sql: str, i: int) -> int:
+    """Return the index after a (possibly nested) block comment, or -1 if unterminated."""
+    length = len(sql)
+    depth = 1
+    j = i + 2
+    while j < length and depth:
+        if sql.startswith("/*", j):
+            depth += 1
+            j += 2
+        elif sql.startswith("*/", j):
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j if depth == 0 else -1
+
+
 def _strip_sql_comments(sql: str) -> str:
     """Remove SQL line and block comments outside quoted literals."""
     out: list[str] = []
@@ -200,11 +217,11 @@ def _strip_sql_comments(sql: str) -> str:
             i = end + 1
             continue
         if sql.startswith("/*", i):
-            end = sql.find("*/", i + 2)
+            end = _skip_nested_block_comment(sql, i)
             if end == -1:
                 break
             out.append(" ")
-            i = end + 2
+            i = end
             continue
         out.append(char)
         i += 1
@@ -387,7 +404,18 @@ def _classify_add_column(op: RecordedOp, created_tables: set[str]) -> Violation 
 def _classify_create_index(op: RecordedOp, created_tables: set[str], revision: str) -> Violation | None:
     table = op.args[1] if len(op.args) > 1 else op.kwargs.get("table_name")
     concurrently = op.kwargs.get("postgresql_concurrently") is True
-    if concurrently or _is_created_table(table, created_tables) or blocking_index_acceptance_rationale(revision) is not None:
+    if concurrently or _is_created_table(table, created_tables):
+        return None
+    if not isinstance(table, str) or not table.strip():
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation="create_index",
+            detail="create_index has no resolvable table name",
+            remedy="name the table the index is built on",
+            lineno=op.lineno,
+        )
+    if blocking_index_acceptance_rationale(revision) is not None:
         return None
     return Violation(
         path=Path(op.filename).name,
@@ -597,7 +625,7 @@ def _unresolved(op: RecordedOp, detail: str) -> Violation:
     )
 
 
-def _created_tables_for_ops(ops: list[RecordedOp]) -> set[str]:
+def _created_tables_for_ops(ops: Sequence[Any]) -> set[str]:
     tables = {_normalize_table_name(str(op.args[0])) for op in ops if op.name == "create_table" and op.args and isinstance(op.args[0], str)}
     for op in ops:
         if op.name not in {"execute", _BIND_EXECUTE}:
@@ -736,24 +764,26 @@ def classify_file(path: Path) -> list[Violation]:
 # ---------------------------------------------------------------------------
 # Raw SQL DDL classification (runtime-managed DDL outside Alembic)
 # ---------------------------------------------------------------------------
+_IDENTIFIER_PART = r'(?:[A-Za-z0-9_$]+|"(?:[^"]|"")+")'
+_QUALIFIED_IDENTIFIER = rf"{_IDENTIFIER_PART}(?:\.{_IDENTIFIER_PART})*"
 _CREATE_TABLE_RE = re.compile(
-    r'^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?P<if_not_exists>IF\s+NOT\s+EXISTS\s+)?(?P<table>[a-z0-9_."]+)',
+    rf"^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?P<if_not_exists>IF\s+NOT\s+EXISTS\s+)?(?P<table>{_QUALIFIED_IDENTIFIER})",
     re.IGNORECASE,
 )
 _CREATE_INDEX_HEAD_RE = re.compile(r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+", re.IGNORECASE)
 _INDEX_CONCURRENTLY_RE = re.compile(r"^CONCURRENTLY\s+", re.IGNORECASE)
 _INDEX_IF_NOT_EXISTS_RE = re.compile(r"^IF\s+NOT\s+EXISTS\s+", re.IGNORECASE)
 _CREATE_INDEX_TARGET_RE = re.compile(
-    r'^[a-z0-9_."]+\s+ON\s+(?:ONLY\s+)?(?P<table>[a-z0-9_."]+)',
+    rf"^{_QUALIFIED_IDENTIFIER}\s+ON\s+(?:ONLY\s+)?(?P<table>{_QUALIFIED_IDENTIFIER})",
     re.IGNORECASE,
 )
 _ALTER_TABLE_RE = re.compile(
-    r'^ALTER\s+TABLE\s+(?:ONLY\s+)?(?P<table>[a-z0-9_."]+)\s+',
+    rf"^ALTER\s+TABLE\s+(?:ONLY\s+)?(?P<table>{_QUALIFIED_IDENTIFIER})\s+",
     re.IGNORECASE,
 )
 _ADD_COLUMN_RE = re.compile(r"^ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?", re.IGNORECASE)
 _ALTER_COLUMN_RE = re.compile(
-    r'^ALTER\s+COLUMN\s+(?P<column>[a-z0-9_."]+)\s+',
+    rf"^ALTER\s+COLUMN\s+(?P<column>{_QUALIFIED_IDENTIFIER})\s+",
     re.IGNORECASE,
 )
 _ADD_CONSTRAINT_RE = re.compile(

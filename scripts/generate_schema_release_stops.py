@@ -11,9 +11,9 @@ unannotated raw ``op.execute`` with no contraction token and no non-concurrent
 ``CREATE INDEX`` on an existing table is additive DDL/DML the gate cannot
 classify (for example the role-guarded ``GRANT`` blocks in 0373 and 0374), so it
 does not make a release an upgrade stop. A raw SQL statement that *does* contain
-a contraction token (a ``DO`` block with ``RENAME``, a ``DROP TABLE``, ...) or a
-non-concurrent index build on an existing table is genuine and is recorded
-unless the migration's revision carries a declared acceptance.
+a contraction token (a ``DO`` block with ``RENAME``, a ``DROP TABLE``, ...) is
+always genuine and recorded; a non-concurrent index build on an existing table
+is also recorded unless the migration's revision carries a declared acceptance.
 
 The classification and the release-pair resolution are imported from the
 shipped package, not re-implemented here: the incremental gate CLI, this

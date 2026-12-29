@@ -422,8 +422,20 @@ def test_execute_index_with_unresolvable_target_is_rejected(tmp_path: Path) -> N
         "CREATE /* c */ INDEX ix_runs ON runs (id)",
         "CREATE -- c\nINDEX ix_runs ON runs (id)",
         "GRANT SELECT ON t TO app; -- c\nCREATE INDEX ix_runs ON runs (id)",
+        "CREATE /* a /* b */ c */ INDEX ix_runs ON runs (id)",
+        "/* a /* b */ c */ CREATE INDEX ix_runs ON runs (id)",
+        "GRANT SELECT ON t TO app; /* a /* b */ c */ CREATE INDEX ix_runs ON runs (id)",
     ],
-    ids=["leading-line", "leading-block", "between-create-index", "line-between-create-index", "batch-leading-comment"],
+    ids=[
+        "leading-line",
+        "leading-block",
+        "between-create-index",
+        "line-between-create-index",
+        "batch-leading-comment",
+        "nested-between-create-index",
+        "nested-leading-block",
+        "nested-batch-leading",
+    ],
 )
 def test_execute_sql_comments_cannot_hide_a_blocking_index(tmp_path: Path, sql: str) -> None:
     path = _write(
@@ -453,7 +465,31 @@ def test_strip_sql_comments_preserves_quoted_text_and_drops_comment_tails() -> N
     assert gate._strip_sql_comments(quoted) == quoted
     assert gate._strip_sql_comments("SELECT 1 -- trailing") == "SELECT 1 "
     assert gate._strip_sql_comments("SELECT 1 /* open") == "SELECT 1 "
+    assert gate._strip_sql_comments("SELECT 1 /* a /* b */") == "SELECT 1 "
+    assert gate._strip_sql_comments("SELECT 1 /* a /* b */ c */") == "SELECT 1  "
     assert gate._strip_sql_comments("SELECT $x$ open") == "SELECT $x$ open"
+    assert gate._strip_sql_comments("SELECT 'open") == "SELECT 'open"
+
+
+def test_quoted_identifier_with_hyphen_does_not_match_a_created_table_prefix(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "quoted_hyphen.py",
+        "from alembic import op\nimport sqlalchemy as sa\n\ndef upgrade():\n    op.create_table('runs', sa.Column('id', sa.Integer(), nullable=False))\n    op.execute('CREATE INDEX ix_runs_v2 ON \"runs-v2\" (id)')  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "create_index"
+    assert "runs-v2" in violations[0].detail
+
+
+def test_quoted_hyphen_table_created_in_same_migration_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "quoted_hyphen_new.py",
+        'from alembic import op\n\ndef upgrade():\n    op.execute(\'CREATE TABLE "runs-v2" (id integer); CREATE INDEX ix_runs_v2 ON "runs-v2" (id)\')  # migration-gate: additive-sql\n',
+    )
+    assert not gate.classify_file(path)
 
 
 def test_execute_annotation_on_the_comment_block_above_is_accepted(tmp_path: Path) -> None:
@@ -498,6 +534,19 @@ def test_unaccepted_op_create_index_is_rejected_on_existing_table(tmp_path: Path
     violations = gate.classify_file(path)
     assert len(violations) == 1
     assert violations[0].operation == "create_index"
+
+
+def test_accepted_revision_cannot_pass_a_malformed_op_create_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(acceptances, "BLOCKING_INDEX_ACCEPTANCES", {"malformed_ops": "runs is small and the partial build is fast"})
+    path = _write(
+        tmp_path,
+        "malformed_ops.py",
+        "from alembic import op\n\ndef upgrade():\n    op.create_index('ix_runs')\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "create_index"
+    assert "no resolvable table name" in violations[0].detail
 
 
 def test_declared_acceptance_with_a_short_rationale_is_not_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

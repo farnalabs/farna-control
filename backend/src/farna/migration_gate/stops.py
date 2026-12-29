@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .classifier import _find_contraction, _normalize_table_name, _raw_blocking_index, _run_upgrade, _sql_text, classify_ops
+from .classifier import _created_tables_for_ops, _find_contraction, _raw_blocking_index, _run_upgrade, _sql_text, classify_ops
 from .model import RecordedOp
 
 _OPERATION_STOPS = frozenset(
@@ -216,15 +216,6 @@ def _ordered_kinds(kinds: list[str]) -> tuple[str, ...]:
     return tuple(kind for kind in _KIND_ORDER if kind in wanted)
 
 
-def _created_tables(ops: list[Any]) -> set[str]:
-    tables: set[str] = set()
-    for op in ops:
-        args = getattr(op, "args", ())
-        if getattr(op, "name", "") == "create_table" and args and isinstance(args[0], str):
-            tables.add(_normalize_table_name(args[0]))
-    return tables
-
-
 def _kind_for_violation(
     violation: Any,
     sql_texts: list[str],
@@ -239,7 +230,7 @@ def _kind_for_violation(
         token = _find_contraction(sql)
         if token is not None:
             return _kind_for_token(token, sql_texts, ops)
-        blocking, _ = _raw_blocking_index(sql, _created_tables(ops))
+        blocking, _ = _raw_blocking_index(sql, _created_tables_for_ops(ops))
         if blocking:
             return _BLOCKING_INDEX
         # Annotation-only false positive: additive SQL the gate
