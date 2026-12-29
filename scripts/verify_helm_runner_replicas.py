@@ -77,7 +77,7 @@ _VALUES_IMAGE = "  image:"
 _VALUES_PULL_POLICY_NEVER = "    pullPolicy: Never"
 _VALUES_ENV = "  env:"
 
-# The Helm kind rehearsal proves runner replicas/capacity over a dedicated workspace
+# The Helm kind rehearsal exercises runner replicas/capacity over a dedicated workspace
 # bridge without a cluster egress mediator, so the runner workloads explicitly opt
 # out of mediated Docker egress (the fail-closed default would otherwise refuse
 # the proof workspace network).
