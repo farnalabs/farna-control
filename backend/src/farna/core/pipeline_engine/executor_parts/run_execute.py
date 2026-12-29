@@ -915,12 +915,9 @@ class RunExecuteMixin(_ExecutorHost):
         from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
         from farna.floor_components import FloorComponentAbsentError
 
-        if isinstance(exc, EnvironmentProfilePinMismatchError):
-            error_code = exc.error_code
-            retry_policy_eligible = False
-        elif isinstance(exc, FloorComponentAbsentError):
-            # FLOOR-04: an absent policy-floor component is a deterministic
-            # deployment fault — persist its named code and never retry.
+        if isinstance(exc, (EnvironmentProfilePinMismatchError, FloorComponentAbsentError)):
+            # FAR-3512/FLOOR-04: deterministic config or deployment refusals —
+            # persist the canonical code and never retry.
             error_code = exc.error_code
             retry_policy_eligible = False
         elif (bootstrap_code := _agent_bundle_error_code(exc)) is not None:
