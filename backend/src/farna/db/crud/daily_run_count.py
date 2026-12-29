@@ -155,19 +155,43 @@ _RESERVE_SCOPE_SQL = text(
     """INSERT INTO daily_budget_reservations
        (organisation_id, scope_key, run_date, reserved_usd)
        SELECT :organisation_id, :scope_key, :run_date, CAST(:amount AS numeric)
-       WHERE CAST(:amount AS numeric) <= CAST(:budget AS numeric)
+       WHERE CAST(:amount AS numeric) + COALESCE(
+           (SELECT SUM(ledger.total_spend_usd) FROM org_daily_run_counts AS ledger
+            WHERE ledger.organisation_id = :organisation_id
+              AND ledger.run_date = :run_date
+              AND ledger.team_id IS NULL), 0) <= CAST(:budget AS numeric)
        ON CONFLICT (organisation_id, scope_key, run_date)
        DO UPDATE SET reserved_usd = daily_budget_reservations.reserved_usd + CAST(:amount AS numeric)
-       WHERE daily_budget_reservations.reserved_usd + CAST(:amount AS numeric) <= CAST(:budget AS numeric)
+       WHERE daily_budget_reservations.reserved_usd + CAST(:amount AS numeric) + COALESCE(
+           (SELECT SUM(ledger.total_spend_usd) FROM org_daily_run_counts AS ledger
+            WHERE ledger.organisation_id = :organisation_id
+              AND ledger.run_date = :run_date
+              AND ledger.team_id IS NULL), 0) <= CAST(:budget AS numeric)
+       RETURNING reserved_usd"""
+)
+
+_RESERVE_TEAM_SCOPE_SQL = text(
+    """INSERT INTO daily_budget_reservations
+       (organisation_id, scope_key, run_date, reserved_usd)
+       SELECT :organisation_id, :scope_key, :run_date, CAST(:amount AS numeric)
+       WHERE CAST(:amount AS numeric) + COALESCE(
+           (SELECT SUM(ledger.total_spend_usd) FROM org_daily_run_counts AS ledger
+            WHERE ledger.organisation_id = :organisation_id
+              AND ledger.run_date = :run_date
+              AND ledger.team_id = :team_id), 0) <= CAST(:budget AS numeric)
+       ON CONFLICT (organisation_id, scope_key, run_date)
+       DO UPDATE SET reserved_usd = daily_budget_reservations.reserved_usd + CAST(:amount AS numeric)
+       WHERE daily_budget_reservations.reserved_usd + CAST(:amount AS numeric) + COALESCE(
+           (SELECT SUM(ledger.total_spend_usd) FROM org_daily_run_counts AS ledger
+            WHERE ledger.organisation_id = :organisation_id
+              AND ledger.run_date = :run_date
+              AND ledger.team_id = :team_id), 0) <= CAST(:budget AS numeric)
        RETURNING reserved_usd"""
 )
 
 _RELEASE_SCOPE_SQL = text(
     """UPDATE daily_budget_reservations
-       SET reserved_usd = CASE
-           WHEN reserved_usd > CAST(:amount AS numeric)
-           THEN reserved_usd - CAST(:amount AS numeric)
-           ELSE 0 END
+       SET reserved_usd = reserved_usd - CAST(:amount AS numeric)
        WHERE organisation_id = :organisation_id
          AND scope_key = :scope_key
          AND run_date = :run_date"""
@@ -323,21 +347,24 @@ async def _reserve_scope_or_raise(
     org_id: uuid.UUID,
     scope: str,
     scope_key: str,
-    run_date: date,
+    day_start: datetime,
+    team_id: uuid.UUID | None,
     limit_usd: Decimal,
-    spent_usd: Decimal,
     estimate_usd: Decimal,
     tolerance_usd: Decimal,
 ) -> None:
-    budget = limit_usd + tolerance_usd - spent_usd
+    run_date = day_start.date()
+    budget = limit_usd + tolerance_usd
     params: dict[str, Any] = {
         "organisation_id": _uuid_bind(dialect, org_id),
         "scope_key": scope_key,
         "run_date": _date_bind(dialect, run_date),
         "amount": _numeric_bind(dialect, estimate_usd),
         "budget": _numeric_bind(dialect, budget),
+        "team_id": _uuid_bind(dialect, team_id) if team_id is not None else None,
     }
-    result = await session.execute(_RESERVE_SCOPE_SQL, params)
+    statement = _RESERVE_TEAM_SCOPE_SQL if scope == BUDGET_SCOPE_TEAM else _RESERVE_SCOPE_SQL
+    result = await session.execute(statement, params)
     if result.first() is not None:
         return
     read_params = {
@@ -348,6 +375,12 @@ async def _reserve_scope_or_raise(
     reserved_row = await session.execute(_READ_SCOPE_SQL, read_params)
     reserved_raw = reserved_row.scalar_one_or_none()
     reserved_usd = _decimal_or_none(reserved_raw) or Decimal(0)
+    spent_usd = await sum_created_at_day_spend(
+        session,
+        org_id=org_id,
+        day_start=day_start,
+        team_id=team_id if scope == BUDGET_SCOPE_TEAM else None,
+    )
     raise BudgetReservationExceededError(
         scope=scope,
         limit_usd=limit_usd,
@@ -385,8 +418,6 @@ async def reserve_run_budget(
     run_date = day_start.date()
     estimate, tolerance = resolve_budget_reservation_config()
     dialect = _dialect_name(session)
-    org_spent = await sum_created_at_day_spend(session, org_id=org_id, day_start=day_start) if org_limit is not None else Decimal(0)
-    team_spent = await sum_created_at_day_spend(session, org_id=org_id, day_start=day_start, team_id=team_id) if team_limit is not None and team_id is not None else Decimal(0)
     async with session.begin_nested():
         scope_keys: list[str] = []
         if org_limit is not None:
@@ -396,9 +427,9 @@ async def reserve_run_budget(
                 org_id=org_id,
                 scope=BUDGET_SCOPE_ORGANISATION,
                 scope_key=BUDGET_SCOPE_ORGANISATION,
-                run_date=run_date,
+                day_start=day_start,
+                team_id=None,
                 limit_usd=org_limit,
-                spent_usd=org_spent,
                 estimate_usd=estimate,
                 tolerance_usd=tolerance,
             )
@@ -411,9 +442,9 @@ async def reserve_run_budget(
                 org_id=org_id,
                 scope=BUDGET_SCOPE_TEAM,
                 scope_key=team_key,
-                run_date=run_date,
+                day_start=day_start,
+                team_id=team_id,
                 limit_usd=team_limit,
-                spent_usd=team_spent,
                 estimate_usd=estimate,
                 tolerance_usd=tolerance,
             )
@@ -510,7 +541,9 @@ async def release_abandoned_budget_reservations(
             RunBudgetReservation.state == RESERVATION_STATE_ACTIVE,
             or_(Run.id.is_(None), Run.status.in_(sorted(TERMINAL_STATUSES))),
         )
+        .order_by(RunBudgetReservation.id)
         .limit(limit)
+        .with_for_update(of=RunBudgetReservation)
     )
     rows = list(result.scalars().all())
     return await _settle_reservation_rows(session, rows, actual_usd=None)

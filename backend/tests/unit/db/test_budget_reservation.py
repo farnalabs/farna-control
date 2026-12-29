@@ -11,7 +11,9 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import Table, func, select
+from sqlalchemy import Table, func, select, update
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.db.crud.daily_run_count import (
@@ -326,6 +328,27 @@ class TestBudgetReservationAdmission:
         assert excinfo.value.detail["spent_usd"] == "2.000000"
         assert excinfo.value.detail["reserved_usd"] == "1.000000"
 
+    async def test_org_reservation_guard_reads_current_spend_inside_the_statement(self, session: AsyncSession) -> None:
+        await _seed_org(session, daily_spend_limit=Decimal("3.00"))
+        await _seed_ledger_spend(session, Decimal("2.50"))
+
+        with patch("farna.db.crud.daily_run_count.sum_created_at_day_spend", new=AsyncMock(return_value=Decimal(0))), pytest.raises(BudgetReservationExceededError) as excinfo:
+            await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=uuid.uuid4(), now=_NOW)
+
+        assert excinfo.value.scope == "organisation"
+        assert not await _reservation_rows(session)
+
+    async def test_team_reservation_guard_reads_current_team_spend_inside_the_statement(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        await _seed_team(session, daily_spend_limit=Decimal("2.00"))
+        await _seed_ledger_spend(session, Decimal("1.50"), team_id=_TEAM)
+
+        with patch("farna.db.crud.daily_run_count.sum_created_at_day_spend", new=AsyncMock(return_value=Decimal(0))), pytest.raises(BudgetReservationExceededError) as excinfo:
+            await reserve_run_budget(session, org_id=_ORG, team_id=_TEAM, run_id=uuid.uuid4(), now=_NOW)
+
+        assert excinfo.value.scope == "team"
+        assert not await _reservation_rows(session)
+
     async def test_team_limit_enforces_team_scope_and_org_limit_absent_skips_org_scope(self, session: AsyncSession) -> None:
         await _seed_org(session)
         await _seed_team(session, daily_spend_limit=Decimal("1.00"))
@@ -427,6 +450,38 @@ class TestBudgetReconciliation:
         assert states[missing_run] == RESERVATION_STATE_RELEASED
         assert states[pending_run] == RESERVATION_STATE_ACTIVE
 
+    async def test_release_abandoned_locks_active_rows_for_update(self) -> None:
+        from farna.db.crud import daily_run_count as drc
+
+        empty_result = MagicMock()
+        empty_result.scalars.return_value.all.return_value = []
+        session = AsyncMock()
+        session.execute = AsyncMock(return_value=empty_result)
+
+        released = await drc.release_abandoned_budget_reservations(session)
+
+        assert released == 0
+        stmt = session.execute.await_args.args[0]
+        compiled = str(stmt.compile(dialect=postgresql.dialect()))
+        assert "FOR UPDATE OF run_budget_reservations" in compiled
+
+    async def test_settle_cannot_drive_reserved_counter_negative(self, session: AsyncSession) -> None:
+        await _seed_org(session, daily_spend_limit=Decimal("5.00"))
+        run_id = uuid.uuid4()
+        await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=run_id, now=_NOW)
+        await session.execute(
+            update(DailyBudgetReservation)
+            .where(
+                DailyBudgetReservation.organisation_id == _ORG,
+                DailyBudgetReservation.scope_key == BUDGET_SCOPE_ORGANISATION,
+                DailyBudgetReservation.run_date == _TODAY,
+            )
+            .values(reserved_usd=Decimal("0.500000"))
+        )
+
+        with pytest.raises(IntegrityError):
+            await settle_run_budget(session, run_id=run_id, actual_usd=Decimal("0.100000"))
+
     def test_error_detail_and_message_serialize_money(self) -> None:
         exc = _raise_error()
 
@@ -488,6 +543,13 @@ async def _create(session: AsyncSession) -> Run:
 
 
 class TestCreateRunBudgetGate:
+    @pytest.fixture(autouse=True)
+    def _freeze_budget_day(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "farna.db.crud.daily_run_count.budget_day_start",
+            lambda now=None: _NOW.replace(hour=0, minute=0, second=0, microsecond=0),
+        )
+
     async def test_create_run_reserves_and_refuses_the_second_run_over_the_limit(self, session: AsyncSession) -> None:
         await _seed_create_run_context(session, daily_spend_limit=Decimal("1.00"))
 

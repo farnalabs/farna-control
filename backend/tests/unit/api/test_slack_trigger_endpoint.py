@@ -704,6 +704,30 @@ def test_app_mention_budget_reservation_refused_records_event_then_returns_409(c
     assert "scope=organisation" in events[0].error_detail
 
 
+async def test_slack_budget_refusal_without_org_skips_recording_and_reraises() -> None:
+    from farna.api.routes.slack import _raise_slack_delivery_refusal
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+
+    exc = BudgetReservationHTTPError(
+        {
+            "error": "budget.reservation_exceeded",
+            "scope": "organisation",
+            "detail": "budget reservation exceeded: scope=organisation",
+        }
+    )
+    with patch("farna.api.routes.slack._record_refused_delivery", new=AsyncMock()) as record, pytest.raises(BudgetReservationHTTPError) as raised:
+        await _raise_slack_delivery_refusal(
+            exc,
+            trigger_id=uuid.uuid4(),
+            org_id=None,
+            raw_body=b"{}",
+            raw_payload={},
+        )
+
+    assert raised.value is exc
+    record.assert_not_awaited()
+
+
 def test_app_mention_archived_pipeline_returns_409(client: TestClient) -> None:
     """FAR-1528: an archived/soft-deleted pipeline refuses the delivery with
     409 at the create_run choke point - never a generic 500."""
