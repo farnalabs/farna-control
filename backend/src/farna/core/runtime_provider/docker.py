@@ -14,6 +14,7 @@ from typing import Any
 
 import aiodocker
 
+from farna.core.container_paths import CONTAINER_TMP
 from farna.core.egress_broker import assert_no_provider_credentials_in_container
 from farna.core.runtime_provider import (
     WORKSPACE_DIR_PREFIX,
@@ -43,7 +44,6 @@ from farna.core.runtime_provider.workspace_path_mapping import (
     rewrite_logical_references,
     select_logical_root,
 )
-from farna.core.sandbox_floor import _TMPFS_TMP
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_docker_host_workspace_path, validate_host_workspace_path
 
@@ -401,7 +401,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             "ReadonlyRootfs": True,
             "Tmpfs": {
                 _TMPFS_WORKDIR: workdir_tmpfs,
-                _TMPFS_TMP: _TMPFS_TMP_SIZE,
+                CONTAINER_TMP: _TMPFS_TMP_SIZE,
             },
             "CapDrop": list(_CAP_DROP),
             "SecurityOpt": list(_SECURITY_OPT),

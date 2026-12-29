@@ -29,8 +29,9 @@ six-property vocabulary, the per-run job container and enforcement sidecar
 specs, the policy bundle host-file check, start-time refusal of a violating
 spec, the launcher for the internal per-run network, job container and sidecar,
 and live inspection of Docker inspect snapshots plus in-container probe outputs.
-A missing property fails closed with the named `sandbox.floor_violation` error
-naming the missing property. The live base-cell proof in
+A missing property is reported as missing, and `assert_floor_met` fails closed
+with the named `sandbox.floor_violation` error naming the missing property. The
+live base-cell proof in
 `backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
 container and the enforcement sidecar on a live Docker engine and asserts each
 property in both containers, with a plain-container negative control. Its
@@ -68,7 +69,7 @@ about host compromise or escape. This infra-only surface has no UI route.
       property met, and proves mediated egress by blocking a target listener
       that a non-internal control container reaches
       <!-- behaviour: sandbox-floor-02 | tests: backend/tests/integration/test_sandbox_floor_base_cell.py::test_live_base_cell_floor_properties_hold_for_job_container_and_sidecar, backend/tests/unit/core/test_sandbox_floor.py::test_inspect_reports_every_property_met_for_both_containers, backend/tests/unit/core/test_sandbox_floor.py::test_parse_direct_egress_probe_output_distinguishes_blocked_allowed_and_probe_error -->
-- [x] A missing floor property fails inspection and raises the named
+- [x] A missing floor property fails inspection and `assert_floor_met` raises the named
       `sandbox.floor_violation` error naming that property: one negative case
       per property from mutated inspect snapshots and probe outputs, plus a live
       plain-container negative control that fails the live inspector and names

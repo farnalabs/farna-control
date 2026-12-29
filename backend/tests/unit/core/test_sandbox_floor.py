@@ -477,6 +477,13 @@ def test_inspect_fails_no_ambient_credentials_for_env_and_probe_leaks() -> None:
     _assert_fails_naming(_inspect(job_probes=replace(_probes(), proc1_environ_lines=())), "no_ambient_provider_credentials")
 
 
+def test_inspect_no_ambient_credentials_checks_config_env_when_process_env_shadows_key() -> None:
+    snapshot = _snapshot("job-1")
+    snapshot["Config"]["Env"] = ["SAFE_VAR=value", f"NEUTRAL_VAR={_SECRET}"]
+    probes = replace(_probes(), proc1_environ_lines=("SAFE_VAR=value", "NEUTRAL_VAR=clean"))
+    _assert_fails_naming(_inspect(job_snapshot=snapshot, job_probes=probes), "no_ambient_provider_credentials")
+
+
 def test_inspect_honours_a_spec_declared_forbidden_secret_without_a_caller_argument() -> None:
     snapshot = _snapshot("job-1")
     snapshot["Config"]["Env"] = ["SAFE_VAR=value", f"NEUTRAL_VAR={_SECRET}"]
@@ -632,6 +639,27 @@ def test_inspect_fails_restricted_mounts_for_extra_and_misconfigured_mounts() ->
     snapshot = _snapshot("job-1")
     del snapshot["HostConfig"]["Tmpfs"]
     assert _inspect(job_snapshot=snapshot).met is True
+
+
+def test_inspect_allows_tmpfs_mounts_at_the_fixed_destinations() -> None:
+    snapshot = _snapshot("job-1")
+    snapshot["Mounts"].extend(
+        [
+            {"Type": "tmpfs", "Source": "", "Destination": "/tmp", "Mode": "", "RW": True},
+            {"Type": "tmpfs", "Source": "", "Destination": "/home/user", "Mode": "", "RW": True},
+        ]
+    )
+    assert _inspect(job_snapshot=snapshot).met is True
+
+
+def test_inspect_fails_tmpfs_mounts_at_other_destinations() -> None:
+    snapshot = _snapshot("job-1")
+    snapshot["Mounts"].append({"Type": "tmpfs", "Source": "", "Destination": "/var/lib/data", "Mode": "", "RW": True})
+    _assert_fails_naming(_inspect(job_snapshot=snapshot), "restricted_mounts")
+
+    snapshot = _snapshot("job-1")
+    snapshot["Mounts"].append({"Type": "tmpfs", "Source": "", "Destination": None, "Mode": "", "RW": True})
+    _assert_fails_naming(_inspect(job_snapshot=snapshot), "restricted_mounts")
 
 
 def test_inspect_mountinfo_parser_ignores_malformed_lines() -> None:

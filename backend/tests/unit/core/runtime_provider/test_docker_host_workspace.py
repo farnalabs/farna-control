@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import farna.core.runtime_provider.docker as docker_module
-from farna.core import sandbox_floor
+from farna.core import container_paths, sandbox_floor
 from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 from farna.core.runtime_provider.docker import DockerRuntimeProvider
 from farna.core.runtime_provider.workspace_layout import (
@@ -47,8 +47,17 @@ def test_no_host_workspace_keeps_tmpfs_defaults_and_no_bind() -> None:
     assert config["Env"] == ["A=1"]
 
 
-def test_tmpfs_tmp_constant_is_shared_with_sandbox_floor() -> None:
-    assert docker_module._TMPFS_TMP is sandbox_floor._TMPFS_TMP
+def test_docker_tmpfs_mount_uses_shared_container_tmp_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert docker_module.CONTAINER_TMP is container_paths.CONTAINER_TMP
+    assert container_paths.CONTAINER_TMP in sandbox_floor.SANDBOX_FLOOR_TMPFS_DESTINATIONS
+    monkeypatch.setattr(docker_module, "CONTAINER_TMP", "/shared-tmp-test")
+    config = _base_config()
+    host_config = config["HostConfig"]
+    assert isinstance(host_config, dict)
+    tmpfs = host_config["Tmpfs"]
+    assert isinstance(tmpfs, dict)
+    assert "/shared-tmp-test" in tmpfs
+    assert "/tmp" not in tmpfs
 
 
 def test_host_workspace_is_the_only_rw_bind_mount(tmp_path: Path) -> None:

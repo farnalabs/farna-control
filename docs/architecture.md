@@ -1909,8 +1909,9 @@ network it started. Live inspection maps Docker inspect snapshots plus
 in-container probe outputs (`/proc/1/environ`, `/proc/self/mountinfo`, `id -u`,
 root and policy write probes, and a direct external egress attempt against a
 reachable target listener, with a missing probe tool reported as a probe error
-rather than a blocked connection) to met or missing per property, and a missing
-property raises the named `sandbox.floor_violation` error naming that property.
+rather than a blocked connection) to met or missing per property; a missing
+property is reported as missing, and `assert_floor_met` raises the named
+`sandbox.floor_violation` error naming that property.
 The live base-cell proof in
 `backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
 container and the enforcement sidecar on a live Docker engine and asserts each

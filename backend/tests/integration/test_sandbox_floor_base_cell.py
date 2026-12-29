@@ -40,6 +40,7 @@ from farna.core.sandbox_floor import (
     SANDBOX_FLOOR_POLICY_BUNDLE_PATH,
     SANDBOX_FLOOR_POLICY_BUNDLE_SHA256,
     SANDBOX_FLOOR_PROPERTIES,
+    SANDBOX_FLOOR_TMPFS_DESTINATIONS,
     ContainerFloorProbes,
     DirectEgressProbeOutcome,
     SandboxFloorReport,
@@ -381,12 +382,13 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
             assert list(job_snapshot["NetworkSettings"]["Networks"].keys()) == [network_name]
             assert list(sidecar_snapshot["NetworkSettings"]["Networks"].keys()) == [network_name]
 
-            assert len(job_snapshot["Mounts"]) == 1
-            assert len(sidecar_snapshot["Mounts"]) == 1
-            assert job_snapshot["Mounts"][0]["Destination"] == SANDBOX_FLOOR_POLICY_BUNDLE_PATH
-            assert job_snapshot["Mounts"][0]["RW"] is False
-            assert sidecar_snapshot["Mounts"][0]["Destination"] == SANDBOX_FLOOR_POLICY_BUNDLE_PATH
-            assert sidecar_snapshot["Mounts"][0]["RW"] is False
+            for snapshot in (job_snapshot, sidecar_snapshot):
+                host_mounts = [mount for mount in snapshot["Mounts"] if mount.get("Type") != "tmpfs"]
+                tmpfs_mounts = [mount for mount in snapshot["Mounts"] if mount.get("Type") == "tmpfs"]
+                assert len(host_mounts) == 1
+                assert host_mounts[0]["Destination"] == SANDBOX_FLOOR_POLICY_BUNDLE_PATH
+                assert host_mounts[0]["RW"] is False
+                assert {mount["Destination"] for mount in tmpfs_mounts} <= SANDBOX_FLOOR_TMPFS_DESTINATIONS
             assert "docker.sock" not in job_probes.mountinfo
             assert "docker.sock" not in sidecar_probes.mountinfo
 

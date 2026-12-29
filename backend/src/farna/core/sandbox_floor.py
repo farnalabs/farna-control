@@ -40,6 +40,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
+from farna.core.container_paths import CONTAINER_TMP
 from farna.core.egress_broker import inspect_container_for_provider_credentials
 from farna.policy_bundle_pin import CONTROL_PLANE_POLICY_BUNDLE_DIGEST
 
@@ -67,12 +68,11 @@ _FLOOR_LABEL_KEY: Final[str] = "farna.sandbox.floor"
 _ROLE_LABEL_KEY: Final[str] = "farna.sandbox.role"
 _FLOOR_LABEL_VALUE: Final[str] = "enforced"
 _DOCKER_SOCKET_FRAGMENT: Final[str] = "docker.sock"
-_TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_WORKDIR: Final[str] = "/home/user"
 #: The only tmpfs destinations a floor container may declare. The fixed
 #: workdirs are the container-side scratch space; any other tmpfs destination is
 #: a restricted-mounts violation.
-SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({_TMPFS_TMP, _TMPFS_WORKDIR})
+SANDBOX_FLOOR_TMPFS_DESTINATIONS: Final[frozenset[str]] = frozenset({CONTAINER_TMP, _TMPFS_WORKDIR})
 _EGRESS_ALLOWED_TOKEN: Final[str] = "EGRESS_ALLOWED"
 _EGRESS_BLOCKED_TOKEN: Final[str] = "EGRESS_BLOCKED"
 
@@ -197,7 +197,7 @@ class SandboxFloorSpec:
 
 def _default_tmpfs() -> dict[str, str]:
     return {
-        _TMPFS_TMP: "size=32m,mode=1777",
+        CONTAINER_TMP: "size=32m,mode=1777",
         _TMPFS_WORKDIR: "size=32m,mode=0700,uid=1001,gid=1001",
     }
 
@@ -739,11 +739,11 @@ def _inspect_no_ambient_credentials(
     proc_env = _parse_env_entries(list(probes.proc1_environ_lines))
     if not probes.proc1_environ_lines:
         return _result(role, SandboxFloorProperty.NO_AMBIENT_PROVIDER_CREDENTIALS, False, "process environment probe returned no data")
-    findings = inspect_container_for_provider_credentials(
-        environment={**config_env, **proc_env},
-        configuration={"Mounts": snapshot.get("Mounts")},
-        secret_values=secret_values,
-    )
+    configuration = {"Mounts": snapshot.get("Mounts")}
+    findings = [
+        *inspect_container_for_provider_credentials(environment=config_env, configuration=configuration, secret_values=secret_values),
+        *inspect_container_for_provider_credentials(environment=proc_env, configuration=configuration, secret_values=secret_values),
+    ]
     if findings:
         first = findings[0]
         return _result(
@@ -781,11 +781,25 @@ def _inspect_mediated_egress(
     return _result(role, SandboxFloorProperty.MEDIATED_EGRESS, True, "internal-only per-run network with blocked direct egress")
 
 
+def _snapshot_tmpfs_mount_violation(mounts: Sequence[Mapping[str, Any]]) -> str | None:
+    for mount in mounts:
+        if mount.get("Type") != "tmpfs":
+            continue
+        destination = mount.get("Destination")
+        if not isinstance(destination, str) or destination not in SANDBOX_FLOOR_TMPFS_DESTINATIONS:
+            return f"unexpected tmpfs mount destination {destination!r}"
+    return None
+
+
 def _inspect_restricted_mounts(role: str, spec: ContainerFloorSpec, snapshot: Mapping[str, Any], probes: ContainerFloorProbes) -> FloorPropertyResult:
     mounts = _snapshot_mounts(snapshot)
-    if len(mounts) != 1:
-        return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, f"expected one read-only policy bundle mount, found {len(mounts)}")
-    mount = mounts[0]
+    mount_tmpfs_violation = _snapshot_tmpfs_mount_violation(mounts)
+    if mount_tmpfs_violation is not None:
+        return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, mount_tmpfs_violation)
+    host_mounts = [candidate for candidate in mounts if candidate.get("Type") != "tmpfs"]
+    if len(host_mounts) != 1:
+        return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, f"expected one read-only policy bundle mount, found {len(host_mounts)}")
+    mount = host_mounts[0]
     if mount.get("Type") != "bind":
         return _result(role, SandboxFloorProperty.RESTRICTED_MOUNTS, False, "policy bundle mount is not a bind mount")
     if mount.get("Destination") != spec.policy_bundle_path:
