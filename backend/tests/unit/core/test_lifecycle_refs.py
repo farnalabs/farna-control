@@ -24,6 +24,7 @@ from farna.db.lifecycle_refs import (
     canonical_work_item_id,
     canonicalise_kind,
     canonicalise_ref,
+    normalise_ref_entry,
     validate_ref_entry,
 )
 
@@ -93,6 +94,18 @@ class TestCanonicaliseRef:
     def test_rejects_empty_ref(self) -> None:
         with pytest.raises(ValueError, match="ref must not be empty"):
             canonicalise_ref("github_issue", "   ")
+
+
+class TestNormaliseRefEntry:
+    def test_normalises_legacy_alias_into_new_dict(self) -> None:
+        entry = {"kind": "linear", "ref": "FAR-1", "source": "reported"}
+        result = normalise_ref_entry(entry)
+        assert result == {"kind": "linear", "ref": "FAR-1", "source": "agent"}
+        assert result is not entry
+
+    def test_unchanged_entry_is_returned_as_is(self) -> None:
+        entry = {"kind": "linear", "ref": "FAR-1", "source": "agent"}
+        assert normalise_ref_entry(entry) is entry
 
 
 class TestValidateRefEntry:

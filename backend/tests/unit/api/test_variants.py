@@ -324,6 +324,36 @@ class TestRunVariant:
             assert exc.value.status_code == 403
             mock_run.assert_not_called()
 
+    async def test_work_item_refs_cap_exceeded_returns_422_without_run(self) -> None:
+        from farna.db.crud.run import WorkItemRefsCapExceededError
+
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {"work_item_refs": [{"kind": "linear", "ref": "FAR-1"}] * 3}
+
+        with (
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch("farna.api.routes.variants.check_pipeline_run_quota", new_callable=AsyncMock, return_value=True),
+            patch(
+                "farna.api.routes.variants.run_variant_weighted",
+                new_callable=AsyncMock,
+                side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3),
+            ),
+        ):
+            mock_group = MagicMock()
+            mock_group.pipeline_id = uuid.uuid4()
+            mock_group.variants = [{"name": "control", "snapshot_id": str(uuid.uuid4()), "weight": 1.0}]
+            mock_get.return_value = mock_group
+            with pytest.raises(HTTPException) as exc:
+                await run_variant(group_id, body, mock_session, principal)
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == "Too many work_item_refs: supplied 3, the cap is 2"
+        mock_session.add.assert_not_called()
+
 
 @pytest.mark.asyncio
 class TestRunVariantBatch:
@@ -415,6 +445,32 @@ class TestRunVariantBatch:
                 await run_batch(group_id, body, mock_session, principal)
             assert exc.value.status_code == 429
             assert "variant_group_quota_exceeded" in exc.value.detail
+
+    async def test_work_item_refs_cap_exceeded_returns_422_without_run(self) -> None:
+        from farna.db.crud.run import WorkItemRefsCapExceededError
+
+        principal = make_mock_principal()
+        mock_session = make_session_mock()
+        group_id = uuid.uuid4()
+        body = MagicMock()
+        body.input_payload = {"work_item_refs": [{"kind": "linear", "ref": "FAR-1"}] * 3}
+
+        with (
+            patch("farna.api.routes.variants.get_variant_group", new_callable=AsyncMock) as mock_get,
+            patch("farna.api.routes.variants.validate_batch_ownership", new_callable=AsyncMock, return_value=True),
+            patch(
+                "farna.api.routes.variants.run_variant_batch",
+                new_callable=AsyncMock,
+                side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3),
+            ),
+        ):
+            mock_get.return_value = self._make_group()
+            with pytest.raises(HTTPException) as exc:
+                await run_batch(group_id, body, mock_session, principal)
+
+        assert exc.value.status_code == 422
+        assert exc.value.detail == "Too many work_item_refs: supplied 3, the cap is 2"
+        mock_session.add.assert_not_called()
 
     async def test_raises_404_when_group_not_found(self) -> None:
         principal = make_mock_principal()

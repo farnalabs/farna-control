@@ -50,6 +50,7 @@ def test_batch_sql_is_keyset_paginated_and_containment_prefiltered() -> None:
     module = _load_migration()
 
     runs_sql = module._RUNS_BATCH_SQL
+    assert "jsonb_array_length(work_item_refs) > 0" in runs_sql
     assert "work_item_refs @> CAST(:reported_entry AS jsonb)" in runs_sql
     assert "id > CAST(:after_id AS uuid)" in runs_sql
     assert "ORDER BY id" in runs_sql
@@ -194,6 +195,7 @@ CREATE TABLE public.runs (
     id uuid PRIMARY KEY,
     work_item_refs jsonb
 );
+CREATE INDEX ix_runs_work_item_refs_gin ON public.runs USING gin (work_item_refs) WHERE (jsonb_array_length(work_item_refs) > 0);
 CREATE TABLE public.journeys (
     id uuid PRIMARY KEY,
     provenance varchar(30) NOT NULL DEFAULT 'derived',

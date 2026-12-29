@@ -154,7 +154,11 @@ class WorkItemRefsCapExceededError(Exception):
     def __init__(self, *, limit: int, submitted: int) -> None:
         self.limit = limit
         self.submitted = submitted
-        super().__init__(f"work_item_refs supplied {submitted} entries, exceeding the cap of {limit}")
+        super().__init__(self.detail)
+
+    @property
+    def detail(self) -> str:
+        return f"Too many work_item_refs: supplied {self.submitted}, the cap is {self.limit}"
 
 
 # FAR-438 run-record idempotency-key persistence. The run record stores its STABLE
@@ -2898,16 +2902,6 @@ async def _resolve_run_creation_identity(
     before admission.
     """
     resolved_thread_id = thread_id if thread_id is not None else f"{org_id}:{run_id}"
-    run_number = await _allocate_run_number(session, org_id)
-    idempotency_key = run_idempotency_key(run_idempotency_ref(pipeline_id, run_number))
-    resolved_work_item_id = await _resolve_work_item_id(
-        session,
-        org_id=org_id,
-        run_id=run_id,
-        parent_run_id=parent_run_id,
-        explicit=work_item_id,
-    )
-
     assigned_source = assigned_source_for_trigger(trigger_type)
     wire_refs = _harvest_wire_refs(stored_payload)
     supplied_refs = work_item_refs if work_item_refs is not None else wire_refs
@@ -2918,6 +2912,15 @@ async def _resolve_run_creation_identity(
             cap = work_item_refs_cap()
             if caller_supplied > cap:
                 raise WorkItemRefsCapExceededError(limit=cap, submitted=caller_supplied)
+    run_number = await _allocate_run_number(session, org_id)
+    idempotency_key = run_idempotency_key(run_idempotency_ref(pipeline_id, run_number))
+    resolved_work_item_id = await _resolve_work_item_id(
+        session,
+        org_id=org_id,
+        run_id=run_id,
+        parent_run_id=parent_run_id,
+        explicit=work_item_id,
+    )
 
     # Re-stamp the canonical refs into the stored payload so they fold into
     # ``input_hash`` and survive coalesce identity. The wire carrier is

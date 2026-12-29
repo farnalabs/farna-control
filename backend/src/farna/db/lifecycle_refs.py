@@ -192,7 +192,7 @@ def normalise_ref_source(source: Any) -> Any:
 
 
 def normalise_ref_entry(entry: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of *entry* with its legacy ``source`` alias normalised."""
+    """Return *entry* with any legacy ``source`` alias normalised; an unchanged entry is returned as-is."""
     raw_source = entry.get("source")
     normalised = normalise_ref_source(raw_source)
     if normalised == raw_source:

@@ -15,13 +15,17 @@ Both rewrites run in bounded, keyset-paginated batches (id > :after_id, LIMIT
 :batch) on the alembic migration connection (``op.get_bind()``), never a side
 autocommit connection: a fresh install applies the whole chain in one
 transaction (so a second connection cannot see the tables) and rehearsal mode
-refuses side connections. The rewrite is idempotent (a rewritten row no longer
-matches the predicate) and the keyset cursor advances on the returned ids, so a
-second run selects nothing.
+refuses side connections. The batches therefore share that single transaction
+(row locks held for its duration, no mid-way resume), which fits a bounded
+legacy dataset; if the table is large, run the rewrite as an explicit one-off
+script instead. The rewrite is idempotent (a rewritten row no longer matches
+the predicate) and the keyset cursor advances on the returned ids, so a second
+run selects nothing.
 
-The ``runs`` pre-filter is a JSONB containment predicate
-(``work_item_refs @> '[{"source": "reported"}]'::jsonb``), which the existing
-partial GIN index ``ix_runs_work_item_refs_gin`` serves; no new index is added.
+The ``runs`` pre-filter pairs JSONB containment
+(``work_item_refs @> '[{"source": "reported"}]'::jsonb``) with the partial index
+predicate ``jsonb_array_length(work_item_refs) > 0``, so the existing partial
+GIN index ``ix_runs_work_item_refs_gin`` is eligible; no new index is added.
 ``journeys`` is a one-time scan with no recurring reader, so no index is added
 there either. ``runs.input_payload`` is not rewritten: read paths normalise the
 embedded carrier through ``validate_ref_entry``.
@@ -59,6 +63,7 @@ WITH batch AS (
     FROM public.runs
     WHERE id > CAST(:after_id AS uuid)
       AND work_item_refs IS NOT NULL
+      AND jsonb_array_length(work_item_refs) > 0
       AND work_item_refs @> CAST(:reported_entry AS jsonb)
     ORDER BY id
     LIMIT CAST(:batch AS integer)

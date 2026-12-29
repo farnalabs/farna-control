@@ -979,6 +979,23 @@ class TestManualNodeOutputSchemaErrorMapping:
         assert "node-123" in excinfo.value.detail
 
 
+class TestWorkItemRefsCapMapping:
+    async def test_chain_less_refusal_maps_to_422(self) -> None:
+        from farna.db.crud.run import WorkItemRefsCapExceededError
+
+        refusal = WorkItemRefsCapExceededError(limit=2, submitted=3)
+
+        @handle_db_errors("test.work_item_refs_cap")
+        async def fail() -> None:
+            raise refusal
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _run(fail())
+        assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert exc_info.value.detail == "Too many work_item_refs: supplied 3, the cap is 2"
+        assert str(refusal) == refusal.detail
+
+
 class TestEnvironmentProfileInUseErrorMapping:
     """A referenced environment-profile delete refusal maps to a generic 409."""
 

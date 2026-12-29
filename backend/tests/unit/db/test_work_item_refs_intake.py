@@ -28,7 +28,7 @@ import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import Table, select
@@ -232,11 +232,13 @@ class TestCallerAdmissionCap:
         ]
         with (
             patch("farna.db.crud.run.work_item_refs_cap", lambda: 2),
+            patch("farna.db.crud.run._allocate_run_number", new_callable=AsyncMock) as allocate,
             pytest.raises(WorkItemRefsCapExceededError) as excinfo,
         ):
             await _create(session, trigger_type="manual", work_item_refs=refs)
         assert excinfo.value.limit == 2
         assert excinfo.value.submitted == 3
+        allocate.assert_not_awaited()
         rows = (await session.execute(select(Run))).scalars().all()
         assert not rows
 

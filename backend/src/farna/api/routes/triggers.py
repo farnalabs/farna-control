@@ -30,7 +30,7 @@ from farna.api.constants import (
     MSG_PIPELINE_NOT_FOUND,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, work_item_refs_cap_http
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     deny_break_glass_mint,
@@ -95,7 +95,7 @@ from farna.core.trigger_validation import require_snapshot_pin, validate_ongoing
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
-from farna.db.crud.run import create_run
+from farna.db.crud.run import WorkItemRefsCapExceededError, create_run
 from farna.db.crud.team_scope import account_team_scope_clause, team_scope_clause
 from farna.db.crud.trigger import apply_trigger_event_cursor
 from farna.db.models.organisation import Organisation
@@ -1900,17 +1900,20 @@ async def _record_manual_test_run(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create pipeline snapshot for test trigger",
         )
-    run = await create_run(
-        session,
-        org_id=principal.organisation_id,
-        pipeline_id=trigger.pipeline_id,
-        snapshot_id=snapshot.id,
-        trigger_type="manual",
-        input_payload=payload,
-        account_id=principal.account_id,
-        trigger_id=trigger.id,
-        connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
-    )
+    try:
+        run = await create_run(
+            session,
+            org_id=principal.organisation_id,
+            pipeline_id=trigger.pipeline_id,
+            snapshot_id=snapshot.id,
+            trigger_type="manual",
+            input_payload=payload,
+            account_id=principal.account_id,
+            trigger_id=trigger.id,
+            connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
+        )
+    except WorkItemRefsCapExceededError as exc:
+        raise work_item_refs_cap_http(exc) from exc
     event.run_id = run.id
     return str(run.id)
 

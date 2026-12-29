@@ -33,7 +33,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.api.db_error_handling import mint_refusal_http
+from farna.api.db_error_handling import mint_refusal_http, work_item_refs_cap_http
 from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.api.team_scope import enforce_principal_team_scope, evaluate_team_gate
 from farna.auth.jwt import TenantPrincipal
@@ -61,13 +61,6 @@ class ManualRunCommand:
     pipeline_id: uuid.UUID
     input_payload: dict[str, Any]
     work_item_refs: list[dict[str, Any]] | None = None
-
-
-def _work_item_refs_cap_http(exc: WorkItemRefsCapExceededError) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        detail=f"Too many work_item_refs: supplied {exc.submitted}, the cap is {exc.limit}",
-    )
 
 
 def _find_entry_candidates(graph_json: dict[str, Any]) -> list[dict[str, Any]]:
@@ -220,7 +213,7 @@ async def create_manual_run(
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from exc
     except WorkItemRefsCapExceededError as exc:
-        raise _work_item_refs_cap_http(exc) from exc
+        raise work_item_refs_cap_http(exc) from exc
     # Attach the already-loaded pipeline so _build_run_response can read
     # run.pipeline.name without a lazy load. Otherwise the relationship is
     # lazy-loaded after the transaction has committed, which raises
@@ -338,7 +331,7 @@ async def create_rerun_run(
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from exc
     except WorkItemRefsCapExceededError as exc:
-        raise _work_item_refs_cap_http(exc) from exc
+        raise work_item_refs_cap_http(exc) from exc
     # Attach the already-loaded pipeline so _build_run_response can read
     # run.pipeline.name without a lazy load (same autobegin rationale as the
     # manual trigger path).

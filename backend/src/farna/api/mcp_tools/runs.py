@@ -314,7 +314,7 @@ async def _trigger_pipeline_impl(
         _log.info("trigger_pipeline work_item_refs_cap_exceeded pipeline=%s limit=%s submitted=%s", pipeline_id, exc.limit, exc.submitted)
         return {
             "error": "work_item_refs_cap_exceeded",
-            "detail": f"Too many work_item_refs: supplied {exc.submitted}, the cap is {exc.limit}",
+            "detail": exc.detail,
             "limit": exc.limit,
             "submitted": exc.submitted,
         }
