@@ -605,6 +605,10 @@ def _parse_source(payload: Mapping[str, Any], *, default_ref: str = "main") -> C
     except BranchSafetyError as exc:
         raise FindFixInputError(str(exc)) from exc
     subfolder = _optional_text(payload, "subfolder")
+    if subfolder is not None:
+        subfolder = subfolder.strip()
+        if not is_repo_relative_path(subfolder):
+            raise FindFixInputError("subfolder must be a repository-relative path")
     try:
         return CodeSource(
             provider=provider,
@@ -1653,6 +1657,41 @@ def _publish_failure_result(
     )
 
 
+async def _recover_branch_push(
+    adapter: Any,
+    *,
+    request: FindFixInput,
+    branch: str,
+    changes: Sequence[FileChange],
+    branch_record: OperationRecord | None,
+    commit_sha: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+    remote_branch: Mapping[str, Any] | None,
+) -> tuple[bool, str, tuple[OperationRecord, ...], str] | None:
+    if branch_record is not None:
+        if any(change.content for change in changes):
+            remote_matches = remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request)
+            if not remote_matches:
+                trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
+                return False, "recorded_branch_mismatch", tuple(records), branch_record.identifier or commit_sha
+        trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
+        recorded_sha = branch_record.identifier or commit_sha
+        remote_sha = str((remote_branch or {}).get("commit_sha") or recorded_sha)
+        records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
+        observed["commit_sha"] = remote_sha
+        return True, "", tuple(records), remote_sha
+    if remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request):
+        trail.add(AuditEventType.RECOVERY, {"recovery_action": "existing_branch_matches_change", "branch": branch})
+        remote_sha = str(remote_branch.get("commit_sha") or commit_sha)
+        records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
+        observed["commit_sha"] = remote_sha
+        return True, "", tuple(records), remote_sha
+    return None
+
+
 async def _ensure_branch_pushed(
     adapter: Any,
     *,
@@ -1670,18 +1709,21 @@ async def _ensure_branch_pushed(
     try:
         remote_branch = await _find_existing_branch(adapter, branch=branch, request=request)
         observed["existing_branch"] = remote_branch is not None
-        remote_matches = remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request)
-        if remote_matches and remote_branch is not None:
-            recovery_action = "branch_push_already_recorded" if branch_record is not None else "existing_branch_matches_change"
-            trail.add(AuditEventType.RECOVERY, {"recovery_action": recovery_action, "branch": branch})
-            recorded_sha = branch_record.identifier if branch_record is not None else None
-            remote_sha = str(remote_branch.get("commit_sha") or recorded_sha or commit_sha)
-            records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
-            observed["commit_sha"] = remote_sha
-            return True, "", tuple(records), remote_sha
-        if branch_record is not None:
-            trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
-            return False, "recorded_branch_mismatch", tuple(records), branch_record.identifier or commit_sha
+        recovered = await _recover_branch_push(
+            adapter,
+            request=request,
+            branch=branch,
+            changes=changes,
+            branch_record=branch_record,
+            commit_sha=commit_sha,
+            keys=keys,
+            records=records,
+            observed=observed,
+            trail=trail,
+            remote_branch=remote_branch,
+        )
+        if recovered is not None:
+            return recovered
         if remote_branch is None:
             await adapter.create_branch(
                 branch,
@@ -2730,7 +2772,7 @@ async def execute_find_and_fix_job(
         observed["model_usage"] = budget.agent_usage_snapshot()
         if budget.exceeded():
             return _budget_failure(context.input_sha256)
-        proposal = validate_find_fix_proposal(raw_proposal)
+        proposal = raw_proposal if isinstance(raw_proposal, FindFixProposal) else validate_find_fix_proposal(raw_proposal)
         agent_reported = _agent_report(proposal)
         if not proposal.found:
             return _no_defect_outcome(

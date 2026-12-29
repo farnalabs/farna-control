@@ -3719,7 +3719,7 @@ def test_snapshot_ignored_file_covers_directory_and_large_file(tmp_path: Path) -
     large.write_bytes(b"x" * (1024 * 1024 + 10))
     digest = sandbox._snapshot_ignored_file(large)
     assert digest is not None
-    assert digest.startswith("large:")
+    assert digest.startswith("1048586:")
 
 
 def test_run_git_bounded_kills_truncating_live_process(tmp_path: Path) -> None:

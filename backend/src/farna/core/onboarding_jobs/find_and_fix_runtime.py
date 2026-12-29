@@ -45,11 +45,14 @@ from farna.core.onboarding_jobs.find_and_fix import (
     STATUS_PR_OPENED,
     CommandObservation,
     CommitObservation,
+    DefectReport,
+    FileChange,
     FindFixContext,
     FindFixError,
     FindFixInput,
     FindFixInputError,
     FindFixOutcome,
+    FindFixProposal,
     FindFixValidationError,
     execute_find_and_fix_job,
     is_generated_artifact,
@@ -79,6 +82,7 @@ _INPUT_SCHEMA_FIELDS = frozenset(FIND_FIX_INPUT_SCHEMA["properties"]) | {"run_id
 _CODE_SANDBOX_VIOLATION = "find_fix.sandbox_violation"
 _CODE_GIT_FAILED = "find_fix.git_failed"
 _CODE_INVALID_BRANCH = "find_fix.invalid_branch"
+_CODE_VALIDATION_FAILED = "find_fix.validation_failed"
 _CODE_GIT_TIMEOUT = "find_fix.git_timeout"
 _CODE_PREPARE_FAILED = "find_fix.prepare_failed"
 _CODE_COMMIT_FAILED = "find_fix.commit_failed"
@@ -95,7 +99,6 @@ _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_GIT_CONFIG_BYTES = 1024 * 1024
 _MAX_METADATA_PATHS = 10000
 _MAX_METADATA_FILE_BYTES = 64 * 1024 * 1024
-_MAX_IGNORED_HASH_BYTES = 1024 * 1024
 _MAX_COMMAND_OUTPUT_BYTES = 4096
 _SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".cache"})
 _SOURCE_PRUNED_DIRS = _SNAPSHOT_PRUNED_DIRS | frozenset({"dist", "build", "coverage", "htmlcov"})
@@ -216,7 +219,10 @@ class _LocalCodeSourceAdapter:
         cursor: str | None = None,
     ) -> CodeSourceList:
         del repository, owner, cursor
-        return await asyncio.to_thread(self._list_files_sync, subfolder, limit, ref)
+        try:
+            return await asyncio.to_thread(self._list_files_sync, subfolder, limit, ref)
+        except WorkspacePathValidationError as exc:
+            raise FindFixError(f"workspace subfolder is invalid: {exc.code}", error_code=_CODE_VALIDATION_FAILED) from exc
 
     def _list_ref_files(self, ref: str, subfolder_rel: str, limit: int) -> CodeSourceList:
         try:
@@ -287,7 +293,7 @@ class _LocalCodeSourceAdapter:
 
     def _read_file_sync(self, path: str, ref: str | None = None) -> dict[str, Any]:
         if not is_repo_relative_path(path):
-            raise FindFixError("path must be repository-relative", error_code="find_fix.validation_failed")
+            raise FindFixError("path must be repository-relative", error_code=_CODE_VALIDATION_FAILED)
         if ref is not None:
             try:
                 assert_valid_ref_name(ref)
@@ -303,7 +309,7 @@ class _LocalCodeSourceAdapter:
             if timed_out:
                 raise FindFixError("timed out reading a file at the selected ref", error_code=_CODE_GIT_TIMEOUT)
             if returncode != 0 and not truncated:
-                raise FindFixError(f"file is not present at the selected ref: {path}", error_code="find_fix.validation_failed")
+                raise FindFixError(f"file is not present at the selected ref: {path}", error_code=_CODE_VALIDATION_FAILED)
             return {"path": path, "content": stdout.decode("utf-8", errors="replace")}
         target = validate_path_within_root(self._root / path, self._root)
         with target.open("rb") as handle:
@@ -484,6 +490,8 @@ class _LocalGitSandbox:
             return "unreadable"
 
     def _bounded_tree_files(self, root_dir: Path, paths: list[Path], *, counter: list[int]) -> None:
+        if root_dir.is_symlink():
+            raise FindFixError(f"git metadata path must not be a symbolic link: {root_dir}", error_code=_CODE_SANDBOX_VIOLATION)
         for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
             current = Path(dirpath)
             kept: list[str] = []
@@ -504,28 +512,26 @@ class _LocalGitSandbox:
                 paths.append(path)
 
     def _snapshot_ignored_file(self, path: Path) -> str | None:
-        if path.is_symlink():
-            return f"symlink:{path.readlink()}"
         try:
+            if path.is_symlink():
+                return f"symlink:{path.readlink()}"
             if not path.is_file():
                 return None
-            stat_result = path.stat()
-            if stat_result.st_size <= _MAX_IGNORED_HASH_BYTES:
-                return self._snapshot_file(path)
+            digest = hashlib.sha256()
+            size = 0
             with path.open("rb") as handle:
-                head = handle.read(65536)
-                handle.seek(max(0, stat_result.st_size - 65536))
-                tail = handle.read(65536)
-            return f"large:{stat_result.st_size}:{hashlib.sha256(head + tail).hexdigest()}"
-        except FindFixError:
-            raise
+                while chunk := handle.read(65536):
+                    size += len(chunk)
+                    digest.update(chunk)
+            return f"{size}:{digest.hexdigest()}"
         except OSError:
             return "unreadable"
 
     def _ignored_workspace_snapshot(self) -> dict[str, str | None]:
         if self._git_dir() is None:
             return {}
-        args = ["git", "-c", _GIT_QUOTEPATH_OFF, _GIT_LS_FILES, "--others", "--ignored", "--exclude-standard", "-z"]
+        excludes = [f":(exclude,glob)**/{name}/**" for name in sorted(_IGNORED_PRUNED_DIRS)]
+        args = ["git", "-c", _GIT_QUOTEPATH_OFF, _GIT_LS_FILES, "--others", "--ignored", "--exclude-standard", "-z", "--", ".", *excludes]
         returncode, stdout, _stderr, truncated, timed_out = _run_git_bounded(
             args,
             root=self._root,
@@ -552,34 +558,44 @@ class _LocalGitSandbox:
             snapshot[f"ignored:{raw}"] = self._snapshot_ignored_file(self._root / raw)
         return snapshot
 
+    def _git_metadata_root_paths(self, git_dir: Path, paths: list[Path], counter: list[int]) -> None:
+        self._git_common_dir(git_dir)
+        for name in ("info", "hooks", "refs", "objects", "logs"):
+            subdir = git_dir / name
+            if subdir.is_symlink():
+                raise FindFixError(f"git metadata path must not be a symbolic link: {subdir}", error_code=_CODE_SANDBOX_VIOLATION)
+        paths.extend(self._git_config_paths(git_dir))
+        paths.extend(
+            [
+                git_dir / "info" / "attributes",
+                git_dir / "info" / "exclude",
+                git_dir / "info" / "grafts",
+                git_dir / "info" / "sparse-checkout",
+                git_dir / "index",
+                git_dir / "HEAD",
+                git_dir / "MERGE_HEAD",
+                git_dir / "ORIG_HEAD",
+                git_dir / "COMMIT_EDITMSG",
+                git_dir / "packed-refs",
+                git_dir / "commondir",
+                git_dir / "gitdir",
+                git_dir / "objects",
+                git_dir / "logs",
+            ]
+        )
+        hooks_dir = git_dir / "hooks"
+        if hooks_dir.is_dir():
+            self._bounded_tree_files(hooks_dir, paths, counter=counter)
+        refs_dir = git_dir / "refs"
+        if refs_dir.is_dir():
+            self._bounded_tree_files(refs_dir, paths, counter=counter)
+
     def _git_metadata_snapshot(self) -> dict[str, str | None]:
         paths: list[Path] = [self._root / ".git", self._root / _GITATTRIBUTES]
         counter = [0]
         git_dir = self._git_dir()
         if git_dir is not None:
-            common_dir = self._git_common_dir(git_dir)
-            paths.extend(self._git_config_paths(git_dir))
-            paths.extend(directory / "info" / "attributes" for directory in (git_dir, common_dir))
-            for directory in (git_dir, common_dir):
-                paths.extend(
-                    [
-                        directory / "index",
-                        directory / "info" / "exclude",
-                        directory / "info" / "grafts",
-                        directory / "info" / "sparse-checkout",
-                        directory / "HEAD",
-                        directory / "MERGE_HEAD",
-                        directory / "packed-refs",
-                        directory / "commondir",
-                        directory / "gitdir",
-                    ]
-                )
-                hooks_dir = directory / "hooks"
-                if hooks_dir.is_dir():
-                    self._bounded_tree_files(hooks_dir, paths, counter=counter)
-                refs_dir = directory / "refs"
-                if refs_dir.is_dir():
-                    self._bounded_tree_files(refs_dir, paths, counter=counter)
+            self._git_metadata_root_paths(git_dir, paths, counter)
         for dirpath, dirnames, filenames in os.walk(self._root, followlinks=False):
             kept: list[str] = []
             for name in sorted(dirnames):
@@ -1328,7 +1344,15 @@ def _merge_replay_observed(current: Mapping[str, Any], stored: Mapping[str, Any]
         return dict(current)
     merged = dict(current)
     merged.update({key: value for key, value in stored.items() if key != "failure_code"})
-    for key in ("branch", "commit_sha", "pull_request", "existing_branch", "provider", "target", "base_branch"):
+    stored_pr = stored.get("pull_request")
+    current_pr = current.get("pull_request")
+    if isinstance(stored_pr, Mapping) and isinstance(current_pr, Mapping):
+        merged_pr = dict(stored_pr)
+        for key, value in current_pr.items():
+            if value is not None or key not in merged_pr:
+                merged_pr[key] = value
+        merged["pull_request"] = merged_pr
+    for key in ("branch", "commit_sha", "existing_branch", "provider", "target", "base_branch"):
         value = current.get(key)
         if value not in (None, [], {}):
             merged[key] = value
@@ -1353,6 +1377,31 @@ def _stored_changed_files(stored: StoredFindFixOutcome) -> tuple[str, ...] | Non
     if not isinstance(raw_paths, Sequence) or isinstance(raw_paths, (str, bytes)):
         return None
     return tuple(str(path) for path in raw_paths if isinstance(path, str))
+
+
+def _proposal_from_stored_outcome(stored: StoredFindFixOutcome) -> FindFixProposal | None:
+    paths = _stored_changed_files(stored)
+    if not paths:
+        return None
+    valid_paths = tuple(path for path in paths if is_repo_relative_path(path))
+    if not valid_paths:
+        return None
+    claims = stored.agent_reported
+    summary = claims.get("summary") or "Find and fix a bug"
+    defect_summary = claims.get("defect")
+    defect = DefectReport(summary=defect_summary) if isinstance(defect_summary, str) and defect_summary else None
+    extras = {key[len("reported_") :]: value for key, value in claims.items() if key.startswith("reported_") and len(key) > len("reported_")}
+    changes = tuple(FileChange(path=path, content="") for path in valid_paths)
+    return FindFixProposal(
+        found=True,
+        summary=summary,
+        defect=defect,
+        test_command="pytest -q",
+        test_files=(),
+        checks=(),
+        changes=changes,
+        agent_reported=extras,
+    )
 
 
 def _with_stored_outcome_evidence(outcome: FindFixOutcome, stored: StoredFindFixOutcome, *, branch_retry: bool = False) -> FindFixOutcome:
@@ -1446,14 +1495,22 @@ async def run_find_and_fix_onboarding_job(
         pipeline_owner_team_id=pipeline_owner_team_id,
     )
     sandbox = await resolve_find_fix_sandbox(request, org_id=org_id, session_factory=session_factory)
-    run_agent = await resolve_find_fix_agent(
-        request,
-        org_id=org_id,
-        session_factory=session_factory,
-        model_backend_hub=model_backend_hub,
-        graph_json=graph_json,
-        pipeline_owner_team_id=pipeline_owner_team_id,
-    )
+    stored_proposal = _proposal_from_stored_outcome(stored_outcome) if branch_retry else None
+    if stored_proposal is not None:
+
+        async def _stored_agent(_context: FindFixContext) -> FindFixProposal:
+            return stored_proposal
+
+        run_agent: Callable[[FindFixContext], Any] = _stored_agent
+    else:
+        run_agent = await resolve_find_fix_agent(
+            request,
+            org_id=org_id,
+            session_factory=session_factory,
+            model_backend_hub=model_backend_hub,
+            graph_json=graph_json,
+            pipeline_owner_team_id=pipeline_owner_team_id,
+        )
     outcome = await execute_find_and_fix_job(
         adapter,
         sandbox,

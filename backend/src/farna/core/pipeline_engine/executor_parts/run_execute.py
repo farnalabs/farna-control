@@ -118,6 +118,18 @@ def _agent_bundle_error_code(exc: BaseException) -> str | None:
     return None
 
 
+def _apply_attached_outcome(
+    node_id: str | None,
+    attached: Any,
+    completed_node_outputs: dict[str, Any],
+    current_usage: dict[str, dict[str, int]] | None,
+) -> dict[str, dict[str, int]] | None:
+    if attached is None:
+        return current_usage
+    recorded = _record_onboarding_outcome(node_id, attached, completed_node_outputs)
+    return recorded if recorded is not None else current_usage
+
+
 def _record_onboarding_outcome(node_id: str | None, outcome: Any, completed_node_outputs: dict[str, Any]) -> dict[str, dict[str, int]] | None:
     if node_id is None:
         return None
@@ -1558,11 +1570,8 @@ class RunExecuteMixin(_ExecutorHost):
                 error_detail = outcome.summary
         except Exception as exc:
             error_code, error_detail, attached = _classify_onboarding_exception(exc, run_id=run_id)
-            if attached is not None:
-                recorded_usage = _record_onboarding_outcome(node_id, attached, completed_node_outputs)
-                if recorded_usage is not None:
-                    node_token_usage = recorded_usage
-                outcome_for_checks = attached
+            node_token_usage = _apply_attached_outcome(node_id, attached, completed_node_outputs, node_token_usage)
+            outcome_for_checks = attached
             final_status = "failed"
         if outcome_for_checks is not None and _checks_for_node(check_defs_by_node, node_id):
             try:
@@ -1589,6 +1598,10 @@ class RunExecuteMixin(_ExecutorHost):
                 final_status = "check_failed"
                 error_code = "check.blocked"
                 error_detail = detail
+            except Exception as exc:
+                error_code, error_detail, attached = _classify_onboarding_exception(exc, run_id=run_id)
+                node_token_usage = _apply_attached_outcome(node_id, attached, completed_node_outputs, node_token_usage)
+                final_status = "failed"
         await _complete_onboarding_node(node_completed, started=node_lifecycle_started, node_id=node_id)
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
