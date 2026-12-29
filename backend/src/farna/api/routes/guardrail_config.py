@@ -58,6 +58,7 @@ from farna.core.guardrails.config import (
     hash_config_set,
     load_config_set,
     mask_config_set,
+    pin_autonomy_policy,
     utc_now_iso,
 )
 from farna.core.guardrails.materialise import upsert_org_guardrail_rows
@@ -804,7 +805,7 @@ async def get_guardrail_drift(
         definitions = await _load_guardrail_definitions(session, principal.organisation_id)
         try:
             drifted = check_guardrail_drift(definitions, pin)
-            current_hash = hash_config_set(build_config_set_from_definitions(definitions))
+            current_hash = hash_config_set(build_config_set_from_definitions(definitions, autonomy_policy=pin_autonomy_policy(pin)))
         except GuardrailConfigError as exc:
             # Same fail-closed guarantee as GET /config: a legacy org-level
             # name the config id pattern rejects must surface a clear 422, not
@@ -853,7 +854,7 @@ async def post_guardrail_drift_check(
         definitions = await _load_guardrail_definitions(session, principal.organisation_id)
         try:
             drifted = check_guardrail_drift(definitions, pin)
-            current_hash = hash_config_set(build_config_set_from_definitions(definitions))
+            current_hash = hash_config_set(build_config_set_from_definitions(definitions, autonomy_policy=pin_autonomy_policy(pin)))
         except GuardrailConfigError as exc:
             # Same fail-closed guarantee as GET /config: a legacy org-level
             # name the config id pattern rejects must surface a clear 422, not

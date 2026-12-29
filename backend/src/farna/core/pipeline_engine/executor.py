@@ -425,6 +425,7 @@ __all__ = [
     "_try_agent_failure_elevation",
     "compute_retry_aware_topology_hash",
     "org_sandbox_capacity_free",
+    "run_autonomy_shadow_evaluation",
 ]
 
 # Backward-compatible re-exports of the retry-policy symbols extracted into
@@ -464,6 +465,28 @@ _TERMINAL_STATUS_EVENTS: dict[str, str] = {
     "stalled": EVENT_RUN_STALLED,
     "budget_exceeded": EVENT_BUDGET_EXCEEDED,
 }
+
+
+async def run_autonomy_shadow_evaluation(
+    session_factory: Any,
+    *,
+    org_id: Any,
+    pipeline_id: Any,
+    now: Any = None,
+) -> Any:
+    """Lazy bridge to the shadow autonomy signal evaluator (ADR 062 S2).
+
+    Defined as a thin lazy importer rather than a top-level import: the
+    evaluator module imports ``core.analytics.guardrails`` which pulls in the
+    ``pipeline_engine`` package while this module is still initialising, so a
+    top-level import would cycle. The finalization tail resolves this name via
+    ``_ref`` so a test patch on ``executor.run_autonomy_shadow_evaluation``
+    intercepts it.
+    """
+    from farna.core.run_context.autonomy_signals import run_autonomy_shadow_evaluation as _evaluate
+
+    return await _evaluate(session_factory, org_id=org_id, pipeline_id=pipeline_id, now=now)
+
 
 # --- Bounded whole-transaction finalisation retry (money-correctness) ---
 # A deadlock (40P01) or the bounded lock_timeout expiry (55P03) taken at the

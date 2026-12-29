@@ -93,6 +93,52 @@ class RedactionRule(BaseModel):
     mode: FieldRedactionMode = FieldRedactionMode.TRANSFORM
 
 
+class AutonomyPolicyThresholds(BaseModel):
+    """Per-signal rule thresholds (ADR 062 §4-§5).
+
+    Every threshold is a ratio in ``[0, 1]``. The demotion signals trip at
+    ``value >= threshold``; the promotion-eligibility signal (human rejection
+    rate on fired gates) is eligible at ``value <= threshold``.
+    """
+
+    persistent_violation_rate: float = Field(default=0.10, ge=0.0, le=1.0)
+    evasion_drift_margin: float = Field(default=0.05, ge=0.0, le=1.0)
+    escape_rate: float = Field(default=0.05, ge=0.0, le=1.0)
+    human_rejection_rate: float = Field(default=0.20, ge=0.0, le=1.0)
+
+
+class AutonomySampleMinimums(BaseModel):
+    """Minimum sample size per signal (below it the rule is a no-op).
+
+    ADR 062 S2: a rule that has not seen enough evidence does nothing and the
+    evaluator reports the ``insufficient_evidence`` decision explicitly.
+    """
+
+    persistent_violation_corrections: int = Field(default=20, ge=1)
+    evasion_guarded_runs: int = Field(default=20, ge=1)
+    escape_bypassed_runs: int = Field(default=10, ge=1)
+    fired_gate_decisions: int = Field(default=10, ge=1)
+
+
+class AutonomyPolicy(BaseModel):
+    """Evidence-driven autonomy gating policy (ADR 062 §4-§5).
+
+    Lives in the PR-gated guardrail config-as-code set (propose -> diff -> apply,
+    hashed, snapshot-pinned). The windows, thresholds, sample minimums,
+    cooldown and hysteresis count the evaluator reads. ``cooldown_days`` and
+    ``hysteresis_clean_gates`` are recorded in the evidence snapshot and are
+    enforced by the later S3/S4 slices; S2 is shadow-mode only and changes no
+    autonomy state.
+    """
+
+    rolling_window_days: int = Field(default=30, ge=1)
+    baseline_window_days: int = Field(default=30, ge=1)
+    thresholds: AutonomyPolicyThresholds = Field(default_factory=AutonomyPolicyThresholds)
+    sample_minimums: AutonomySampleMinimums = Field(default_factory=AutonomySampleMinimums)
+    cooldown_days: int = Field(default=14, ge=0)
+    hysteresis_clean_gates: int = Field(default=10, ge=0)
+
+
 class GuardrailConfigItem(BaseModel):
     """One guardrail as code — the full DTO the engine's rows are built from.
 
@@ -127,6 +173,11 @@ class GuardrailConfigSet(BaseModel):
     guardrails: list[GuardrailConfigItem] = Field(default_factory=list)
     max_guardrails_per_node: int = Field(default=DEFAULT_MAX_GUARDRAILS_PER_NODE, ge=0)
     guardrail_timeout_seconds: float = Field(default=DEFAULT_GUARDRAIL_TIMEOUT_SECONDS, gt=0)
+    # ADR 062 S2: evidence-driven autonomy gating policy. The default
+    # policy is omitted from the canonical hash (backward-compatible with
+    # pre-S2 applied pins, whose snapshots carry no autonomy_policy block); a
+    # non-default policy is included so propose/diff/apply sees the change.
+    autonomy_policy: AutonomyPolicy = Field(default_factory=AutonomyPolicy)
 
 
 @dataclass
@@ -364,12 +415,30 @@ def _canonical_dict(config_set: GuardrailConfigSet) -> dict[str, Any]:
         (item.model_dump(mode="json", exclude_none=True, by_alias=True, exclude={"name"}) for item in config_set.guardrails),
         key=lambda g: g["id"],
     )
-    return {
+    canonical: dict[str, Any] = {
         "version": config_set.version,
         "guardrails": guardrails,
         "max_guardrails_per_node": config_set.max_guardrails_per_node,
         "guardrail_timeout_seconds": config_set.guardrail_timeout_seconds,
     }
+    # ADR 062 S2: a non-default autonomy policy participates in the content hash
+    # (propose/diff/apply see the change); the default is omitted so pre-S2
+    # applied pins (whose snapshots carry no autonomy_policy block) keep their
+    # existing hash and do not read as drift.
+    if config_set.autonomy_policy != AutonomyPolicy():
+        canonical["autonomy_policy"] = config_set.autonomy_policy.model_dump(mode="json")
+    return canonical
+
+
+def hash_autonomy_policy(policy: AutonomyPolicy) -> str:
+    """Return a stable SHA-256 hex digest for an autonomy policy block.
+
+    Recorded as the ``policy_hash`` on every shadow evidence snapshot so a
+    demotion/promotion decision can be traced to the exact policy it was
+    evaluated under (ADR 062 §5).
+    """
+    payload = json.dumps(policy.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def hash_config_set(config_set: GuardrailConfigSet) -> str:
@@ -432,6 +501,17 @@ def diff_config_sets(current: GuardrailConfigSet, proposed: GuardrailConfigSet) 
                     detail=_describe_item_delta(old_item, new_item),
                 )
             )
+    if current.autonomy_policy != proposed.autonomy_policy:
+        changes.append(
+            ConfigChange(
+                action="update",
+                id="autonomy_policy",
+                name="Autonomy policy",
+                old_hash=hash_autonomy_policy(current.autonomy_policy),
+                new_hash=hash_autonomy_policy(proposed.autonomy_policy),
+                detail="autonomy policy changed",
+            )
+        )
     return changes
 
 
@@ -559,7 +639,11 @@ def config_item_from_engine_definition(engine_def: CheckDefinition) -> Guardrail
         raise GuardrailConfigError(f"Guardrail {engine_def.name!r} cannot be represented as config-as-code: {exc}") from exc
 
 
-def build_config_set_from_definitions(definitions: list[CheckDefinition]) -> GuardrailConfigSet:
+def build_config_set_from_definitions(
+    definitions: list[CheckDefinition],
+    *,
+    autonomy_policy: AutonomyPolicy | None = None,
+) -> GuardrailConfigSet:
     """Build the org's applied config set from its guardrail engine definitions.
 
     Guardrail rows are bound per-pipeline; the same org-level guardrail id is
@@ -567,6 +651,10 @@ def build_config_set_from_definitions(definitions: list[CheckDefinition]) -> Gua
     (the config id) so the rebuilt set matches the applied set regardless of
     how many pipelines carry it. Guardrail rows are keyed in deterministic
     (sorted-by-id) order for hash stability.
+
+    ``autonomy_policy`` carries the policy parsed from the applied pin
+    snapshot: the policy lives only in the pin, so the rebuild must reuse it
+    for the content hash to compare against ``pin.applied_hash``.
     """
     by_id: dict[str, CheckDefinition] = {}
     for definition in definitions:
@@ -588,12 +676,29 @@ def build_config_set_from_definitions(definitions: list[CheckDefinition]) -> Gua
             guardrails=items,
             max_guardrails_per_node=cap,
             guardrail_timeout_seconds=timeout,
+            autonomy_policy=autonomy_policy if autonomy_policy is not None else AutonomyPolicy(),
         )
     except pydantic.ValidationError as exc:
         # Same fail-closed guarantee as the per-item conversion: a set that the
         # DTOs cannot represent must raise a GuardrailConfigError, never leak a
         # bare pydantic.ValidationError to the read surface.
         raise GuardrailConfigError(f"Guardrail definitions cannot be represented as config-as-code: {exc}") from exc
+
+
+def pin_autonomy_policy(pin: GuardrailPin | None) -> AutonomyPolicy:
+    """Return the autonomy policy from *pin*'s APPLIED snapshot (or default).
+
+    The policy exists only in the applied pin's snapshot; no DB row carries
+    it, so drift recomputation reads it back from the pin. A missing, malformed
+    or unparseable snapshot falls back to the default policy (matching the
+    absence-of-policy semantics: the default is excluded from the content hash).
+    """
+    if pin is None or not pin.serialized_snapshot:
+        return AutonomyPolicy()
+    try:
+        return load_config_set(pin.serialized_snapshot).autonomy_policy
+    except GuardrailConfigError:
+        return AutonomyPolicy()
 
 
 # ---------------------------------------------------------------------------
@@ -609,9 +714,14 @@ def check_guardrail_drift(definitions: list[CheckDefinition], pin: GuardrailPin 
     ``pin.applied_hash``. A ``None``/never-applied pin is compared against the
     empty set — so the first apply to a fresh org is never flagged, but a
     config that is pinned yet not present in the rows IS flagged.
+
+    The pinned autonomy policy is restored from the snapshot so a non-default
+    policy (which lives only in the pin) does not read as drift against the
+    rows-only rebuild.
     """
-    current_hash = hash_config_set(build_config_set_from_definitions(definitions))
-    expected = hash_config_set(GuardrailConfigSet()) if pin is None or not pin.applied_hash else pin.applied_hash
+    policy = pin_autonomy_policy(pin)
+    current_hash = hash_config_set(build_config_set_from_definitions(definitions, autonomy_policy=policy))
+    expected = hash_config_set(GuardrailConfigSet(autonomy_policy=policy)) if pin is None or not pin.applied_hash else pin.applied_hash
     return current_hash != expected
 
 
@@ -622,6 +732,9 @@ def utc_now_iso() -> str:
 
 __all__ = [
     "REDACTED_MASK",
+    "AutonomyPolicy",
+    "AutonomyPolicyThresholds",
+    "AutonomySampleMinimums",
     "ConfigChange",
     "GuardrailConfigError",
     "GuardrailConfigItem",
@@ -635,11 +748,13 @@ __all__ = [
     "config_item_from_engine_definition",
     "diff_config_sets",
     "dump_config_set",
+    "hash_autonomy_policy",
     "hash_config_set",
     "hash_guardrail_item",
     "load_config_set",
     "mask_config_set",
     "mask_engine_config",
+    "pin_autonomy_policy",
     "to_check_config",
     "utc_now_iso",
     "validate_config_set",
