@@ -30,7 +30,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
     require_system_permission,
 )
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import get_current_tenant_user, set_rls_credential_scope_for_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.scim_oauth import RESOURCE_TYPE
 from farna.core.audit_coverage import audited, bind_audit_resource
@@ -167,6 +167,7 @@ async def list_clients(
 ) -> ScimClientsResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_credential_scope_for_principal(session, principal)
         clients = await _items(session, principal.organisation_id, await list_scim_clients(session, principal.organisation_id))
         can_mint = principal.is_system_admin and await has_minting_authority(session, principal.organisation_id, principal.account_id)
     base = get_public_url(settings).rstrip("/")
