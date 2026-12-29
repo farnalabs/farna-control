@@ -34,7 +34,6 @@ _FAR_ID_RE = re.compile(r"\bFAR-(\d+)\b", re.IGNORECASE)
 #: A ``Co-authored-by:`` commit trailer line, and the addresses inside it.
 _CO_AUTHOR_LINE_RE = re.compile(r"^[ \t]*co-authored-by:(.*)$", re.IGNORECASE | re.MULTILINE)
 _BRACKETED_EMAIL_RE = re.compile(r"<([^<>\s@]+@[^<>\s@]+)>")
-_BARE_EMAIL_RE = re.compile(r"[^<>\s,;@]+@[^<>\s,;@]+")
 _EMAIL_EDGE_PUNCTUATION = ".,;:!?()[]{}'\""
 
 #: Field/record separators for ``git log``. Chosen so a commit subject or body
@@ -113,13 +112,31 @@ def parse_far_ids(text: str) -> tuple[str, ...]:
     return tuple(seen[number] for number in sorted(seen))
 
 
+def _bare_email_addresses(text: str) -> tuple[str, ...]:
+    """Lower-cased ``local@domain`` tokens not wrapped in angle brackets.
+
+    Delimiters are angle brackets, commas, semicolons and whitespace; the first
+    ``@`` splits local from domain, matching the old unanchored scan without a
+    regex that can backtrack super-linearly on hostile commit messages.
+    """
+    addresses: list[str] = []
+    delimited = text.replace("<", " ").replace(">", " ").replace(",", " ").replace(";", " ")
+    for token in delimited.split():
+        local, _, rest = token.partition("@")
+        domain = rest.split("@", 1)[0]
+        if not local or not domain:
+            continue
+        addresses.append(f"{local}@{domain}".strip(_EMAIL_EDGE_PUNCTUATION).lower())
+    return tuple(addresses)
+
+
 def parse_co_author_emails(message: str) -> tuple[str, ...]:
     """The addresses named by ``Co-authored-by`` trailers, lower-cased and sorted."""
     found: set[str] = set()
     for line in _CO_AUTHOR_LINE_RE.findall(message):
         found.update(address.lower() for address in _BRACKETED_EMAIL_RE.findall(line))
         without_bracketed = _BRACKETED_EMAIL_RE.sub(" ", line)
-        found.update(address.strip(_EMAIL_EDGE_PUNCTUATION).lower() for address in _BARE_EMAIL_RE.findall(without_bracketed))
+        found.update(_bare_email_addresses(without_bracketed))
     return tuple(sorted(found))
 
 
