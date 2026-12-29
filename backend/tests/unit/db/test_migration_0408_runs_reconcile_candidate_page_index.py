@@ -96,8 +96,6 @@ def test_downgrade_drops_the_index(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_model_declares_the_same_index_columns_and_predicate() -> None:
     migration = _load_migration()
     index = _model_index(migration.INDEX_NAME)
-    # 0412 replaces the 0408 three-column index with the priority-aware
-    # four-column shape; the partial predicate is unchanged.
     assert [column.name for column in index.columns] == ["organisation_id", "queue_priority", "created_at", "id"]
     expected_predicate = migration.STATUS_PREDICATE_SQL
     assert index.dialect_options["postgresql"]["where"].text == expected_predicate
@@ -219,8 +217,6 @@ def test_postgres_planner_uses_the_partial_index_for_the_candidate_page(
     org_id = uuid.uuid4()
     with engine.begin() as conn:
         conn.execute(sa.text(_RUNS_DDL))
-        # The 0412 migration adds the columns/constraints and replaces the
-        # 0408 index with the priority-aware one the candidate page orders by.
         conn.execute(sa.text(migration.CREATE_INDEX_SQL))
         conn.execute(
             sa.text("INSERT INTO public.runs (id, organisation_id, status, queue_priority, created_at) VALUES (:id, :org, :status, :priority, :created_at)"),

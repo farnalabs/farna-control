@@ -565,8 +565,6 @@ class _RecordingSession:
         self.events.append("rollback")
 
     async def execute(self, _statement: Any, _params: Any = None) -> Any:
-        # The per-org queue-expiry UPDATE runs before the row select; record it
-        # so ordering assertions can observe it, and return no expired ids.
         self.events.append("queue_expire")
         result = MagicMock()
         result.all.return_value = []

@@ -98,8 +98,6 @@ class _MockSession:
         # itself.
         if "SELECT archived_at, deleted_at, run_enabled FROM pipelines WHERE id = :pid" in str(stmt):
             return _pipeline_state_result()
-        # FAR-3739 create_run snapshots the pipeline's queue_priority; plumbing
-        # like the state gate, so it never consumes a canned result slot.
         if "pipelines.queue_priority" in str(stmt):
             result = MagicMock()
             result.one_or_none.return_value = SimpleNamespace(id=uuid.uuid4(), queue_priority=5)

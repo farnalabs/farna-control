@@ -744,8 +744,6 @@ class _BudgetSession:
         if "lock_timeout" in rendered or "statement_timeout" in rendered:
             return MagicMock()
         if "queue.expired" in rendered:
-            # The per-org queue-expiry UPDATE (FAR-3739) returns no expired
-            # rows in these budget tests; it is plumbing, not the row select.
             expired = MagicMock()
             expired.all.return_value = []
             expired.rowcount = 0

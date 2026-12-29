@@ -376,11 +376,6 @@ def test_raw_sql_default_null_and_quoted_constraint_words_are_allowed() -> None:
     assert not gate.classify_raw_sql(statements)
 
 
-# ---------------------------------------------------------------------------
-# Same-name index replacement helpers
-# ---------------------------------------------------------------------------
-
-
 def test_recreated_index_names_handles_kwargs_and_non_string_names() -> None:
     ops = [
         _op("create_index", index_name="ix_kwarg"),

@@ -1628,8 +1628,6 @@ def _f6a_row(status: str, *, stale: bool = True) -> SimpleNamespace:
         # this fixture must simulate the product's actual row shape — a genuine
         # pre-node NULL phase, not a missing attribute.
         dispatch_phase=None,
-        # FAR-3739: the reconcile SELECT now always carries ``queue_priority``;
-        # the fixture mirrors the product row shape rather than omitting it.
         queue_priority=5,
     )
 

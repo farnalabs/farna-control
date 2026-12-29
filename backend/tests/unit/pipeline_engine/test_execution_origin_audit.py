@@ -112,7 +112,6 @@ class TestRunStartedExecutionOrigin:
     async def test_dispatched_run_payload_carries_origin(self) -> None:
         payload = await _run_started_payload(_run(execution_origin="dispatched"))
         assert payload["execution_origin"] == "dispatched"
-        # FAR-3739: the run's stored queue priority is part of run_started.
         assert payload["queue_priority"] == 5
         # FAR-1693: the unified class rides alongside, engine-derived.
         assert payload["provenance"] == "reported"

@@ -1105,8 +1105,6 @@ class TestStaleRunRecoverySweep:
                     r._is_org = True
                     r._rows = [org_row]
                 elif "queue.expired" in str(stmt):
-                    # The shared expiry helper counts the RETURNING ids it
-                    # receives (FAR-3739), so the fake returns one expired id.
                     r._is_org = True
                     r._rows = [(uuid.uuid4(),)]
                 else:

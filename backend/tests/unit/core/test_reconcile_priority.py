@@ -134,12 +134,12 @@ async def test_budgeted_candidate_page_orders_by_priority_created_at_id_and_cycl
     r_id_high = uuid.UUID("00000000-0000-0000-0000-000000000001")
     r_id_low = uuid.UUID("00000000-0000-0000-0000-000000000002")
     specs = [
-        (5, base + timedelta(seconds=2), uuid.uuid4()),  # second in priority 5 by created_at
-        (0, base + timedelta(seconds=5), uuid.uuid4()),  # highest priority, latest timestamp
-        (5, base + timedelta(seconds=1), r_id_low),  # same created_at as next, higher uuid
-        (9, base, uuid.uuid4()),  # back of queue
-        (5, base + timedelta(seconds=1), r_id_high),  # tie creates: lower id sorts first
-        (5, base + timedelta(seconds=10), uuid.uuid4()),  # seventh row (outside first page budget)
+        (5, base + timedelta(seconds=2), uuid.uuid4()),
+        (0, base + timedelta(seconds=5), uuid.uuid4()),
+        (5, base + timedelta(seconds=1), r_id_low),
+        (9, base, uuid.uuid4()),
+        (5, base + timedelta(seconds=1), r_id_high),
+        (5, base + timedelta(seconds=10), uuid.uuid4()),
     ]
     engine, org_id = await _seed_priority_rows(specs)
     try:
@@ -178,8 +178,6 @@ async def test_admission_predicate_is_in_candidate_where_before_limit() -> None:
     excluded_id = uuid.UUID("00000000-0000-0000-0000-0000000000ff")
     valid_a = uuid.uuid4()
     valid_b = uuid.uuid4()
-    # The excluded row sorts FIRST (priority 0), so if it consumed a page slot
-    # in the LIMIT only one valid row would surface for budget 2.
     specs = [
         (0, base, excluded_id),
         (5, base + timedelta(seconds=1), valid_a),
