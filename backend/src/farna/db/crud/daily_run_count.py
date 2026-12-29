@@ -43,7 +43,7 @@ BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceed
 
 _MONEY_QUANT = Decimal("0.000001")
 _ABANDONED_RESERVATION_LIMIT = 500
-_BUDGET_SPEND_LOCK_NAMESPACE = "modulo:budget-spend:v1"
+_BUDGET_SPEND_LOCK_NAMESPACE = "farna-control:budget-spend:v1"
 
 
 def _budget_spend_lock_keys(org_id: uuid.UUID) -> tuple[int, int]:
