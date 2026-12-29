@@ -96,7 +96,7 @@ from farna.core.trigger_engine.tracker_intake import (
     authenticate_tracker_delivery,
     map_tracker_event,
 )
-from farna.db.crud.daily_run_count import BUDGET_RESERVATION_EVENT_RESULT, BudgetReservationExceededError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.pipeline_snapshot_versioning import (
     resolve_snapshot_for_channel,
 )
@@ -1539,7 +1539,7 @@ class TriggerEngine:
                     trigger=trigger,
                     org_id=org_id,
                     payload_hash=tracker_event.raw_payload_hash,
-                    result=BUDGET_RESERVATION_EVENT_RESULT,
+                    result="spend_limit_reached",
                     reason=exc.event_detail(),
                 )
                 raise BudgetReservationHTTPError(dict(exc.detail)) from exc
@@ -2644,7 +2644,7 @@ class TriggerEngine:
                 trigger=delivery.trigger,
                 org_id=delivery.org_id,
                 payload_hash=payload_hash,
-                result=BUDGET_RESERVATION_EVENT_RESULT,
+                result="spend_limit_reached",
                 error_detail=exc.event_detail(),
             )
             raise BudgetReservationHTTPError(dict(exc.detail)) from exc

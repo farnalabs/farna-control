@@ -38,7 +38,6 @@ DEFAULT_BUDGET_RESERVATION_USD = Decimal("1.000000")
 DEFAULT_BUDGET_OVERSHOOT_TOLERANCE_USD = Decimal("0.000000")
 BUDGET_RESERVATION_REFUSAL_CODE = "budget.reservation_exceeded"
 BUDGET_RESERVATION_SKIP_REASON = "budget_reservation_exceeded"
-BUDGET_RESERVATION_EVENT_RESULT = "spend_limit_reached"
 BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceeded — delivery not executed"
 
 _MONEY_QUANT = Decimal("0.000001")

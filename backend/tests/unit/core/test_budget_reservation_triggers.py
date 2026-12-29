@@ -79,6 +79,7 @@ async def test_polling_fire_budget_refusal_records_event_and_skips() -> None:
         patch.object(cron_helpers, "_run_poll_query", new=AsyncMock(return_value=(SimpleNamespace(records=[{"a": 1}], total=1), None))),
         patch.object(cron_helpers, "_evaluate_poll_condition", new=AsyncMock(return_value=(True, None))),
         patch.object(cron_helpers, "_log_poll_event", new=AsyncMock()) as poll_event,
+        patch.object(cron_helpers, "_snapshot_live_graph_for_poll", new=AsyncMock(return_value=uuid.uuid4())),
         patch("farna.db.crud.run.create_run", new=AsyncMock(side_effect=_budget_error())),
     ):
         result = await cron_helpers._run_poll_fire(

@@ -54,7 +54,7 @@ from farna.core.trigger_engine import (
     _warn_unrecognised_config_keys,
     verify_timestamp,
 )
-from farna.db.crud.daily_run_count import BUDGET_RESERVATION_EVENT_RESULT, BudgetReservationExceededError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run import create_run
 from farna.db.models.run import Run
 from farna.db.models.trigger_event import TriggerEvent
@@ -422,7 +422,7 @@ async def _create_run(
             trigger=trigger,
             org_id=org_id,
             payload_hash=dedup_hash,
-            result=BUDGET_RESERVATION_EVENT_RESULT,
+            result="spend_limit_reached",
             error_detail=exc.event_detail(),
         )
         raise BudgetReservationHTTPError(dict(exc.detail)) from exc
