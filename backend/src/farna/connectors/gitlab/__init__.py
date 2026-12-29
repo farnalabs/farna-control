@@ -7,7 +7,7 @@ import json
 import random
 import re
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -35,6 +35,15 @@ from farna.connectors.base import (
     HealthResult,
     validate_code_source_number,
     validate_code_source_ref,
+)
+from farna.connectors.required_check import (
+    REQUIRED_CHECK_CONTEXT,
+    VERDICT_STATES,
+    build_enforcement_record,
+    json_list,
+    json_object,
+    unreadable_protection_record,
+    validate_commit_sha,
 )
 from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.connectors.security import CredentialRedactor, redacting
@@ -75,6 +84,10 @@ _COMMIT_ACTIONS = frozenset({"create", "update", "delete", "move", "chmod"})
 # recorded as a note, which is the formal equivalent (see ``_write_mr_review``).
 _MR_REVIEW_DECISIONS = frozenset({"approve", "request_changes"})
 
+# GitLab commit-status states are lowercase verbs and name the failing verdict
+# ``failed``, where Farna's binary verdict vocabulary uses ``failure``.
+_GITLAB_STATUS_STATES: dict[str, str] = {"success": "success", "failure": "failed"}
+
 # Per-operation scope requirements. GitLab PAT scopes are coarse: ``api``
 # grants full read/write API access, ``write_repository`` grants repository
 # (git + repository-files API) writes, and ``read_api`` is read-only.
@@ -102,6 +115,7 @@ _WRITE_SCOPE_REQUIREMENTS: dict[str, str] = {
     "label": "api",
     "milestone": "api",
     "pipeline_run": "api",
+    "commit_status": "api",
 }
 
 # How long declared-scope results are cached before a write re-probes the
@@ -169,6 +183,25 @@ def _parse_next_page(response: httpx.Response) -> str | None:
     except (ValueError, TypeError):
         return None
     return str(page) if page > 0 else None
+
+
+def _parse_next_page_strict(response: httpx.Response) -> tuple[bool, str | None]:
+    """Parse ``X-Next-Page`` strictly for fail-closed protection reads.
+
+    Returns ``(valid, next_page)``. An absent or empty header, or ``"0"``,
+    means the last page (``valid=True``, ``next_page=None``). Any other
+    non-empty value must be a non-negative ASCII integer after stripping
+    surrounding whitespace; a malformed value (``"abc"``, ``"-1"``, ``"1.5"``)
+    returns ``(False, None)`` so the caller fails closed with
+    ``protection_unreadable`` instead of silently truncating the list.
+    """
+    value = response.headers.get("X-Next-Page", "").strip()
+    if not value:
+        return True, None
+    if not value.isascii() or not value.isdigit():
+        return False, None
+    page = int(value)
+    return True, (str(page) if page > 0 else None)
 
 
 def _request_id(response: httpx.Response) -> str | None:
@@ -299,13 +332,39 @@ def _parse_scope_field(raw: Any) -> frozenset[str]:
     return frozenset(s for s in raw if isinstance(s, str) and s)
 
 
+_PROJECT_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _validate_project_path(value: str, *, label: str) -> str:
+    """Validate a GitLab project path or numeric ID; return it unchanged.
+
+    GitLab resolves a numeric project ID or a slash-separated namespace path.
+    Anything else can add or traverse URL path segments once interpolated into
+    ``/projects/{encoded}/...``: surrounding or interior whitespace, backslashes,
+    empty segments (leading/trailing/doubled ``/``), ``.``/``..`` segments, and
+    characters outside GitLab's safe project path set are all rejected.
+    """
+    if any(char.isspace() for char in value):
+        raise ValueError(f"{label} must not contain whitespace: {value!r}")
+    if "\\" in value:
+        raise ValueError(f"{label} must not contain a backslash: {value!r}")
+    if value.isdigit():
+        return value
+    segments = value.split("/")
+    if any(segment in {"", ".", ".."} for segment in segments):
+        raise ValueError(f"{label} must not contain empty, '.' or '..' path segments: {value!r}")
+    if any(_PROJECT_SEGMENT_RE.fullmatch(segment) is None for segment in segments):
+        raise ValueError(f"{label} must use only safe path characters [A-Za-z0-9._-] per segment: {value!r}")
+    return value
+
+
 def _project_path(project_id: str) -> str:
-    """URL-encode a project path like 'group/subgroup/project'.
+    """URL-encode a validated project path like 'group/subgroup/project'.
 
     Numeric project IDs are accepted (coerced to strings) because GitLab
-    resolves them. ``None``, booleans, empty/whitespace-only strings, and other
-    non-scalar values raise a descriptive ``ValueError`` instead of a raw
-    ``TypeError`` from ``quote()``.
+    resolves them. ``None``, booleans, empty/whitespace-only strings, unsafe or
+    traversal paths, and other non-scalar values raise a descriptive
+    ``ValueError`` instead of a raw ``TypeError`` from ``quote()``.
     """
     if project_id is None or isinstance(project_id, bool):
         raise ValueError(f"GitLab 'project' filter must be a project ID or path, got {project_id!r}")
@@ -315,7 +374,84 @@ def _project_path(project_id: str) -> str:
         project_id = str(project_id)
     if not project_id.strip():
         raise ValueError("GitLab 'project' filter must be a non-empty project ID or path")
-    return quote(project_id, safe="")
+    validated = _validate_project_path(project_id, label="GitLab 'project' filter")
+    return quote(validated, safe="")
+
+
+def _resolve_project_ref(data: dict[str, Any], resource: str, *, write: bool = False) -> str:
+    """Resolve and validate a GitLab project identifier from a ``project`` or ``repo`` key.
+
+    GitLab addresses projects by path (``group/subgroup/project``); ``repo`` is
+    accepted as an alias so callers can share the forge-neutral filter shape.
+    Exactly one of the two keys must be present as a non-empty string; the value
+    must be a numeric project ID or a safe, non-traversing namespace path.
+    """
+    present = [key for key in ("project", "repo") if key in data]
+    if not present:
+        if write:
+            raise ValueError(f"GitLab {resource} write requires 'project' in data")
+        raise ValueError(f"Missing required filter 'project' for GitLab resource {resource!r}")
+    if len(present) > 1:
+        raise ValueError(f"GitLab resource {resource!r} accepts only one of 'project' or 'repo', not both")
+    key = present[0]
+    value = data[key]
+    if not isinstance(value, str) or not value.strip():
+        if write:
+            raise ValueError(f"GitLab {resource} write field '{key}' must be a non-empty string")
+        raise ValueError(f"GitLab {resource} filter '{key}' must be a non-empty string")
+    label = f"GitLab {resource} write field '{key}'" if write else f"GitLab {resource} project filter '{key}'"
+    return _validate_project_path(value, label=label)
+
+
+#: Upper bound on paginated list pages followed while evaluating protection
+#: (protected-branch rules or External Status Checks). Exceeding it is
+#: unreadable (fail closed) rather than risking a missed rule.
+_PROTECTED_BRANCHES_MAX_PAGES = 100
+
+
+def _rule_matches_branch(rule_name: str, branch: str) -> bool:
+    """Whether a GitLab protected-branch rule name covers *branch*.
+
+    GitLab returns the RULE name (e.g. ``release/*``), not the branch name.
+    GitLab's only wildcard is ``*`` (any characters, including ``/``); every
+    other character — including ``?`` and ``[...]`` — is literal, unlike shell
+    globs. So a rule without ``*`` matches only an exact branch name.
+    """
+    if rule_name == branch:
+        return True
+    if "*" not in rule_name:
+        return False
+    pattern = ".*".join(re.escape(part) for part in rule_name.split("*"))
+    return re.fullmatch(pattern, branch) is not None
+
+
+def _applicable_external_status_checks(body: list[Any], branch: str) -> list[str] | None:
+    """Names of GitLab External Status Checks that gate *branch*, or ``None``.
+
+    An entry applies to every branch when ``protected_branches`` is absent or
+    empty, and to a branch when any rule ``name`` equals *branch* or matches it
+    with GitLab's ``*``-only wildcard (e.g. ``release/*``). Any entry whose
+    shape cannot be interpreted yields ``None`` so the caller reports
+    ``protection_unreadable`` instead of guessing which checks apply.
+    """
+    names: list[str] = []
+    for entry in body:
+        if not isinstance(entry, dict):
+            return None
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            return None
+        protected_branches = entry.get("protected_branches")
+        if protected_branches is None:
+            protected_branches = []
+        if not isinstance(protected_branches, list):
+            return None
+        if any(not isinstance(rule, dict) or not isinstance(rule.get("name"), str) for rule in protected_branches):
+            return None
+        rule_names = [rule["name"] for rule in protected_branches]
+        if not rule_names or any(_rule_matches_branch(rule_name, branch) for rule_name in rule_names):
+            names.append(name)
+    return list(dict.fromkeys(names))
 
 
 class GitLabConnector(ConnectorBase):
@@ -350,6 +486,26 @@ class GitLabConnector(ConnectorBase):
       "tags"              — list tags
       "pipelines"         — list pipelines
       "jobs"              — list jobs for a pipeline
+      "branch_protection" — read a branch's required-check enforcement for the
+                 Farna context; filters: {"project" (or "repo"): ..., "branch": ...}
+                 and optional "context" (default REQUIRED_CHECK_CONTEXT). Returns ONE
+                 record: {context, branch, connector_type, protected,
+                 status_checks_required, enforced, state, required_contexts,
+                 required_checks, reason}. Protected-branch rules are listed and matched
+                 against the branch by exact name or GitLab wildcard (``release/*``).
+                 GitLab has no per-branch required-status-check-by-context model: its
+                 ``only_allow_merge_if_all_status_checks_passed`` project setting gates
+                 External Status Checks, which a plain commit status cannot satisfy.
+                 So this read fails closed and truthfully reports: a 404 on the branch
+                 raises; an unprotected branch returns protected=False /
+                 reason="branch_not_protected"; a protected branch with status checks
+                 not required returns reason="status_checks_not_required"; an unreadable
+                 protected-branch list, project setting or External Status Checks
+                 response returns state="unknown" (reason "protection_unreadable"); and
+                 when checks are required the matching External Status Check names are
+                 listed as required contexts with satisfiable_contexts=[] — so the
+                 record is advisory ("required_by_app_only" when our context is named,
+                 else "not_required") and is NEVER "enforced" for a plain commit status.
 
     Supported write resources:
       "file"              — create/update a file
@@ -374,6 +530,15 @@ class GitLabConnector(ConnectorBase):
       "mr_note"           — add a comment to a merge request (data: project, iid, body)
       "mr_labels"         — set labels on a merge request (data: project, iid, labels)
       "pipeline_run"      — trigger a pipeline
+      "commit_status"     — publish a Farna Control delivery verdict as a commit
+                            status (GitLab status name = the check context); data:
+                            {"project" (or "repo"), "sha", "state": "success"|"failure",
+                            optional "context" (default REQUIRED_CHECK_CONTEXT),
+                            "description", "target_url", "branch"}. Returns
+                            {"check": {...}}. When "branch" is supplied the
+                            branch-protection read runs BEFORE the status is posted and
+                            the result also carries "enforcement"; a failed read leaves
+                            no status behind.
     """
 
     def __init__(self, token: str, base_url: str = _GITLAB_API, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
@@ -424,6 +589,15 @@ class GitLabConnector(ConnectorBase):
             return filters[key]
         except KeyError:
             raise ValueError(f"Missing required filter {key!r} for GitLab resource {resource!r}") from None
+
+    def _require_write_field(self, data: dict[str, Any], key: str, resource: str) -> str:
+        """Get a required write field or raise a write-appropriate ValueError."""
+        if key not in data:
+            raise ValueError(f"GitLab {resource} write requires '{key}' in data")
+        value = data[key]
+        if not isinstance(value, str):
+            raise ValueError(f"GitLab {resource} write field '{key}' must be a string")
+        return value
 
     async def _call_api(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """Call GitLab API with retry/backoff for retryable statuses.
@@ -747,49 +921,10 @@ class GitLabConnector(ConnectorBase):
 
     @redacting
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
-        match q.resource:
-            case "projects":
-                return await self._query_projects(q)
-            case "project" | "repo":
-                return await self._query_project(q)
-            case "ref":
-                return await self._query_ref(q)
-            case "file":
-                return await self._query_file(q)
-            case "tree":
-                return await self._query_tree(q)
-            case "mrs" | "merge_requests":
-                return await self._query_merge_requests(q)
-            case "merge_request":
-                return await self._query_merge_request(q)
-            case "mr_changes":
-                return await self._query_mr_changes(q)
-            case "issues":
-                return await self._query_issues(q)
-            case "issue":
-                return await self._query_issue(q)
-            case "labels":
-                return await self._query_labels(q)
-            case "label":
-                return await self._query_label(q)
-            case "milestones":
-                return await self._query_milestones(q)
-            case "issue_notes":
-                return await self._query_issue_notes(q)
-            case "issue_discussions":
-                return await self._query_issue_discussions(q)
-            case "branch":
-                return await self._query_branch(q)
-            case "branches":
-                return await self._query_branches(q)
-            case "tags":
-                return await self._query_tags(q)
-            case "pipelines":
-                return await self._query_pipelines(q)
-            case "jobs":
-                return await self._query_jobs(q)
-            case _:
-                raise ValueError(f"Unsupported GitLab resource: {q.resource!r}")
+        handler = _QUERY_HANDLERS.get(q.resource)
+        if handler is None:
+            raise ValueError(f"Unsupported GitLab resource: {q.resource!r}")
+        return await handler(self, q)
 
     @staticmethod
     def _list_params(q: ConnectorQuery, filter_keys: Iterable[str] = ()) -> dict[str, Any]:
@@ -1014,6 +1149,154 @@ class GitLabConnector(ConnectorBase):
         branches = _safe_json(r)
         return self._result(branches, r)
 
+    async def _query_branch_protection(self, q: ConnectorQuery) -> ConnectorResult:
+        """Read a branch's required-check enforcement; report enforced vs advisory.
+
+        GitLab has no per-branch required-status-check-by-context model, so the
+        record can never report ``enforced`` for a plain commit status (see
+        :meth:`_read_required_check_enforcement`). Inputs are validated before
+        any request; a missing branch or project propagates as the connector's
+        normal error and an unprotected branch is a legitimate advisory answer.
+        """
+        encoded = _project_path(_resolve_project_ref(q.filters, "branch_protection"))
+        raw_branch = self._require_filter(q.filters, "branch", "branch_protection")
+        if not isinstance(raw_branch, str):
+            raise ValueError("GitLab branch_protection query filter 'branch' must be a string")
+        branch = raw_branch.strip()
+        if not branch:
+            raise ValueError("GitLab branch_protection query requires a non-empty 'branch' filter")
+        branch = validate_code_source_ref(branch)
+        context = q.filters.get("context", REQUIRED_CHECK_CONTEXT)
+        if not isinstance(context, str) or not context:
+            raise ValueError("GitLab branch_protection query filter 'context' must be a non-empty string")
+        record = await self._read_required_check_enforcement(encoded, branch, context)
+        return ConnectorResult(records=[record], total=1)
+
+    async def _paginated_list(self, encoded: str, path: str) -> list[Any] | None:
+        """Read a paginated project list endpoint, following ``X-Next-Page``.
+
+        Requests 100 entries per page and aggregates every page. Returns
+        ``None`` when any page body is not a JSON list, a non-empty
+        ``X-Next-Page`` header is malformed, or more pages than the bound are
+        required, so the caller fails closed with ``protection_unreadable`` —
+        never advisory. HTTP errors propagate via ``_call_api``.
+        """
+        page = "1"
+        entries: list[Any] = []
+        for _ in range(_PROTECTED_BRANCHES_MAX_PAGES):
+            response = await self._call_api(
+                "GET",
+                f"/projects/{encoded}/{path}",
+                params={"per_page": 100, "page": page},
+            )
+            body = json_list(response)
+            if body is None:
+                return None
+            entries.extend(body)
+            valid, next_page = _parse_next_page_strict(response)
+            if not valid:
+                return None
+            if next_page is None:
+                return entries
+            page = next_page
+        return None
+
+    async def _protected_branch_rules(self, encoded: str) -> list[str] | None:
+        """Return every protected-branch rule name, following pagination.
+
+        GitLab returns the RULE name (which may be a wildcard such as
+        ``release/*``), not every branch the rule covers, so the whole list is
+        read. Returns ``None`` when the response cannot be interpreted (a
+        non-list body, a non-dict entry, a missing/non-string/empty ``name``, or
+        more pages than the bound) so the caller fails closed with
+        ``protection_unreadable`` — never advisory.
+        """
+        body = await self._paginated_list(encoded, "protected_branches")
+        if body is None:
+            return None
+        names: list[str] = []
+        for entry in body:
+            if not isinstance(entry, dict):
+                return None
+            rule_name = entry.get("name")
+            if not isinstance(rule_name, str) or not rule_name:
+                return None
+            names.append(rule_name)
+        return names
+
+    async def _read_required_check_enforcement(self, encoded: str, branch: str, context: str) -> dict[str, Any]:
+        """Read GitLab protection state for one branch/context; never "enforced".
+
+        Order of reads (fail closed at each step):
+
+        1. the branch must exist — a 404 propagates as an error;
+        2. list ``protected_branches`` and match *branch* against every rule
+           name (exact or GitLab wildcard such as ``release/*``); no matching
+           rule means unprotected -> advisory (``branch_not_protected``); a
+           malformed list yields ``protection_unreadable``;
+        3. the project's ``only_allow_merge_if_all_status_checks_passed`` gates
+           External Status Checks; a missing/non-bool/unreadable project body
+           yields ``protection_unreadable``; ``False`` yields advisory
+           (``status_checks_not_required``);
+        4. when enabled, read ``external_status_checks`` and select the checks
+           that apply to this branch (all-branch, exact or wildcard-scoped
+           matching); a malformed list/entry yields ``protection_unreadable``.
+
+        GitLab External Status Checks are satisfied per merge request via
+        ``status_check_responses``, never by a plain commit status, so
+        ``satisfiable_contexts`` is always empty: a named context yields
+        ``required_by_app_only`` and anything else ``not_required`` — both
+        advisory, never ``enforced``.
+        """
+        connector_type = self.connector_type.value
+        encoded_branch = quote(branch, safe="")
+        await self._call_api("GET", f"/projects/{encoded}/repository/branches/{encoded_branch}")
+        rule_names = await self._protected_branch_rules(encoded)
+        if rule_names is None:
+            return unreadable_protection_record(context, branch, connector_type=connector_type)
+        if not any(_rule_matches_branch(rule_name, branch) for rule_name in rule_names):
+            return build_enforcement_record(
+                context=context,
+                branch=branch,
+                connector_type=connector_type,
+                protected=False,
+                status_checks_required=False,
+                required_contexts=[],
+                required_checks=[],
+            )
+        project_response = await self._call_api("GET", f"/projects/{encoded}")
+        project_body = json_object(project_response)
+        if project_body is None:
+            return unreadable_protection_record(context, branch, connector_type=connector_type)
+        status_checks_required = project_body.get("only_allow_merge_if_all_status_checks_passed")
+        if not isinstance(status_checks_required, bool):
+            return unreadable_protection_record(context, branch, connector_type=connector_type)
+        if not status_checks_required:
+            return build_enforcement_record(
+                context=context,
+                branch=branch,
+                connector_type=connector_type,
+                protected=True,
+                status_checks_required=False,
+                required_contexts=[],
+                required_checks=[],
+            )
+        checks_body = await self._paginated_list(encoded, "external_status_checks")
+        if checks_body is None:
+            return unreadable_protection_record(context, branch, connector_type=connector_type)
+        required_contexts = _applicable_external_status_checks(checks_body, branch)
+        if required_contexts is None:
+            return unreadable_protection_record(context, branch, connector_type=connector_type)
+        return build_enforcement_record(
+            context=context,
+            branch=branch,
+            connector_type=connector_type,
+            protected=True,
+            status_checks_required=True,
+            required_contexts=required_contexts,
+            satisfiable_contexts=[],
+        )
+
     async def _query_tags(self, q: ConnectorQuery) -> ConnectorResult:
         """List repository tags."""
         encoded = self._query_project_encoded(q)
@@ -1054,45 +1337,10 @@ class GitLabConnector(ConnectorBase):
     @redacting
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         await self._ensure_write_scope(payload.resource)
-        match payload.resource:
-            case "file":
-                return await self._write_file(payload)
-            case "files" | "commit":
-                return await self._write_files(payload)
-            case "file_delete":
-                return await self._write_file_delete(payload)
-            case "branch":
-                return await self._write_branch(payload)
-            case "mr" | "merge_request":
-                return await self._write_merge_request(payload)
-            case "mr_comment" | "mr_note":
-                return await self._write_mr_comment(payload)
-            case "mr_merge":
-                return await self._write_mr_merge(payload)
-            case "mr_approve":
-                return await self._write_mr_approve(payload)
-            case "mr_review":
-                return await self._write_mr_review(payload)
-            case "mr_approval_request":
-                return await self._write_mr_approval_request(payload)
-            case "mr_labels":
-                return await self._write_mr_labels(payload)
-            case "issue":
-                return await self._write_issue(payload)
-            case "issue_update":
-                return await self._write_issue_update(payload)
-            case "issue_note":
-                return await self._write_issue_note(payload)
-            case "issue_label":
-                return await self._write_issue_label(payload)
-            case "label":
-                return await self._write_label(payload)
-            case "milestone":
-                return await self._write_milestone(payload)
-            case "pipeline_run":
-                return await self._write_pipeline_run(payload)
-            case _:
-                raise ValueError(f"Unsupported GitLab write resource: {payload.resource!r}")
+        handler = _WRITE_HANDLERS.get(payload.resource)
+        if handler is None:
+            raise ValueError(f"Unsupported GitLab write resource: {payload.resource!r}")
+        return await handler(self, payload)
 
     async def _write_file(self, payload: ConnectorPayload) -> dict[str, Any]:
         """Create or update a repository file.
@@ -1543,3 +1791,113 @@ class GitLabConnector(ConnectorBase):
             json=body,
         )
         return _safe_json_object(r)
+
+    async def _write_commit_status(self, payload: ConnectorPayload) -> dict[str, Any]:
+        """Publish a Farna Control verdict as a GitLab commit status.
+
+        Every input is validated BEFORE any network call, so a malformed
+        payload never reaches GitLab. GitLab calls the check context ``name``
+        and names the failing state ``failed``; the returned ``check`` keeps
+        Farna's ``failure`` vocabulary. When ``branch`` is supplied the
+        branch-protection read runs BEFORE the status is posted, so a token
+        that may write statuses but not read protection fails before a real
+        side effect (which a retry would duplicate).
+        """
+        data = payload.data
+        encoded = _project_path(_resolve_project_ref(data, "commit_status", write=True))
+        raw_sha = self._require_write_field(data, "sha", "commit_status")
+        sha = validate_commit_sha(raw_sha, forge="GitLab", resource="commit_status")
+        state = self._require_write_field(data, "state", "commit_status")
+        if state not in VERDICT_STATES:
+            raise ValueError(f"GitLab commit_status 'state' must be one of {sorted(VERDICT_STATES)}; got {state!r}")
+        context = data.get("context", REQUIRED_CHECK_CONTEXT)
+        if not isinstance(context, str) or not context:
+            raise ValueError("GitLab commit_status 'context' must be a non-empty string")
+        branch = data.get("branch")
+        if branch is not None:
+            if not isinstance(branch, str) or not branch.strip():
+                raise ValueError("GitLab commit_status 'branch' must be a non-empty string when supplied")
+            branch = validate_code_source_ref(branch.strip())
+        body: dict[str, Any] = {"name": context, "state": _GITLAB_STATUS_STATES[state]}
+        if "description" in data:
+            if not isinstance(data["description"], str):
+                raise ValueError("GitLab commit_status 'description' must be a string")
+            body["description"] = data["description"]
+        if "target_url" in data:
+            if not isinstance(data["target_url"], str):
+                raise ValueError("GitLab commit_status 'target_url' must be a string")
+            body["target_url"] = data["target_url"]
+        enforcement: dict[str, Any] | None = None
+        if branch is not None:
+            enforcement = await self._read_required_check_enforcement(encoded, branch, context)
+        response = await self._call_api("POST", f"/projects/{encoded}/statuses/{sha}", json=body)
+        published = json_object(response) or {}
+        result: dict[str, Any] = {
+            "check": {
+                "context": context,
+                "state": state,
+                "description": body.get("description", ""),
+                "sha": sha,
+                "target_url": body.get("target_url"),
+                "status_id": published.get("id"),
+                "url": published.get("web_url") or published.get("url"),
+            },
+        }
+        if enforcement is not None:
+            result["enforcement"] = enforcement
+        return result
+
+
+# Per-resource dispatch tables for :meth:`GitLabConnector.query` /
+# :meth:`GitLabConnector.write` (resource string -> unbound handler; unknown
+# resources raise ValueError in the dispatcher).
+_QUERY_HANDLERS: dict[str, Callable[[GitLabConnector, ConnectorQuery], Awaitable[ConnectorResult]]] = {
+    "projects": GitLabConnector._query_projects,
+    "project": GitLabConnector._query_project,
+    "repo": GitLabConnector._query_project,
+    "ref": GitLabConnector._query_ref,
+    "file": GitLabConnector._query_file,
+    "tree": GitLabConnector._query_tree,
+    "mrs": GitLabConnector._query_merge_requests,
+    "merge_requests": GitLabConnector._query_merge_requests,
+    "merge_request": GitLabConnector._query_merge_request,
+    "mr_changes": GitLabConnector._query_mr_changes,
+    "issues": GitLabConnector._query_issues,
+    "issue": GitLabConnector._query_issue,
+    "labels": GitLabConnector._query_labels,
+    "label": GitLabConnector._query_label,
+    "milestones": GitLabConnector._query_milestones,
+    "issue_notes": GitLabConnector._query_issue_notes,
+    "issue_discussions": GitLabConnector._query_issue_discussions,
+    "branch": GitLabConnector._query_branch,
+    "branches": GitLabConnector._query_branches,
+    "branch_protection": GitLabConnector._query_branch_protection,
+    "tags": GitLabConnector._query_tags,
+    "pipelines": GitLabConnector._query_pipelines,
+    "jobs": GitLabConnector._query_jobs,
+}
+
+_WRITE_HANDLERS: dict[str, Callable[[GitLabConnector, ConnectorPayload], Awaitable[dict[str, Any]]]] = {
+    "file": GitLabConnector._write_file,
+    "files": GitLabConnector._write_files,
+    "commit": GitLabConnector._write_files,
+    "file_delete": GitLabConnector._write_file_delete,
+    "branch": GitLabConnector._write_branch,
+    "mr": GitLabConnector._write_merge_request,
+    "merge_request": GitLabConnector._write_merge_request,
+    "mr_comment": GitLabConnector._write_mr_comment,
+    "mr_note": GitLabConnector._write_mr_comment,
+    "mr_merge": GitLabConnector._write_mr_merge,
+    "mr_approve": GitLabConnector._write_mr_approve,
+    "mr_review": GitLabConnector._write_mr_review,
+    "mr_approval_request": GitLabConnector._write_mr_approval_request,
+    "mr_labels": GitLabConnector._write_mr_labels,
+    "issue": GitLabConnector._write_issue,
+    "issue_update": GitLabConnector._write_issue_update,
+    "issue_note": GitLabConnector._write_issue_note,
+    "issue_label": GitLabConnector._write_issue_label,
+    "label": GitLabConnector._write_label,
+    "milestone": GitLabConnector._write_milestone,
+    "pipeline_run": GitLabConnector._write_pipeline_run,
+    "commit_status": GitLabConnector._write_commit_status,
+}

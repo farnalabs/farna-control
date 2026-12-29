@@ -8,6 +8,7 @@ import {
   findForgeEnforcement,
   isForgeEnforcementBlock,
   mapForgeEnforcement,
+  normalizeForgeConnectorType,
   useForgeEnforcement,
   type ForgeEnforcementBlock,
   type ForgeEnforcementState,
@@ -173,6 +174,199 @@ describe('ForgeEnforcement', () => {
     const wrapper = mountNotice(null)
 
     expect(wrapper.find('[data-testid="run-detail-forge-enforcement"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('ForgeEnforcement forge-specific guidance', () => {
+  const ADVISORY_REASONS = ['not_required', 'status_checks_not_required', 'branch_not_protected'] as const
+
+  it('normalises connector_type and falls back to GitHub for absent or unknown values', () => {
+    expect(normalizeForgeConnectorType(undefined)).toBe('github')
+    expect(normalizeForgeConnectorType(null)).toBe('github')
+    expect(normalizeForgeConnectorType('')).toBe('github')
+    expect(normalizeForgeConnectorType('  ')).toBe('github')
+    expect(normalizeForgeConnectorType('github')).toBe('github')
+    expect(normalizeForgeConnectorType('Gitea')).toBe('gitea')
+    expect(normalizeForgeConnectorType(' forgejo ')).toBe('forgejo')
+    expect(normalizeForgeConnectorType('GitLab')).toBe('gitlab')
+    expect(normalizeForgeConnectorType('bitbucket')).toBe('unknown')
+    expect(normalizeForgeConnectorType(42)).toBe('github')
+
+    expect(mapForgeEnforcement(enforcement())?.connectorType).toBe('github')
+    expect(mapForgeEnforcement(enforcement({ connector_type: 'gitlab' }))?.connectorType).toBe('gitlab')
+    expect(mapForgeEnforcement(enforcement({ connector_type: 'bitbucket' }))?.connectorType).toBe('unknown')
+  })
+
+  it('keeps the GitHub remediation when connector_type is github or omitted', () => {
+    for (const connectorType of ['github', undefined] as const) {
+      const overrides: Partial<ForgeEnforcementBlock> = { reason: 'not_required' }
+      if (connectorType !== undefined) overrides.connector_type = connectorType
+      const wrapper = mountNotice(mapForgeEnforcement(enforcement(overrides)))
+
+      const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+      expect(remediation).toContain('Mark the farna-control/verdict status check as required')
+      expect(remediation).toContain('enforce_admins')
+      wrapper.unmount()
+    }
+  })
+
+  it('renders GitLab advisory guidance that never claims a plain status can be required', () => {
+    for (const reason of ADVISORY_REASONS) {
+      const wrapper = mountNotice(mapForgeEnforcement(enforcement({ connector_type: 'gitlab', reason })))
+
+      const notice = wrapper.get('[data-testid="run-detail-forge-enforcement"]')
+      expect(notice.attributes('data-forge-enforcement-state')).toBe('advisory')
+      const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+      expect(remediation, reason).toContain('External Status Checks')
+      expect(remediation, reason).toContain('does not block merges on a plain commit status')
+      expect(remediation, reason).not.toContain('GitHub App')
+      expect(remediation, reason).not.toContain('enforce_admins')
+      expect(remediation, reason).not.toContain('Mark the farna-control/verdict status check as required')
+      expect(remediation, reason).not.toContain('Add farna-control/verdict to the required status check contexts')
+      wrapper.unmount()
+    }
+  })
+
+  it('describes status checks as disabled without quoting a GitHub-only label', () => {
+    const wrapper = mountNotice(
+      mapForgeEnforcement(enforcement({ connector_type: 'gitlab', reason: 'status_checks_not_required' })),
+    )
+
+    const reason = wrapper.get('[data-testid="run-detail-forge-enforcement-reason"]').text()
+    expect(reason).toContain('required status checks are not enabled')
+    expect(reason).not.toContain('Require status checks to pass')
+    wrapper.unmount()
+  })
+
+  it('renders GitLab app-pinned guidance as an External Status Check', () => {
+    const wrapper = mountNotice(
+      mapForgeEnforcement(enforcement({ connector_type: 'gitlab', reason: 'required_by_app_only' })),
+    )
+
+    const notice = wrapper.get('[data-testid="run-detail-forge-enforcement"]')
+    expect(notice.attributes('data-forge-enforcement-state')).toBe('app_pinned')
+    expect(notice.text()).toContain('Required check is a GitLab External Status Check')
+    const reason = wrapper.get('[data-testid="run-detail-forge-enforcement-reason"]').text()
+    expect(reason).toContain('GitLab External Status Check')
+    expect(reason).toContain('plain commit status cannot satisfy')
+    const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+    expect(remediation).toContain('External Status Checks')
+    expect(remediation).not.toContain('GitHub App')
+    expect(remediation).not.toContain('enforce_admins')
+    wrapper.unmount()
+  })
+
+  it('renders Gitea and Forgejo advisory guidance without GitHub-specific wording', () => {
+    const cases = [
+      ['gitea', 'in Gitea'],
+      ['forgejo', 'in Forgejo'],
+    ] as const
+    for (const [connectorType, forgeName] of cases) {
+      for (const reason of ADVISORY_REASONS) {
+        const wrapper = mountNotice(
+          mapForgeEnforcement(enforcement({ connector_type: connectorType, reason })),
+        )
+
+        const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+        expect(remediation, reason).toContain('farna-control/verdict')
+        expect(remediation, reason).toContain('required status check contexts')
+        expect(remediation, reason).toContain(forgeName)
+        expect(remediation, reason).not.toContain('GitHub App')
+        expect(remediation, reason).not.toContain('enforce_admins')
+        expect(remediation, reason).not.toContain('bypassing is turned off')
+        wrapper.unmount()
+      }
+    }
+  })
+
+  it('states the verified Gitea admin caveat without inventing an admin setting', () => {
+    const wrapper = mountNotice(
+      mapForgeEnforcement(enforcement({ connector_type: 'gitea', reason: 'not_required' })),
+    )
+
+    const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+    expect(remediation).toContain('Repository administrators can still bypass branch protection with a force merge')
+    expect(remediation).toContain('Gitea 1.22 has no setting to enforce the rule on admins')
+    expect(remediation).not.toContain('apply_to_admins')
+    expect(remediation).not.toContain('Apply to admins')
+    expect(remediation).not.toContain('enforce_admins')
+    wrapper.unmount()
+  })
+
+  it('states the verified Forgejo admin caveats with the apply_to_admins setting', () => {
+    const wrapper = mountNotice(
+      mapForgeEnforcement(enforcement({ connector_type: 'forgejo', reason: 'not_required' })),
+    )
+
+    const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+    expect(remediation).toContain('Apply to admins')
+    expect(remediation).toContain('apply_to_admins')
+    expect(remediation).toContain('Instance administrators can still bypass branch protection')
+    expect(remediation).not.toContain('enforce_admins')
+    expect(remediation).not.toContain('Gitea 1.22')
+    wrapper.unmount()
+  })
+
+  it('renders generic app-pinned guidance for Gitea and Forgejo', () => {
+    for (const connectorType of ['gitea', 'forgejo'] as const) {
+      const wrapper = mountNotice(
+        mapForgeEnforcement(enforcement({ connector_type: connectorType, reason: 'required_by_app_only' })),
+      )
+
+      const notice = wrapper.get('[data-testid="run-detail-forge-enforcement"]')
+      expect(notice.attributes('data-forge-enforcement-state')).toBe('app_pinned')
+      expect(notice.text()).toContain('Required check cannot be satisfied by a plain status')
+      const reason = wrapper.get('[data-testid="run-detail-forge-enforcement-reason"]').text()
+      expect(reason).toContain('plain commit status cannot satisfy')
+      const remediation = wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+      expect(remediation).toContain('cannot satisfy')
+      expect(remediation).not.toContain('GitHub App')
+      expect(remediation).not.toContain('enforce_admins')
+      wrapper.unmount()
+    }
+  })
+
+  it('renders forge-appropriate unreadable protection guidance for GitHub GitLab and Gitea', () => {
+    const github = mountNotice(
+      mapForgeEnforcement(enforcement({ connector_type: 'github', reason: 'protection_unreadable' })),
+    )
+    const githubText = github.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+    expect(githubText).toContain('admin on the repository')
+    expect(githubText).toContain('enforce_admins')
+    github.unmount()
+
+    const gitlab = mountNotice(
+      mapForgeEnforcement(enforcement({ connector_type: 'gitlab', reason: 'protection_unreadable' })),
+    )
+    const gitlabText = gitlab.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+    expect(gitlabText).toContain('External Status Checks')
+    expect(gitlabText).toContain('read_api')
+    expect(gitlabText).not.toContain('admin on the repository')
+    expect(gitlabText).not.toContain('enforce_admins')
+    gitlab.unmount()
+
+    for (const connectorType of ['gitea', 'forgejo'] as const) {
+      const generic = mountNotice(
+        mapForgeEnforcement(enforcement({ connector_type: connectorType, reason: 'protection_unreadable' })),
+      )
+      const genericText = generic.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()
+      expect(genericText).toContain('permission to read branch protection')
+      expect(genericText).toContain('treat farna-control/verdict as not enforced')
+      expect(genericText).not.toContain('admin on the repository')
+      expect(genericText).not.toContain('enforce_admins')
+      generic.unmount()
+    }
+  })
+
+  it('keeps the legacy GitHub copy for an unrecognised connector_type', () => {
+    const wrapper = mountNotice(
+      mapForgeEnforcement(
+        enforcement({ connector_type: 'bitbucket', reason: 'required_by_app_only' }),
+      ),
+    )
+
+    expect(wrapper.get('[data-testid="run-detail-forge-enforcement-remediation"]').text()).toContain('GitHub App pin')
     wrapper.unmount()
   })
 })

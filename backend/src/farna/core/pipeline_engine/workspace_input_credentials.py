@@ -88,13 +88,18 @@ _TOKEN_CREDENTIAL_TYPES: frozenset[str] = frozenset(
         "gitlab",
         "bitbucket",
         "gitea",
+        "forgejo",
         "azure_repos",
     }
 )
 
+# Fallback git credential username when a connector type has no explicit
+# map entry (the GitHub PAT convention).
+_DEFAULT_GIT_USERNAME = "x-access-token"
+
 # Map connector_type_id → git credential username convention.
 _GIT_CREDENTIAL_USERNAMES: dict[str, str] = {
-    "github": "x-access-token",
+    "github": _DEFAULT_GIT_USERNAME,
     "gitlab": "oauth2",
     "bitbucket": "x-token-auth",
 }
@@ -231,7 +236,7 @@ async def resolve_clone_credential(
     if not token or not isinstance(token, str):
         raise CredentialResolutionError(f"Connector {ci.id} ({ci.connector_type_id}) has no 'token' credential")
 
-    username = _GIT_CREDENTIAL_USERNAMES.get(ci.connector_type_id, "x-access-token")
+    username = _GIT_CREDENTIAL_USERNAMES.get(ci.connector_type_id, _DEFAULT_GIT_USERNAME)
     return CloneCredential(
         kind="token",
         host=host,
@@ -378,7 +383,7 @@ def build_provisioning_credential_scripts(  # vulture: ignore
     if cred is None:
         return ("", "")
 
-    quoted_username = shlex.quote(cred.username or "x-access-token")
+    quoted_username = shlex.quote(cred.username or _DEFAULT_GIT_USERNAME)
     cred_delimiter = _credential_heredoc_delimiter()
     # A unique state-file path, generated at script-build time so that the
     # setup and teardown scripts (which run in DIFFERENT processes) can share

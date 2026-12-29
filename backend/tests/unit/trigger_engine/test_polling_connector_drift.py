@@ -44,6 +44,7 @@ def test_all_connector_types_have_polling_parity():
         "azure_key_vault": "credential management — not queryable data",
         "onepassword": "credential management — not queryable data",
         "gitea": "not yet implemented in _build_polling_connector",
+        "forgejo": "not yet implemented in _build_polling_connector",
         "azure_repos": "not yet implemented in _build_polling_connector",
         "asana": "not yet implemented in _build_polling_connector",
         "monday": "not yet implemented in _build_polling_connector",

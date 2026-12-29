@@ -119,7 +119,7 @@ class TestRegistry:
         assert not (forbidden & category_entries), f"excluded connector type(s) still listed in a category: {sorted(forbidden & category_entries)}"
 
     def test_forge_and_ci_keep_only_in_perimeter_types(self) -> None:
-        assert AIR_GAP_CATEGORIES["forge"] == frozenset({"gitea", "gitlab"})
+        assert AIR_GAP_CATEGORIES["forge"] == frozenset({"gitea", "forgejo", "gitlab"})
         assert AIR_GAP_CATEGORIES["ci"] == frozenset({"woodpecker", "jenkins", "teamcity", "gitlab_ci"})
 
     def test_secrets_is_a_known_gap(self) -> None:

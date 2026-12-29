@@ -39,6 +39,7 @@ from farna.connectors.confluence import ConfluenceConnector
 from farna.connectors.datadog import DatadogConnector
 from farna.connectors.discord import DiscordConnector
 from farna.connectors.dropbox_paper import DropboxPaperConnector
+from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
@@ -265,9 +266,9 @@ def test_ci_runner_github_actions_pins_api_github(monkeypatch: pytest.MonkeyPatc
 # mandatory, not optional — leaving a connector out turns the contract red).
 #
 # The roster spans all three construction paths:
-#   * tenant ``base_url`` built in ``_client()`` (gitea, gitlab, jira, youtrack,
-#     sonarqube, teamcity, onepassword, sentry, azure_key_vault, jenkins,
-#     n8n, grafana, confluence, gitlab_ci);
+#   * tenant ``base_url`` built in ``_client()`` (forgejo, gitea, gitlab,
+#     jira, youtrack, sonarqube, teamcity, onepassword, sentry,
+#     azure_key_vault, jenkins, n8n, grafana, confluence, gitlab_ci);
 #   * a fixed vendor host pinned (azure_repos -> dev.azure.com,
 #     azure_pipelines -> dev.azure.com, ci_runner.github_actions -> api.github.com,
 #     ticket_tracker.github -> api.github.com, ticket_tracker.trello ->
@@ -281,6 +282,10 @@ def test_ci_runner_github_actions_pins_api_github(monkeypatch: pytest.MonkeyPatc
 # proves the pin captured the VALIDATED address and never the rebound one.
 _PIN_ROSTER: dict[str, tuple[Callable[[], ConnectorBase], str]] = {
     # (connector factory -> connector, expected pinned host)
+    "forgejo": (
+        lambda: ForgejoConnector(token=TOKEN, base_url="https://forgejo-egress.example.com"),
+        "forgejo-egress.example.com",
+    ),
     "gitea": (
         lambda: GiteaConnector(token=TOKEN, base_url="https://gitea-egress.example.com"),
         "gitea-egress.example.com",
