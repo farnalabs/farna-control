@@ -460,3 +460,29 @@ async def test_create_pipeline_without_workspace_uses_default_workspace() -> Non
     ensure_default.assert_awaited_once()
     assert ensure_default.await_args.kwargs["org_id"] == pipeline.organisation_id
     assert pipeline.workspace_id == workspace_id
+
+
+@pytest.mark.asyncio
+async def test_offset_list_covers_archived_folder_workspace_team_and_deleted_filters() -> None:
+    count_result = MagicMock()
+    count_result.scalar_one.return_value = 0
+    rows_result = MagicMock()
+    rows_result.scalars.return_value = []
+    session = _mock_session()
+    session.execute = AsyncMock(side_effect=[count_result, rows_result])
+
+    result = await list_pipelines(
+        session,
+        page=1,
+        page_size=20,
+        include_archived=True,
+        include_deleted=True,
+        folder_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        team_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+    )
+
+    assert result.total == 0
+    assert result.has_more is False
+    assert session.execute.await_count == 2
