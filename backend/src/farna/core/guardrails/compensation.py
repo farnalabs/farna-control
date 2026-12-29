@@ -215,7 +215,7 @@ async def _invoke_compensating_callback(
         state={"_run_id": str(run_id)},
         session_factory=session_factory,
     ) as active_connector:
-        return await active_connector.compensate(operation, context=context, error=guardrail_block)
+        return cast(CompensationResult, await active_connector.compensate(operation, context=context, error=guardrail_block))
 
 
 async def _compensate_one_node(
