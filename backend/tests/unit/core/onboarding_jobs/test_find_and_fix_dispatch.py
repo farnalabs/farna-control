@@ -2947,14 +2947,14 @@ async def test_local_git_sandbox_refuses_overwriting_untracked_workspace_file(tm
     assert (tmp_path / "src" / "new.py").read_bytes() == b"new\n"
 
 
-async def test_git_path_rejects_win32_aliases() -> None:
+def test_git_path_rejects_win32_aliases() -> None:
     from farna.core.onboarding_jobs.find_and_fix import is_repo_relative_path
 
     for path in (".git./config", ".git /config", "GIT~1/config", ".GIT~/config", "a/.. /b"):
         assert not is_repo_relative_path(path)
 
 
-async def test_reply_token_usage_falls_back_when_token_keys_are_none() -> None:
+def test_reply_token_usage_falls_back_when_token_keys_are_none() -> None:
     from farna.core.onboarding_jobs.find_and_fix_runtime import _reply_token_usage
 
     reply = SimpleNamespace(usage_metadata={"input_tokens": None, "prompt_tokens": 12, "output_tokens": None, "completion_tokens": 7})
@@ -3139,7 +3139,7 @@ async def test_local_adapter_prunes_ref_paths_and_respects_limit_and_walk_case(t
     assert all(".GIT" not in item["path"] and ".git" not in item["path"] for item in walked.items)
 
 
-async def test_resolve_adapter_supports_hub_without_acl(tmp_path: Path) -> None:
+async def test_resolve_adapter_supports_hub_without_acl() -> None:
     policy = _policy()
     request = build_find_fix_input(run_id="run-1", input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"}, policy=policy)
     row = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
