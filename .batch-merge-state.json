@@ -9,16 +9,18 @@
   "compose_checkpoints": [],
   "conflict_retries": {
     "1798574008-26b50bbe::4950": {
-      "agent_returncode": -9,
-      "attempts": 1,
+      "agent_returncode": 0,
+      "attempts": 2,
       "batch_id": "1798574008-26b50bbe",
       "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "5e60bffeRtS86KWIwmMkya\",\"type\":\"text\",\"text\":\"Resolved both conflicts and left the working tree staged, uncommitted:\\n\\n- `docs/product-map/build/runs.md`: renumbered the incoming FAR-3683 behaviour marker `runs-35` -> `runs-36` to avoid the duplicate id introduced by both branches.\\n- `backend/tests/architecture/behaviour_bindings_baseline.json`: kept HEAD's `runs-35` fingerprint and regenerated via `scripts/run_behaviour_bindings_baseline.py --write-baseline --write-report` (adds `runs-36`).\\n- `docs/product-map/unbound-behaviours.md`: regenerated; counts now reflect the merged tree (942/1146, node 565, feature 150, module 227).\\n\\nQuick checks passed: JSON parse, unique behaviour ids, no conflict markers, `git diff --check` and `git diff --cached --check`.\",\"time\":{\"start\":1798579222356,\"end\":1798579223210}}}\n{\"type\":\"step_finish\",\"timestamp\":1798579223273,\"sessionID\":\"ses_d3c55e60bffeRtS86KWIwmMkya\",\"part\":{\"id\":\"prt_2c3acfaae0013apmmF9QpzRos0\",\"reason\":\"stop\",\"messageID\":\"msg_2c3acd6fd001yyqdezdJXXK03c\",\"sessionID\":\"ses_d3c55e60bffeRtS86KWIwmMkya\",\"type\":\"step-finish\",\"tokens\":{\"total\":75747,\"input\":379,\"output\":195,\"reasoning\":165,\"cache\":{\"write\":0,\"read\":75008}},\"cost\":0}}\n"
       },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-29T21:12:23Z",
-      "last_reason": "conflict_agent_exit",
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "last_failure_at": "2026-12-29T21:20:23Z",
+      "last_reason": "conflict_forbidden_paths",
       "pr_number": 4950,
       "timed_out": false,
       "timeout_seconds": 1200.0
@@ -423,6 +425,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T21:13:24Z",
+  "updated_at": "2026-12-29T21:20:23Z",
   "version": 1
 }
