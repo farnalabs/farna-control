@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "f59fa8f54f13c628a6e87cf78754487d8bd448e3",
-  "batch_head_sha": "8f47c2ab2bf9234957d8563cf8330f511c014c32",
+  "batch_head_sha": "e0426fd5b12a27875ee6b1d2519d4c199e78a315",
   "batch_id": "1798509633-289f32d1",
   "branch": "batch/1798509633-289f32d1",
   "checkpointed_at": "2026-12-29T02:00:53Z",
@@ -23,6 +23,18 @@
     }
   ],
   "created_at": "2026-12-29T02:00:34Z",
+  "deterministic_repair": {
+    "at": "2026-12-29T02:33:15Z",
+    "attempt": 1,
+    "attempted_transforms": [],
+    "changed_paths": [],
+    "commands": [],
+    "outcome": "inapplicable",
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: integration shard 1/4')",
+    "run_id": 52429722488,
+    "status": "fallback",
+    "transforms": []
+  },
   "dispatched_at": "2026-12-29T02:01:11Z",
   "excluded": [
     {
@@ -206,8 +218,45 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: integration shard 1/4",
+      "group_total": 2,
+      "partial": false,
+      "sha": "e0426fd5b12a27875ee6b1d2519d4c199e78a315"
+    }
+  ],
+  "repair_commit": "e0426fd5b12a27875ee6b1d2519d4c199e78a315",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: integration shard 1/4"
+        ],
+        "key": "job:Validation: integration shard 1/4",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: new issues gate (SonarCloud)"
+        ],
+        "key": "job:Validation: new issues gate (SonarCloud)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: integration shard 1/4"
+    ],
+    "run_id": 52429722488
+  },
   "run_id": 52429722488,
-  "updated_at": "2026-12-29T02:32:44Z",
+  "updated_at": "2026-12-29T02:37:38Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4930,
   "version": 1
