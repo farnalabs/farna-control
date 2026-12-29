@@ -651,6 +651,7 @@ async def get_revision_by_time_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -710,6 +711,7 @@ async def get_current_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -766,6 +768,7 @@ async def get_revision_history_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -829,6 +832,7 @@ async def get_system_map_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -1294,6 +1298,7 @@ async def diff_system_map_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -1613,6 +1618,7 @@ async def get_system_map_overview_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -2016,6 +2022,7 @@ async def list_attribution_bindings_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -2451,6 +2458,7 @@ async def discover_system_map(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         # FAR-2595: bound every inventory read. The +1 lets the truncation
         # warning fire when a single kind overflows the cap; the merged list is
         # capped again below before it is materialised into a draft.

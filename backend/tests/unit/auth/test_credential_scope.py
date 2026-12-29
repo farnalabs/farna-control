@@ -410,32 +410,60 @@ def test_every_request_path_run_reader_binds_user_context_and_credential_scope()
 
 
 def test_every_any_credential_route_transaction_binds_credential_scope() -> None:
-    offenders: set[str] = set()
-    routes_dir = _SRC_DIR / "api" / "routes"
-    for path in sorted(routes_dir.glob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        lines = source.splitlines()
-        funcs = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-        any_funcs: set[str] = set()
-        for name, node in funcs.items():
-            start = min([node.lineno] + [dec.lineno for dec in node.decorator_list])
-            segment = "\n".join(lines[start - 1 : node.end_lineno])
-            if not any(marker in segment for marker in _ANY_CREDENTIAL_AUTH_MARKERS):
+    modules = _module_sources()
+    defs, class_methods = _function_defs(modules)
+    forwards = _patch_surface_forward_edges(modules, defs)
+    roots: set[tuple[str, str]] = set()
+    for module, (tree, _path, _is_package) in modules.items():
+        if not (module.startswith(("farna.api.routes.", "farna.api.mcp_tools.")) or module == "farna.api.mcp_server"):
+            continue
+        source = modules[module][1].read_text(encoding="utf-8").splitlines()
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            any_funcs.add(name)
-            if "set_rls_org(" in segment and "apply_principal_credential_scope(" not in segment:
-                offenders.add(f"{path.name}:{node.lineno}:{name}")
-        for name in any_funcs:
-            for child in ast.walk(funcs[name]):
-                if not (isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id in funcs and child.func.id not in any_funcs):
-                    continue
-                helper = funcs[child.func.id]
-                helper_segment = "\n".join(lines[helper.lineno - 1 : helper.end_lineno])
-                if "set_rls_org(" in helper_segment and "apply_principal_credential_scope(" not in helper_segment:
-                    offenders.add(f"{path.name}:{helper.lineno}:{helper.name}")
-
-    assert not offenders, f"any-credential route transactions missing credential scope: {sorted(offenders)}"
+            if module != "farna.api.routes." and not module.startswith("farna.api.routes.") and _is_mcp_entrypoint(node):
+                roots.add((module, node.name))
+                continue
+            start = min([node.lineno] + [dec.lineno for dec in node.decorator_list])
+            segment = "\n".join(source[start - 1 : node.end_lineno])
+            if any(marker in segment for marker in _ANY_CREDENTIAL_AUTH_MARKERS):
+                roots.add((module, node.name))
+    seen: set[tuple[str, str]] = set()
+    stack = list(roots)
+    while stack:
+        key = stack.pop()
+        if key in seen or key not in defs:
+            continue
+        seen.add(key)
+        tree, _path, is_package = modules[key[0]]
+        aliases = _module_import_aliases(tree, key[0], is_package)
+        targets = _function_edge_targets(defs[key], key[0], aliases, defs, class_methods) | forwards.get(key, set())
+        for target in targets:
+            if target in defs and target not in seen:
+                stack.append(target)
+    offenders: list[str] = []
+    checked: list[str] = []
+    excluded_modules = ("farna.auth.", "farna.core.audit", "farna.core.dispatch", "farna.core.secret_use", "farna.db.")
+    excluded_functions = {
+        ("farna.core.agent_version_service", "_append_agent_exported_event"),
+        ("farna.core.library_service", "_scoped_execute"),
+        ("farna.core.run_outputs_dualwrite", "_emit_error_event"),
+    }
+    for module, name in sorted(seen):
+        if module.startswith(excluded_modules) or (module, name) in excluded_functions:
+            continue
+        names = set(_call_names(defs[(module, name)]))
+        if "set_rls_org" not in names:
+            continue
+        if "apply_background_grant" in names:
+            continue
+        if "begin" not in names:
+            continue
+        checked.append(f"{module}.{name}")
+        if "apply_principal_credential_scope" not in names:
+            offenders.append(f"{module}.{name}")
+    assert checked, "credential-scope sweep checked zero transactions"
+    assert not offenders, f"any-credential route transactions missing credential scope: {offenders}"
 
 
 def test_mcp_session_binds_both_contexts_before_yielding() -> None:

@@ -2875,7 +2875,7 @@ async def get_run_work_item_enrichment(
     targets = derive_pr_targets(refs, payload)
     if not targets:
         return WorkItemEnrichmentResponse()
-    enriched = await enrich_pr_targets(session, principal.organisation_id, targets, settings)
+    enriched = await enrich_pr_targets(session, principal.organisation_id, targets, settings, principal=principal)
     return WorkItemEnrichmentResponse(items=[WorkItemEnrichmentItem(**item) for item in enriched])
 
 

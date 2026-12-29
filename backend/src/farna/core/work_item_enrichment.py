@@ -44,11 +44,13 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.credential_scope import apply_principal_credential_scope
+from farna.auth.jwt import TenantPrincipal
 from farna.connectors.base import ConnectorType
 from farna.core.connector_hub import ConnectorDecryptError, ConnectorHub
 from farna.core.secrets_backend import create_secrets_backend
 from farna.db.crud.connector_instance import list_connector_instances
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import Settings
 
 _log = logging.getLogger(__name__)
@@ -203,6 +205,7 @@ async def _fetch_pending(
     pending: list[tuple[str, str, int]],
     settings: Settings,
     org_key: str,
+    principal: TenantPrincipal | None = None,
 ) -> None:
     """Fetch *pending* targets through the org's GitHub connectors.
 
@@ -225,7 +228,7 @@ async def _fetch_pending(
     secrets_backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
     try:
         async with ConnectorHub(secrets_backend=secrets_backend, org_id=str(org_id)) as hub:
-            if not await _initialise_hub(hub, session, org_id, github_instances):
+            if not await _initialise_hub(hub, session, org_id, github_instances, principal=principal):
                 _remember_all(org_key, pending)
                 return
 
@@ -251,6 +254,8 @@ async def _initialise_hub(
     session: AsyncSession,
     org_id: uuid.UUID,
     github_instances: list[Any],
+    *,
+    principal: TenantPrincipal | None = None,
 ) -> bool:
     """Set RLS + initialise the hub; ``False`` on a decrypt failure.
 
@@ -260,6 +265,9 @@ async def _initialise_hub(
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
+            if principal is not None:
+                await set_rls_user_context(session, principal.account_id, principal.org_role)
+                await apply_principal_credential_scope(session, principal)
             await hub.initialise(github_instances)
     except ConnectorDecryptError:
         _log.warning("work_item_enrichment.decrypt_failed", exc_info=True)
@@ -298,6 +306,7 @@ async def enrich_pr_targets(
     org_id: uuid.UUID,
     targets: list[tuple[str, str, int]],
     settings: Settings,
+    principal: TenantPrincipal | None = None,
 ) -> list[dict[str, Any]]:
     """Enrich *targets* with live GitHub data, cache-served where possible.
 
@@ -315,7 +324,7 @@ async def enrich_pr_targets(
             continue
         pending.append((key, repo, number))
     if pending:
-        await _fetch_pending(session, org_id, pending, settings, org_key)
+        await _fetch_pending(session, org_id, pending, settings, org_key, principal=principal)
 
     out: list[dict[str, Any]] = []
     after = time.monotonic()

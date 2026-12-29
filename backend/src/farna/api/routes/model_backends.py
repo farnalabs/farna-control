@@ -448,6 +448,7 @@ async def _persist_health_check_result(
     org_id: uuid.UUID,
     user_id: uuid.UUID,
     org_role: str,
+    principal: TenantPrincipal | None = None,
 ) -> None:
     """Persist a health-check result on the entity in a short transaction.
 
@@ -462,6 +463,8 @@ async def _persist_health_check_result(
     async with session.begin():
         await set_rls_org(session, org_id)
         await set_rls_user_context(session, user_id, org_role)
+        if principal is not None:
+            await apply_principal_credential_scope(session, principal)
         row = await session.get(ModelBackend, backend_id)
         if row is None:
             return
@@ -486,6 +489,7 @@ async def _run_health_check_on_save_and_persist(
     user_id: uuid.UUID,
     org_role: str,
     base_url: str | None = None,
+    principal: TenantPrincipal | None = None,
 ) -> _HealthCheckOutcome:
     """Run the save-time health check outside the write transaction and persist it.
 
@@ -503,6 +507,7 @@ async def _run_health_check_on_save_and_persist(
             org_id=org_id,
             user_id=user_id,
             org_role=org_role,
+            principal=principal,
         )
     except HTTPException:
         raise
@@ -1291,6 +1296,7 @@ async def create_model_backend_endpoint(
             user_id=principal.account_id,
             org_role=principal.org_role,
             base_url=base_url,
+            principal=principal,
         )
         # PRD §8.12 audit trail: backend registration was previously invisible.
         # Written in a fresh transaction (the create above already committed)
@@ -1807,6 +1813,7 @@ async def _update_backend_tx(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         await _stringify_fallback_ids(session, principal.organisation_id, updates, backend_id)
         ctx = await _load_update_state(session, backend_id, principal, req, settings, updates)
         # FAR-2880: a client PATCH could reassign ``owner_team_id`` / change
@@ -1885,6 +1892,7 @@ async def _update_and_post_process(
             user_id=principal.account_id,
             org_role=principal.org_role,
             base_url=response.base_url,
+            principal=principal,
         )
     changed_fields = _audit_safe_backend_fields(updates)
     if endpoint_audit is not None:
@@ -2036,6 +2044,7 @@ async def recheck_model_backend_health_endpoint(
             user_id=principal.account_id,
             org_role=principal.org_role,
             base_url=base_url,
+            principal=principal,
         )
     except IntegrityError:
         logger.exception(_CODE_MODEL_BACKENDS_RECHECK_MODEL)

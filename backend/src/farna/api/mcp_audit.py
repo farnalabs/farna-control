@@ -65,12 +65,15 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, TypeVar, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.credential_scope import apply_principal_credential_scope
+from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_logger import append_audit_event
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.util import callable_label
@@ -151,6 +154,19 @@ async def _open_audit_session(
         await set_rls_org(session, org_id)
         if actor_user_id is not None:
             await set_rls_user_context(session, actor_user_id, org_role or "")
+        from farna.api import mcp_server as _mcp
+
+        principal = TenantPrincipal(
+            username=str(actor_user_id) if actor_user_id is not None else "mcp",
+            organisation_id=org_id,
+            account_id=actor_user_id if actor_user_id is not None else uuid.UUID(int=0),
+            org_role=org_role or "",
+            via_api_key=_mcp._ctx_auth_type.get(None) == "api_key",
+            key_scope=_mcp._ctx_key_scope.get(None),
+            team_id=_mcp._ctx_team_id_val(),
+            run_scoped_key=_mcp._ctx_key_run_scoped.get(),
+        )
+        await apply_principal_credential_scope(session, principal)
         return session
     except asyncio.CancelledError:
         raise

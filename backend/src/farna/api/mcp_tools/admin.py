@@ -47,9 +47,7 @@ from farna.api.mcp_server import (
     _RETRY_DB,
     _SYSTEM_MAP_DISCOVERY_SCOPE,
     _check_node_allowed_tools,
-    _ctx_key_grants,
-    _ctx_key_scope,
-    _ctx_team_id_val,
+    _ctx_authenticated_principal,
     _mcp_flag_visible,
     _mcp_internal_lifecycle_map_access,
     _mcp_internal_system_maps_access,
@@ -68,8 +66,6 @@ from farna.api.mcp_server import (
 from farna.api.mcp_tools._patch_surface import (
     _check_agent_tool_scope,
     _ctx_org_id_val,
-    _ctx_role_val,
-    _ctx_user_id_val,
     _log,
     _parse_uuid_param,
     _require_plan_entitlement,
@@ -174,8 +170,6 @@ async def get_system_map_overview(
         _check_agent_tool_scope("get_system_map_overview")
 
         org_id = _ctx_org_id_val()
-        user_id = _ctx_user_id_val()
-        role = _ctx_role_val() or ""
         internal_access = _mcp_internal_system_maps_access()
         # FAR-2595: mirror the REST published router, which always gates the
         # overview on ``system_maps_read`` and uses ``internal_access`` ONLY to
@@ -203,17 +197,8 @@ async def get_system_map_overview(
             }
 
         rest_overview = _unwrap_system_maps_route_handler(rest_overview)
-        from farna.auth.jwt import TenantPrincipal
 
-        principal = TenantPrincipal(
-            username=str(user_id),
-            organisation_id=org_id,
-            account_id=user_id,
-            org_role=role,
-            key_grants=_ctx_key_grants.get(None),
-            key_scope=_ctx_key_scope.get(None),
-            team_id=_ctx_team_id_val(),
-        )
+        principal = _ctx_authenticated_principal(org_id)
         async with _system_maps_discovery_session() as session:
             repository = await get_repo()
             result = await rest_overview(
@@ -291,8 +276,6 @@ async def discover_system_map(
         _require_mcp_internal_system_maps_access()
 
         org_id = _ctx_org_id_val()
-        user_id = _ctx_user_id_val()
-        role = _ctx_role_val() or ""
 
         # Same internal gate as the REST route's ``require_feature`` dependency.
         # Evaluated AFTER the internal gate so an ordinary caller learns nothing
@@ -319,7 +302,6 @@ async def discover_system_map(
             }
 
         from farna.api.routes.system_maps import discover_system_map as rest_discover_system_map
-        from farna.auth.jwt import TenantPrincipal
 
         # Resolve the UNDECORATED handler: ``@handle_db_errors`` on the REST
         # route would otherwise convert a session-contract ``InvalidRequestError``
@@ -328,15 +310,7 @@ async def discover_system_map(
         # its own wrapper — only the MCP invocation bypasses it.
         rest_discover_system_map = _unwrap_system_maps_route_handler(rest_discover_system_map)
 
-        principal = TenantPrincipal(
-            username=str(user_id),
-            organisation_id=org_id,
-            account_id=user_id,
-            org_role=role,
-            key_grants=_ctx_key_grants.get(None),
-            key_scope=_ctx_key_scope.get(None),
-            team_id=_ctx_team_id_val(),
-        )
+        principal = _ctx_authenticated_principal(org_id)
 
         async with _system_maps_discovery_session() as session:
             report = await rest_discover_system_map(
@@ -526,15 +500,8 @@ async def export_evidence_pack(run_id: str) -> dict[str, Any]:
         _check_agent_tool_scope("export_evidence_pack")
 
         from farna.api.routes.audit import evidence_pack_endpoint
-        from farna.auth.jwt import TenantPrincipal
 
-        user_id = _ctx_user_id_val()
-        principal = TenantPrincipal(
-            username=str(user_id) if user_id else "mcp-caller",
-            organisation_id=_ctx_org_id_val(),
-            account_id=user_id,
-            org_role=_ctx_role_val() or "",
-        )
+        principal = _ctx_authenticated_principal(_ctx_org_id_val())
         return dict(await evidence_pack_endpoint(run_id=run_id, settings=get_settings(), principal=principal))
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
