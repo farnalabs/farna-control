@@ -335,9 +335,6 @@ const showModelBackendSelect = computed(() => templateNeedsCompanionAgent.value 
 
 const showModelBackendLoadError = computed(() => templateNeedsCompanionAgent.value && modelBackendsError.value !== null)
 
-// A template that needs the companion agent cannot be created safely until the
-// model-backend list has resolved: while loading we do not know whether a
-// choice is required, and on failure we cannot know either.
 const modelBackendListUnresolved = computed(() =>
   templateNeedsCompanionAgent.value && (modelBackendsLoading.value || modelBackendsError.value !== null))
 
