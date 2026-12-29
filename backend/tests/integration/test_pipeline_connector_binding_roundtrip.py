@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
 from tests.integration._agent_cleanup import delete_agent_rows
+from tests.integration._workspace import default_workspace_id
 
 os.environ.setdefault("FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED", "false")
 os.environ.setdefault("REDIS_URL", "")
@@ -145,7 +146,7 @@ async def test_binding_resource_filters_data_survive_a_graph_round_trip(
     create = await integration_client.post(
         "/api/v1/pipelines",
         headers=headers,
-        json={"name": f"binding-roundtrip-{uuid.uuid4().hex[:8]}"},
+        json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": f"binding-roundtrip-{uuid.uuid4().hex[:8]}"},
     )
     assert create.status_code == 201, create.text
     pipeline_id = uuid.UUID(create.json()["id"])
@@ -211,7 +212,7 @@ async def test_binding_without_new_inputs_resaves_without_persisting_nulls(
     create = await integration_client.post(
         "/api/v1/pipelines",
         headers=headers,
-        json={"name": f"binding-null-roundtrip-{uuid.uuid4().hex[:8]}"},
+        json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": f"binding-null-roundtrip-{uuid.uuid4().hex[:8]}"},
     )
     assert create.status_code == 201, create.text
     pipeline_id = uuid.UUID(create.json()["id"])
@@ -323,7 +324,7 @@ async def test_connector_node_query_round_trips_through_rest(
     create = await integration_client.post(
         "/api/v1/pipelines",
         headers=headers,
-        json={"name": f"connector-query-roundtrip-{uuid.uuid4().hex[:8]}"},
+        json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": f"connector-query-roundtrip-{uuid.uuid4().hex[:8]}"},
     )
     assert create.status_code == 201, create.text
     pipeline_id = uuid.UUID(create.json()["id"])
@@ -383,7 +384,7 @@ async def test_a_query_outside_the_connector_allowlist_is_refused_at_save(
     create = await integration_client.post(
         "/api/v1/pipelines",
         headers=headers,
-        json={"name": f"connector-allowlist-{uuid.uuid4().hex[:8]}"},
+        json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": f"connector-allowlist-{uuid.uuid4().hex[:8]}"},
     )
     assert create.status_code == 201, create.text
     pipeline_id = uuid.UUID(create.json()["id"])

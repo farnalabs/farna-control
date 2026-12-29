@@ -637,6 +637,7 @@ async def test_seed_readonly_surfaces_variant_group_exists_without_runs(session:
         name=seed_demo_module.DEMO_PIPELINE_NAME,
         account_id=account.id,
         visibility="org",
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.commit()
@@ -808,6 +809,7 @@ async def test_seed_scopes_entities_to_demo_org_with_second_org_present(session:
         name="Other Org Pipeline",
         account_id=other_account.id,
         visibility="org",
+        workspace_id=uuid.uuid4(),
     )
     session.add(other_pipeline)
     await session.commit()
@@ -2056,6 +2058,7 @@ async def test_seed_does_not_touch_non_demo_org(session: AsyncSession, monkeypat
         visibility="org",
         graph_nodes_json=[],
         default_autonomy_level="manual_approval",
+        workspace_id=uuid.uuid4(),
     )
     session.add(other_pipeline)
     await session.commit()

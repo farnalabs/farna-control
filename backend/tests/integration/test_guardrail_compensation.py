@@ -124,7 +124,11 @@ async def comp_rig(
         profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id) VALUES (:i"
+                    "d, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -636,10 +640,11 @@ async def terminal_verdict_rig(
         profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
-                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
-                "environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
-                "(:defaults)::json, (:graph)::json, :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id) VALUES (:i"
+                    "d, :oid, :name, :uid, 10, 30, 300, (:defaults)::json, (:graph)::json, :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),

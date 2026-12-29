@@ -73,12 +73,14 @@ import sqlalchemy
 from cryptography.fernet import Fernet
 from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token, decode_principal
 from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 from farna.settings import get_settings
+from tests.integration._workspace import default_workspace_id
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -4733,11 +4735,12 @@ async def rerun_source_run(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -6174,11 +6177,12 @@ async def _seed_minimal_pipeline(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -6285,11 +6289,12 @@ async def _seed_run_start(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -7354,6 +7359,7 @@ def fake_stream_model(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_live_shaped_response_matches_its_contract(
     sample: dict[str, Any],
     integration_client: AsyncClient,
+    db_engine: AsyncEngine,
     write_org: tuple[uuid.UUID, uuid.UUID],
     fake_stream_model: None,
 ) -> None:
@@ -7416,7 +7422,7 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") in {"check_definition", "check_policy_gate"}:
         seeded_pipeline = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
+            json={"workspace_id": str(await default_workspace_id(db_engine, org_id)), "name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
             headers=headers,
         )
         assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"

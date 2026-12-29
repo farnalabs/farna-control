@@ -157,12 +157,10 @@ async def _seed_archived_team_private_pipeline(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, "
-                "visibility, owner_team_id, archived_at) "
-                "VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'team', :tid, now())"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, owner_team_i"
+                "d, archived_at, workspace_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, 'manual"
+                "_approval', 'team', :tid, now(), test_default_workspace(:oid))"
             ),
             {
                 "id": str(pipeline_id),

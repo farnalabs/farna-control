@@ -125,6 +125,7 @@ async def _seed(
                 organisation_id=org_id,
                 name=f"Pipeline {pipeline_id.hex[:8]}",
                 account_id=creator_id,
+                workspace_id=uuid.uuid4(),
             )
         )
         session.add_all(rows)

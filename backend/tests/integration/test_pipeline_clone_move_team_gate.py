@@ -48,6 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
 from farna.settings import get_settings
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -134,11 +135,10 @@ async def _insert_team_private_pipeline(
     async with db_engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
-                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, "
-                "graph_nodes_json, default_autonomy_level, visibility, owner_team_id) "
-                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, "
-                "'manual_approval', 'team', :tid)"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, owner_team_i"
+                "d, workspace_id) VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'team"
+                "', :tid, test_default_workspace(:oid))"
             ),
             {
                 "id": str(pipeline_id),
@@ -195,10 +195,11 @@ async def test_clone_non_member_never_reaches_the_handler(
 ) -> None:
     """Denied end-to-end: the source row is RLS-invisible, so the dependency 404s."""
     pipeline_id, _member, outsider = await _seed_scenario(db_engine, test_org, test_user)
+    workspace_id = await default_workspace_id(db_engine, test_org)
     try:
         resp = await integration_client.post(
             f"/api/v1/pipelines/{pipeline_id}/clone",
-            json={},
+            json={"workspace_id": str(workspace_id)},
             headers=_auth_headers(test_org, outsider, role="operator"),
         )
         assert resp.status_code == 404, resp.text
@@ -222,11 +223,12 @@ async def test_clone_member_clones_successfully(
     201, so the bounded client timeout is the assertion's clock.
     """
     pipeline_id, member, _outsider = await _seed_scenario(db_engine, test_org, test_user)
+    workspace_id = await default_workspace_id(db_engine, test_org)
     cloned_id: uuid.UUID | None = None
     try:
         resp = await integration_client.post(
             f"/api/v1/pipelines/{pipeline_id}/clone",
-            json={},
+            json={"workspace_id": str(workspace_id)},
             headers=_auth_headers(test_org, member, role="operator"),
             timeout=30.0,
         )
@@ -250,11 +252,12 @@ async def test_clone_org_admin_reaches_the_handler(
 ) -> None:
     """Admin bypass (RLS parity): no membership row is required."""
     pipeline_id, _member, _outsider = await _seed_scenario(db_engine, test_org, test_user)
+    workspace_id = await default_workspace_id(db_engine, test_org)
     cloned_id: uuid.UUID | None = None
     try:
         resp = await integration_client.post(
             f"/api/v1/pipelines/{pipeline_id}/clone",
-            json={},
+            json={"workspace_id": str(workspace_id)},
             headers=_auth_headers(test_org, test_user, role="admin"),
             timeout=30.0,
         )
@@ -288,6 +291,7 @@ async def test_contended_clone_degrades_to_a_bounded_409(
     setting so the test stays valid across its whole permitted range.
     """
     pipeline_id, member, _outsider = await _seed_scenario(db_engine, test_org, test_user)
+    workspace_id = await default_workspace_id(db_engine, test_org)
     expected_seconds = get_settings().mutation_row_lock_timeout_ms / 1000
     client_timeout = expected_seconds + _CLIENT_MARGIN_SECONDS
     bounded_ceiling = expected_seconds + _BOUNDED_MARGIN_SECONDS
@@ -305,7 +309,7 @@ async def test_contended_clone_degrades_to_a_bounded_409(
             started = time.monotonic()
             resp = await integration_client.post(
                 f"/api/v1/pipelines/{pipeline_id}/clone",
-                json={},
+                json={"workspace_id": str(workspace_id)},
                 headers=_auth_headers(test_org, member, role="operator"),
                 timeout=client_timeout,
             )

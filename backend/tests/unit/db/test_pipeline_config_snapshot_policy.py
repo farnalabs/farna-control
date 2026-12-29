@@ -98,6 +98,7 @@ async def _seed_pipeline(engine: AsyncEngine, config_json: dict[str, Any] | None
             "account_id": uuid.uuid4(),
             "visibility": "org",
             "graph_nodes_json": [{"id": str(_NODE_ID), "node_type": "manual", "output_schema_json": {"type": "object"}}],
+            "workspace_id": uuid.uuid4(),
         }
         if config_json is not None:
             pipeline_kwargs["config_json"] = config_json

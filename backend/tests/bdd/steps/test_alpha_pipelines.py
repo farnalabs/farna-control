@@ -90,7 +90,7 @@ def _post_create_pipeline(client, request, name: str, extra: dict):
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": name, **extra})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": name, **extra})
     request.node._resp = resp
 
 

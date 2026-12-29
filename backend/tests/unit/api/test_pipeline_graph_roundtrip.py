@@ -202,6 +202,7 @@ async def seeded_db(session: AsyncSession) -> None:
             account_id=_ACCOUNT_ID,
             name="Roundtrip Pipeline",
             graph_nodes_json=[],
+            workspace_id=uuid.uuid4(),
         )
     )
     session.add(
@@ -211,6 +212,7 @@ async def seeded_db(session: AsyncSession) -> None:
             account_id=_ACCOUNT_ID,
             name="Roundtrip Pipeline 2",
             graph_nodes_json=[],
+            workspace_id=uuid.uuid4(),
         )
     )
 
