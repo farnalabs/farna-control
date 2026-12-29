@@ -21,6 +21,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Final
 
@@ -78,7 +79,8 @@ anonymous_budget = _Budget(*ANONYMOUS_BUDGET)
 
 def _settings(scope: Scope) -> Settings:
     overrides = scope["app"].dependency_overrides
-    return overrides.get(get_settings, get_settings)()
+    settings_factory: Callable[[], Settings] = overrides.get(get_settings, get_settings)
+    return settings_factory()
 
 
 def _target_org(settings: Settings) -> uuid.UUID | None:
