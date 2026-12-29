@@ -214,6 +214,57 @@
       "title": "feat(FAR-1694): in-loop and policy-gate escalate outcomes"
     }
   ],
+  "failed_at": "2026-12-29T19:10:31Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 162727837444,
+      "name": "Validation: integration shard 1/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162727837536,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162727837616,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162740261543,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 3,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 162727837444,
+        "name": "Validation: integration shard 1/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162727837536,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162727837616,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162740261543,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52589309235
+  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -499,7 +550,7 @@
     "batch_size": 22,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52580198993,
     52587975291
@@ -572,7 +623,8 @@
   ],
   "repair_commit": "88cd4bee68538564e328c1ebc2f25ba9c0b6f419",
   "run_id": 52589309235,
-  "updated_at": "2026-12-29T18:47:47Z",
+  "updated_at": "2026-12-29T19:10:31Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4962,
   "version": 1
 }
