@@ -386,6 +386,19 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     }
   }
 
+  async function finalizeNewConnector(
+    connectorId: string,
+    providerId: CodeSourceProviderId,
+    updatingId: string | null,
+  ): Promise<void> {
+    const outcome = await testConnector(connectorId)
+    if (outcome === 'connected') {
+      token.value = ''
+    } else if (outcome === 'failed' && !updatingId) {
+      await discardUnverifiedConnector(connectorId, providerId, requestToken)
+    }
+  }
+
   async function connectNew(): Promise<void> {
     if (!canConnect.value) return
     const requestId = ++requestToken
@@ -421,12 +434,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
       if (!updatingId) pendingCreatedConnectors.set(providerId, data.id)
       upsertConnector({ id: data.id, name: data.name, connectorTypeId: data.connector_type_id })
       connectorChoice.value = `existing:${data.id}`
-      const outcome = await testConnector(data.id)
-      if (outcome === 'connected') {
-        token.value = ''
-      } else if (outcome === 'failed' && !updatingId) {
-        await discardUnverifiedConnector(data.id, providerId, requestToken)
-      }
+      await finalizeNewConnector(data.id, providerId, updatingId)
     } catch (err: unknown) {
       if (requestId !== requestToken) return
       handleConnectFailure(classifySourceError(err, undefined, 'connect'), updatingId)

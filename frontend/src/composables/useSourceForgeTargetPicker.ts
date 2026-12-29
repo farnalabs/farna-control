@@ -157,6 +157,42 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     manualSelectedRef.value = ref
   }
 
+  function applyBranchListError(
+    selected: SelectedRepository,
+    kind: SourceErrorKind,
+    clearSelection: boolean,
+  ): void {
+    branchError.value = kind
+    const existingRef = currentPickedRef()
+    if (existingRef) {
+      applyRefSelection(existingRef, [])
+      return
+    }
+    branchManual.value = true
+    manualSelectedRef.value = selected.defaultBranch ?? ''
+    if (clearSelection) selectedRef.value = ''
+  }
+
+  function applyDefaultBranchSelection(selected: SelectedRepository, names: readonly string[]): void {
+    if (names.length === 0) {
+      branchManual.value = true
+      manualSelectedRef.value = selected.defaultBranch ?? ''
+      selectedRef.value = ''
+      return
+    }
+    if (selected.defaultBranch && names.includes(selected.defaultBranch)) {
+      branchManual.value = false
+      selectedRef.value = selected.defaultBranch
+    } else if (selected.defaultBranch) {
+      branchManual.value = true
+      manualSelectedRef.value = selected.defaultBranch
+      selectedRef.value = ''
+    } else {
+      branchManual.value = false
+      selectedRef.value = names[0]
+    }
+  }
+
   async function loadRepositories(): Promise<void> {
     if (needsOwnerContext.value && !ownerContext.value.trim()) return
     const token = ++reposToken
@@ -242,52 +278,22 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
         },
       })
       if (token !== branchesToken) return
-      const existingRef = currentPickedRef()
       if (error || !data) {
-        branchError.value = classifySourceError(error, response?.status, 'list')
-        if (existingRef) {
-          applyRefSelection(existingRef, [])
-        } else {
-          branchManual.value = true
-          manualSelectedRef.value = selected.defaultBranch ?? ''
-          selectedRef.value = ''
-        }
+        applyBranchListError(selected, classifySourceError(error, response?.status, 'list'), true)
         return
       }
       branches.value = data.items ?? []
       branchesLoaded.value = true
       const names = branchOptions.value.map(option => option.value)
+      const existingRef = currentPickedRef()
       if (existingRef) {
         applyRefSelection(existingRef, names)
         return
       }
-      if (names.length === 0) {
-        branchManual.value = true
-        manualSelectedRef.value = selected.defaultBranch ?? ''
-        selectedRef.value = ''
-        return
-      }
-      if (selected.defaultBranch && names.includes(selected.defaultBranch)) {
-        branchManual.value = false
-        selectedRef.value = selected.defaultBranch
-      } else if (selected.defaultBranch) {
-        branchManual.value = true
-        manualSelectedRef.value = selected.defaultBranch
-        selectedRef.value = ''
-      } else {
-        branchManual.value = false
-        selectedRef.value = names[0]
-      }
+      applyDefaultBranchSelection(selected, names)
     } catch (error: unknown) {
       if (token !== branchesToken) return
-      branchError.value = classifySourceError(error, undefined, 'list')
-      const existingRef = currentPickedRef()
-      if (existingRef) {
-        applyRefSelection(existingRef, [])
-        return
-      }
-      branchManual.value = true
-      manualSelectedRef.value = selected.defaultBranch ?? ''
+      applyBranchListError(selected, classifySourceError(error, undefined, 'list'), false)
     } finally {
       if (token === branchesToken) branchLoading.value = false
     }
