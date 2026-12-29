@@ -67,7 +67,7 @@ _WORK_ITEM_NAMESPACE = uuid.UUID("b2f3d4a6-0b1c-4f00-9c1e-8c9f2a1b4d6e")
 # claim, normalised at the parser). The legacy ``reported`` alias is accepted
 # on every read/intake path and normalised to ``agent`` by
 # :func:`normalise_ref_source` so stored data stays in the closed vocabulary;
-# migration 0408 rewrote the stored rows.
+# migration 0409 rewrote the stored rows.
 _VALID_SOURCES: frozenset[str] = frozenset({"caller", "derived", "agent"})
 _LEGACY_SOURCE_ALIASES: dict[str, str] = {"reported": "agent"}
 _VALID_STATUSES: frozenset[str] = frozenset({"done", "attempted"})
