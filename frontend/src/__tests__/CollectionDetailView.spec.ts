@@ -895,6 +895,29 @@ describe('CollectionDetailView connector checklist', () => {
     expect(wrapper.text()).not.toContain('gitlab')
   })
 
+  it('collapses alternative_group connector requirements into one grouped checklist row', async () => {
+    mockPublishedCollection([
+      {
+        ...makeInstall(),
+        connector_checklist: [
+          { connector_type_id: 'github', status: 'configured+bound', alternative_group: 'code_source' },
+          { connector_type_id: 'gitlab', status: 'missing', alternative_group: 'code_source' },
+          { connector_type_id: 'slack', status: 'missing' },
+        ],
+      },
+    ])
+    router.push('/library/collections/col-1')
+    await router.isReady()
+    const wrapper = mount(CollectionDetailView, { global: { plugins: [router] } })
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('code_source: github')
+    expect(wrapper.text()).toContain('configured+bound')
+    expect(wrapper.text()).toContain('slack')
+    expect(wrapper.text()).not.toContain('gitlab')
+  })
+
   it('shows Create Connector link for unconfigured connectors', async () => {
     mockPublishedCollection([
       {

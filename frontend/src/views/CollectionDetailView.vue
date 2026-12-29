@@ -398,30 +398,49 @@ interface ConnectorChecklistEntry {
   connector_type_id: string
   status: string
   requirement_group?: string
+  alternative_group?: string
+}
+
+type ConnectorGroupKey = 'requirement_group' | 'alternative_group'
+
+interface ConnectorGroup {
+  key: ConnectorGroupKey
+  group: string
+}
+
+function connectorGroup(entry: ConnectorChecklistEntry): ConnectorGroup | null {
+  if (entry.requirement_group) {
+    return { key: 'requirement_group', group: entry.requirement_group }
+  }
+  if (entry.alternative_group) {
+    return { key: 'alternative_group', group: entry.alternative_group }
+  }
+  return null
 }
 
 function displayConnectorChecklist(entries: ConnectorChecklistEntry[] | null): ConnectorChecklistEntry[] {
   const standalone: ConnectorChecklistEntry[] = []
-  const groups = new Map<string, ConnectorChecklistEntry[]>()
+  const groups = new Map<string, { key: ConnectorGroupKey; members: ConnectorChecklistEntry[] }>()
   for (const entry of entries ?? []) {
-    const group = entry.requirement_group
-    if (group) {
-      const current = groups.get(group) ?? []
-      current.push(entry)
-      groups.set(group, current)
+    const classification = connectorGroup(entry)
+    if (classification) {
+      const current = groups.get(classification.group) ?? { key: classification.key, members: [] }
+      current.members.push(entry)
+      groups.set(classification.group, current)
     } else {
       standalone.push(entry)
     }
   }
-  for (const [group, members] of groups) {
+  for (const [group, { key, members }] of groups) {
     const satisfied = members.find((entry) => entry.status === 'configured+bound') ?? members.find((entry) => entry.status === 'configured')
-    standalone.push({
+    const collapsed: ConnectorChecklistEntry = {
       connector_type_id: satisfied
         ? `${group}: ${satisfied.connector_type_id}`
         : `${group}: ${members.map((entry) => entry.connector_type_id).join(' | ')}`,
       status: satisfied?.status ?? 'missing',
-      requirement_group: group,
-    })
+    }
+    collapsed[key] = group
+    standalone.push(collapsed)
   }
   return standalone
 }
