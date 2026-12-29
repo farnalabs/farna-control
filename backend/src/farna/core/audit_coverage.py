@@ -201,6 +201,9 @@ PrincipalResolver = Callable[..., TenantPrincipal | Awaitable[TenantPrincipal]]
 
 _LOG_KEY_PREFIX = "audit_coverage"
 
+#: ``request.state`` flag: :func:`audited` already recorded this failed request.
+AUDIT_ATTEMPT_RECORDED = "audit_attempt_recorded"
+
 
 def _log_key(event_type: str) -> str:
     """Stable log key for an event type's append failures."""
@@ -241,6 +244,7 @@ async def _append_isolated_or_raise(
     resource_type: str,
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
+    request_id: str | None,
 ) -> None:
     """Append one audit event in a fresh transaction, letting errors propagate.
 
@@ -266,6 +270,7 @@ async def _append_isolated_or_raise(
             resource_type=resource_type,
             resource_id=resource_id,
             payload_json=payload,
+            request_id=request_id,
         )
 
 
@@ -277,6 +282,7 @@ async def _append_machine_isolated_lenient(
     resource_type: str,
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
+    request_id: str | None,
     log_key: str,
 ) -> None:
     """Fail-open actor-less append for a MACHINE principal.
@@ -298,6 +304,7 @@ async def _append_machine_isolated_lenient(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload_json=payload,
+                request_id=request_id,
             )
     except asyncio.CancelledError:
         raise
@@ -322,6 +329,7 @@ async def _emit(
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
     fail_closed: bool,
+    request_id: str | None = None,
 ) -> None:
     """Record the event, applying the caller's failure policy.
 
@@ -339,6 +347,7 @@ async def _emit(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload=payload,
+                request_id=request_id,
             )
         elif _is_machine(principal):
             await _append_machine_isolated_lenient(
@@ -348,6 +357,7 @@ async def _emit(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload=payload,
+                request_id=request_id,
                 log_key=log_key,
             )
         else:
@@ -501,6 +511,12 @@ def _resolve_principal_kind(request: Request, principal: TenantPrincipal) -> str
     return _derive_principal_kind(principal)
 
 
+def _machine_request_id(request: Request) -> str | None:
+    """The request's correlation id, so a machine event can be traced to its request."""
+    value = getattr(request.state, "request_id", None)
+    return value if isinstance(value, str) else None
+
+
 def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPrincipal) -> dict[str, Any]:
     """Default payload: enough to tell what was called and how it finished.
 
@@ -574,6 +590,7 @@ async def append_machine_audit_event(
             resource_type=resource_type,
             resource_id=resource_id,
             payload_json=payload,
+            request_id=_machine_request_id(request),
         )
     except IntegrityError as exc:
         # A constraint failure INSIDE the evidence append is a server fault, not
@@ -658,7 +675,9 @@ def audited(
                 resource_id=_resolve_audit_resource(request),
                 payload=_coarse_payload(request, "error", principal),
                 fail_closed=False,
+                request_id=_machine_request_id(request) if _is_machine(principal) else None,
             )
+            setattr(request.state, AUDIT_ATTEMPT_RECORDED, True)
             raise
         else:
             # ``audit_no_change`` (see the docstring): the handler marked this
@@ -678,6 +697,7 @@ def audited(
                     resource_id=_resolve_audit_resource(request),
                     payload=_coarse_payload(request, "success", principal),
                     fail_closed=fail_closed,
+                    request_id=_machine_request_id(request) if _is_machine(principal) else None,
                 )
 
     return dependency

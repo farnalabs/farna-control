@@ -13,11 +13,10 @@ What it asserts, per shipped front door:
 * nginx - exactly one ``location ^~ /scim/`` block (a ``^~`` PREFIX location,
   so neither the ``location /`` SPA catch-all nor the static-extension regex can
   capture a SCIM path), with:
-    - an exact ``location = /scim`` block that redirects the bare path (no
-      trailing slash, which a ``^~ /scim/`` prefix does NOT match) into the
-      ``/scim/`` prefix so it cannot fall through to the SPA either, with
-      ``absolute_redirect off;`` when it redirects so the Location stays
-      relative and preserves the client's scheme, host and port (FAR-3493),
+    - an exact ``location = /scim`` block that proxies the bare path (no
+      trailing slash, which a ``^~ /scim/`` prefix does NOT match) to the API,
+      so it neither falls through to the SPA nor gets an nginx-generated
+      redirect page (FAR-3661),
     - an explicit ``client_max_body_size`` (its own cap, not an inherited one),
     - ``limit_req zone=scim`` backed by a file-level
       ``limit_req_zone ... zone=scim:`` (its own bucket, never ``/api``'s),
@@ -171,8 +170,8 @@ def find_nginx_scim_bare_location(text: str) -> tuple[int, int] | None:
     return None
 
 
-def _check_nginx_bare_redirect(text: str) -> list[str]:
-    """Problems with the exact ``location = /scim`` bare-path redirect (none=ok).
+def _check_nginx_bare_location(text: str) -> list[str]:
+    """Problems with the exact ``location = /scim`` bare-path proxy (none=ok).
 
     The bare ``/scim`` path (no trailing slash) is not matched by ``^~ /scim/``,
     so it needs its own exact location or it falls through to the SPA.
@@ -180,7 +179,7 @@ def _check_nginx_bare_redirect(text: str) -> list[str]:
     bare = SCIM_PREFIX.rstrip("/")
     bare_locations = [match for match in _NGINX_LOCATION.finditer(text) if (match.group(1) or "") == "=" and match.group(2) == bare]
     if not bare_locations:
-        return [f"no exact `location = {bare}` redirect: the bare {bare} path (no trailing slash) would fall through to the SPA"]
+        return [f"no exact `location = {bare}` block: the bare {bare} path (no trailing slash) would fall through to the SPA"]
 
     problems: list[str] = []
     if len(bare_locations) != 1:
@@ -188,12 +187,9 @@ def _check_nginx_bare_redirect(text: str) -> list[str]:
     location = find_nginx_scim_bare_location(text)
     assert location is not None  # guarded by bare_locations above
     bare_block = text[location[0] : location[1]]
-    redirects = re.search(rf"return\s+30[1278]\s+{re.escape(SCIM_PREFIX)}\s*;", bare_block)
-    proxies = re.search(r"proxy_pass\s+http://", bare_block)
-    if not redirects and not proxies:
-        problems.append(f"`location = {bare}` must redirect to {SCIM_PREFIX} or proxy to the API")
-    elif redirects and not re.search(r"absolute_redirect\s+off\s*;", bare_block):
-        problems.append(f"`location = {bare}` redirects without `absolute_redirect off;`: nginx would emit an absolute Location built from its own listen port, breaking port-mapped front doors (FAR-3493)")
+    redirects = re.search(r"return\s+30\d", bare_block)
+    if redirects or not re.search(r"proxy_pass\s+http://", bare_block):
+        problems.append(f"`location = {bare}` must proxy to the API: a redirect is answered by nginx as text/html, not as a SCIM error (FAR-3661)")
     return problems
 
 
@@ -245,7 +241,7 @@ def check_nginx(text: str) -> list[str]:
     if len(scim_locations) != 1:
         problems.append(f"expected exactly one SCIM prefix location, found {len(scim_locations)}")
 
-    problems.extend(_check_nginx_bare_redirect(text))
+    problems.extend(_check_nginx_bare_location(text))
 
     if modifier != "^~":
         problems.append(f"SCIM location {uri!r} must use the `^~` prefix modifier (found {modifier!r}) so the SPA catch-all and the static-extension regex cannot capture it")

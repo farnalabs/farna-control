@@ -39,7 +39,9 @@ evidence alone never passes a criterion.
 Conformance is judged only on a **real self-hosted install** reached through
 **the shipped front door**:
 
-- PostgreSQL 16 (not SQLite; the test-only SQLite backend is not a valid target).
+- PostgreSQL 16 or 17 (not SQLite; the test-only SQLite backend is not a valid
+  target). CI tests PostgreSQL 16 only; 17 (17.11) is verified on a live
+  install, not by CI.
 - `FARNA_CONTROL_SCIM_ENABLED=true` and a configured `FARNA_CONTROL_SCIM_TOKEN`.
 - `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` naming the target organisation.
 - HTTPS through the shipped reverse proxy (Caddy/nginx), not a direct backend
@@ -410,12 +412,13 @@ pre/post `GET` pair for one refused mutation.
 4. Repeated authentication failures and requests above the configured rate are
    throttled with `429`, a `Retry-After` header and a SCIM error envelope; a
    normal full cycle never reaches the throttle.
-5. Rotation through the runtime-configuration surface takes effect without a
-   restart: the new token works immediately and the old token returns `401`
-   immediately.
+5. The token is boot-only: rotation is a change to
+   `FARNA_CONTROL_SCIM_TOKEN` followed by a restart of every process. After the
+   restart the new token works and the old token returns `401`. A
+   runtime-configuration override of the token is rejected as boot-only.
 
 **Evidence artefact.** `token-and-rate.json` fixture (including the burst and
-the rotation exchange) plus `config-check.log` showing the short-token refusal
+the exchanges before and after the rotation restart) plus `config-check.log` showing the short-token refusal
 and `rotation.md` recording the two token values as redacted labels
 (`old`, `new`, never the secrets).
 
@@ -455,7 +458,7 @@ a mock.
 1. The fixture provenance records the deployed build SHA, and that SHA equals
    the install's own deployment readout at capture time.
 2. The install's health endpoint returns ready, and the database reports
-   `PostgreSQL 16` (recorded query output).
+   `PostgreSQL 16` or `PostgreSQL 17` (recorded query output).
 3. The Alembic revision is at head, with no pending migration reported at boot.
 4. The request path includes the shipped reverse proxy (HTTPS, expected host),
    not a direct backend port or an in-process client.

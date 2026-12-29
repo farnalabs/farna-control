@@ -20,7 +20,9 @@ yet.
 
 - A self-hosted Farna Control install reachable at a stable HTTPS URL through
   the shipped front door. The [acceptance contract](acceptance-contract.md)
-  records PostgreSQL 16 and a recorded build SHA as part of the environment.
+  records PostgreSQL 16 or 17 and a recorded build SHA as part of the
+  environment. CI tests PostgreSQL 16 only; 17 (17.11) is verified on a live
+  install.
 - SCIM enabled with a strong token and an explicit target organisation:
 
   ```text

@@ -167,6 +167,7 @@ from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.routes.workspace_rules import router as workspace_rules_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
+from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
 from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware
 from farna.auth.sso import SsoCallbackError
 from farna.core import boot_timing
@@ -1547,6 +1548,9 @@ app.add_middleware(ScimRateLimitMiddleware)  # type: ignore[arg-type]
 # FAR-3656: outside the SCIM limiter, so a throttled provider write is recorded
 # like any other rejected one.
 app.add_middleware(ScimRejectedWriteMiddleware)
+# FAR-3661: audits refusals no route recorded (unknown path, wrong method,
+# invalid request). Outside the SCIM limiter so its 429 is seen too.
+app.add_middleware(ScimRefusalAuditMiddleware)
 app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 DeprecationHeaderMiddleware.deprecate(
     "/api/v1/system-admin/config",

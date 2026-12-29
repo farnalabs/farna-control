@@ -56,8 +56,8 @@ and SCIM deletion (``scim_deleted_at``) are distinct states:
   the caller's organisation (unknown, foreign-org, SCIM-deleted, service
   principal or break-glass).
 
-Pagination follows RFC 7644: ``startIndex`` is 1-based, ``count`` is capped at
-100, the filter and exclusions are applied before paging, ``itemsPerPage`` is
+Pagination follows RFC 7644: ``startIndex`` is 1-based (lower values mean 1),
+``count`` is capped at 100 (negative means 0), the filter and exclusions are applied before paging, ``itemsPerPage`` is
 the number actually returned in this page, and ``totalResults`` is the true
 count of matching visible resources. Groups list pagination obeys the same
 rules.
@@ -225,6 +225,8 @@ _SCIM_AUDIT_CHANNEL = "scim"
 #: kind marks the credential as automation-minted (human_only gates fail closed),
 #: and the audit stamp reads it as the machine's channel marker.
 _SCIM_CLIENT_KIND = "scim"
+#: The page size cap, advertised as ``filter.maxResults``.
+_MAX_PAGE_SIZE: Final = 100
 #: A machine principal has no account row; this sentinel is never persisted as
 #: an actor (``append_audit_event`` receives ``actor_user_id=None``).
 _SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
@@ -241,11 +243,6 @@ _SCIM_DOCUMENTATION_URI = "https://farna.dev/docs/scim-provisioning"
 # ``farna.api.main`` (where the router is mounted) so an exception raised by
 # the handler or any dependency (auth, plan gate, request validation) becomes
 # the one SCIM error document.
-router = APIRouter(
-    prefix=SCIM_PATH_PREFIX,
-    tags=["scim"],
-    default_response_class=ScimJSONResponse,
-)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -296,6 +293,38 @@ def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> 
         status_code=status_code,
         detail=scim_error_body(status_code, detail, scim_type),
     )
+
+
+def reject_unsupported_features(request: Request, _principal: ScimPrincipal = Depends(get_scim_principal)) -> None:
+    """Refuse the optional features ServiceProviderConfig reports unsupported.
+
+    Ignoring them would tell the client its sort order or its precondition was
+    honoured. ``sortBy`` is a 400. With no ETags no entity tag can match, so
+    ``If-Match`` is a 412 unless it is ``*`` (RFC 9110 section 13.1.1).
+    Authentication resolves first, so an anonymous caller still gets 401.
+    """
+    if any(name.lower() == "sortby" for name in request.query_params):
+        raise _scim_error(status.HTTP_400_BAD_REQUEST, "Sorting is not supported", SCIM_TYPE_INVALID_VALUE)
+    if_match = request.headers.get("if-match")
+    if if_match is not None and if_match.strip() != "*":
+        raise _scim_error(status.HTTP_412_PRECONDITION_FAILED, "ETags are not supported, so If-Match cannot be satisfied")
+
+
+router = APIRouter(
+    prefix=SCIM_PATH_PREFIX,
+    tags=["scim"],
+    default_response_class=ScimJSONResponse,
+    dependencies=[Depends(reject_unsupported_features)],
+)
+
+
+def _page_window(start_index: int, count: int) -> tuple[int, int]:
+    """Adjust out-of-range paging values instead of refusing them (RFC 7644 section 3.4.2.4).
+
+    ``startIndex`` below 1 means 1, a negative ``count`` means 0 (totals only)
+    and ``count`` above the advertised ``filter.maxResults`` is capped.
+    """
+    return max(1, start_index), min(max(0, count), _MAX_PAGE_SIZE)
 
 
 def _filter_expression(raw: str | None, parser: Callable[[str], ColumnElement[bool]]) -> ColumnElement[bool] | None:
@@ -1461,7 +1490,7 @@ async def get_service_provider_config(
         _LIT_SCHEMAS: [SERVICE_PROVIDER_CONFIG_SCHEMA_URN],
         "patch": {_LIT_SUPPORTED: True},
         "bulk": {_LIT_SUPPORTED: False, "maxOperations": 0, "maxPayloadSize": 0},
-        "filter": {_LIT_SUPPORTED: True, "maxResults": 100},
+        "filter": {_LIT_SUPPORTED: True, "maxResults": _MAX_PAGE_SIZE},
         "changePassword": {_LIT_SUPPORTED: False},
         "sort": {_LIT_SUPPORTED: False},
         "etag": {_LIT_SUPPORTED: False},
@@ -1566,14 +1595,15 @@ async def search_resources(
 @router.get("/Users", dependencies=[Depends(require_scim_feature)])
 async def list_users(
     filter: str | None = Query(None),
-    start_index: int = Query(1, ge=1, alias="startIndex"),
-    count: int = Query(20, ge=1, le=100),
+    start_index: int = Query(1, alias="startIndex"),
+    count: int = Query(20),
     attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
     excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
+    start_index, count = _page_window(start_index, count)
     filter_expression = _filter_expression(filter, parse_user_filter)
     projection = _scim_projection(
         USER_SCHEMA,
@@ -2395,14 +2425,15 @@ async def delete_user(
 @router.get("/Groups", dependencies=[Depends(require_scim_feature)])
 async def list_groups(
     filter: str | None = Query(None),
-    start_index: int = Query(1, ge=1, alias="startIndex"),
-    count: int = Query(20, ge=1, le=100),
+    start_index: int = Query(1, alias="startIndex"),
+    count: int = Query(20),
     attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
     excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
+    start_index, count = _page_window(start_index, count)
     filter_expression = _filter_expression(filter, parse_group_filter)
     projection = _scim_projection(
         GROUP_SCHEMA,

@@ -125,10 +125,10 @@ so an IdP request is never answered `200 text/html`:
 
 - The nginx family (`deploy/nginx/default.conf`, `deploy/nginx/all-in-one.conf`,
   `deploy/fly/nginx.conf`, `deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml`)
-  has an exact `location = /scim` returning a `308` redirect to the relative
-  `/scim/` path, and a prefix `location ^~ /scim/` proxying to the backend. The
-  `^~` prevents the SPA catch-all and the static-extension regex from capturing
-  SCIM paths.
+  has an exact `location = /scim` and a prefix `location ^~ /scim/`, both
+  proxying to the backend. The `^~` prevents the SPA catch-all and the
+  static-extension regex from capturing SCIM paths. A bare `/scim` or `/scim/`
+  request is answered with a SCIM `404` error document, not a redirect.
 - Caddy (`deploy/caddy/Caddyfile`) matches both the bare `/scim` path and the
   `/scim/*` subtree in a dedicated `handle @scim` block placed before the
   installer and SPA catch-all.
@@ -264,9 +264,10 @@ when `emails` is explicitly unassigned.
 
 ### Pagination
 
-- `startIndex` is 1-based, default `1`.
-- `count` is bounded `1` to `100`, default `20`, never larger than
-  `filter.maxResults`.
+- `startIndex` is 1-based, default `1`; a value below `1` is treated as `1`.
+- `count` defaults to `20`. A value above `100` (`filter.maxResults`) is capped
+  to `100`; `0` returns `totalResults` with no resources; a negative value is
+  treated as `0` (RFC 7644 section 3.4.2.4).
 - `totalResults` is the exact unpaged count of matching visible resources;
   `itemsPerPage` is the number of resources actually returned in the page.
 - SCIM-deleted memberships, service principals and break-glass accounts are
@@ -461,6 +462,21 @@ In plain terms:
   - it can never serve more than the one configured organisation, and per-tenant
     tokens are not built.
 
+## Audit of refused requests
+
+Every SCIM mutation is audited, and a refused or failed one is recorded by its
+route. Other refusals (an unknown path, a wrong method, an invalid request, a
+refused read, a missing or wrong token, a throttled call) are recorded as
+`scim_request_refused` with the method, path and status. A refusal is a `4xx`
+or `501`.
+
+That event is rate-bound so the audit chain cannot grow as fast as requests
+arrive: each process writes at most 20 per minute for callers with a valid
+credential and 1 per 5 minutes for all others. Refusals over the budget are not
+individually recorded; the next event written carries their number in
+`refusals_not_recorded`. SCIM audit events carry the request's `request_id`,
+which matches the `X-Request-ID` response header when the response has one.
+
 ## Rejected changes and possibly wrong memberships
 
 SCIM is push only. If a create, update or delete fails, your identity provider
@@ -514,8 +530,8 @@ advertised as unsupported in `ServiceProviderConfig`:
 | Capability | Status |
 |---|---|
 | Bulk operations (`/Bulk`) | Not implemented; `bulk.supported` is `false`. |
-| Sorting (`sortBy`, `sortOrder`) | Not implemented; `sort.supported` is `false`. |
-| ETag and conditional requests (`If-Match`, `If-None-Match`, `meta.version`) | Not implemented; `etag.supported` is `false`. |
+| Sorting (`sortBy`, `sortOrder`) | Not implemented; `sort.supported` is `false`. A request with `sortBy` is refused with `400` `invalidValue`. |
+| ETag and conditional requests (`If-Match`, `If-None-Match`, `meta.version`) | Not implemented; `etag.supported` is `false`. `If-Match` other than `*` is refused with `412`; `If-None-Match` is ignored. |
 | `/Me` authenticated-subject alias | Not implemented; SCIM authenticates as an organisation-scoped machine principal. |
 | `POST /.search` | Authenticated and returns `501 Not Implemented` in the SCIM error envelope; filtering remains available only through GET query parameters. |
 | Password change | Not implemented; `changePassword.supported` is `false` and SCIM never writes a local password. |

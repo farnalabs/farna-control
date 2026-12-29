@@ -105,6 +105,9 @@ def test_missing_caddy_handler_fails(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # nginx negative branches
 # ---------------------------------------------------------------------------
+_BARE_LOCATION = "    location = /scim {\n        proxy_pass http://backend:8000;\n    }\n"
+
+
 def _nginx_template() -> str:
     """A minimal but complete nginx front door with a valid /scim/ route."""
     return (
@@ -113,10 +116,6 @@ def _nginx_template() -> str:
         "    listen 80;\n"
         "    location / {\n"
         "        try_files $uri $uri/ /index.html;\n"
-        "    }\n"
-        "    location = /scim {\n"
-        "        absolute_redirect off;\n"
-        "        return 308 /scim/;\n"
         "    }\n"
         "    location ^~ /scim/ {\n"
         "        client_max_body_size 2m;\n"
@@ -128,6 +127,9 @@ def _nginx_template() -> str:
         "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
         "        proxy_set_header X-Forwarded-Proto $scheme;\n"
         "    }\n"
+        "    location = /scim {\n"
+        "        proxy_pass http://backend:8000;\n"
+        "    }\n"
         "}\n"
     )
 
@@ -137,55 +139,34 @@ def test_nginx_template_is_valid() -> None:
     assert not _module.check_nginx(_nginx_template())
 
 
-def test_nginx_missing_bare_redirect_is_rejected() -> None:
+def test_nginx_missing_bare_location_is_rejected() -> None:
     """The bare `/scim` path needs its own exact location or it hits the SPA."""
-    text = _nginx_template().replace(
-        "    location = /scim {\n        absolute_redirect off;\n        return 308 /scim/;\n    }\n",
-        "",
-        1,
-    )
+    text = _nginx_template().replace(_BARE_LOCATION, "", 1)
 
     problems = _module.check_nginx(text)
 
     assert any("bare /scim" in problem for problem in problems), problems
 
 
-def test_nginx_bare_redirect_without_absolute_redirect_off_is_rejected() -> None:
-    """A bare `/scim` redirect must stay relative so the client's port is preserved (FAR-3493)."""
-    text = _nginx_template().replace("        absolute_redirect off;\n", "", 1)
-
-    problems = _module.check_nginx(text)
-
-    assert any("absolute_redirect off" in problem for problem in problems), problems
-
-
-def test_nginx_bare_proxy_does_not_require_absolute_redirect_off() -> None:
-    """A bare location that proxies to the API emits no redirect, so the directive is unnecessary."""
-    text = _nginx_template().replace(
+@pytest.mark.parametrize(
+    "directives",
+    [
         "        absolute_redirect off;\n        return 308 /scim/;\n",
-        "        proxy_pass http://backend:8000;\n",
-        1,
-    )
-
-    assert not _module.check_nginx(text)
-
-
-def test_nginx_bare_location_without_redirect_target_is_rejected() -> None:
-    """The exact location must redirect into the prefix (or proxy to the API)."""
-    text = _nginx_template().replace("return 308 /scim/;", "return 200;", 1)
+        "        return 200;\n",
+    ],
+)
+def test_nginx_bare_location_that_does_not_proxy_is_rejected(directives: str) -> None:
+    """A redirect (or any local answer) is an nginx page, not a SCIM error."""
+    text = _nginx_template().replace(_BARE_LOCATION, f"    location = /scim {{\n{directives}    }}\n", 1)
 
     problems = _module.check_nginx(text)
 
-    assert any("must redirect to /scim/" in problem for problem in problems), problems
+    assert any("must proxy to the API" in problem for problem in problems), problems
 
 
 def test_nginx_duplicate_bare_location_is_rejected() -> None:
     """A second exact `/scim` block is ambiguous and must be reported."""
-    text = _nginx_template().replace(
-        "    location ^~ /scim/ {",
-        "    location = /scim {\n        return 308 /scim/;\n    }\n    location ^~ /scim/ {",
-        1,
-    )
+    text = _nginx_template().replace(_BARE_LOCATION, _BARE_LOCATION * 2, 1)
 
     problems = _module.check_nginx(text)
 
