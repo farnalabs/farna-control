@@ -633,9 +633,26 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_telemetry_status_api_v1_admin_telemetry_get",
     },
     {
-        "path": "/api/v1/admin/telemetry",
+        # FAR-3661 made ``get_runtime_config`` hydrate durable overrides from
+        # the database. The route is system-admin only and the live harness
+        # does not seed a system-admin principal, so pin the response shape
+        # deterministically (item list + drift flag).
+        "path": "/api/v1/admin/runtime-config",
+        "method": "get",
+        "operation_id": "get_runtime_config_api_v1_admin_runtime_config_get",
+    },
+    {
+        # FAR-3661 made ``set_runtime_config_overrides`` persist durable
+        # overrides before applying them in memory. System-admin only, pinned
+        # deterministically alongside the read route.
+        "path": "/api/v1/admin/runtime-config",
         "method": "put",
-        "operation_id": "set_telemetry_status_api_v1_admin_telemetry_put",
+        "operation_id": "set_runtime_config_overrides_api_v1_admin_runtime_config_put",
+    },
+    {
+        "path": "/api/v1/admin/telemetry",
+        "method": "get",
+        "operation_id": "get_telemetry_status_api_v1_admin_telemetry_get",
     },
     {
         "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock",
@@ -2230,6 +2247,20 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/auth/accept-invite": {
         "detail": "Invitation accepted",
         "existing_account": False,
+    },
+    "/api/v1/admin/runtime-config": {
+        "items": [
+            {
+                "key": "FARNA_CONTROL_SCIM_TOKEN",
+                "current_value": "••••••",
+                "default_value": "",
+                "env_value": "",
+                "override_value": "••••••",
+                "provenance": "override",
+                "hot_reloadable": True,
+            }
+        ],
+        "has_drift": False,
     },
     "/api/v1/admin/telemetry": {"enabled": False},
     "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock": {

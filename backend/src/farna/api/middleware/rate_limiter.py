@@ -24,6 +24,7 @@ from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
 from farna.core.rate_limiter import RateLimiterRegistry, RateLimitRule, TokenBucket
 from farna.core.runtime_config.key_bridge import override_or
+from farna.scim.schema import SCIM_PATH_PREFIX as SCIM_API_PATH_PREFIX
 from farna.settings import Settings, get_settings
 
 RATELIMIT_BYPASS_HEADER = "FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN"
@@ -704,6 +705,81 @@ def _scim_token_key(request: Request) -> str | None:
     return f"tok:{hashlib.sha256(token.encode('utf-8')).hexdigest()[:16]}"
 
 
+def _is_scim_api_path(path: str) -> bool:
+    """Whether *path* is on the SCIM 2.0 API router (``/scim/v2...``).
+
+    The bare ``/scim`` and ``/scim/`` paths are the front-door/unknown-path
+    surface: they are not SCIM routes, resolve no authentication dependency and
+    therefore never need the durable bearer-override store read.
+    """
+    return path == SCIM_API_PATH_PREFIX or path.startswith(f"{SCIM_API_PATH_PREFIX}/")
+
+
+async def _refresh_scim_token_override(request: Request, settings: Settings) -> None:
+    """Refresh the durable SCIM bearer override into this process's store.
+
+    The session comes from the ``audit_session`` dependency seam so a test can
+    substitute a double exactly as the other isolated SCIM writes do. The read
+    is TTL-cached and single-flight (``durable.refresh_persisted_overrides``),
+    so concurrent callers share one database transaction.
+    """
+    from farna.core.audit_coverage import audit_session
+    from farna.core.runtime_config.durable import refresh_persisted_overrides
+
+    app = request.scope.get("app")
+    overrides = getattr(app, "dependency_overrides", {})
+    provider = overrides.get(audit_session, audit_session)
+    await refresh_persisted_overrides(provider, settings)
+
+
+class ScimTokenOverrideMiddleware(BaseHTTPMiddleware):
+    """Adopt a durable SCIM token rotation before SCIM authentication runs.
+
+    The durable override (persisted encrypted in ``system_config`` so a rotation
+    is shared across processes and survives a restart) is refreshed into this
+    process's runtime-config store through the TTL-cached, single-flight helper
+    — at most one database transaction per
+    :data:`~farna.core.runtime_config.durable.DURABLE_OVERRIDE_REFRESH_TTL_SECONDS`
+    window per process, regardless of request volume. The refresh is attempted
+    only for a SCIM API path (``/scim/v2...``) that presents a bearer
+    credential: missing-bearer requests, the bare ``/scim`` / ``/scim/`` paths
+    and a disabled surface never touch the store. It sits outside the
+    rejected-write recorder and the SCIM limiter so both see the refreshed
+    value.
+
+    This middleware never decides the response. A failed refresh is logged and
+    recorded on ``request.state.scim_token_override_unavailable``; the SCIM
+    limiter enforces its lockout and request ceiling first and only then fails
+    closed with ``503`` for the request that needed the store, so throttled
+    traffic is still throttled and unauthenticated or unknown-path traffic is
+    not turned into a 503.
+    """
+
+    def __init__(self, app: FastAPI, settings: Settings | None = None) -> None:
+        super().__init__(app)
+        resolved = settings or get_settings()
+        self._scim_enabled = resolved.scim_enabled
+        self._settings = resolved
+
+    async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        if self._needs_token_override(request):
+            try:
+                await _refresh_scim_token_override(request, self._settings)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _log.warning(
+                    "scim.token_override_load_failed",
+                    extra={"path": request.url.path},
+                    exc_info=True,
+                )
+                request.state.scim_token_override_unavailable = True
+        return await call_next(request)
+
+    def _needs_token_override(self, request: Request) -> bool:
+        return self._scim_enabled and _is_scim_api_path(request.url.path) and _bearer_token(request) is not None
+
+
 class _ScimFailureTracker:
     """Process-local failed-SCIM-auth counter with escalating backoff.
 
@@ -895,12 +971,18 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         )
 
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        override_unavailable = getattr(request.state, "scim_token_override_unavailable", False) is True
         if not self._is_limited_request(request):
+            if override_unavailable:
+                return self._authentication_configuration_unavailable()
             return await call_next(request)
 
         token_key = _scim_token_key(request)
         presented_token = _bearer_token(request)
-        valid_token = self._presented_token_is_valid(presented_token)
+        # A failed durable-override refresh must not trust the possibly stale
+        # in-memory token: fail closed on the valid-token bypass so the lockout
+        # and request-ceiling checks below are still enforced first.
+        valid_token = False if override_unavailable else self._presented_token_is_valid(presented_token)
         ip_key = f"ip:{_request_client_ip(request)}"
         failure_keys = [ip_key] if token_key is None else [ip_key, token_key]
 
@@ -917,6 +999,9 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         if exhausted_retry_after is not None:
             _log.warning("scim_ratelimit.exceeded", extra={"identity": token_key or ip_key})
             return self._too_many(exhausted_retry_after, "SCIM rate limit exceeded. Try again later.")
+
+        if override_unavailable:
+            return self._authentication_configuration_unavailable()
 
         response: Response = await call_next(request)
 
@@ -950,9 +1035,9 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         """Whether *presented_token* is the configured SCIM bearer, in constant time.
 
         The effective token is resolved per request from the runtime-config store
-        (refreshed from the durable persisted override by the outer SCIM refusal
-        audit middleware before this limiter runs); the boot token is the
-        fallback.
+        (refreshed from the durable persisted override by
+        ``ScimTokenOverrideMiddleware`` before this limiter runs); the boot
+        token is the fallback.
         """
         valid_token = override_or("FARNA_CONTROL_SCIM_TOKEN", self._boot_scim_token)
         if not presented_token or not valid_token:
@@ -1004,6 +1089,13 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         if not result:
             return False, self._window_s
         return True, 0
+
+    @staticmethod
+    def _authentication_configuration_unavailable() -> Response:
+        """Render the fail-closed SCIM 503 when the durable override store is unreadable."""
+        from farna.api.scim.errors import scim_error_response
+
+        return scim_error_response(503, "SCIM authentication configuration is temporarily unavailable")
 
     @staticmethod
     def _too_many(retry_after: int, detail: str) -> Response:

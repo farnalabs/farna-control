@@ -11,7 +11,9 @@ error event (``scim_request_rejected``) on its own transaction.
 
 The write is best effort towards the response: an audit failure is logged and
 never replaces the provider's error. Requests without a valid SCIM bearer (401,
-429 lockout) have no attributable organisation and are not recorded here.
+429 lockout) have no attributable organisation and are not recorded here, and
+neither is a request whose durable token-override store could not be read (the
+limiter's fail-closed 503: authentication could not be established).
 """
 
 from __future__ import annotations
@@ -32,10 +34,9 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import Scope
 
-from farna.api.scim.errors import is_scim_path, scim_error_response
+from farna.api.scim.errors import is_scim_path
 from farna.auth.scim_auth import get_scim_principal
 from farna.core.audit_coverage import append_machine_audit_event, audit_session
-from farna.core.runtime_config.store import get_runtime_config_store
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
@@ -61,21 +62,6 @@ def _audit_session_provider(scope: Scope) -> Any:
     app = scope.get("app")
     overrides = getattr(app, "dependency_overrides", {})
     return overrides.get(audit_session, audit_session)
-
-
-async def _refresh_scim_token_override(request: Request, settings: Settings) -> None:
-    """Refresh the durable SCIM bearer override into this process's store.
-
-    The durable override (used so a rotation is shared across processes and
-    survives a restart) is read once per SCIM request and applied before any
-    token comparison runs. Callers fail closed when this raises.
-    """
-    from farna.core.runtime_config.durable import hydrate_persisted_overrides
-
-    provider = _audit_session_provider(request.scope)
-    store = get_runtime_config_store()
-    async with asynccontextmanager(provider)() as session, session.begin():
-        await hydrate_persisted_overrides(store, session, settings)
 
 
 def _authenticated_org(scope: Scope) -> uuid.UUID | None:
@@ -133,22 +119,10 @@ class ScimRefusalAuditMiddleware(BaseHTTPMiddleware):
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        if is_scim_path(request.url.path):
-            settings = _settings_for(request.scope)
-            if getattr(settings, "scim_enabled", False):
-                try:
-                    await _refresh_scim_token_override(request, settings)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    _log.warning(
-                        "scim.token_override_load_failed",
-                        extra={"path": request.url.path},
-                        exc_info=True,
-                    )
-                    return scim_error_response(503, "SCIM authentication configuration is temporarily unavailable")
         response = await call_next(request)
         if response.status_code < 400 or not is_scim_path(request.url.path):
+            return response
+        if getattr(request.state, "scim_token_override_unavailable", False) is True:
             return response
         if getattr(request.state, "scim_audit_recorded", False) is True:
             return response

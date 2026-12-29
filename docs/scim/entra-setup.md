@@ -118,7 +118,8 @@ A malformed or unsupported filter returns `400` with `scimType: invalidFilter`.
 - The token is hot-reloadable and durable through the admin runtime-config API
   or UI: a strong override is encrypted and persisted in the deployment-wide
   store, rotates it without a restart across processes/replicas (new token
-  accepted, old refused), and survives a restart. Clearing reverts to the
+  accepted, old refused) within a bounded 5-second in-process refresh window,
+  and survives a restart. Clearing reverts to the
   boot-time environment token; update the environment value too for a permanent
   rotation. See [provisioning.md](provisioning.md) and
   [`docs/configuration-reference.md`](../configuration-reference.md).

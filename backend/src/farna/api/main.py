@@ -48,6 +48,7 @@ from farna.api.middleware.rate_limiter import (
     AuthRateLimitMiddleware,
     RateLimitMiddleware,
     ScimRateLimitMiddleware,
+    ScimTokenOverrideMiddleware,
     shutdown_rate_limiters,
 )
 from farna.api.middleware.request_timeout import RequestTimeoutMiddleware
@@ -1569,11 +1570,17 @@ app.add_middleware(ScimRateLimitMiddleware)  # type: ignore[arg-type]
 # FAR-3656: outside the SCIM limiter, so a throttled provider write is recorded
 # like any other rejected one.
 app.add_middleware(ScimRejectedWriteMiddleware)
-# FAR-3661: audit refused/unknown SCIM requests AND refresh the durable SCIM
-# token override before any token comparison. Registered OUTSIDE the SCIM rate
-# limiter and rejected-write recorder so an authenticated 429 from the limiter
-# still reaches this middleware and is audited, and OUTSIDE the SCIM auth path
-# so a persisted rotation is visible immediately. It sits INSIDE
+# FAR-3661: refresh the durable SCIM token override (TTL-cached, single-flight;
+# at most one store read per refresh window per process) for a bearer-bearing
+# SCIM API request. Registered OUTSIDE the rejected-write recorder and the SCIM
+# limiter so both see a rotated token, and INSIDE the refusal-audit middleware
+# (registered next) so a persisted rotation is adopted before the response is
+# audited. A failed refresh is deferred to the limiter, which enforces the
+# lockout and request ceiling first and only then fails closed with 503.
+app.add_middleware(ScimTokenOverrideMiddleware)  # type: ignore[arg-type]
+# FAR-3661: audit refused/unknown SCIM requests. Registered OUTSIDE the SCIM
+# rate limiter and rejected-write recorder so an authenticated 429 from the
+# limiter still reaches this middleware and is audited. It sits INSIDE
 # CorrelationIdMiddleware (registered next) so both the refusal event and the
 # rate-limit 429 carry the request correlation id.
 app.add_middleware(ScimRefusalAuditMiddleware)

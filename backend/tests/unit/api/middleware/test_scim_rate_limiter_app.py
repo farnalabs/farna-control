@@ -30,7 +30,7 @@ from pathlib import Path
 
 from farna.api.main import app
 from farna.api.middleware.correlation_id import CorrelationIdMiddleware
-from farna.api.middleware.rate_limiter import ScimRateLimitMiddleware
+from farna.api.middleware.rate_limiter import ScimRateLimitMiddleware, ScimTokenOverrideMiddleware
 from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
 from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware
 
@@ -80,7 +80,7 @@ async def _empty_audit_session():
     yield _EmptySession()
 
 
-# The SCIM refusal-audit middleware reads the durable token override from the
+# The SCIM token-override middleware read the durable token override from the
 # database before authentication; this clean interpreter has no database, so
 # override the audit session dependency with a no-persisted-override double.
 app.dependency_overrides[audit_session] = _empty_audit_session
@@ -164,11 +164,15 @@ def test_real_app_orders_refusal_audit_outside_the_scim_limiter() -> None:
     ``app.user_middleware`` lists the outermost middleware first. The refusal
     audit (and the request correlation id) must sit outside the SCIM limiter
     and rejected-write recorder, so the limiter's 429 travels through them.
+    The token-override refresh sits inside the refusal audit (its post-response
+    audit sees the refreshed store) and outside the rejected-write recorder and
+    the limiter (both see a rotated token).
     """
     order = [middleware.cls for middleware in app.user_middleware]
 
     assert order.index(CorrelationIdMiddleware) < order.index(ScimRefusalAuditMiddleware)
-    assert order.index(ScimRefusalAuditMiddleware) < order.index(ScimRejectedWriteMiddleware)
+    assert order.index(ScimRefusalAuditMiddleware) < order.index(ScimTokenOverrideMiddleware)
+    assert order.index(ScimTokenOverrideMiddleware) < order.index(ScimRejectedWriteMiddleware)
     assert order.index(ScimRejectedWriteMiddleware) < order.index(ScimRateLimitMiddleware)
 
 

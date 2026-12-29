@@ -81,7 +81,7 @@ The router is mounted only when all of the following hold:
 | Requirement | Value | Notes |
 |---|---|---|
 | `FARNA_CONTROL_SCIM_ENABLED` | `true` | Default `false`. While false the router is not mounted, the `/scim/v2/...` routes do not exist, and the paths are absent from `/openapi.json`. |
-| `FARNA_CONTROL_SCIM_TOKEN` | At least 32 characters, passing the entropy bar | Hot-reloadable, durable shared bearer seen by the identity provider. The environment seeds it; an admin runtime-config override is validated, encrypted and persisted in the deployment-wide store so every process adopts the rotation without a restart and it survives a restart. The shipped default is empty. |
+| `FARNA_CONTROL_SCIM_TOKEN` | At least 32 characters, passing the entropy bar | Hot-reloadable, durable shared bearer seen by the identity provider. The environment seeds it; an admin runtime-config override is validated, encrypted and persisted in the deployment-wide store so every process adopts the rotation within the short in-process refresh window (5 seconds) without a restart and it survives a restart. The shipped default is empty. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | UUID of the target organisation | Required whenever SCIM is enabled. Missing or malformed values fail closed. |
 | Plan entitlement | The `scim` feature flag is granted by the Team-tier `identity` entitlement | A plan without it receives HTTP `402` with the SCIM error envelope (`scim is not available on your plan`). |
 
@@ -94,15 +94,24 @@ sequential run. The token itself is never logged. Generate one with
 `FARNA_CONTROL_SCIM_TOKEN` is **hot-reloadable and durable**. A runtime-config
 override through the admin API or UI is validated against the same strength bar
 as the boot token, encrypted with the instance Fernet key and persisted in the
-deployment-wide `system_config` store. Every API process refreshes that stored
-override on its next SCIM request, so the rotation is shared across processes
-and replicas and survives a restart: the new token is accepted and the old token
-is refused without a restart, for both authentication and the rate limiter's
-valid-token bypass. Clearing the override deletes the persisted value and
-reverts every process to the boot-time environment token; update the environment
-value as well for a permanent rotation. The token value is never logged or
-written into an audit payload. The full variable table and rotation steps are in
-the SCIM section of
+deployment-wide `system_config` store. Each API process refreshes that stored
+override through a bounded in-process cache: at most one read per 5-second
+refresh window (single-flight, shared by concurrent callers), so a rotation is
+adopted within at most 5 seconds across processes and replicas without a
+restart, for both authentication and the rate limiter's valid-token bypass, and
+it survives a restart. The refresh is attempted only for a bearer-bearing SCIM
+API request (`/scim/v2/...`): missing-bearer 401s, locked-out or throttled
+requests and the bare `/scim` / `/scim/` paths never open a store transaction
+per request. If the store cannot be read the request fails closed with the SCIM
+`503` envelope only after the SCIM failed-auth lockout and request ceiling have
+been enforced, so throttling still applies during a store outage. The stored
+override is Fernet-encrypted data like the other encrypted stores: a Fernet key
+rotation re-encrypts it (the rotation's `system_config` step), and reads fall
+back to `FERNET_KEY_OLD` during the rotation window. Clearing the override
+deletes the persisted value and reverts every process to the boot-time
+environment token; update the environment value as well for a permanent
+rotation. The token value is never logged or written into an audit payload. The
+full variable table and rotation steps are in the SCIM section of
 [`docs/configuration-reference.md`](../configuration-reference.md).
 
 ## Endpoint base and front-door routing

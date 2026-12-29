@@ -164,7 +164,7 @@ detection work.
 |----------|----------|---------|-------------|
 | `SECRET_KEY` | **Yes** | – | JWT signing key, minimum 32 bytes (256 bits) |
 | `FERNET_KEY` | **Yes** | – | Fernet encryption key, minimum 32 bytes (typically 44 for a standard Fernet key) |
-| `FERNET_KEY_OLD` | No | – | Previous Fernet key for no-downtime rotation; decrypt falls back to this when `FERNET_KEY` is rotated |
+| `FERNET_KEY_OLD` | No | – | Previous Fernet key for no-downtime rotation; decrypt falls back to this when `FERNET_KEY` is rotated, including durable runtime-config overrides persisted in `system_config` |
 | `FARNA_CONTROL_USERS` | For seeding | – | Comma-separated `email:password` (or `email:$2b$...` bcrypt hash) pairs for the initial user seed. This is the fallback bootstrap for public, automated or TLS-proxied installs; the first human account becomes the organisation admin and the instance system administrator regardless of its email, and later accounts keep the legacy rule (`admin` for the literal `admin` address or the seeder's built-in first-party admin address, otherwise `runner`). |
 | `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Opt-in switch for the browser first-run setup route (`GET /api/v1/setup/status` and `POST /api/v1/setup/admin`), which creates the first administrator at `/setup` while no human account exists. It is an ADDITIONAL AND on top of the route's own gates, never a replacement: the request must arrive from a loopback or RFC1918 private client (a forwarded request is trusted only from the bundled loopback proxy, exactly one hop; a public client, a non-loopback reverse proxy, or a multi-hop forwarded chain answers 403) and must pass the browser-origin/CSRF check. Off by default, so a fresh install bootstraps with `FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`. The bundled native launcher (macOS, Linux and the Windows Beta) sets it to `1` for every single-user native install by writing it into the `config.env` it composes on start (FAR-3080/FAR-3082), never by forcing it into the process environment. That is a default, not a lock: a persisted `config.env` value still wins, and on macOS and Linux an operator's exported `FARNA_CONTROL_FIRST_RUN_SETUP` wins too (the Windows launcher's clean child environment does not forward `FARNA_CONTROL_FIRST_RUN_SETUP`, so set it in `config.env` there). A deployment behind a TLS reverse proxy should use the env seed or CLI instead, since a public/TLS origin is refused. The published Compose release (`deploy/compose/docker-compose.prod.yml`) sets it to `1` as well, while the source-build root `docker-compose.yml` keeps it off (`0`) and seeds `admin:admin`; the Helm chart sets it to `false` and takes the first admin from a Secret (`backend.admin`). |
 | `FARNA_CONTROL_ADMIN_PASSWORD` | No | – | Admin password for single-admin alpha auth (at least one of `FARNA_CONTROL_ADMIN_PASSWORD` or `FARNA_CONTROL_USERS` must be set) |
@@ -924,7 +924,7 @@ capability status and deliberate non-goals.
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_SCIM_ENABLED` | No | `false` | Mount the SCIM 2.0 router. Explicit opt-in; when false the `/scim/v2/...` routes and OpenAPI paths do not exist. |
-| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Hot-reloadable and durable:** an admin runtime-config override is validated against the same entropy bar, encrypted at rest and persisted in the deployment-wide `system_config` store, so it rotates the token for every process/replica without a restart (new token accepted, old refused) and survives a restart; clearing the override reverts to the boot-time value. The token value is never logged or included in audit payloads. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
+| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Hot-reloadable and durable:** an admin runtime-config override is validated against the same entropy bar, encrypted at rest and persisted in the deployment-wide `system_config` store, so it rotates the token for every process/replica within a short in-process refresh window (at most 5 seconds, single-flight, one store read per window per process) without a restart (new token accepted, old refused) and survives a restart; clearing the override reverts to the boot-time value. The persisted override participates in Fernet key rotation (`system_config`) and decrypts with `FERNET_KEY_OLD` during the rotation window. The token value is never logged or included in audit payloads. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
@@ -938,9 +938,19 @@ The SCIM bearer is hot-reloadable, durable secret material. It is seeded from
 the process environment and a runtime-config override set through the admin API
 or UI is validated against the same strength bar as startup, encrypted with the
 instance Fernet key and persisted in the deployment-wide `system_config` store.
-Every API process refreshes that stored override on its next SCIM request, so the
-new token is accepted and the previous token is refused without a restart across
-processes and replicas, and the rotation survives a restart. The admin route
+Each API process refreshes that stored override through a bounded in-process
+cache: at most one store read per 5-second refresh window per process
+(single-flight, shared by concurrent callers), attempted only for a
+bearer-bearing SCIM API request (`/scim/v2/...`). A rotation is therefore
+adopted within at most 5 seconds without a restart across processes and replicas,
+and survives a restart; the new token is accepted and the previous token is
+refused. Missing-bearer 401s, locked-out or throttled requests and the bare
+`/scim` / `/scim/` paths never drive a store transaction per request. If the
+store cannot be read the request fails closed with the SCIM `503` envelope only
+after the SCIM failed-auth lockout and request ceiling have been enforced, so
+throttling still applies during a store outage. The stored override is
+re-encrypted by Fernet key rotation (the `system_config` rotation step), and
+reads fall back to `FERNET_KEY_OLD` during the rotation window. The admin route
 never echoes a rejected candidate secret. To rotate it — for example after a
 leak — set a strong `FARNA_CONTROL_SCIM_TOKEN` override (and update the
 environment value for a permanent change); clearing the override deletes the

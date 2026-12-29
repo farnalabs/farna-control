@@ -136,8 +136,16 @@ None. All previously documented known gaps are closed.
   - `backend/tests/unit/api/test_rate_limiter_scim.py::TestScimPathAndBuckets::test_ceiling_exhaustion_returns_scim_429_with_retry_after`
   - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_rotation_persists_encrypted_and_survives_restart_and_a_second_store`
   - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_hydrated_override_drives_scim_auth_after_restart`
-  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_per_request_refresh_uses_the_persisted_rotation_in_a_fresh_process`
-- **Note:** One shared durable, hot-reloadable bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced.
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_decrypt_falls_back_to_fernet_key_old_during_rotation_window`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_durable_override_survives_fernet_key_rotation`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_durable_refresh_uses_the_persisted_rotation_in_a_fresh_process`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_refresh_is_ttl_cached_and_adopts_a_rotation_after_the_window`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_unauthenticated_scim_requests_never_trigger_the_override_store`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_locked_out_scim_traffic_does_not_open_a_session_per_request`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_refresh_failure_fails_closed_503_for_a_bearer_scim_api_request`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_refresh_failure_still_enforces_the_failed_auth_lockout`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_refresh_failure_still_enforces_the_request_ceiling`
+- **Note:** One shared durable, hot-reloadable bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced. The durable override refreshes through a bounded 5-second single-flight cache, is re-encrypted by Fernet key rotation, and fails closed 503 only after lockout/ceiling are enforced.
 
 ### rfc7644-filtering (implemented)
 

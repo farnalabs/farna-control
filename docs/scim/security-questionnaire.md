@@ -21,9 +21,13 @@ A: With one shared bearer token, `FARNA_CONTROL_SCIM_TOKEN`, sent as
 identity. The token is hot-reloadable and durable: it is seeded from the process
 environment and an admin runtime-config override (validated against the same
 strength bar, encrypted at rest and persisted in the deployment-wide
-`system_config` store) rotates it without a restart across every process, with
+`system_config` store) rotates it without a restart across every process within
+a bounded in-process refresh window (at most 5 seconds, single-flight, one store
+read per window per process, only for a bearer-bearing SCIM API request), with
 the old token refused and the rotation surviving a restart; clearing the override
-deletes the persisted value and reverts to the boot-time environment token. A
+deletes the persisted value and reverts to the boot-time environment token. The
+persisted override is re-encrypted by Fernet key rotation and decrypts with
+`FERNET_KEY_OLD` during the rotation window. A
 configured token must be at least 32 characters and pass an entropy check (it
 cannot be a repeated character, a short repeated block or a long sequential
 run); an enabled surface with a weak token fails at startup. The comparison runs
@@ -174,9 +178,16 @@ A: The token is seeded from the process environment and never logged, and is
 compared in constant time. A runtime-config rotation is validated against the
 same strength bar without echoing it, encrypted with the instance Fernet key and
 persisted in the deployment-wide `system_config` store; every API process
-refreshes it on its next SCIM request, so the rotation is shared across processes
-and survives a restart, and clearing the override deletes the persisted value
-and reverts to the boot-time environment token. The rate limiter keys its bucket
+refreshes it through a bounded in-process cache (at most one store read per
+5-second window, single-flight, only for a bearer-bearing SCIM API request), so
+the rotation is adopted within at most 5 seconds across processes and survives a
+restart. Missing-bearer 401s, locked-out or throttled traffic and the bare
+`/scim` / `/scim/` paths never open a store transaction per request; if the
+store cannot be read the request fails closed with `503` only after the SCIM
+failed-auth lockout and request ceiling have been enforced. A Fernet key
+rotation re-encrypts the persisted override and reads fall back to
+`FERNET_KEY_OLD` during the rotation window. Clearing the override deletes the
+persisted value and reverts to the boot-time environment token. The rate limiter keys its bucket
 by a SHA-256 digest of the presented token, never the raw credential, and stores
 no raw token in a cache key or log line. Audit events carry the HTTP method,
 path, outcome, request id and provenance markers, not the token or a raw request

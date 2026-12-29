@@ -411,8 +411,13 @@ pre/post `GET` pair for one refused mutation.
    throttled with `429`, a `Retry-After` header and a SCIM error envelope; a
    normal full cycle never reaches the throttle.
 5. Rotation through the runtime-configuration surface takes effect without a
-   restart, is shared across processes/replicas and survives a restart: the new
-   token works immediately and the old token returns `401` immediately.
+   restart (adopted within the bounded 5-second in-process refresh window,
+   single-flight and one store read per window per process, only for a
+   bearer-bearing `/scim/v2...` request), is shared across processes/replicas,
+   survives a restart and is re-encrypted by Fernet key rotation: the new token
+   works within that window and the old token returns `401`; if the durable
+   override store cannot be read the request fails closed `503` only after the
+   lockout and request ceiling are enforced.
 
 **Evidence artefact.** `token-and-rate.json` fixture (including the burst and
 the rotation exchange) plus `config-check.log` showing the short-token refusal

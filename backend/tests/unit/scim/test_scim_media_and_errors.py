@@ -719,7 +719,11 @@ class TestAuthenticatedThrottleRefusalAudit:
 
         from fastapi import FastAPI
 
-        from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
+        from farna.api.middleware.rate_limiter import (
+            ScimRateLimitMiddleware,
+            ScimTokenOverrideMiddleware,
+            _NoopRateLimiter,
+        )
         from farna.core.runtime_config.durable import DurableOverrideError
         from farna.settings import get_settings
         from tests.unit.scim.helpers import AUTH_HEADERS, make_settings
@@ -731,10 +735,11 @@ class TestAuthenticatedThrottleRefusalAudit:
         async def _route() -> dict[str, str]:  # pragma: no cover - refresh refuses first
             return {"ok": "true"}
 
-        app.add_middleware(ScimRefusalAuditMiddleware)
+        app.add_middleware(ScimRateLimitMiddleware, settings=settings, registry=_NoopRateLimiter())
+        app.add_middleware(ScimTokenOverrideMiddleware, settings=settings)
         app.dependency_overrides[get_settings] = lambda: settings
         with patch(
-            "farna.api.scim.refusal_audit._refresh_scim_token_override",
+            "farna.api.middleware.rate_limiter._refresh_scim_token_override",
             new=AsyncMock(side_effect=DurableOverrideError("corrupt persisted override")),
         ):
             resp = TestClient(app).get("/scim/v2/Users", headers=AUTH_HEADERS)
