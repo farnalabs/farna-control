@@ -119,6 +119,11 @@ _IGNORED_PRUNED_DIRS = frozenset(
         ".parcel-cache",
         ".angular",
         ".nyc_output",
+        ".gradle",
+        ".kotlin",
+        ".bundle",
+        "bin",
+        "TestResults",
         "dist",
         "build",
         "coverage",
@@ -132,8 +137,9 @@ _IGNORED_PRUNED_DIRS = frozenset(
 )
 _SNAPSHOT_PRUNED_DIRS = _IGNORED_PRUNED_DIRS
 _SOURCE_PRUNED_DIRS = _IGNORED_PRUNED_DIRS
-_IGNORED_PRUNED_FILES = frozenset({".eslintcache", ".coverage", "tsconfig.tsbuildinfo"})
+_IGNORED_PRUNED_FILES = frozenset({".eslintcache", ".coverage", ".rspec_status", "tsconfig.tsbuildinfo"})
 _MAX_IGNORED_HASH_TOTAL_BYTES = 64 * 1024 * 1024
+_MAX_WORKSPACE_WALK_ENTRIES = 50_000
 _SCRUBBED_ENV_KEYS = (
     "PATH",
     "PATHEXT",
@@ -278,9 +284,11 @@ class _LocalCodeSourceAdapter:
         if truncated and not text.endswith("\0"):
             text = text.rsplit("\0", 1)[0]
         items: list[dict[str, Any]] = []
+        found_subfolder_path = False
         for raw in text.split("\0"):
             if not raw or not is_repo_relative_path(raw):
                 continue
+            found_subfolder_path = True
             if any(part in _SOURCE_PRUNED_DIRS for part in raw.split("/")):
                 continue
             items.append({"path": raw})
@@ -288,7 +296,7 @@ class _LocalCodeSourceAdapter:
                 break
         if truncated and len(items) < limit:
             raise FindFixError("repository file listing is too large to inspect safely", error_code=_CODE_GIT_FAILED)
-        if subfolder_rel and not items:
+        if subfolder_rel and not found_subfolder_path:
             raise FindFixError("workspace subfolder does not exist at the selected ref", error_code=_CODE_VALIDATION_FAILED)
         return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
 
@@ -562,8 +570,12 @@ class _LocalGitSandbox:
                         size += len(chunk)
                         digest.update(chunk)
                 return f"{size}:{digest.hexdigest()}"
+            sample_bytes = 65536 * 5
             if stat_result.st_size <= _MAX_IGNORED_HASH_BYTES:
                 return f"stamp:{stat_result.st_size}:{stat_result.st_mtime_ns}:{stat_result.st_ctime_ns}"
+            if hashed_bytes[0] + sample_bytes > _MAX_IGNORED_HASH_TOTAL_BYTES:
+                return f"stamp:{stat_result.st_size}:{stat_result.st_mtime_ns}:{stat_result.st_ctime_ns}"
+            hashed_bytes[0] += sample_bytes
             with path.open("rb") as handle:
                 head = handle.read(65536)
                 middle = b""
@@ -661,7 +673,11 @@ class _LocalGitSandbox:
         git_dir = self._git_dir()
         if git_dir is not None:
             self._git_metadata_root_paths(git_dir, paths, counter)
+        walked = 0
         for dirpath, dirnames, filenames in os.walk(self._root, followlinks=False):
+            walked += len(dirnames) + len(filenames)
+            if walked > _MAX_WORKSPACE_WALK_ENTRIES:
+                raise FindFixError("workspace is too large to snapshot safely", error_code=_CODE_SANDBOX_VIOLATION)
             kept: list[str] = []
             for name in sorted(dirnames):
                 if name.lower() == ".git":

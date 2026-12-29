@@ -139,6 +139,7 @@ _ALLOWED_TEST_EXECUTABLES = frozenset(
         "gradlew",
         "dotnet",
         "rspec",
+        "bundle",
         "git",
     }
 )
@@ -146,6 +147,12 @@ _TEST_EXECUTABLES = frozenset({"pytest", "py.test", "vitest", "jest", "rspec"})
 _TEST_RUNNER_SUBCOMMANDS = frozenset({"test", "t"})
 _TEST_TOOL_SUBCOMMANDS = frozenset({"test", "verify", "check"})
 _TEST_FORBIDDEN_EXECUTABLES = frozenset({"ruff", "mypy", "flake8", "eslint", "tsc", "vue-tsc", "git"})
+_TEST_TOOL_GOALS: dict[str, frozenset[str]] = {
+    "mvn": frozenset({"test", "verify"}),
+    "gradle": frozenset({"test", "check"}),
+    "gradlew": frozenset({"test", "check"}),
+}
+_TEST_TOOL_SAFE_FLAGS = frozenset({"-q", "-B", "--batch-mode", "--no-daemon", "--quiet", "--console=plain"})
 _ALLOWED_PYTHON_MODULES = frozenset({"pytest", "unittest", "ruff", "mypy", "flake8", "coverage", "compileall"})
 _ALLOWED_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "show", "rev-parse", "ls-files", "branch"})
 _ALLOWED_GIT_READ_FLAGS = frozenset(
@@ -852,7 +859,65 @@ def _validate_subcommand_tool(name: str, subcommands: frozenset[str], args: Sequ
     _validate_tool_args(name, args[1:], command, label)
 
 
+def _validate_test_tool_command(executable: str, args: Sequence[str], command: str, label: str) -> None:
+    if executable in _TEST_TOOL_GOALS:
+        if not args:
+            _reject_forbidden_command(command, label)
+        saw_goal = False
+        for arg in args:
+            if arg in _TEST_TOOL_SAFE_FLAGS:
+                continue
+            if arg in _TEST_TOOL_GOALS[executable]:
+                saw_goal = True
+                continue
+            _reject_forbidden_command(command, label)
+        if not saw_goal:
+            _reject_forbidden_command(command, label)
+        return
+    if executable == "dotnet":
+        if not args or args[0].lower() != "test":
+            _reject_forbidden_command(command, label)
+        index = 1
+        while index < len(args):
+            flag = args[index]
+            if flag in {"--no-build", "--no-restore", "--no-dependencies", "--nologo"}:
+                index += 1
+                continue
+            if flag in {"--verbosity", "--configuration", "-c", "-v"}:
+                index += 2
+                if index > len(args) or not _is_safe_flag_value(args[index - 1]):
+                    _reject_forbidden_command(command, label)
+                continue
+            _reject_forbidden_command(command, label)
+        return
+    if executable == "rspec":
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            if arg in {"--format", "-f"}:
+                index += 2
+                if index > len(args) or not _is_safe_flag_value(args[index - 1]):
+                    _reject_forbidden_command(command, label)
+                continue
+            if arg in {"--color", "--no-color", "--fail-fast", "-q", "--profile"}:
+                index += 1
+                continue
+            if not _is_safe_positional(arg):
+                _reject_forbidden_command(command, label)
+            index += 1
+        return
+    if executable == "bundle":
+        if len(args) < 2 or args[0] != "exec" or args[1] != "rspec":
+            _reject_forbidden_command(command, label)
+        _validate_test_tool_command("rspec", args[2:], command, label)
+        return
+    _reject_forbidden_command(command, label)
+
+
 def _validate_allowed_command(executable: str, args: Sequence[str], command: str, label: str) -> None:
+    if executable in _TEST_TOOL_GOALS or executable in {"dotnet", "rspec", "bundle"}:
+        _validate_test_tool_command(executable, args, command, label)
+        return
     if executable == "git":
         _validate_git_command(args, command, label)
     elif executable in {"python", "python3"}:
@@ -898,15 +963,17 @@ def validate_test_command(value: Any) -> str:
         return command
     if executable in {"python", "python3"} and len(args) >= 2 and args[0] == "-m" and args[1] in {"pytest", "unittest"}:
         return command
-    if executable in {"npm", "pnpm", "yarn"} and args and args[0] in _TEST_RUNNER_SUBCOMMANDS:
+    if executable in {"npm", "pnpm", "yarn"} and ((args and args[0] in _TEST_RUNNER_SUBCOMMANDS) or (len(args) >= 2 and args[0] == "run" and args[1] in _TEST_RUNNER_SUBCOMMANDS)):
         return command
     if executable == "node" and "--test" in args:
         return command
     if executable in {"go", "cargo"} and args and args[0] in _TEST_RUNNER_SUBCOMMANDS:
         return command
-    if executable in {"mvn", "gradle", "gradlew"} and any(arg in _TEST_TOOL_SUBCOMMANDS for arg in args):
+    if executable in _TEST_TOOL_GOALS and any(arg in _TEST_TOOL_GOALS[executable] for arg in args):
         return command
     if executable == "dotnet" and args and args[0] in _TEST_RUNNER_SUBCOMMANDS:
+        return command
+    if executable == "bundle" and len(args) >= 2 and args[0] == "exec" and args[1] == "rspec":
         return command
     _reject_forbidden_command(command, "test_command")
     raise AssertionError("unreachable")
@@ -1196,6 +1263,8 @@ async def collect_find_fix_context(
             continue
         if raw_path not in paths:
             paths.append(raw_path)
+    if request.source.subfolder and not paths:
+        raise FindFixError("workspace subfolder does not exist at the selected ref", error_code="find_fix.validation_failed")
     selected = sorted(paths)[:max_files]
     raw_entries: list[dict[str, str]] = []
     safe_entries: list[dict[str, str]] = []

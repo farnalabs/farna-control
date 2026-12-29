@@ -2673,3 +2673,21 @@ async def test_handle_failed_attempt_preserves_preservation_failure_outcome() ->
         )
     assert exc_info.value.outcome is original.outcome
     assert isinstance(exc_info.value.__cause__, FindFixError)
+
+
+def test_test_command_accepts_strict_runner_invocations_and_rejects_goals() -> None:
+    for command in (
+        "mvn test",
+        "gradle test",
+        "gradlew check",
+        "dotnet test",
+        "dotnet test --no-build",
+        "rspec spec/calc_spec.rb",
+        "bundle exec rspec spec/calc_spec.rb",
+        "npm run test",
+    ):
+        accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
+        assert accepted.test_command == command
+    for command in ("mvn deploy test", "mvn check", "gradle publish test", "dotnet publish", "rspec --format"):
+        with pytest.raises(FindFixValidationError):
+            validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
