@@ -189,6 +189,35 @@ async def _append_summary_audit(
         _log.exception("guardrails.compensation.summary_audit_failed run=%s", run_id)
 
 
+async def _invoke_compensating_callback(
+    *,
+    connector: Any,
+    node_id: str,
+    node_def: dict[str, Any],
+    binding: dict[str, Any],
+    resource: str,
+    data: Any,
+    operation: CompensationOperation,
+    context: CompensationContext,
+    guardrail_block: str,
+    run_id: uuid.UUID,
+    session_factory: Callable[..., Any] | None,
+) -> CompensationResult:
+    binding_filters = binding.get("filters")
+    async with issued_node_connector(
+        connector=connector,
+        node_id=node_id,
+        capability_scope=node_capability_scope(node_def),
+        operation="write",
+        resources=(resource,),
+        filters=dict(binding_filters) if isinstance(binding_filters, dict) else {},
+        data=dict(data) if isinstance(data, dict) else {},
+        state={"_run_id": str(run_id)},
+        session_factory=session_factory,
+    ) as active_connector:
+        return await active_connector.compensate(operation, context=context, error=guardrail_block)
+
+
 async def _compensate_one_node(
     session: AsyncSession,
     *,
@@ -262,20 +291,20 @@ async def _compensate_one_node(
             "compensation": {"outcome": CompensationOutcome.FAILED.value, "reason": reason[:_SUMMARY_REASON_CAP]},
         }
 
-    binding_filters = binding.get("filters")
     try:
-        async with issued_node_connector(
+        result = await _invoke_compensating_callback(
             connector=connector,
             node_id=node_id,
-            capability_scope=node_capability_scope(node_def),
-            operation="write",
-            resources=(resource,),
-            filters=dict(binding_filters) if isinstance(binding_filters, dict) else {},
-            data=dict(data) if isinstance(data, dict) else {},
-            state={"_run_id": str(run_id)},
+            node_def=node_def,
+            binding=binding,
+            resource=resource,
+            data=data,
+            operation=operation,
+            context=context,
+            guardrail_block=guardrail_block,
+            run_id=run_id,
             session_factory=session_factory,
-        ) as active_connector:
-            result = await active_connector.compensate(operation, context=context, error=guardrail_block)
+        )
     except asyncio.CancelledError:
         raise
     except Exception as exc:
