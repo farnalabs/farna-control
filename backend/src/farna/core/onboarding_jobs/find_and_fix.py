@@ -2269,6 +2269,9 @@ async def _deliver_verified_change(
     _assert_proposal_paths_in_scope(proposal, request)
     assert_clean_start(is_clean=await sandbox.is_clean())
     await sandbox.prepare(branch=branch, base_ref=request.source.ref)
+    reset_reused_branch = getattr(sandbox, "reset_reused_branch_to", None)
+    if callable(reset_reused_branch):
+        await reset_reused_branch(request.source.ref)
     _audit_workspace(trail, "dedicated_branch_prepared")
     verified, failure_code, _observations = await _verify_proposal(
         sandbox,
@@ -2408,6 +2411,16 @@ async def execute_find_and_fix_job(
     proposal = validate_find_fix_proposal(raw_proposal, default_branch=request.default_branch)
     agent_reported = _agent_report(proposal)
     if not proposal.found:
+        if branch_record is not None and provider is not CodeSourceProvider.LOCAL:
+            return _recorded_branch_mismatch_outcome(
+                proposal=proposal,
+                branch=branch,
+                observed=observed,
+                input_sha256=stored_input_sha256 or context.input_sha256,
+                keys=keys,
+                records=current_records,
+                trail=trail,
+            )
         _audit_workspace(trail, "no_defect_found")
         observed["budget"] = budget.snapshot()
         return _outcome(

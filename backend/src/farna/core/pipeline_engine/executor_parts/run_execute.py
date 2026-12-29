@@ -1342,6 +1342,7 @@ class RunExecuteMixin(_ExecutorHost):
         node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
         node_id = next(iter(sorted(node_ids)), None)
         completed_node_outputs: dict[str, Any] = {}
+        node_token_usage: dict[str, dict[str, int]] | None = None
         final_status = "complete"
         error_code: str | None = None
         error_detail: str | None = None
@@ -1362,6 +1363,11 @@ class RunExecuteMixin(_ExecutorHost):
             )
             if node_id is not None:
                 completed_node_outputs[node_id] = outcome.to_dict()
+                usage = outcome.observed.get("model_usage")
+                if isinstance(usage, dict):
+                    tokens = {key: int(usage.get(key, 0)) for key in ("input_tokens", "output_tokens", "total_tokens")}
+                    if any(value > 0 for value in tokens.values()):
+                        node_token_usage = {node_id: tokens}
             if outcome.status == STATUS_FAILED:
                 final_status = "failed"
                 error_code = outcome.failure_code or "onboarding_job_failed"
@@ -1430,7 +1436,7 @@ class RunExecuteMixin(_ExecutorHost):
             final_status=final_status,
             error_code=error_code,
             error_detail=error_detail,
-            node_token_usage=None,
+            node_token_usage=node_token_usage,
             completed_node_outputs=completed_node_outputs,
             node_ids=node_ids,
         )

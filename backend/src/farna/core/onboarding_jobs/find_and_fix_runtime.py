@@ -74,7 +74,7 @@ from farna.db.rls import set_rls_org
 _INPUT_SCHEMA_FIELDS = frozenset(FIND_FIX_INPUT_SCHEMA["properties"]) | {"run_id"}
 _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_COMMAND_OUTPUT_BYTES = 4096
-_SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", "dist", "build", ".cache"})
+_SNAPSHOT_PRUNED_DIRS = frozenset({".git"})
 _SCRUBBED_ENV_KEYS = (
     "PATH",
     "PATHEXT",
@@ -174,6 +174,7 @@ class _LocalGitSandbox:
         self._timeout = max(1, timeout_seconds)
         self._default_branch = default_branch
         self._branch = ""
+        self._reused_existing_branch = False
         self._sandbox = sandbox or ProcessSandbox()
 
     @property
@@ -288,7 +289,7 @@ class _LocalGitSandbox:
             paths.extend(self._git_config_paths(git_dir))
             paths.extend(directory / "info" / "attributes" for directory in (git_dir, common_dir))
         for dirpath, dirnames, filenames in os.walk(self._root, followlinks=False):
-            dirnames[:] = sorted(name for name in dirnames if name not in _SNAPSHOT_PRUNED_DIRS)
+            dirnames[:] = [name for name in dirnames if name not in _SNAPSHOT_PRUNED_DIRS]
             if ".gitattributes" in filenames:
                 paths.append(Path(dirpath) / ".gitattributes")
         snapshot: dict[str, str | None] = {}
@@ -342,6 +343,7 @@ class _LocalGitSandbox:
         except BranchSafetyError as exc:
             raise FindFixError(str(exc), error_code="find_fix_invalid_branch") from exc
         exists_code, _exists_out, exists_err = await self._git("show-ref", "--verify", "--quiet", f"refs/heads/{branch}")
+        self._reused_existing_branch = exists_code == 0
         if exists_code == 0:
             code, _stdout, stderr = await self._git("checkout", "--quiet", branch)
         elif exists_code == 1:
@@ -351,6 +353,17 @@ class _LocalGitSandbox:
         if code != 0:
             raise FindFixError(f"could not prepare branch: {stderr.strip()}", error_code="find_fix_prepare_failed")
         self._branch = branch
+
+    async def reset_reused_branch_to(self, base_ref: str) -> None:
+        if not self._reused_existing_branch:
+            return
+        head_code, head_sha, _head_err = await self._git("rev-parse", "HEAD")
+        if head_code == 0 and head_sha.strip():
+            await self._git("update-ref", f"refs/farna-control/attempts/{head_sha.strip()}", head_sha.strip())
+        reset_code, _reset_out, reset_err = await self._git("reset", "--hard", base_ref)
+        if reset_code != 0:
+            raise FindFixError(f"could not reset the reused dedicated branch: {reset_err.strip()}", error_code="find_fix_prepare_failed")
+        self._reused_existing_branch = False
 
     def _safe_target(self, path: str) -> Path:
         if not _is_repo_relative_path(path):
@@ -908,6 +921,18 @@ def _merge_replay_observed(current: Mapping[str, Any], stored: Mapping[str, Any]
     return merged
 
 
+def _merge_branch_retry_observed(current: Mapping[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(current)
+    for key in ("test_runs", "checks", "changed_files", "inspected_files", "worktree_path", "commit_sha", "branch"):
+        value = stored.get(key)
+        if value in (None, [], {}):
+            continue
+        if key not in merged or merged[key] in (None, [], {}):
+            merged[key] = value
+    merged["failure_code"] = current.get("failure_code")
+    return merged
+
+
 def _stored_changed_files(stored: StoredFindFixOutcome) -> tuple[str, ...] | None:
     raw_paths = stored.observed.get("changed_files")
     if not isinstance(raw_paths, Sequence) or isinstance(raw_paths, (str, bytes)):
@@ -915,9 +940,21 @@ def _stored_changed_files(stored: StoredFindFixOutcome) -> tuple[str, ...] | Non
     return tuple(str(path) for path in raw_paths if isinstance(path, str))
 
 
-def _with_stored_outcome_evidence(outcome: FindFixOutcome, stored: StoredFindFixOutcome) -> FindFixOutcome:
+def _with_stored_outcome_evidence(outcome: FindFixOutcome, stored: StoredFindFixOutcome, *, branch_retry: bool = False) -> FindFixOutcome:
     if stored.input_sha256 is None and not stored.agent_reported and not stored.observed and not stored.audit_events:
         return outcome
+    if branch_retry:
+        return FindFixOutcome(
+            status=outcome.status,
+            summary=outcome.summary,
+            observed=_merge_branch_retry_observed(outcome.observed, stored.observed),
+            agent_reported=outcome.agent_reported,
+            input_sha256=outcome.input_sha256,
+            operation_key=outcome.operation_key,
+            operation_records=outcome.operation_records,
+            audits=_merge_stored_audits(outcome.audits, stored.audit_events),
+            failure_code=outcome.failure_code,
+        )
     return FindFixOutcome(
         status=outcome.status,
         summary=outcome.summary,
@@ -1010,7 +1047,7 @@ async def run_find_and_fix_onboarding_job(
         stored_observed=stored_outcome.observed,
     )
     if branch_retry and outcome.status in {STATUS_PR_OPENED, STATUS_BRANCH_READY, STATUS_FAILED}:
-        return _with_stored_outcome_evidence(outcome, stored_outcome)
+        return _with_stored_outcome_evidence(outcome, stored_outcome, branch_retry=True)
     return outcome
 
 

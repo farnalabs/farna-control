@@ -512,6 +512,31 @@ async def test_local_git_sandbox_lifecycle(tmp_path: Path, tmp_path_factory: pyt
     await sandbox.prepare(branch="onboarding/test", base_ref="main")
 
 
+async def test_local_git_sandbox_resets_reused_branch_and_preserves_attempt(tmp_path: Path) -> None:
+    _run_git(tmp_path, "init", "-q")
+    _run_git(tmp_path, "checkout", "-q", "-b", "main")
+    _run_git(tmp_path, "config", "user.email", "test@example.com")
+    _run_git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "calc.py").write_text("initial\n", encoding="utf-8")
+    _run_git(tmp_path, "add", ".")
+    _run_git(tmp_path, "commit", "-q", "-m", "initial")
+    _code, main_sha, _err = await _LocalGitSandbox(tmp_path, timeout_seconds=5)._git("rev-parse", "HEAD")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    await sandbox.reset_reused_branch_to("main")
+    await sandbox.prepare(branch="onboarding/test", base_ref="main")
+    await sandbox.write_file("src/calc.py", "changed\n")
+    commit = await sandbox.commit("attempt")
+    await sandbox.prepare(branch="onboarding/test", base_ref="main")
+    await sandbox.reset_reused_branch_to("main")
+    _code, reset_sha, _err = await sandbox._git("rev-parse", "HEAD")
+    assert reset_sha.strip() == main_sha.strip()
+    ref_code, ref_out, _err = await sandbox._git("show-ref", f"refs/farna-control/attempts/{commit.commit_sha}")
+    assert ref_code == 0
+    assert commit.commit_sha in ref_out
+    assert (tmp_path / "src" / "calc.py").read_text(encoding="utf-8") == "initial\n"
+
+
 async def test_local_git_sandbox_error_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=1)
     with pytest.raises(FindFixError, match="safe repository ref"):
@@ -828,7 +853,7 @@ def test_local_git_sandbox_uses_linked_worktree_common_config(tmp_path: Path) ->
 async def test_local_git_sandbox_rejects_nested_gitattributes_tampering(tmp_path: Path) -> None:
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config").write_text("[core]\n", encoding="utf-8")
-    nested = tmp_path / "sub" / ".gitattributes"
+    nested = tmp_path / "node_modules" / "pkg" / ".gitattributes"
 
     class _TamperingSandbox(_RecordingSandbox):
         async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
@@ -974,6 +999,8 @@ async def test_run_job_preserves_stored_evidence_on_recorded_branch_retry() -> N
                 "test_runs": stored_test_runs,
                 "checks": stored_checks,
                 "changed_files": ["src/calc.py", "tests/test_calc.py"],
+                "budget": {"max_seconds": 1800, "max_cost_usd": 5.0, "elapsed_seconds": 99.0, "cost_usd": 4.0},
+                "model_usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2, "cost_usd": 4.0},
             },
         }
     }
@@ -995,9 +1022,17 @@ async def test_run_job_preserves_stored_evidence_on_recorded_branch_retry() -> N
     outcome = FindFixOutcome(
         status="pr_opened",
         summary="existing pull request reused",
-        observed={"branch": "onboarding/x", "commit_sha": "abc123def456", "pull_request": {"url": "https://forge.test/pr/3"}, "existing_branch": True, "failure_code": None},
-        agent_reported={},
-        input_sha256="e" * 64,
+        observed={
+            "branch": "onboarding/x",
+            "commit_sha": "abc123def456",
+            "pull_request": {"url": "https://forge.test/pr/3"},
+            "existing_branch": True,
+            "failure_code": None,
+            "budget": {"max_seconds": 1800, "max_cost_usd": 5.0, "elapsed_seconds": 7.0, "cost_usd": 0.25},
+            "model_usage": {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150, "cost_usd": 0.25},
+        },
+        agent_reported={"summary": "stored claim"},
+        input_sha256="f" * 64,
         operation_key="k",
         operation_records=(),
         audits=(),
@@ -1026,6 +1061,8 @@ async def test_run_job_preserves_stored_evidence_on_recorded_branch_retry() -> N
     assert result.observed["checks"] == stored_checks
     assert result.observed["changed_files"] == ["src/calc.py", "tests/test_calc.py"]
     assert result.observed["pull_request"]["url"] == "https://forge.test/pr/3"
+    assert result.observed["budget"] == {"max_seconds": 1800, "max_cost_usd": 5.0, "elapsed_seconds": 7.0, "cost_usd": 0.25}
+    assert result.observed["model_usage"] == {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150, "cost_usd": 0.25}
     assert result.agent_reported == {"summary": "stored claim"}
     assert result.input_sha256 == "f" * 64
     assert any(audit.event_type.value == "commit_recorded" for audit in result.audits)
@@ -1071,9 +1108,9 @@ async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
     adapter = _FakeAdapter()
     agent_calls: list[str] = []
 
-    async def _agent(context: Any) -> dict[str, Any]:
+    async def _agent(context: Any) -> tuple[dict[str, Any], float, dict[str, int]]:
         agent_calls.append(context.prompt_input)
-        return {"found": False, "summary": "No confident bug found."}
+        return {"found": False, "summary": "No confident bug found."}, 0.02, {"input_tokens": 100, "output_tokens": 50}
 
     with (
         patch(
@@ -1104,6 +1141,7 @@ async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
     assert len(agent_calls) == 1
     finalize_kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert finalize_kwargs["final_status"] == "complete"
+    assert finalize_kwargs["node_token_usage"] == {node_id: {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}}
     output = finalize_kwargs["completed_node_outputs"][node_id]
     assert output["status"] == "no_defect_found"
     assert output["observed"]["inspected_files"] == ["src/calc.py"]
