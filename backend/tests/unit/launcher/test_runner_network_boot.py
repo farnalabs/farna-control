@@ -8,12 +8,58 @@ the internal mediated job network.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
 from farna.launcher import entry as entry_module
+
+
+def test_host_gateway_bind_probe_accepts_loopback_and_rejects_unusable_addresses() -> None:
+    assert entry_module._host_can_bind_mediator_gateway("127.0.0.1") is True
+    assert entry_module._host_can_bind_mediator_gateway("not-an-address") is False
+
+
+def test_supervisor_start_and_start_monitor_are_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.launcher import supervisor as supervisor_module
+
+    started: list[Any] = []
+
+    class _Thread:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            started.append(self)
+
+    class _Supervisor:
+        _monitor_thread: Any = None
+        _installed_bundle_pg_version: Any = None
+
+        def tick(self) -> None:
+            pass
+
+        def monitor_loop(self) -> None:
+            pass
+
+        def _console_ctrl_event(self, _ctrl_type: int) -> bool:
+            return False
+
+        def start_monitor(self) -> None:
+            supervisor_module.Supervisor.start_monitor(self)
+
+    monkeypatch.setattr(supervisor_module, "_install_console_ctrl_handler", lambda _callback: None)
+    monkeypatch.setattr(supervisor_module, "_resolve_bundled_postgres_version", lambda: "16")
+    monkeypatch.setattr(supervisor_module.threading, "Thread", _Thread)
+    supervisor = _Supervisor()
+
+    supervisor_module.Supervisor.start(supervisor, start_monitor=True)
+    assert len(started) == 1
+
+    supervisor_module.Supervisor.start_monitor(supervisor)
+    assert len(started) == 1
 
 
 def test_boot_ensure_delegates_to_both_runner_network_ensures(monkeypatch: pytest.MonkeyPatch) -> None:

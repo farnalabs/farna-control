@@ -201,6 +201,20 @@ def test_mediator_health_probe_exception_is_reported_as_unhealthy(tmp_path: Path
     assert "not healthy" in result.detail
 
 
+def test_native_running_without_health_probe_does_not_add_a_failing_mediator_row(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=None,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert "mediator" not in result.detail
+
+
 def test_native_running_mediator_without_gateway_fails_the_runner_network_check(tmp_path: Path) -> None:
     probes = _probes(
         runner_workspace_network=lambda: _report("present", "workspace present"),

@@ -602,6 +602,50 @@ async def test_real_boundary_tolerates_an_inspect_object_without_show() -> None:
     assert await boundary.network_inspect(_NETWORK) == {}
 
 
+async def test_real_boundary_accepts_a_mapping_inspect_payload() -> None:
+    payload = {"Name": _NETWORK, "Internal": True}
+
+    class _NetworksWithMapping:
+        async def get(self, _name: str) -> Any:
+            return payload
+
+    class _Client:
+        networks = _NetworksWithMapping()
+
+    boundary = _EngineNetworkBoundary(None)
+    boundary._client = _Client()
+
+    assert await boundary.network_inspect(_NETWORK) == payload
+
+
+async def test_real_boundary_ignores_a_non_mapping_show_payload() -> None:
+    class _NetworkWithBadShow:
+        async def show(self) -> Any:
+            return ["not-a-mapping"]
+
+    class _NetworksWithBadShow:
+        async def get(self, _name: str) -> Any:
+            return _NetworkWithBadShow()
+
+    class _Client:
+        networks = _NetworksWithBadShow()
+
+    boundary = _EngineNetworkBoundary(None)
+    boundary._client = _Client()
+
+    assert await boundary.network_inspect(_NETWORK) == {}
+
+
+def test_mediated_network_inspect_without_config_error_drives_inspect(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    engine = _FakeNetworkEngine(exists=True, internal=True, gateway="172.29.0.1")
+
+    report = workspace_network_module.inspect_mediated_network(boundary=engine)
+
+    assert report.state == "present"
+    assert report.gateway == "172.29.0.1"
+
+
 async def test_real_boundary_close_releases_the_client() -> None:
     boundary, client = _boundary_with(_FakeNetworks())
 
