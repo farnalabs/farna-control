@@ -15,8 +15,9 @@ def prepare_mediator_env(base: Mapping[str, str]) -> dict[str, str]:
     env = dict(base)
     if not env.get(EGRESS_TOKEN_KEY_ENV, "").strip():
         master = env.get("FERNET_KEY", "").strip()
-        if master:
-            env[EGRESS_TOKEN_KEY_ENV] = derive_egress_token_key(master)
+        if not master:
+            raise ValueError("FERNET_KEY or FARNA_CONTROL_EGRESS_TOKEN_KEY is required")
+        env[EGRESS_TOKEN_KEY_ENV] = derive_egress_token_key(master)
     if not env.get(EGRESS_TOKEN_KEY_OLD_ENV, "").strip():
         old_master = env.get("FERNET_KEY_OLD", "").strip()
         if old_master:

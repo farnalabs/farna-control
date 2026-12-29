@@ -108,8 +108,14 @@ mediator and internal network on that engine (see
 must run it and make it reachable at `FARNA_CONTROL_EGRESS_MEDIATOR_URL`
 (default `http://egress-mediator:3128`, health at `/health`) with a
 purpose-separated general-egress token key derived from the control plane's
-master key (the mediator receives only that general key, never `FERNET_KEY` and
-never the model-egress key carrying provider credentials). The mediator resolves the job-facing
+master key. The mediator process receives only that general key, never
+`FERNET_KEY` and never the model-egress key carrying provider credentials. The
+compose services run `python -m farna.core.egress_mediator_entrypoint` with
+`FERNET_KEY` in their configured environment; the wrapper derives only the
+general key and removes `FERNET_KEY` and `FERNET_KEY_OLD` before exec, but the
+compose container configuration itself still contains those values (visible to
+`docker inspect`). The native launcher derives the general key outside the
+child and passes only the derived key. The mediator resolves the job-facing
 broker origin from `FARNA_CONTROL_EGRESS_BROKER_URL` first, then
 `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`, otherwise `FARNA_CONTROL_PUBLIC_URL`
 with a loopback URL rewritten to `host.docker.internal:<port>` for Docker. The

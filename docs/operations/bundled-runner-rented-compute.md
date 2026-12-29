@@ -121,9 +121,11 @@ these networks for you. For THIS remote-engine shape the overlay runs on the
 other host, so the VM needs its own mediator attached to
 `farna-runner-mediated` with the network alias `egress-mediator` (or an explicit
 `FARNA_CONTROL_EGRESS_MEDIATOR_URL` pointing at a name jobs can resolve). Run
-`python -m farna.core.egress_mediator` from the same release image with the
-same `FERNET_KEY` as the control plane, no provider credential and no Docker
-socket. Make its `/health` reachable from the control plane via
+`python -m farna.core.egress_mediator_entrypoint` from the same release image
+with the same `FERNET_KEY` as the control plane; the wrapper derives only the
+general-egress token key and removes the master key before starting the
+mediator. Pass no provider credential and mount no Docker socket. Make its
+`/health` reachable from the control plane via
 `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`, and make its plain-HTTP
 `FARNA_CONTROL_EGRESS_BROKER_URL` origin reachable from the VM (set the global
 value on the mediator and `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER` on the
@@ -362,7 +364,7 @@ mediation on that engine:
   `FARNA_CONTROL_EGRESS_MEDIATION=required`, broker-enabled Docker workspaces
   attach only to the internal `farna-runner-mediated` network and reach public
   destinations only through the egress mediator (`python -m
-  farna.core.egress_mediator`), which enforces the sealed `selected` allowlist
+  farna.core.egress_mediator_entrypoint`), which enforces the sealed `selected` allowlist
   or `outbound` policy and refuses private and metadata destinations. The
   compose overlay starts the mediator and creates `farna-egress-control` and
   `farna-runner-mediated` for a single-host stack; a rented VM running its own

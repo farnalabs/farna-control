@@ -27,14 +27,24 @@ from farna.core.egress_broker import (
     EGRESS_TOKEN_KEY_ENV,
     EGRESS_TOKEN_KEY_PURPOSE_GENERAL,
     SEALED_EGRESS_OUTBOUND,
+    SEALED_EGRESS_SELECTED,
     EgressTokenBroker,
     SealedEgressPolicy,
     default_egress_broker,
     derive_egress_token_key,
     reset_default_egress_broker,
 )
-from farna.core.egress_mediation import MediatedEgress, build_mediated_proxy_env
-from farna.core.egress_mediator import EgressMediator
+from farna.core.egress_mediation import (
+    ERROR_CODE_MEDIATOR_UNAVAILABLE,
+    ERROR_CODE_UNMEDIATED_PATH,
+    EgressMediatorUnavailableError,
+    EgressUnmediatedPathError,
+    MediatedEgress,
+    assert_container_only_on_mediated_network,
+    assert_mediator_available,
+    build_mediated_proxy_env,
+)
+from farna.core.egress_mediator import ERROR_CODE_DESTINATION_DENIED, EgressMediator
 from farna.db.background import background_session
 from farna.db.models.account import Account
 from farna.db.models.observation_capture import ObservationCapture
@@ -339,3 +349,70 @@ async def test_model_call_traverses_real_mediator_into_broker_and_postgres(
     assert model_token.token not in serialized
     assert general_token not in serialized
     assert _PROMPT_MARKER not in serialized
+
+
+async def test_disallowed_destination_is_denied_by_real_mediator() -> None:
+    broker = EgressTokenBroker(signing_key="integration-general-egress-key")
+    mediator = EgressMediator(broker=broker, broker_origin="http://127.0.0.1:1")
+    server = await mediator.serve("127.0.0.1", 0)
+    try:
+        port = int(server.sockets[0].getsockname()[1])
+        mediator_url = f"http://127.0.0.1:{port}"
+        mediated = MediatedEgress(
+            policy=SealedEgressPolicy(mode=SEALED_EGRESS_SELECTED, allowlist=("allowed.example:443",)),
+            network="farna-runner-mediated",
+            mediator_url=mediator_url,
+            probe_url=mediator_url,
+        )
+        proxy_env = build_mediated_proxy_env(
+            mediated,
+            run_id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            node_id="node-7",
+            ttl_seconds=300,
+            broker=broker,
+        )
+        async with httpx.AsyncClient(proxy=proxy_env["HTTP_PROXY"], trust_env=False, timeout=10.0) as job_client:
+            response = await job_client.get("http://disallowed.example/")
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert response.status_code == 403
+    assert response.json()["error_code"] == ERROR_CODE_DESTINATION_DENIED
+
+
+def test_unmediated_workspace_path_is_refused_with_named_code() -> None:
+    mediated = MediatedEgress(
+        policy=SealedEgressPolicy(mode=SEALED_EGRESS_OUTBOUND),
+        network="farna-runner-mediated",
+        mediator_url="http://egress-mediator:3128",
+        probe_url="http://egress-mediator:3128",
+    )
+    inspected = {
+        "NetworkSettings": {
+            "Networks": {
+                "farna-runner-mediated": {},
+                "bridge": {"Gateway": "172.17.0.1"},
+            }
+        }
+    }
+    with pytest.raises(EgressUnmediatedPathError) as exc_info:
+        assert_container_only_on_mediated_network(inspected, mediated)
+    assert exc_info.value.error_code == ERROR_CODE_UNMEDIATED_PATH
+
+
+async def test_missing_mediator_is_refused_with_named_code() -> None:
+    probe_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe_socket.bind(("127.0.0.1", 0))
+    closed_port = int(probe_socket.getsockname()[1])
+    probe_socket.close()
+    mediated = MediatedEgress(
+        policy=SealedEgressPolicy(mode=SEALED_EGRESS_OUTBOUND),
+        network="farna-runner-mediated",
+        mediator_url=f"http://127.0.0.1:{closed_port}",
+        probe_url=f"http://127.0.0.1:{closed_port}",
+    )
+    with pytest.raises(EgressMediatorUnavailableError) as exc_info:
+        await assert_mediator_available(mediated)
+    assert exc_info.value.error_code == ERROR_CODE_MEDIATOR_UNAVAILABLE

@@ -60,10 +60,9 @@ def test_prepare_mediator_env_keeps_an_already_supplied_token_key() -> None:
     assert "FERNET_KEY" not in env
 
 
-def test_prepare_mediator_env_without_any_keys_strips_nothing_extra() -> None:
-    env = entrypoint_module.prepare_mediator_env({"PATH": "/usr/bin"})
-
-    assert env == {"PATH": "/usr/bin"}
+def test_prepare_mediator_env_without_any_keys_is_refused() -> None:
+    with pytest.raises(ValueError, match="FERNET_KEY or FARNA_CONTROL_EGRESS_TOKEN_KEY is required"):
+        entrypoint_module.prepare_mediator_env({"PATH": "/usr/bin"})
 
 
 def test_openssl_style_plus_and_slash_key_crosses_entrypoint_and_broker(monkeypatch: pytest.MonkeyPatch) -> None:
