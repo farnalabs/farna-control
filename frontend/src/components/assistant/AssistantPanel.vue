@@ -227,6 +227,7 @@ import { Plus } from "@lucide/vue";
 import { shortId } from "@/utils/format";
 import { useAssistantStore } from "@/composables/useAssistantStore";
 import { useAssistantContext } from "@/composables/useAssistantContext";
+import { useAssistantCapabilities } from "@/composables/useAssistantPermissions";
 import Input from "../ui/Input.vue";
 import Button from "../ui/Button.vue";
 import AssistantChat from "./AssistantChat.vue";
@@ -236,7 +237,22 @@ const { pageContext } = useAssistantContext();
 watch(
   pageContext,
   (ctx) => {
-    store.setPageContext({ ...ctx, entities: [...ctx.entities] });
+    store.setPageContext({
+      ...ctx,
+      params: { ...ctx.params },
+      entities: [...ctx.entities],
+      visible: [...ctx.visible],
+      typed: [...ctx.typed],
+      dirty: ctx.dirty.map(entry => ({ ...entry })),
+    });
+  },
+  { immediate: true },
+);
+const { canReadUi } = useAssistantCapabilities();
+watch(
+  canReadUi,
+  (enabled) => {
+    store.setUiReadEnabled(enabled);
   },
   { immediate: true },
 );

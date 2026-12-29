@@ -13,9 +13,14 @@ function extractEntities(params: Record<string, string>): string[] {
 export function useAssistantContext() {
   const route = useRoute()
   const pageContext = ref<PageContext>({
+    schema_version: 1,
     route: '',
     params: {},
     entities: [],
+    visible: [],
+    typed: [],
+    dirty: [],
+    truncated: false,
   })
 
   watch(
@@ -32,9 +37,14 @@ export function useAssistantContext() {
         }
       }
       pageContext.value = {
+        schema_version: 1,
         route: (name as string) ?? route.path,
         params: resolved,
         entities: extractEntities(resolved),
+        visible: [],
+        typed: [],
+        dirty: [],
+        truncated: false,
       }
     },
     { immediate: true },

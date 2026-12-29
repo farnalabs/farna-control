@@ -56,6 +56,32 @@ The Alpha hard-disable remains active: the effective tier is `disabled`, the def
 and organisation overrides or licence entitlements cannot enable the assistant. A future
 release must deliberately lift the hard-disable before a non-disabled tier can take effect.
 
+Page context is a typed, versioned (`schema_version: 1`) wire payload attached to every chat
+message sent to `POST /api/v1/assistant/sessions/{id}/stream`. It carries the route, route
+params and derived entities plus bounded visible page state (`browser_observed`), user-typed
+draft values (`user_typed`) and dirty metadata for fields changed since the backend last
+knew them. The frontend collects route/params/entities automatically and captures visible and
+draft state at send time through `frontend/src/composables/usePageContextCollector.ts`: an
+explicit registry plus elements opted in with `data-assistant-context="visible"` or
+`data-assistant-context="draft"` (elements under `data-assistant-context="off"` or
+`data-sensitive` are ignored). Sensitive fields and values are excluded by default on both
+sides: password/secret/token/API-key/credential/authorization/cookie/session/OTP/MFA/card/
+SSN/IBAN field names, masked `●` / `•••` values and `Bearer` / `Basic` /
+`sk-` / `ghp_` values are dropped. Limits are 200-char route, 20 params (64-char keys,
+256-char values), 20 entities (120 chars), 30 entries per visible/typed/dirty list (120-char
+field names, 500-char values) and 16 KiB serialized; the client truncates with an explicit
+marker and the server rejects invalid or oversized payloads with 422. The UI-read capability
+(`ui_read`) gates page context on both sides: below `ui_read` the client sends no page context
+and the backend module `backend/src/farna/core/assistant/page_context.py` ignores the payload
+without reading any backend state. At `ui_read` and above the backend compares dirty fields
+against persisted state for referenced pipeline/run/team entities through the existing CRUD
+reads (bounded to five entities), reporting changed fields with both `user_typed` and
+`backend_persisted` values, unchanged fields, or unavailable with a reason, and renders only
+the changed/dirty delta plus bounded visible and typed summaries into the `## Page Context`
+prompt section with the values explicitly framed as untrusted observed data. The
+`page_context` context-source mode (`always_on`, `tool`, `off`) still decides whether the
+section is injected.
+
 
 ## Behaviors
 
@@ -136,9 +162,22 @@ release must deliberately lift the hard-disable before a non-disabled tier can t
       assistant panel, launcher or Analyze button, shows `/assistant` as needing the
       runner role, and shows `/settings/assistant` read-only
       <!-- behaviour: assistant-12 | tests: backend/tests/unit/api/test_assistant_role_gate.py::test_viewer_cannot_use_the_assistant, backend/tests/unit/api/test_assistant_role_gate.py::test_runner_and_above_can_use_the_assistant, backend/tests/unit/api/test_assistant_role_gate.py::test_viewer_can_still_read, frontend/src/__tests__/assistant-role-gates.spec.ts::tells a viewer the runner role is needed and makes no assistant requests -->
+- [x] Page context is a typed, bounded, versioned wire payload (`schema_version: 1`) attached to
+      every assistant message sent through
+      `POST /api/v1/assistant/sessions/{id}/stream`: route, params, entities, browser-observed
+      visible state, user-typed drafts and dirty metadata, captured at send time with sensitive
+      fields and values excluded and payload size bounded; the server validates the payload
+      (422 when invalid or oversized), gates it on the `ui_read` capability (no payload and no
+      backend reads below `ui_read`), compares dirty fields against persisted state for
+      referenced pipeline/run/team entities through existing CRUD reads bounded to five
+      entities, and renders only the changed/dirty delta plus bounded visible and typed
+      summaries with per-field provenance (`browser_observed`, `user_typed`,
+      `backend_persisted`), unavailable reasons and an explicit untrusted-data framing. The
+      `page_context` context-source mode still controls whether the section is injected
+      <!-- behaviour: assistant-15 | tests: backend/tests/unit/assistant/test_page_context.py::test_fixture_payload_validates, backend/tests/unit/assistant/test_page_context.py::test_gate_ignores_page_context_below_ui_read_without_reads, backend/tests/unit/assistant/test_page_context.py::test_changed_dirty_field_reports_both_provenances, backend/tests/unit/api/test_assistant_routes.py::test_stream_accepts_frontend_shaped_page_context_payload, backend/tests/unit/api/test_assistant_feature_gate.py::test_build_stream_system_prompt_ignores_page_context_below_ui_read, frontend/src/__tests__/assistantPageContextContract.spec.ts::collector builder output matches the shared fixture exactly, frontend/src/__tests__/usePageContextCollector.spec.ts::collects only opted-in visible and draft controls and excludes sensitive inputs, frontend/src/__tests__/useAssistantStream.spec.ts::captures fresh page context for every message and tracks dirty changes since the last send -->
+
 
 ## Known Gaps
-
 - **No PRD section reference for the plugin/registry-adjacent assistant tool surface**: the
   MCP API-key/JWT binding is tracked under `feat-mcp` (ADR 014), not here.
 - **Test breadth**: the user-session streaming/SSE surface is BDD-covered at the

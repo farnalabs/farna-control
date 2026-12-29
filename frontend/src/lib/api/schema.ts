@@ -14823,6 +14823,36 @@ export interface components {
             /** Created At */
             created_at: string | null;
         };
+        /**
+         * AssistantPageContext
+         * @description Typed, bounded page-context payload sent with every assistant message.
+         */
+        AssistantPageContext: {
+            /** Schema Version */
+            schema_version: number;
+            /**
+             * Route
+             * @default
+             */
+            route: string;
+            /** Params */
+            params?: {
+                [key: string]: string;
+            };
+            /** Entities */
+            entities?: string[];
+            /** Visible */
+            visible?: components["schemas"]["PageContextValue"][];
+            /** Typed */
+            typed?: components["schemas"]["PageContextValue"][];
+            /** Dirty */
+            dirty?: components["schemas"]["PageContextDirtyEntry"][];
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+        };
         /** AssistantSessionListResponse */
         AssistantSessionListResponse: {
             /** Items */
@@ -21602,6 +21632,39 @@ export interface components {
             /** Claims */
             claims: components["schemas"]["OverdueClaimItem"][];
         };
+        /**
+         * PageContextDirtyEntry
+         * @description One dirty or unsaved field reported by the browser with its typed value.
+         */
+        PageContextDirtyEntry: {
+            /** Entity */
+            entity: string;
+            /** Field */
+            field: string;
+            /**
+             * Value
+             * @default
+             */
+            value: string;
+        };
+        /**
+         * PageContextValue
+         * @description One browser-observed or user-typed page-context field.
+         */
+        PageContextValue: {
+            /** Field */
+            field: string;
+            /**
+             * Value
+             * @default
+             */
+            value: string;
+            /**
+             * Provenance
+             * @enum {string}
+             */
+            provenance: "browser_observed" | "user_typed";
+        };
         /** PaginatedNotificationsResponse */
         PaginatedNotificationsResponse: {
             /** Items */
@@ -26601,11 +26664,8 @@ export interface components {
              * @description MCP API key for tool execution.
              */
             mcp_api_key?: string | null;
-            /**
-             * Page Context
-             * @description Current page context for Assistant's context-awareness.
-             */
-            page_context?: string | null;
+            /** @description Typed, bounded page context for Assistant's context-awareness. */
+            page_context?: components["schemas"]["AssistantPageContext"] | null;
             /**
              * System Prompt
              * @description System prompt override.

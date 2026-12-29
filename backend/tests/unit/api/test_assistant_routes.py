@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -338,6 +339,58 @@ def test_stream_db_error_returns_503(client: TestClient) -> None:
 
 def test_stream_missing_provider_rejected(client: TestClient) -> None:
     resp = client.post(f"/api/v1/assistant/sessions/{uuid.uuid4()}/stream", json={"content": "hi"})
+    assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+def _frontend_page_context_fixture() -> dict[str, Any]:
+    fixture_path = Path(__file__).resolve().parents[1] / "assistant" / "fixtures" / "assistant_page_context_payload.json"
+    return json.loads(fixture_path.read_text(encoding="utf-8"))
+
+
+def test_stream_accepts_frontend_shaped_page_context_payload(client: TestClient) -> None:
+    chat_session = _owned_chat_session()
+    _stub_owned_session(client.mock_session, chat_session)  # type: ignore[attr-defined]
+    captured: dict[str, Any] = {}
+
+    async def fake_generator(*args: Any, **kwargs: Any) -> AsyncGenerator[str, None]:
+        req = args[4]
+        captured["page_context"] = req.page_context
+        yield 'event: done\ndata: {"message_id": "m1"}\n\n'
+
+    fixture = _frontend_page_context_fixture()
+    with (
+        patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant._stream_event_generator", fake_generator),
+    ):
+        resp = client.post(
+            f"/api/v1/assistant/sessions/{chat_session.id}/stream",
+            json={"content": "hi", "provider": "openai", "model": "gpt-4o", "page_context": fixture},
+        )
+    assert resp.status_code == 200
+    assert "event: done" in resp.text
+    page_context = captured["page_context"]
+    assert page_context is not None
+    assert page_context.route == "pipeline-editor"
+    assert page_context.params == {"pipelineId": "11111111-1111-1111-1111-111111111111"}
+    assert page_context.typed[0].value == "Deploy Pipeline v2"
+    assert page_context.dirty[0].field == "name"
+
+
+@pytest.mark.parametrize(
+    "page_context",
+    [
+        "/pipelines",
+        {"schema_version": 2},
+        {"schema_version": 1, "visible": [{"field": "x", "value": "y", "provenance": "user_typed"}]},
+        {"schema_version": 1, "params": {f"k{i}": "v" for i in range(21)}},
+    ],
+    ids=["plain-string", "schema-version", "provenance-mismatch", "too-many-params"],
+)
+def test_stream_rejects_invalid_page_context(client: TestClient, page_context: Any) -> None:
+    resp = client.post(
+        f"/api/v1/assistant/sessions/{uuid.uuid4()}/stream",
+        json={"content": "hi", "provider": "openai", "model": "gpt-4o", "page_context": page_context},
+    )
     assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
 

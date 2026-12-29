@@ -4,6 +4,18 @@ import { defineComponent, h } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useAssistantStore } from '../composables/useAssistantStore'
 import { useAssistantStream } from '../composables/useAssistantStream'
+import { useAssistantPageContextStore } from '../composables/usePageContextCollector'
+import type { PageContext } from '../types/assistant'
+
+interface StreamRequestBody {
+  page_context?: PageContext
+  exclude_navigation_tools?: unknown
+  [key: string]: unknown
+}
+
+interface FetchOptions {
+  body?: string
+}
 
 vi.mock('@/lib/api/client', () => ({
   getAccessToken: vi.fn(() => 'mock-token'),
@@ -211,13 +223,14 @@ describe('useAssistantStream', () => {
     expect(store.isStreaming).toBe(false)
   })
 
-  it('POST body sends page_context and no navigation flag', async () => {
+  it('POST body sends typed page_context and no navigation flag', async () => {
     const store = setupStore()
-    store.pageContext = { route: '/dashboard', params: { id: '1' }, entities: ['pipeline'] }
+    store.uiReadEnabled = true
+    store.pageContext = { schema_version: 1, route: '/dashboard', params: { id: '1' }, entities: ['pipeline'], visible: [], typed: [], dirty: [], truncated: false }
     const bodies: any[] = []
     global.fetch = vi.fn().mockImplementation((url: string, opts?: any) => {
       if (url.includes('/stream')) {
-        bodies.push(JSON.parse(opts?.body || '{}'))
+        bodies.push(JSON.parse(opts?.body || '{}') as StreamRequestBody)
         return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]) })
       }
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
@@ -227,7 +240,75 @@ describe('useAssistantStream', () => {
     await connectStream('session-1')
     expect(bodies).toHaveLength(1)
     expect('exclude_navigation_tools' in bodies[0]).toBe(false)
-    expect(bodies[0].page_context).toContain('Page: /dashboard')
+    expect(bodies[0].page_context).toEqual({
+      schema_version: 1,
+      route: '/dashboard',
+      params: { id: '1' },
+      entities: ['pipeline'],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
+    })
+  })
+
+  it('omits page_context when the UI-read capability is not enabled', async () => {
+    const store = setupStore()
+    store.uiReadEnabled = false
+    store.pageContext = { schema_version: 1, route: '/dashboard', params: { id: '1' }, entities: ['pipeline'], visible: [], typed: [], dirty: [], truncated: false }
+    const bodies: StreamRequestBody[] = []
+    global.fetch = vi.fn().mockImplementation((url: string, opts?: FetchOptions) => {
+      if (url.includes('/stream')) {
+        bodies.push(JSON.parse(opts?.body || '{}') as StreamRequestBody)
+        return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]) })
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`))
+    })
+
+    const { connectStream } = useAssistantStream()
+    await connectStream('session-1')
+    expect('page_context' in bodies[0]).toBe(false)
+  })
+
+  it('captures fresh page context for every message and tracks dirty changes since the last send', async () => {
+    const collector = useAssistantPageContextStore()
+    const store = setupStore()
+    store.uiReadEnabled = true
+    store.pageContext = {
+      schema_version: 1,
+      route: 'pipeline-editor',
+      params: { pipelineId: 'p1' },
+      entities: ['pipeline:p1'],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
+    }
+    collector.setVisibleField('status', 'Running')
+    collector.setDraftField('name', 'First draft')
+    const bodies: StreamRequestBody[] = []
+    global.fetch = vi.fn().mockImplementation((url: string, opts?: FetchOptions) => {
+      if (url.includes('/stream')) {
+        bodies.push(JSON.parse(opts?.body || '{}') as StreamRequestBody)
+        return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]) })
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`))
+    })
+
+    const { connectStream } = useAssistantStream()
+    await connectStream('session-1')
+    expect(bodies[0].page_context?.visible).toEqual([{ field: 'status', value: 'Running', provenance: 'browser_observed' }])
+    expect(bodies[0].page_context?.typed).toEqual([{ field: 'name', value: 'First draft', provenance: 'user_typed' }])
+    expect(bodies[0].page_context?.dirty).toEqual([{ entity: 'pipeline:p1', field: 'name', value: 'First draft' }])
+
+    await connectStream('session-1')
+    expect(bodies[1].page_context?.typed).toEqual([{ field: 'name', value: 'First draft', provenance: 'user_typed' }])
+    expect(bodies[1].page_context?.dirty).toEqual([])
+
+    collector.setDraftField('name', 'Second draft')
+    await connectStream('session-1')
+    expect(bodies[2].page_context?.typed).toEqual([{ field: 'name', value: 'Second draft', provenance: 'user_typed' }])
+    expect(bodies[2].page_context?.dirty).toEqual([{ entity: 'pipeline:p1', field: 'name', value: 'Second draft' }])
   })
 
   it('two sequential sends both complete', async () => {
@@ -250,7 +331,7 @@ describe('useAssistantStream', () => {
     expect(store.isStreaming).toBe(false)
   })
 
-  it('abort-then-send is serialized — replacement stream runs cleanly (identity guard)', async () => {
+  it('abort-then-send is serialized â€” replacement stream runs cleanly (identity guard)', async () => {
     const store = setupStore()
     let releaseFirst!: (value: unknown) => void
     const firstFetch = new Promise<unknown>((resolve) => { releaseFirst = resolve })
@@ -481,7 +562,7 @@ describe('useAssistantStream', () => {
     const { connectStream } = useAssistantStream()
     await connectStream('session-1')
 
-    // Only the original user message remains — no assistant/summary noise.
+    // Only the original user message remains â€” no assistant/summary noise.
     expect(store.messages).toHaveLength(1)
     expect(store.messages[0].role).toBe('user')
   })
@@ -489,11 +570,12 @@ describe('useAssistantStream', () => {
   it('omits page_context when no route is set', async () => {
     setupStore()
     const store = useAssistantStore()
-    store.pageContext = { route: '', params: {}, entities: [] }
+    store.uiReadEnabled = true
+    store.pageContext = { schema_version: 1, route: '', params: {}, entities: [], visible: [], typed: [], dirty: [], truncated: false }
     const bodies: any[] = []
     global.fetch = vi.fn().mockImplementation((url: string, opts?: any) => {
       if (url.includes('/stream')) {
-        bodies.push(JSON.parse(opts?.body || '{}'))
+        bodies.push(JSON.parse(opts?.body || '{}') as StreamRequestBody)
         return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm' } }]) })
       }
       return Promise.reject(new Error(`Unexpected fetch: ${url}`))
@@ -508,7 +590,7 @@ describe('useAssistantStream', () => {
 
 // Sonar S9383: the composable fires `void disconnectStream()` from onUnmounted.
 // Mounting a component that uses it and then unmounting exercises that cleanup
-// path — the direct (non-component) calls elsewhere in this spec never do.
+// path â€” the direct (non-component) calls elsewhere in this spec never do.
 describe('useAssistantStream unmount cleanup', () => {
   it('disconnects the stream when its component unmounts', () => {
     const Comp = defineComponent({

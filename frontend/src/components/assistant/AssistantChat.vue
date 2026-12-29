@@ -290,6 +290,7 @@
 import { ref, watch, nextTick, computed, reactive } from "vue";
 import { useRouter } from "vue-router";
 import { useAssistantStore } from "@/composables/useAssistantStore";
+import { useAssistantContext } from "@/composables/useAssistantContext";
 import { useAssistantStream } from "@/composables/useAssistantStream";
 import Button from '../ui/Button.vue'
 import { getAccessToken } from "@/lib/api/client";
@@ -301,6 +302,21 @@ import type { ChatMessage, ToolResult } from "@/types/assistant";
 const store = useAssistantStore();
 const router = useRouter();
 const props = defineProps<{ assistantOnly?: boolean }>();
+const { pageContext } = useAssistantContext();
+watch(
+  pageContext,
+  (ctx) => {
+    store.setPageContext({
+      ...ctx,
+      params: { ...ctx.params },
+      entities: [...ctx.entities],
+      visible: [...ctx.visible],
+      typed: [...ctx.typed],
+      dirty: ctx.dirty.map(entry => ({ ...entry })),
+    });
+  },
+  { immediate: true },
+);
 const { connectStream, disconnectStream } = useAssistantStream();
 const scrollRef = ref<HTMLDivElement | null>(null);
 const inputText = ref("");

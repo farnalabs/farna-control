@@ -43,9 +43,14 @@ describe('useAssistantContext', () => {
   it('starts with an empty page context on a bare route', async () => {
     const ctx = await setupContext()
     expect(ctx.pageContext.value).toEqual({
+      schema_version: 1,
       route: '/',
       params: {},
       entities: [],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
     })
   })
 

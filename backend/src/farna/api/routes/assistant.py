@@ -58,12 +58,12 @@ from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import ASSISTANT_USE_PERMISSION
 from farna.auth.secret_storage import decode_stored_secret_scoped
 from farna.core.assistant.config_service import AssistantConfigService
+from farna.core.assistant.page_context import AssistantPageContext, build_page_context_section
 from farna.core.assistant.skill_loader import SkillLoader
 from farna.core.audit_coverage import audited
 from farna.core.feature_flags import (
     ASSISTANT_CAPABILITY_CHAT,
     ASSISTANT_CAPABILITY_EDIT,
-    ASSISTANT_CAPABILITY_UI_READ,
     ASSISTANT_FLAG_NAME,
     PlanContext,
     assistant_capabilities_for_plan,
@@ -231,7 +231,7 @@ class StreamRequest(BaseModel):
     )
     api_key: str | None = Field(None, description="Optional API key override. Auto-resolved from model backends if omitted.")
     mcp_api_key: str | None = Field(None, description="MCP API key for tool execution.")
-    page_context: str | None = Field(None, description="Current page context for Assistant's context-awareness.")
+    page_context: AssistantPageContext | None = Field(None, description="Typed, bounded page context for Assistant's context-awareness.")
     system_prompt: str | None = Field(None, description="System prompt override.")
 
 
@@ -585,11 +585,14 @@ def _build_stream_backend(req: StreamRequest, api_key: str) -> tuple[ModelBacken
 
 
 async def _build_stream_system_prompt(ctx: _StreamContext) -> str:
-    # FAR-3443: below the ui_read capability tier the page context is ignored
-    # server-side (never sent to the model), not merely hidden in the UI.
-    page_context = ctx.req.page_context if ASSISTANT_CAPABILITY_UI_READ in ctx.capabilities else None
     async with ctx.db_session.begin():
         await set_rls_org(ctx.db_session, ctx.principal.organisation_id)
+        page_context = await build_page_context_section(
+            ctx.req.page_context,
+            capabilities=ctx.capabilities,
+            session=ctx.db_session,
+            organisation_id=ctx.principal.organisation_id,
+        )
         skill_loader = SkillLoader(ctx.db_session)
         return await skill_loader.build_system_prompt(
             org_id=ctx.principal.organisation_id,
