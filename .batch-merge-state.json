@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "17fbd31c78a326e395cbc9ba0a0df275db266ce1",
+  "batch_head_sha": "bf82bb9b2890f5ab920bdb26f629033f5ae22b73",
   "batch_id": "1798560572-2bf31cc1",
   "branch": "batch/1798560572-2bf31cc1",
   "checkpointed_at": "2026-12-29T16:09:45Z",
@@ -332,13 +332,7 @@
       ],
       "number": 4955,
       "title": "feat(FAR-3357): fail closed when policy floor components are absent"
-    }
-  ],
-  "options": {
-    "batch_size": 22,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3727-release-channel-docs",
       "head_sha": "73847fa1f65890e263a739605ae5d8465d4da9c2",
@@ -353,8 +347,31 @@
       "title": "docs(FAR-3727): correct remaining trigger release-channel claims"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 22,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0412_assistant_context_sources_personal_unique.py",
+        "backend/src/farna/db/migrations/versions/0412_run_budget_reservations.py",
+        "backend/src/farna/db/migrations/versions/0412_scim_oauth_clients.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0412_assistant_context_sources_personal_unique (backend/src/farna/db/migrations/versions/0412_assistant_context_sources_personal_unique.py), 0412_run_budget_reservations (backend/src/farna/db/migrations/versions/0412_run_budget_reservations.py), 0412_scim_oauth_clients (backend/src/farna/db/migrations/versions/0412_scim_oauth_clients.py); reconcile down_revision so exactly one head remains"
+    },
+    {
+      "files": [
+        "db/crud/scim_oauth.py"
+      ],
+      "job": "lock_inventory",
+      "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: db/crud/scim_oauth.py"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-29T17:49:56Z",
+  "updated_at": "2026-12-29T17:50:38Z",
   "version": 1
 }
