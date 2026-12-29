@@ -2688,6 +2688,25 @@ def test_test_command_accepts_strict_runner_invocations_and_rejects_goals() -> N
     ):
         accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
         assert accepted.test_command == command
-    for command in ("mvn deploy test", "mvn check", "gradle publish test", "dotnet publish", "rspec --format"):
+    for command in (
+        "mvn deploy test",
+        "mvn check",
+        "mvn",
+        "mvn -q",
+        "gradle publish test",
+        "dotnet publish",
+        "dotnet test --verbosity",
+        "dotnet test --bogus",
+        "rspec --format",
+        "rspec @bad",
+        "bundle exec foo",
+    ):
         with pytest.raises(FindFixValidationError):
             validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
+    for command in ("mvn -q test", "dotnet test --verbosity quiet", "rspec --format progress spec/calc_spec.rb", "rspec --color spec/calc_spec.rb"):
+        accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
+        assert accepted.test_command == command
+    from farna.core.onboarding_jobs.find_and_fix import _is_test_path
+
+    assert _is_test_path("test_foo.py")
+    assert _is_test_path("src/Foo.test.java")

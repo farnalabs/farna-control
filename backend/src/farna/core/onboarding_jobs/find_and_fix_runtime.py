@@ -1484,10 +1484,7 @@ def _proposal_from_stored_outcome(stored: StoredFindFixOutcome) -> FindFixPropos
         defect_file = claims.get("defect_file")
         defect_line_raw = claims.get("defect_line")
         defect_evidence = claims.get("defect_evidence")
-        try:
-            defect_line = int(defect_line_raw) if isinstance(defect_line_raw, str) and defect_line_raw.isdigit() else None
-        except ValueError:
-            defect_line = None
+        defect_line = int(defect_line_raw) if isinstance(defect_line_raw, str) and defect_line_raw.isdigit() else None
         defect = DefectReport(
             summary=defect_summary,
             file=defect_file if isinstance(defect_file, str) and defect_file else None,

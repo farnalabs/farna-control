@@ -3977,3 +3977,63 @@ def test_is_test_path_accepts_tsx_and_jsx_and_java_test_names() -> None:
     assert _is_test_path("src/FooTest.java")
     assert _is_test_path("src/FooTests.cs")
     assert not _is_test_path("src/app.tsx")
+
+
+def test_snapshot_ignored_budget_stamps_and_branch_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    small = repo / "small.bin"
+    small.write_bytes(b"x" * 16)
+    assert sandbox._snapshot_ignored_file(small, [runtime._MAX_IGNORED_HASH_TOTAL_BYTES]) is not None
+    large = repo / "large.bin"
+    large.write_bytes(b"x" * (1024 * 1024 + 10))
+    large_stamp = sandbox._snapshot_ignored_file(large, [runtime._MAX_IGNORED_HASH_TOTAL_BYTES])
+    assert large_stamp is not None
+    assert large_stamp.startswith("stamp:")
+    target = tmp_path / "outside-dir"
+    target.mkdir()
+    link_dir = tmp_path / "linked-dir"
+    link_dir.symlink_to(target)
+    with pytest.raises(FindFixError, match="symbolic link"):
+        sandbox._assert_tree_has_no_symlinks(link_dir)
+    (repo / "node_modules").symlink_to(target)
+    assert sandbox._git_metadata_snapshot()
+    (repo / "node_modules").unlink()
+    (repo / "node_modules").mkdir()
+    (repo / "node_modules" / ".gitattributes").symlink_to(repo / "small.bin")
+    with pytest.raises(FindFixError, match="symbolic link"):
+        sandbox._git_metadata_snapshot()
+    monkeypatch.setattr(runtime, "_MAX_WORKSPACE_WALK_ENTRIES", 0)
+    with pytest.raises(FindFixError, match="too large to snapshot"):
+        sandbox._git_metadata_snapshot()
+
+
+def test_start_onboarding_node_enters_durable_dispatch_phase() -> None:
+    from farna.core.pipeline_engine.executor_parts.run_execute import _start_onboarding_node
+
+    tracker = MagicMock()
+    executor = SimpleNamespace(_node_timeouts={}, _dispatch_phase_tracker=tracker)
+    started: list[str] = []
+    result = _start_onboarding_node(
+        executor,
+        graph_json={"nodes": [{"id": "find-and-fix"}]},
+        node_id="find-and-fix",
+        pipeline_node_timeout_seconds=60,
+        progress=None,
+        node_started=started.append,
+    )
+    assert result is True
+    tracker.enter_phase.assert_called_once_with("first_node_dispatched")
+    assert started == ["find-and-fix"]
+
+
+def test_merge_replay_observed_handles_non_mapping_pull_request() -> None:
+    from farna.core.onboarding_jobs.find_and_fix_runtime import _merge_replay_observed
+
+    merged = _merge_replay_observed({"pull_request": None, "branch": "new"}, {"pull_request": {"id": "1"}, "branch": "old"})
+    assert merged["pull_request"] == {"id": "1"}
+    assert merged["branch"] == "new"

@@ -9,7 +9,7 @@ import shlex
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, NoReturn, Protocol
 
 from farna.connectors.base import ConnectorPermissionError
 from farna.connectors.code_source import (
@@ -727,7 +727,7 @@ def _validate_repo_path(value: Any, label: str) -> str:
     return value
 
 
-def _reject_forbidden_command(command: str, label: str) -> None:
+def _reject_forbidden_command(command: str, label: str) -> NoReturn:
     raise FindFixValidationError(f"{label} requests a forbidden or unsupported command: {command!r}")
 
 
@@ -976,7 +976,6 @@ def validate_test_command(value: Any) -> str:
     if executable == "bundle" and len(args) >= 2 and args[0] == "exec" and args[1] == "rspec":
         return command
     _reject_forbidden_command(command, "test_command")
-    raise AssertionError("unreachable")
 
 
 def _validate_agent_text(value: Any, label: str, *, limit: int = MAX_SUMMARY_CHARS) -> str:
