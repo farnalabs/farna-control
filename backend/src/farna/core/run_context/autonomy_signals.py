@@ -732,20 +732,20 @@ async def _shadow_evaluation_enabled(session: Any, org_id: uuid.UUID) -> bool:
     """Resolve ``autonomy_gating`` for *org_id* using the caller's session.
 
     Reads the org ``feature_overrides`` from the same session (never opens a
-    second connection) and composes the canonical flag layers through a
-    non-catalog-backed registry: the code default-OFF layer, system test
-    overrides and the org override. The flag is default-OFF, so the skipped
-    durable-catalog refresh can only matter when an operator instance-kills a
-    flag that is already off by default — no safety effect on shadow-only
-    evaluation.
+    second connection for the org layer) and resolves through the canonical
+    registry (``get_registry()``) so the durable per-install kill switch
+    (``feature_flag_catalog.is_active``), system test overrides, hard-disable
+    and org-overridable layers all compose exactly as every other flag reader
+    does. An operator instance-kill therefore suppresses shadow evaluation even
+    when an organisation override enables the flag.
     """
-    from farna.core.feature_flags import FeatureFlagRegistry, feature_overrides_from_settings
+    from farna.core.feature_flags import feature_overrides_from_settings, get_registry
     from farna.db.models.organisation import Organisation
 
     org = await session.get(Organisation, org_id)
     settings_json = org.settings_json if org is not None else None
     org_override = feature_overrides_from_settings(settings_json).get(AUTONOMY_GATING_FLAG)
-    registry = FeatureFlagRegistry(current_tier="community")
+    registry = get_registry()
     resolution = await registry.resolve_flag_resolution_with_org_override(AUTONOMY_GATING_FLAG, org_override)
     return bool(resolution.active)
 

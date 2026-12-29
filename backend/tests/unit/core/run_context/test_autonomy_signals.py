@@ -972,6 +972,38 @@ class TestFlagGatingAndFailOpen:
         assert len(events) == 1
 
     @pytest.mark.asyncio
+    async def test_instance_kill_switch_suppresses_flag_even_with_org_override(self, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session)
+            run = await _add_run(session, run_number=1, created_at=now - timedelta(days=1))
+            await _add_gate_event(session, run_id=run, gate_outcome="skipped", created_at=now - timedelta(days=1))
+            await _add_feedback(session, run_id=run, created_at=now - timedelta(hours=1))
+
+        registry = ff.FeatureFlagRegistry(current_tier="community")
+        registry._catalog_backed = False
+        monkeypatch.setattr(ff, "get_registry", lambda: registry)
+
+        # Durable per-install kill switch: the org override cannot re-enable it.
+        registry._apply_catalog_availability([{"name": sig.AUTONOMY_GATING_FLAG, "is_active": False}])
+        killed_report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+        assert killed_report is None
+        async with maker() as session:
+            assert not await _shadow_events(session)
+
+        # An available instance still honours the org override.
+        registry._apply_catalog_availability([{"name": sig.AUTONOMY_GATING_FLAG, "is_active": True}])
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+        assert report is not None
+        assert report.decision == sig.DECISION_DEMOTION
+        async with maker() as session:
+            assert len(await _shadow_events(session)) == 1
+
+    @pytest.mark.asyncio
     async def test_flag_read_error_fails_open(self, engine: AsyncEngine) -> None:
         now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
         maker = async_sessionmaker(engine, expire_on_commit=False)
