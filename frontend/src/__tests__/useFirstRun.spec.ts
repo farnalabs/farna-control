@@ -419,6 +419,94 @@ describe('useFirstRun - fast path to a real run', () => {
     expect(firstRun.error.value).toBeTruthy()
   })
 
+  it('reuses one idempotency key across a retry and starts a new key after a terminal run', async () => {
+    let failOnce = true
+    const basePost = (api.POST as Mock).getMockImplementation()!
+    ;(api.POST as Mock).mockImplementation(async (url: string, opts: unknown) => {
+      if (url === '/api/v1/runs' && failOnce) {
+        failOnce = false
+        return { data: undefined, error: { detail: 'lost response' } }
+      }
+      return basePost(url, opts)
+    })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('Add a greet function')
+    expect(firstRun.phase.value).toBe('error')
+
+    await firstRun.startFirstRun('Add a greet function')
+    expect(firstRun.phase.value).toBe('done')
+    const runCalls = (api.POST as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs')
+    expect(runCalls).toHaveLength(2)
+    const firstKey = runCalls[0][1]?.headers?.['Idempotency-Key']
+    expect(typeof firstKey).toBe('string')
+    expect(firstKey.length).toBeGreaterThan(0)
+    expect(runCalls[1][1]?.headers?.['Idempotency-Key']).toBe(firstKey)
+
+    await firstRun.startFirstRun('Add a greet function')
+    const allRunCalls = (api.POST as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs')
+    expect(allRunCalls).toHaveLength(3)
+    expect(allRunCalls[2][1]?.headers?.['Idempotency-Key']).not.toBe(firstKey)
+  })
+
+  it('uses a new idempotency key when the spec changes after a failed submit', async () => {
+    let failOnce = true
+    const basePost = (api.POST as Mock).getMockImplementation()!
+    ;(api.POST as Mock).mockImplementation(async (url: string, opts: unknown) => {
+      if (url === '/api/v1/runs' && failOnce) {
+        failOnce = false
+        return { data: undefined, error: { detail: 'lost response' } }
+      }
+      return basePost(url, opts)
+    })
+    const firstRun = useFirstRun()
+    await firstRun.startFirstRun('First spec')
+    await firstRun.startFirstRun('Second spec')
+
+    const runCalls = (api.POST as Mock).mock.calls.filter(([url]) => url === '/api/v1/runs')
+    expect(runCalls).toHaveLength(2)
+    expect(runCalls[0][1]?.headers?.['Idempotency-Key']).not.toBe(runCalls[1][1]?.headers?.['Idempotency-Key'])
+  })
+
+  it('falls back to a CSPRNG v4 key when crypto.randomUUID is unavailable', async () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues: (bytes: Uint8Array) => {
+        bytes.fill(0xab)
+        return bytes
+      },
+    })
+    const randomSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+      throw new Error('Math.random must not be used for an idempotency key')
+    })
+    try {
+      const firstRun = useFirstRun()
+      await firstRun.startFirstRun('Add a greet function')
+      const fnCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/runs')
+      expect(fnCall?.[1]?.headers?.['Idempotency-Key']).toBe(
+        'onboarding-abababab-abab-4bab-abab-abababababab',
+      )
+    } finally {
+      randomSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([
+    ['crypto is unavailable', undefined],
+    ['crypto lacks getRandomValues', {}],
+  ])('fails closed without starting a run when %s', async (_label, cryptoApi) => {
+    vi.stubGlobal('crypto', cryptoApi)
+    try {
+      const firstRun = useFirstRun()
+      await firstRun.startFirstRun('Add a greet function')
+      expect(firstRun.phase.value).toBe('error')
+      expect(firstRun.error.value).toBeTruthy()
+      const fnCall = (api.POST as Mock).mock.calls.find(([url]) => url === '/api/v1/runs')
+      expect(fnCall).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('reset clears the record back to idle', async () => {
     const firstRun = useFirstRun()
     await firstRun.startFirstRun('Add a greet function')
