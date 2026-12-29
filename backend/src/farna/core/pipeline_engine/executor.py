@@ -1319,7 +1319,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         ``GuardrailBlockedError`` (an ``CheckBlockedError`` subclass) — the
         stream loop's handler terminalizes the run unchanged.
         """
-        from farna.core.guardrails.output_intercept import is_output_interception
+        from farna.core.guardrails.output_intercept import is_loop_interception, is_output_interception
 
         node_defs = (ctx.check_definitions_by_node or {}).get(name) or []
         # Only the OUTPUT-point guardrail defs intercept THIS envelope
@@ -1342,7 +1342,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # Non-output defs (other check types AND input-point guardrails) keep
         # flowing in the check-shaped path — an output-point one is the only
         # def owned by THIS seam.
-        check_defs = [d for d in node_defs if not (str(d.check_type) == GUARDRAIL_CHECK_TYPE and is_output_interception(d))]
+        check_defs = [d for d in node_defs if not (str(d.check_type) == GUARDRAIL_CHECK_TYPE and (is_output_interception(d) or is_loop_interception(d)))]
         if check_defs:
             await self._run_post_node_checks(
                 name,
