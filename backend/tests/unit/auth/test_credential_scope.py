@@ -1,17 +1,3 @@
-"""Unit tests for the ADR 070 §5 credential-scope binding (FAR-3668).
-
-The credential-scope GUC (``app.credential_scope``) is INERT until the Phase 1B
-policy flip, but its binding is a security boundary in its own right:
-
-* only an org-scoped API key with no team gets the value ``'org'`` (the named
-  team-blind-within-org arm); every other principal gets no value at all;
-* the value is derived from the RESOLVED ``TenantPrincipal`` — never from
-  request data, because request bodies carry a team field;
-* the raw GUC write exists only in ``db/rls.py`` and only
-  ``auth/credential_scope.py`` calls the setter (the ``apply_principal_credential_scope``
-  binding), so a route that bypasses the principal binding fails these tests.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -21,11 +7,13 @@ import uuid
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.api_key import is_run_scoped_api_key
 from farna.auth.credential_scope import (
     apply_principal_credential_scope,
     credential_scope_for_principal,
@@ -110,7 +98,7 @@ def _tenant_principal(**overrides: object) -> TenantPrincipal:
         "org_role": "runner",
     }
     values.update(overrides)
-    return TenantPrincipal(**values)  # type: ignore[arg-type]
+    return TenantPrincipal(**values)
 
 
 def _org_scoped_teamless_key(**overrides: object) -> TenantPrincipal:
@@ -118,29 +106,58 @@ def _org_scoped_teamless_key(**overrides: object) -> TenantPrincipal:
 
 
 class TestCredentialScopeDerivation:
-    """Only an org-scoped API key with no team gets the org credential arm."""
-
     def test_org_scoped_teamless_api_key_gets_the_org_arm(self) -> None:
         assert credential_scope_for_principal(_org_scoped_teamless_key()) == CREDENTIAL_SCOPE_ORG
 
     def test_browser_jwt_gets_no_credential_scope(self) -> None:
-        """A JWT, even stamped with key_scope, never triggers the credential arm."""
         principal = _tenant_principal(via_api_key=False, key_scope="org")
         assert credential_scope_for_principal(principal) is None
 
     def test_user_scoped_api_key_gets_no_credential_scope(self) -> None:
-        """A user-scoped key acts as its human owner and uses their membership."""
         principal = _tenant_principal(via_api_key=True, key_scope="user", team_id=None)
         assert credential_scope_for_principal(principal) is None
 
     def test_team_scoped_api_key_gets_no_credential_scope(self) -> None:
-        """A team-scoped key keeps its team boundary — it must not become team-blind."""
         principal = _tenant_principal(via_api_key=True, key_scope="org", team_id=_TEAM_ID)
         assert credential_scope_for_principal(principal) is None
 
     def test_legacy_key_without_a_scope_stamp_fails_closed(self) -> None:
         principal = _tenant_principal(via_api_key=True, key_scope=None, team_id=None)
         assert credential_scope_for_principal(principal) is None
+
+    def test_run_scoped_api_key_gets_no_credential_scope(self) -> None:
+        principal = _tenant_principal(via_api_key=True, key_scope="org", team_id=None, run_scoped_key=True)
+        assert credential_scope_for_principal(principal) is None
+
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [
+            (SimpleNamespace(run_id=_ORG_ID, name="any"), True),
+            (SimpleNamespace(run_id=None, name="run:abc:node:n1"), True),
+            (SimpleNamespace(run_id=None, name="run:abc"), False),
+            (SimpleNamespace(run_id=None, name="other"), False),
+            (SimpleNamespace(run_id=None, name=None), False),
+        ],
+    )
+    def test_run_scoped_key_detection(self, key: object, expected: bool) -> None:
+        assert is_run_scoped_api_key(key) is expected
+
+    def test_mcp_principal_carries_run_scoped_flag(self) -> None:
+        from farna.api import mcp_server as ms
+
+        tokens = [
+            ms._ctx_user_id.set(_ACCOUNT_ID),
+            ms._ctx_role.set("runner"),
+            ms._ctx_auth_type.set("api_key"),
+            ms._ctx_key_scope.set("org"),
+            ms._ctx_key_run_scoped.set(True),
+        ]
+        try:
+            principal = ms._ctx_authenticated_principal(_ORG_ID)
+        finally:
+            for var, token in reversed(list(zip((ms._ctx_user_id, ms._ctx_role, ms._ctx_auth_type, ms._ctx_key_scope, ms._ctx_key_run_scoped), tokens, strict=True))):
+                var.reset(token)
+        assert principal.run_scoped_key is True
 
     def test_principal_without_an_organisation_gets_no_credential_scope(self) -> None:
         principal = AuthenticatedPrincipal(
@@ -155,12 +172,6 @@ class TestCredentialScopeDerivation:
         assert credential_scope_for_principal(principal) is None
 
     def test_derivation_reads_only_server_side_principal_fields(self) -> None:
-        """A client-supplied value (team field or otherwise) has no input path.
-
-        The function's whole signature is the principal, and its body reads
-        only the principal's server-resolved credential fields. There is no
-        request/body/payload/query parameter and no such name in its code.
-        """
         signature = inspect.signature(credential_scope_for_principal)
         assert list(signature.parameters) == ["principal"]
         assert signature.parameters["principal"].default is inspect.Parameter.empty
@@ -168,8 +179,6 @@ class TestCredentialScopeDerivation:
         tree = ast.parse(inspect.getsource(credential_scope_for_principal))
         function = tree.body[0]
         assert isinstance(function, ast.FunctionDef)
-        # Drop the leading docstring so prose about the request body cannot
-        # affect the code check.
         body = function.body[1:] if function.body and isinstance(function.body[0], ast.Expr) and isinstance(function.body[0].value, ast.Constant) else function.body
         principal_attrs: set[str] = set()
         loaded_names: set[str] = set()
@@ -177,15 +186,15 @@ class TestCredentialScopeDerivation:
             for node in ast.walk(statement):
                 if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "principal":
                     principal_attrs.add(node.attr)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr" and len(node.args) >= 2 and isinstance(node.args[0], ast.Name) and node.args[0].id == "principal" and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                    principal_attrs.add(node.args[1].value)
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                     loaded_names.add(node.id)
-        assert principal_attrs <= {"via_api_key", "organisation_id", "key_scope", "team_id"}
+        assert principal_attrs <= {"via_api_key", "organisation_id", "key_scope", "team_id", "run_scoped_key"}
         assert not (loaded_names & {"request", "body", "payload", "query", "headers", "form", "args"})
 
 
 class TestApplyPrincipalCredentialScope:
-    """The route-facing binding issues the setter only when a scope applies."""
-
     async def test_sets_org_scope_for_the_org_scoped_teamless_key(self) -> None:
         session = MagicMock()
         principal = _org_scoped_teamless_key()
@@ -201,6 +210,7 @@ class TestApplyPrincipalCredentialScope:
             _tenant_principal(via_api_key=True, key_scope="user", team_id=None),
             _tenant_principal(via_api_key=True, key_scope="org", team_id=_TEAM_ID),
             _tenant_principal(via_api_key=True, key_scope=None, team_id=None),
+            _tenant_principal(via_api_key=True, key_scope="org", team_id=None, run_scoped_key=True),
         ],
     )
     async def test_other_principals_issue_no_statement_at_all(self, principal: TenantPrincipal) -> None:
@@ -226,12 +236,6 @@ class _SessionFactory:
 
 
 async def test_runs_request_path_transaction_threads_the_resolved_principal() -> None:
-    """A swept runs.py transaction threads the resolved principal.
-
-    ``_do_get_child_run_rollup`` binds the user context and credential scope
-    from the resolved principal; an org-scoped teamless API key gets the scope
-    binding while a browser JWT never triggers the raw scope setter.
-    """
     from farna.api.routes import runs as runs_module
 
     session = MagicMock(spec=AsyncSession)
@@ -267,7 +271,6 @@ async def test_runs_request_path_transaction_threads_the_resolved_principal() ->
 
 
 async def test_otel_endpoint_helper_threads_the_principal_and_returns_the_endpoint() -> None:
-    """The OTLP helper takes the resolved principal and binds both contexts."""
     from farna.api.routes import runs as runs_module
 
     session = MagicMock(spec=AsyncSession)
@@ -300,7 +303,6 @@ def _relative(path: Path) -> str:
 
 
 def test_only_rls_module_carries_the_credential_scope_set_config_sql() -> None:
-    """No other module may write the GUC with raw SQL (only db/rls.py defines it)."""
     offenders: list[str] = []
     pattern = re.compile(r"set_config\(\s*['\"]app\.credential_scope['\"]", re.IGNORECASE)
     for path in _python_sources():
@@ -313,40 +315,29 @@ def test_only_rls_module_carries_the_credential_scope_set_config_sql() -> None:
 
 
 def test_only_the_principal_binding_calls_the_credential_scope_setter() -> None:
-    """``set_rls_credential_scope`` has ONE caller: auth/credential_scope.py.
-
-    A route that calls the raw setter itself has bypassed the principal
-    binding (and could pass a client-influenced value); this guard fails.
-    """
     offenders: list[str] = []
     for path in _python_sources():
         rel = _relative(path)
         if rel == "auth/credential_scope.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        aliases: set[str] = set()
-        module_aliases: set[str] = set()
+        aliases: set[str] = {"set_rls_credential_scope"}
         for import_node in ast.walk(tree):
             if isinstance(import_node, ast.ImportFrom) and import_node.module == "farna.db.rls":
                 for alias in import_node.names:
                     if alias.name == "set_rls_credential_scope":
                         aliases.add(alias.asname or alias.name)
-            elif isinstance(import_node, ast.Import):
-                for alias in import_node.names:
-                    if alias.name == "farna.db.rls":
-                        module_aliases.add(alias.asname or alias.name)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            if (isinstance(func, ast.Name) and func.id in aliases) or (isinstance(func, ast.Attribute) and func.attr == "set_rls_credential_scope" and isinstance(func.value, ast.Name) and func.value.id in module_aliases):
+            if (isinstance(func, ast.Name) and func.id in aliases) or (isinstance(func, ast.Attribute) and func.attr == "set_rls_credential_scope"):
                 offenders.append(f"{rel}:{node.lineno}")
 
     assert not offenders, f"set_rls_credential_scope called outside the principal binding: {offenders}"
 
 
 def test_no_api_module_imports_the_raw_credential_scope_setter() -> None:
-    """The API layer wires the principal-bound helper, never the raw setter."""
     offenders: list[str] = []
     for path in _python_sources():
         rel = _relative(path)
@@ -356,27 +347,21 @@ def test_no_api_module_imports_the_raw_credential_scope_setter() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == "farna.db.rls" and any(alias.name == "set_rls_credential_scope" for alias in node.names):
                 offenders.append(f"{rel}:{node.lineno}")
+            if isinstance(node, ast.ImportFrom) and node.module == "farna.db" and any(alias.name == "rls" for alias in node.names):
+                offenders.append(f"{rel}:{node.lineno}")
+            if isinstance(node, ast.Import) and any(alias.name == "farna.db.rls" for alias in node.names):
+                offenders.append(f"{rel}:{node.lineno}")
 
     assert not offenders, f"api module imports the raw credential-scope setter: {offenders}"
 
 
 def test_any_credential_markers_remain_defined_in_the_dependency_modules() -> None:
-    """The marker vocabulary still names real any-credential dependencies."""
     source = "\n".join((_SRC_DIR / relative).read_text(encoding="utf-8") for relative in ("auth/dependencies.py", "api/dependencies.py"))
     missing = sorted(marker for marker in _ANY_CREDENTIAL_AUTH_MARKERS if f"def {marker}" not in source and f"{marker} =" not in source)
     assert not missing, f"any-credential markers missing from dependencies: {missing}"
 
 
 def test_every_request_path_run_reader_binds_user_context_and_credential_scope() -> None:
-    """Sweep every request-path reader of the four flipping run tables.
-
-    Discovery covers REST, websocket and MCP entrypoints and follows local,
-    cross-module and dispatched forwarder calls to any function reaching the
-    run-family tables. Every run-related transaction in that closure must bind
-    principal context (or the explicit execution/background arm used by system
-    transactions). A reader that resolves to no transaction, unless it is a
-    BYPASSRLS system-session endpoint, fails the guard.
-    """
     modules = _module_sources()
     defs, class_methods = _function_defs(modules)
     roots = _reader_roots(modules)
@@ -418,7 +403,6 @@ def test_every_request_path_run_reader_binds_user_context_and_credential_scope()
 
 
 def test_mcp_session_binds_both_contexts_before_yielding() -> None:
-    """The shared MCP request session binds user and credential scope pre-yield."""
     tree = ast.parse((_SRC_DIR / "api" / "mcp_server.py").read_text(encoding="utf-8"))
     session_fn = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "_session")
     names = _call_names(session_fn)
@@ -431,7 +415,6 @@ def test_mcp_session_binds_both_contexts_before_yielding() -> None:
 
 
 async def test_mcp_session_applies_org_scoped_api_key_credential_scope() -> None:
-    """The shared MCP session threads its contextvars as a resolved principal."""
     from farna.api import mcp_server as ms
 
     session = MagicMock()
@@ -487,7 +470,6 @@ async def test_mcp_session_applies_org_scoped_api_key_credential_scope() -> None
 
 
 def test_every_runs_request_path_transaction_binds_both_contexts() -> None:
-    """Every runs.py transaction binds the user context and credential scope."""
     tree = ast.parse((_SRC_DIR / "api" / "routes" / "runs.py").read_text(encoding="utf-8"))
     offenders: list[str] = []
     for node in ast.walk(tree):
@@ -505,12 +487,6 @@ def test_every_runs_request_path_transaction_binds_both_contexts() -> None:
 
 
 def test_credential_scope_calls_pass_the_resolved_principal_not_client_input() -> None:
-    """Every ``apply_principal_credential_scope`` call passes a resolved principal.
-
-    The second argument must be a plain variable (the resolved principal
-    parameter in scope) — never a request/body/query expression or a literal,
-    so client data cannot become the credential-scope input.
-    """
     allowed_names = {"principal", "current_user", "user", "_principal", "_current_user"}
     offenders: list[str] = []
     for path in _python_sources():
@@ -929,7 +905,6 @@ def _uses_system_db_session(
     module: str,
     modules: dict[str, tuple[ast.Module, Path, bool]],
 ) -> bool:
-    """True for a route whose DB session is the BYPASSRLS system-role dependency."""
     tree, _path, is_package = modules[module]
     aliases = _module_import_aliases(tree, module, is_package)
     for node in ast.walk(handler):

@@ -30,10 +30,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 PrincipalT = TypeVar("PrincipalT", bound=AuthenticatedPrincipal)
 
-# Re-exported here for existing route/test imports; the implementation lives in
-# the FastAPI-free auth.credential_scope module so core paths may use it.
 apply_principal_credential_scope = _credential_scope.apply_principal_credential_scope
-credential_scope_for_principal = _credential_scope.credential_scope_for_principal
 
 _bearer = HTTPBearer()
 _bearer_optional = HTTPBearer(auto_error=False)
@@ -426,7 +423,7 @@ def _bind_api_key_principal(
     # Lazy imports: pulling auth.api_key (feature-flag registry) or the ORM
     # account model into this module's import time would widen/circle the auth
     # dependency graph; both are fully loaded by the time a request is bound.
-    from farna.auth.api_key import KEY_SCOPE_USER
+    from farna.auth.api_key import KEY_SCOPE_USER, is_run_scoped_api_key
     from farna.db.models.account import KIND_HUMAN
 
     key_scope = getattr(key, "scope", None)
@@ -447,6 +444,7 @@ def _bind_api_key_principal(
             # duck-typed key fakes in existing tests (the real OrgApiKey row
             # always carries the column).
             team_id=getattr(key, "team_id", None),
+            run_scoped_key=is_run_scoped_api_key(key),
             # FAR-610: the credential is an org API key, not a browser-login
             # JWT. human_only HITL gates deny API-key principals on decision
             # actions; this marker is the mechanism that distinguishes them.

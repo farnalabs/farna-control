@@ -149,8 +149,6 @@ def _resolve_org_id(principal: TenantPrincipal, organisation_id: uuid.UUID | Non
 
 
 async def _run_scoped(session: AsyncSession, principal: TenantPrincipal, org_id: uuid.UUID | None) -> None:
-    """Establish RLS scope. ``None`` (system admin, all orgs) leaves context unbound."""
-
     await set_rls_org(session, org_id)
     if org_id is not None:
         await set_rls_user_context(session, principal.account_id, principal.org_role)

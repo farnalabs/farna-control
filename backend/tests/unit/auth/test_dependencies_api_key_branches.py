@@ -170,6 +170,23 @@ async def test_resolved_principal_carries_api_key_markers() -> None:
     assert principal.client_kind == CLIENT_KIND_PROGRAMMATIC
     assert principal.team_id == team_id
     assert principal.key_grants == grants
+    assert principal.run_scoped_key is False
+
+
+async def test_resolved_principal_marks_run_scoped_key() -> None:
+    key = _key(role="runner")
+    key.run_id = uuid.uuid4()
+    key.scope = "org"
+    factory = MagicMock()
+    with (
+        _patched_engine(factory),
+        patch("farna.auth.dependencies._lookup_api_key_org", AsyncMock(return_value=key.organisation_id)),
+        patch("farna.auth.dependencies._validate_api_key_in_org", AsyncMock(return_value=(key, "runner", "human"))),
+        patch("farna.auth.api_key.resolve_key_grants", AsyncMock(return_value=None)),
+    ):
+        principal = await get_current_tenant_user_or_api_key(_credentials(), _settings())
+
+    assert principal.run_scoped_key is True
 
 
 async def test_lookup_api_key_org_uses_postgres_security_definer() -> None:

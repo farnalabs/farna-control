@@ -1216,7 +1216,6 @@ async def test_record_slack_snapshot_mismatch_without_org_records_nothing() -> N
 
 
 async def test_ingest_slack_dispatch_error_binds_execution_context() -> None:
-    """The background error-ingestion transaction carries the system grant."""
     from farna.api.routes.slack import _ingest_slack_dispatch_error
 
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)

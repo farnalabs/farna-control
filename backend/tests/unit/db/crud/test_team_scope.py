@@ -138,7 +138,6 @@ def _restore_failing_session(guc_prev: tuple[object, object]) -> AsyncMock:
 
 
 async def test_team_blind_org_scope_preserves_body_error_when_restore_fails(caplog: pytest.LogCaptureFixture) -> None:
-    """A propagating body exception survives a failing restore, with a warning."""
     session = _restore_failing_session((str(_ORG_ID), ""))
 
     with pytest.raises(ValueError, match="original body error"):
@@ -149,7 +148,6 @@ async def test_team_blind_org_scope_preserves_body_error_when_restore_fails(capl
 
 
 async def test_team_blind_org_scope_raises_restore_failure_on_the_clean_path() -> None:
-    """Without a body error, a failing restore is still surfaced."""
     session = _restore_failing_session((str(_ORG_ID), ""))
 
     with pytest.raises(RuntimeError, match="restore failed"):

@@ -97,6 +97,7 @@ from farna.auth.api_key import (
     ApiKeyGrantsUnavailableError,
     ApiKeyInvalidError,
     api_key_grants_enabled,  # noqa: F401
+    is_run_scoped_api_key,
     resolve_key_grants,
     validate_api_key,
 )
@@ -469,6 +470,7 @@ _ctx_team_id: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar(
 # 'user' (a user-scoped API key, a regular JWT session, or an OAuth token),
 # None (unset — the caller-scope leg of the tool-scope check fails closed).
 _ctx_key_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("mcp_key_scope", default=None)
+_ctx_key_run_scoped: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_key_run_scoped", default=False)
 # FAR-1477: the request's API-key grant-set. ``None`` = no grant-set (JWT/OAuth
 # sessions and legacy role-bundle keys); an empty frozenset is explicit deny-all.
 _ctx_key_grants: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar("mcp_key_grants", default=None)
@@ -1208,18 +1210,16 @@ def _get_session_factory() -> async_sessionmaker[AsyncSession]:
 
 
 def _ctx_authenticated_principal(org_id: uuid.UUID, *, require_account: bool = True) -> Any:
-    """Build the resolved MCP principal from the request ContextVars.
+    from farna.auth.jwt import TenantPrincipal
 
-    ``require_account`` defaults to fail-closed: most tools require an
-    authenticated account context. The HITL review path deliberately supports
-    a missing account id (it omits the actor for non-claim actions and fails a
-    claim closed in ``_dispatch_hitl_action``), so it passes
-    ``require_account=False`` and receives the existing zero-UUID sentinel.
-    """
-    from farna.auth.jwt import AuthenticatedPrincipal
-
-    account_id = _ctx_user_id_val() if require_account else (_ctx_user_id.get(None) or uuid.UUID(int=0))
-    return AuthenticatedPrincipal(
+    if require_account:
+        account_id = _ctx_user_id_val()
+    else:
+        try:
+            account_id = _ctx_user_id_val()
+        except McpAuthContextError:
+            account_id = uuid.UUID(int=0)
+    return TenantPrincipal(
         username="mcp",
         organisation_id=org_id,
         account_id=account_id,
@@ -1227,6 +1227,7 @@ def _ctx_authenticated_principal(org_id: uuid.UUID, *, require_account: bool = T
         via_api_key=_ctx_auth_type.get(None) == "api_key",
         key_scope=_ctx_key_scope.get(None),
         team_id=_ctx_team_id_val(),
+        run_scoped_key=_ctx_key_run_scoped.get(),
     )
 
 
@@ -1807,6 +1808,7 @@ async def _authenticate_api_key(
         # caller-scope leg. The isinstance guard keeps test doubles (MagicMock
         # rows) on the fail-closed None; real rows always carry a string.
         _ctx_key_scope.set(key.scope if isinstance(key.scope, str) else None)
+        _ctx_key_run_scoped.set(is_run_scoped_api_key(key))
         # FAR-2281: a USER-scoped key owned by a live human acts as that human,
         # so the audit record attributes the action to the human rather than a
         # generic api_key principal. Org/team/run-scoped keys stay unattributed.

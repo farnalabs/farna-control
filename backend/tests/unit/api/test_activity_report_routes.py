@@ -1,5 +1,3 @@
-"""Activity-report route principal-context wiring."""
-
 from __future__ import annotations
 
 import uuid

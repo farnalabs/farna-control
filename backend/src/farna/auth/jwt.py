@@ -75,6 +75,7 @@ class AuthenticatedPrincipal:
     #: (Declared on the base so the inherited frozen-dataclass ``__init__``
     #: accepts it; JWT paths never set it.)
     team_id: uuid.UUID | None = None
+    run_scoped_key: bool = False
     #: FAR-634: the credential class from the token's ``client_kind`` claim
     #: (``CLIENT_KIND_BROWSER`` default for legacy tokens minted before the
     #: claim existed). Enforcement denies anything that is not exactly

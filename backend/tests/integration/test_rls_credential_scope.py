@@ -1,21 +1,3 @@
-"""ADR 070 §5 / Phase 1B readiness — credential-scope GUC + team-blind org reads.
-
-Real Postgres, migrated schema, RLS enforced through the non-superuser role.
-Proves:
-
-1. ``app.credential_scope`` is text, nullable, transaction-local: it dies at
-   COMMIT, is cleared by the pool-checkout reset (so it is in
-   ``_RLS_CONFIG_NAMES``), and the interactive bootstrap clear path never sets
-   it.
-2. The GUC is written only by the server-side principal binding
-   (``apply_principal_credential_scope``) for an org-scoped API key with no
-   team, and stays unset for every other credential.
-3. The compliance evidence index and the audit-event list run TEAM-BLIND under
-   a team-shaped caller context (``app.execution_context = 'true'`` during the
-   read, restored afterwards), so neither org-wide read can be narrowed by a
-   team GUC.
-"""
-
 from __future__ import annotations
 
 import uuid
@@ -62,7 +44,6 @@ _AUDIT_EVENT_INSERT = "INSERT INTO audit_events (id, organisation_id, event_type
 
 @pytest_asyncio.fixture
 async def seeded_org(db_engine: AsyncEngine) -> AsyncIterator[dict[str, uuid.UUID]]:
-    """One org with a team-owned pipeline/snapshot/run and two audit events."""
     seeded = {name: uuid.uuid4() for name in ("org", "account", "team", "pipeline", "snapshot", "run", "audit_a", "audit_b")}
     slug = f"cred-scope-{seeded['org'].hex[:10]}"
     async with db_engine.connect() as conn, conn.begin():
@@ -117,9 +98,6 @@ async def seeded_org(db_engine: AsyncEngine) -> AsyncIterator[dict[str, uuid.UUI
     try:
         yield seeded
     finally:
-        # audit_events is append-only (DELETE/UPDATE are rejected by a DB
-        # trigger), so the seeded org, account and audit rows stay in the
-        # per-session test container; only the mutable children are removed.
         async with db_engine.connect() as conn, conn.begin():
             await conn.execute(text("DELETE FROM runs WHERE organisation_id = :oid"), {"oid": str(seeded["org"])})
             await conn.execute(text("DELETE FROM pipeline_snapshots WHERE organisation_id = :oid"), {"oid": str(seeded["org"])})
@@ -131,12 +109,6 @@ async def _current_setting(session: AsyncSession | Any, name: str) -> str | None
     return (await session.execute(text("SELECT current_setting(:name, true)"), {"name": name})).scalar()
 
 
-# ---------------------------------------------------------------------------
-# 1. The GUC: nullable, transaction-local, reset on checkout, untouched by
-#    the interactive-bootstrap clear path.
-# ---------------------------------------------------------------------------
-
-
 async def test_credential_scope_is_transaction_local(db_engine: AsyncEngine) -> None:
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session:
@@ -145,26 +117,24 @@ async def test_credential_scope_is_transaction_local(db_engine: AsyncEngine) -> 
             inside = await _current_setting(session, CREDENTIAL_SCOPE_GUC)
         assert inside == CREDENTIAL_SCOPE_ORG
 
-        # Set LOCAL dies at COMMIT.
         async with session.begin():
             after = await _current_setting(session, CREDENTIAL_SCOPE_GUC)
         assert after in (None, ""), f"credential scope survived COMMIT as {after!r}"
 
 
 async def test_credential_scope_is_cleared_on_a_pool_checkout(migrated_db_url: str) -> None:
-    """Proves ``app.credential_scope`` is in ``_RLS_CONFIG_NAMES``."""
     engine = create_async_engine(migrated_db_url, pool_size=1, max_overflow=0)
     try:
         register_rls_reset_hook(engine)
 
-        async with engine.connect() as conn:  # checkout 1 — the only pooled connection
+        async with engine.connect() as conn:
             await conn.execute(text(f"SELECT set_config('{CREDENTIAL_SCOPE_GUC}', 'org', false)"))
             await conn.commit()
             left_behind = (await conn.execute(text(f"SELECT current_setting('{CREDENTIAL_SCOPE_GUC}', true)"))).scalar()
             await conn.commit()
         assert left_behind == CREDENTIAL_SCOPE_ORG, "setup failed: the session-level value was not visible on its own connection"
 
-        async with engine.connect() as conn:  # checkout 2 — same physical connection
+        async with engine.connect() as conn:
             cleared = (await conn.execute(text(f"SELECT current_setting('{CREDENTIAL_SCOPE_GUC}', true)"))).scalar()
             await conn.commit()
         assert cleared != CREDENTIAL_SCOPE_ORG, f"credential scope survived a pool checkout as {cleared!r}"
@@ -189,11 +159,6 @@ async def test_setter_writes_only_the_closed_vocabulary(db_engine: AsyncEngine) 
         with pytest.raises(ValueError, match="Unknown credential scope"):
             await set_rls_credential_scope(session, "org:from-a-client")
         assert await _current_setting(session, CREDENTIAL_SCOPE_GUC) in (None, "")
-
-
-# ---------------------------------------------------------------------------
-# 2. The binding sets only for the org-scoped, team-less API key.
-# ---------------------------------------------------------------------------
 
 
 async def test_principal_binding_sets_the_guc_only_for_an_org_scoped_teamless_key(
@@ -251,11 +216,6 @@ async def test_principal_binding_sets_the_guc_only_for_an_org_scoped_teamless_ke
             assert await _current_setting(session, CREDENTIAL_SCOPE_GUC) in (None, "")
 
 
-# ---------------------------------------------------------------------------
-# 3. Team-blind org reads.
-# ---------------------------------------------------------------------------
-
-
 @asynccontextmanager
 async def _capture_sql(engine: AsyncEngine) -> AsyncIterator[list[str]]:
     statements: list[str] = []
@@ -298,7 +258,6 @@ async def test_team_blind_scope_preserves_original_error_when_restore_fails_afte
     seeded_org: dict[str, uuid.UUID],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An aborted wrapped transaction keeps the original query-cancel error."""
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     org_id = seeded_org["org"]
     async with factory() as session:
@@ -317,7 +276,6 @@ async def test_list_audit_events_runs_team_blind_and_restores_the_caller_context
     org_id = seeded_org["org"]
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
-        # A team-shaped caller context: execution_context is NOT widened by the caller.
         await set_rls_user_context(session, seeded_org["account"], "viewer")
         async with _capture_sql(app_engine) as statements:
             result = await list_audit_events(session, org_id)

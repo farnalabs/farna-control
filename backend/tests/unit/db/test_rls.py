@@ -275,9 +275,6 @@ class TestCheckoutResetListener:
             # survive a pool checkout, or a later request sharing the connection
             # would inherit a four-table widening.
             "app.bootstrap_context",
-            # ADR 070 §5: the org-scoped-credential arm must never survive a
-            # pool checkout either, or a later request would inherit a
-            # team-blind-within-org read grant.
             "app.credential_scope",
         ):
             assert any(f"set_config('{config_name}'" in sql for sql in executed_sql)
@@ -493,13 +490,6 @@ class TestSetRlsBootstrapContext:
 
 
 class TestSetRlsCredentialScope:
-    """ADR 070 §5: the org-scoped-credential arm is a closed-vocabulary GUC.
-
-    Text, nullable, transaction-local; only ``'org'`` is ever written, and the
-    pool-checkout reset clears it. No other value can be written through the
-    setter, so a client-supplied string cannot become an RLS grant.
-    """
-
     def test_guc_is_in_the_checkout_reset_list(self) -> None:
         assert CREDENTIAL_SCOPE_GUC == "app.credential_scope"
         assert CREDENTIAL_SCOPE_GUC in _RLS_CONFIG_NAMES
@@ -541,7 +531,6 @@ class TestSetRlsCredentialScope:
         session.execute.assert_not_awaited()
 
     async def test_bootstrap_clear_never_touches_credential_scope(self) -> None:
-        """The interactive-bootstrap clear path resets ONLY app.bootstrap_context."""
         session = _make_session(dialect="postgresql")
 
         await clear_rls_bootstrap_context(session)

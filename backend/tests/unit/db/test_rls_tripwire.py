@@ -151,7 +151,6 @@ def test_an_execution_context_grant_silences_the_tripwire(caplog: pytest.LogCapt
 
 
 def test_an_org_scoped_credential_grant_silences_the_tripwire(caplog: pytest.LogCaptureFixture) -> None:
-    """The org-scoped API-key arm is an authorised credential, not a missing context."""
     with caplog.at_level(logging.ERROR, logger=_LOGGER):
         tripwire._rls_context_tripwire(_state(info={"credential_scope": "org"}))
 

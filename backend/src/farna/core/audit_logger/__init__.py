@@ -764,13 +764,6 @@ async def list_audit_events(
     Returns dict with items, next_cursor, total. Previous-page cursor
     is not provided — this is a forward-only cursor pattern. Callers
     should reset cursor to None to go back to the first page.
-
-    The read runs inside :func:`team_blind_org_scope`: ``audit_events`` is
-    org-scoped by ADR 070 §6 (a per-team filter would leak the hash chain
-    through gaps), so the org's audit read must never be narrowed by a team
-    GUC — the caller's ``app.execution_context`` is widened for the duration of
-    the read and restored afterwards. The organisation gate stays first and is
-    re-asserted by the helper before widening.
     """
     resolved_limit = max(LIST_MIN_LIMIT, min(limit, LIST_MAX_LIMIT))
 

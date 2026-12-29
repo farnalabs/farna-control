@@ -131,6 +131,14 @@ _RUN_API_KEY_NAME_TEMPLATE = "run:{run_id}:node:{node_id}"
 _RUN_API_KEY_NAME_LIKE = "run:________-____-____-____-____________:node:%"
 
 
+def is_run_scoped_api_key(key: object) -> bool:
+    run_id = getattr(key, "run_id", None)
+    if isinstance(run_id, uuid.UUID):
+        return True
+    name = getattr(key, "name", None)
+    return isinstance(name, str) and name.startswith("run:") and ":node:" in name
+
+
 def is_internal_run_scoped_api_key_like() -> ColumnElement[bool]:
     """SQL predicate matching internal run-scoped sandbox API keys.
 

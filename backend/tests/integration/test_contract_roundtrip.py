@@ -878,10 +878,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_run_workspace_events_api_v1_runs__run_id__workspace_events_get",
     },
-    # ADR 070 Phase 1B threaded the credential-scope context through these run
-    # request paths. The reads and writes need seeded run rows and request
-    # payloads a fixed-sample harness does not provide, so their wire shapes are
-    # pinned deterministically against the OpenAPI and generated frontend types.
     {
         "path": "/api/v1/runs/stats",
         "method": "get",
@@ -1139,6 +1135,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/search",
         "method": "get",
         "operation_id": "global_search_api_v1_admin_search_get",
+    },
+    {
+        "path": "/api/v1/admin/costs",
+        "method": "get",
+        "operation_id": "get_costs_api_v1_admin_costs_get",
     },
     {
         "path": "/api/v1/analytics/query",
@@ -3300,7 +3301,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "timestamp": "2026-01-02T03:04:05Z",
         },
     ],
-    # Deterministic wire shapes for the ADR 070 Phase 1B run request paths.
     "/api/v1/runs/stats": {
         "total_runs": 0,
         "completed_runs": 0,
@@ -3717,6 +3717,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
         "total_by_type": {"pipeline": 1},
+    },
+    "/api/v1/admin/costs": {
+        "period": "month",
+        "group_by": "team",
+        "items": [],
+        "has_more": False,
     },
     "/api/v1/analytics/query": {
         "group_by": "day",

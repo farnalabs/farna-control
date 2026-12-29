@@ -55,17 +55,7 @@ _RLS_CONFIG_NAMES: tuple[str, ...] = (
 #: or empty-string (post-checkout reset) value fails closed.
 BOOTSTRAP_CONTEXT_GUC = "app.bootstrap_context"
 
-#: The GUC that carries the ADR 070 §5 org-scoped-credential arm. Text,
-#: nullable, transaction-local; the only value this module writes is
-#: :data:`CREDENTIAL_SCOPE_ORG` (the policy arm is
-#: ``current_setting('app.credential_scope', true) = 'org'`` — NULL or '' fails
-#: closed). Written ONLY by :func:`set_rls_credential_scope`, and called ONLY
-#: from the server-side principal binding (``auth.credential_scope``).
 CREDENTIAL_SCOPE_GUC = "app.credential_scope"
-
-#: The closed vocabulary of the credential-scope GUC. An org-scoped API key
-#: with no team gets the team-blind-within-org arm; every other principal has
-#: no value (the GUC stays unset).
 CREDENTIAL_SCOPE_ORG = "org"
 
 _TENANT_KEY_BOOTSTRAP = "bootstrap_context"
@@ -373,25 +363,6 @@ async def set_rls_user_context(session: AsyncSession, user_id: uuid.UUID, org_ro
 
 
 async def set_rls_credential_scope(session: AsyncSession, scope: str) -> None:
-    """Grant the ADR 070 §5 org-scoped-credential arm for this transaction.
-
-    An org-scoped API key has no team memberships, so a membership-bound policy
-    would show it nothing. That credential gets a named arm instead of borrowing
-    the admin or execution-context escape: ``app.credential_scope = 'org'``.
-
-    Text, nullable, transaction-local: set with ``set_config(..., true)`` so it
-    dies at COMMIT/ROLLBACK by construction, and cleared by the pool-checkout
-    reset (it is in ``_RLS_CONFIG_NAMES``). Must be called inside an active
-    transaction alongside :func:`set_rls_org`; raises ``RuntimeError`` otherwise.
-
-    The vocabulary is CLOSED to :data:`CREDENTIAL_SCOPE_ORG`: any other value is
-    refused with ``ValueError`` before any statement is issued, so a
-    client-supplied string can never be written through this setter. The value
-    is derived from the resolved principal by
-    ``auth.credential_scope.apply_principal_credential_scope`` — never from request
-    data. On generic (SQLite test-only) backends there is no GUC; the value is
-    recorded on ``session.info`` as in-process bookkeeping only.
-    """
     if scope != CREDENTIAL_SCOPE_ORG:
         raise ValueError(f"Unknown credential scope: {scope!r} — must be {CREDENTIAL_SCOPE_ORG!r}")
     dialect = await _ensure_active_transaction(session)
