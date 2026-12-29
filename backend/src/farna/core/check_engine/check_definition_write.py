@@ -278,7 +278,14 @@ async def _resolve_decision_model_backing(
             )
         ).scalars()
     )
-    if any(row.status == "active" for row in rows):
+    active_rows = [row for row in rows if row.status == "active"]
+    if len(active_rows) > 1:
+        raise JudgeConfigWriteError(
+            CODE_INVALID,
+            f"ambiguous decision-model judge registry: {len(active_rows)} active rows match vendor {vendor!r} and model class {model_class!r}; keep exactly one active row",
+            hint="Deactivate all but one decision-model judge backend in the registry, then retry.",
+        )
+    if active_rows:
         return
     if rows:
         raise JudgeConfigWriteError(

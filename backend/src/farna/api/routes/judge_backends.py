@@ -300,6 +300,35 @@ async def _linked_model_backend_exists(
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
+async def _ensure_single_active_decision_model(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    backend_id: uuid.UUID,
+) -> None:
+    """Reject activating a second active decision-model row with a typed 409."""
+    async with session.begin():
+        await _rls_enter(session, principal)
+        target = await _load_row(session, principal.organisation_id, backend_id)
+        if target is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
+        if target.kind != "decision_model":
+            return
+        stmt = select(TypedJudgeBackend).where(
+            TypedJudgeBackend.organisation_id == principal.organisation_id,
+            TypedJudgeBackend.kind == "decision_model",
+            TypedJudgeBackend.status == "active",
+            TypedJudgeBackend.vendor == target.vendor,
+            TypedJudgeBackend.model_class == target.model_class,
+            TypedJudgeBackend.id != target.id,
+        )
+        existing = (await session.execute(stmt)).scalars().first()
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(f"An active decision_model judge backend for vendor {target.vendor!r} and model class {target.model_class!r} already exists (id {existing.id}, name {existing.name!r}); only one active decision_model judge backend is allowed per organisation/vendor/model_class"),
+            )
+
+
 class _CreateFields(NamedTuple):
     vendor: str | None
     model_class: str | None
@@ -411,6 +440,7 @@ async def _probe_and_activate(
     credential_secret_key: str | None,
     base_url: str | None,
 ) -> None:
+    await _ensure_single_active_decision_model(session, principal, backend_id)
     result = await _probe_backend(
         session,
         settings,
@@ -786,6 +816,8 @@ async def update_judge_backend_endpoint(
     fields: dict[str, Any] = req.model_dump(exclude_unset=True)
     draft = await _prepare_update(session, principal, backend_id, fields)
     if _requires_probe(draft, fields):
+        if draft.kind == "decision_model" and draft.new_status == "active":
+            await _ensure_single_active_decision_model(session, principal, backend_id)
         result = await _probe_backend(
             session,
             settings,

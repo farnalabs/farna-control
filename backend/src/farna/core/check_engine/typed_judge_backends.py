@@ -284,6 +284,15 @@ async def _run_decision_model_judge(
     fallback_identity = _fallback_identity(backing)
     identity = fallback_identity
     try:
+        # Enforce the hosted-egress opt-in at execution too: a stored config
+        # written before the opt-in existed (or hand-edited) must never egress.
+        # Strict identity check: only the literal JSON boolean true opts in.
+        if backing.get("allow_hosted_egress") is not True:
+            raise JudgeExecutionError(
+                JudgeErrorCode.JUDGE_CONFIGURATION,
+                "a decision-model judge is hosted and sends evaluated content off the deployment; backing.allow_hosted_egress: true is required as the explicit opt-in",
+                judge=fallback_identity,
+            )
         if not await resolve_typed_judge(org_id=org_id):
             raise JudgeExecutionError(
                 JudgeErrorCode.JUDGE_CONFIGURATION,

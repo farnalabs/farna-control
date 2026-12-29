@@ -13,6 +13,8 @@ resolution-markers = [
 constraints = [
     { name = "brotli", specifier = ">=1.2.1" },
     { name = "certifi", specifier = ">=2026.10.19" },
+    { name = "httpcore2", specifier = ">=2.18.1,<2.19" },
+    { name = "httpx2", specifier = ">=2.18.1,<2.19" },
     { name = "pip", specifier = ">=26.2" },
     { name = "pyasn1", specifier = ">=0.6.5" },
     { name = "virtualenv", specifier = ">=21.14.13" },

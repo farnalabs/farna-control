@@ -675,6 +675,68 @@ class TestDecisionModelCallable:
         assert error.judge is not None
         assert error.judge.judge_backend_id == str(row_id)
 
+    @pytest.mark.parametrize(
+        "backing",
+        [
+            {"kind": "decision_model", "vendor": "jev"},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": False},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": "true"},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": 1},
+        ],
+        ids=["missing", "false", "string-true", "int-one"],
+    )
+    async def test_a_stored_config_without_a_boolean_hosted_egress_opt_in_is_refused_before_credentials_or_egress(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        backing: dict[str, Any],
+    ) -> None:
+        org = uuid.uuid4()
+        loader_calls: list[tuple[uuid.UUID, Any]] = []
+
+        async def _loader(org_id: uuid.UUID, given_backing: Any) -> Any:
+            loader_calls.append((org_id, given_backing))
+            raise AssertionError("credential resolution must not run without the hosted-egress opt-in")
+
+        async def _resolve_flag(**kwargs: Any) -> bool:
+            raise AssertionError("the flag lookup must not run before the hosted-egress opt-in check")
+
+        monkeypatch.setattr(backing_mod, "load_decision_model_credentials", _loader)
+        monkeypatch.setattr(backing_mod, "resolve_typed_judge", _resolve_flag)
+        jev_calls = _patch_jev_judge(monkeypatch)
+        config = _typed_decision_config(backing=backing)
+        check_def = _check_def(org, config)
+
+        judge = build_decision_model_judge_callable(backing, org_id=org)
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            await judge.ajudge({"output": "agent output"}, check_def)
+
+        error = exc_info.value
+        assert error.code is JudgeErrorCode.JUDGE_CONFIGURATION
+        assert "hosted" in error.detail
+        assert "off the deployment" in error.detail
+        assert "allow_hosted_egress" in error.detail
+        assert error.judge is not None
+        assert error.judge.mechanism == "decision_model"
+        assert error.judge.vendor == "jev"
+        assert not loader_calls
+        assert not jev_calls
+
+    def test_a_stored_config_without_the_opt_in_refuses_the_sync_path_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        org = uuid.uuid4()
+        loader_calls = _patch_loader(monkeypatch, _resolved())
+        jev_calls = _patch_jev_judge(monkeypatch)
+        backing = {"kind": "decision_model", "vendor": "jev"}
+        check_def = _check_def(org, _typed_decision_config(backing=backing))
+
+        judge = build_decision_model_judge_callable(backing, org_id=org)
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            judge({"output": "agent output"}, check_def)
+
+        assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+        assert "allow_hosted_egress" in exc_info.value.detail
+        assert not loader_calls
+        assert not jev_calls
+
     async def test_the_typed_judge_flag_off_refuses_before_credentials_or_egress(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.core import feature_flags as ff
 

@@ -576,6 +576,19 @@ class TestDecisionModelBackingResolutionAtTheChokepoint:
 
         assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_ACTIVE
 
+    async def test_two_active_registry_rows_are_rejected_as_ambiguous(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org, name="first")
+        await _seed_judge_backend(session, org_id=org, name="second")
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail["error"] == CODE_INVALID
+        assert "ambiguous" in exc_info.value.detail["detail"]
+        assert "exactly one active row" in exc_info.value.detail["detail"]
+
     async def test_another_orgs_active_row_does_not_satisfy_the_backing(self, session) -> None:
         org = uuid.uuid4()
         await _seed_judge_backend(session, org_id=org, organisation_id=uuid.uuid4())

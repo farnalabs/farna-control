@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import logging
 import math
 from collections.abc import Mapping
@@ -37,7 +38,7 @@ from farna.core.check_engine.typed_judge.envelope import (
     derived_pass_confidence,
 )
 from farna.core.model_backend_endpoints import BaseUrlValidationError, validate_base_url
-from farna.core.ssrf_httpx2 import build_pinned_httpx2_transport
+from farna.core.ssrf_httpx2 import build_pinned_httpx2_transport_async as build_pinned_httpx2_transport
 
 _log = logging.getLogger(__name__)
 
@@ -221,8 +222,20 @@ def _validated_base_url(base_url: str | None) -> str:
 
 
 def _build_egress_transport(effective_base_url: str) -> Any:
-    """Build the SSRF-pinned httpx2 transport for the validated base URL."""
+    """Return the awaitable building the SSRF-pinned httpx2 transport.
+
+    The async builder resolves DNS off the event loop through the shared async
+    SSRF resolver; callers await the result so a probe and a judge call are
+    both bounded by their deadlines.
+    """
     return build_pinned_httpx2_transport(effective_base_url)
+
+
+async def _awaited_transport(candidate: Any) -> Any:
+    """Await the transport seam; accept an already-resolved value from a test fake."""
+    if inspect.isawaitable(candidate):
+        return await candidate
+    return candidate
 
 
 def _response_model(response: Any) -> str | None:
@@ -525,7 +538,7 @@ async def probe_jev_backend(
             error_code=JudgeErrorCode.JUDGE_CONFIGURATION.value,
         )
     try:
-        transport = _build_egress_transport(effective_base_url)
+        transport = await _awaited_transport(_build_egress_transport(effective_base_url))
         async with sdk.AsyncTypeSafeClient(
             api_key=api_key,
             base_url=effective_base_url,
@@ -572,7 +585,7 @@ async def judge_questions_with_jev(
         sdk_questions = build_jev_questions(sdk, questions)
 
         async def _call() -> Any:
-            transport = _build_egress_transport(effective_base_url)
+            transport = await _awaited_transport(_build_egress_transport(effective_base_url))
             async with sdk.AsyncTypeSafeClient(
                 api_key=api_key,
                 base_url=effective_base_url,

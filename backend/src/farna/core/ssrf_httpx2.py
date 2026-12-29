@@ -14,7 +14,14 @@ same shape as :mod:`farna.core.ssrf`:
   :class:`farna.core.ssrf.UnpinnedHostError`;
 * the full validated IP set is pinned and tried round-robin, failing over on
   connection errors while keeping the origin hostname for TLS SNI and
-  certificate verification.
+  certificate verification;
+* after every completed request the transport proves the pin backend was
+  consulted, raising :class:`farna.core.ssrf.PinDroppedError` and logging
+  ``ssrf.pin_dropped`` if a future ``httpx2`` upgrade stops routing the
+  private ``_pool._network_backend`` seam (the versions are constrained in
+  ``backend/pyproject.toml``);
+* the async builder awaits the shared async SSRF resolver, so DNS resolution
+  never blocks the caller's event loop.
 
 ``httpx2`` / ``httpcore2`` are imported lazily inside the builder so this
 module is import-safe on a default install without the optional extra.
@@ -141,21 +148,79 @@ def _build_pinned_backend_class(httpcore2: Any, connector_type: str) -> type:
     return PinnedHttpcore2NetworkBackend
 
 
-def build_pinned_httpx2_transport(
+def _build_pinned_transport_class(httpx2: Any) -> type:
+    """Build the ``httpx2`` async transport that proves its pin stayed live.
+
+    Mirrors ``ssrf.PinnedAsyncHTTPTransport``: the transport installs the pin
+    backend on the pool's PRIVATE ``_network_backend`` seam, then checks after
+    every completed request that the pinned backend's ``connect_tcp`` was
+    actually consulted. A future ``httpx2``/``httpcore2`` release that stops
+    routing that attribute would silently drop the DNS-rebinding pin; the
+    loudness guard turns that into a ``PinDroppedError`` instead.
+    """
+
+    class PinnedHttpx2AsyncTransport(httpx2.AsyncHTTPTransport):  # type: ignore[misc]
+        def __init__(self, pin_backend: Any) -> None:
+            super().__init__(verify=True, trust_env=False, http2=False)
+            self._pin_backend = pin_backend
+            self._pin_proven = False
+            self._pool._network_backend = pin_backend
+
+        def _enforce_pin_live(self) -> None:
+            """Raise if a completed request did not use the pinned backend."""
+            if self._pin_proven:
+                return
+            if self._pin_backend.connect_calls == 0:
+                self._pin_proven = True  # only honk once
+                _log.critical(
+                    "ssrf.pin_dropped",
+                    extra={"hosts": ",".join(sorted(self._pin_backend._pinned_hosts))},
+                )
+                raise ssrf.PinDroppedError(
+                    "SSRF: the pinned transport's network backend was never consulted for the "
+                    "connection — httpx2 likely stopped routing the private `_pool._network_backend` "
+                    "attribute, and the DNS-rebinding pin has been silently dropped. Constrain httpx2 "
+                    "and httpcore2 to the known-good range documented in backend/pyproject.toml."
+                )
+            self._pin_proven = True
+
+        async def handle_async_request(self, request: Any) -> Any:
+            # Check only after a COMPLETED request, so a genuine connect/DNS
+            # error propagates as itself and is never masked by the guard.
+            response = await super().handle_async_request(request)
+            self._enforce_pin_live()
+            return response
+
+    return PinnedHttpx2AsyncTransport
+
+
+def _build_transport_from_target(target: Any, connector_type: str) -> Any:
+    """Build the pinned transport from an already-resolved validated target."""
+    httpx2, httpcore2 = _load_httpx2_modules()
+    backend_class = _build_pinned_backend_class(httpcore2, connector_type)
+    pin_backend = backend_class({target.host: target.ips})
+    transport_class = _build_pinned_transport_class(httpx2)
+    transport = transport_class(pin_backend)
+    egress_metrics.record_pinned(connector_type, target.host)
+    return transport
+
+
+async def build_pinned_httpx2_transport_async(
     base_url: str,
     *,
     connector_type: str = egress_metrics.TYPED_JUDGE_CONNECTOR_TYPE,
 ) -> Any:
     """Build an ``httpx2`` async transport pinned to ``base_url``'s validated IPs.
 
-    Raises ``ValueError`` (fail-closed) for an https-only, syntax, private,
-    link-local, cloud-metadata or resolution failure, recording the rejection
-    through the shared egress metrics. A successful build records one pinned
-    transport for the connector label.
+    Awaits the shared async resolver so DNS never blocks the caller's event
+    loop. Raises ``ValueError`` (fail-closed) for an https-only, syntax,
+    private, link-local, cloud-metadata or resolution failure, recording the
+    rejection through the shared egress metrics. A successful build records one
+    pinned transport for the connector label.
     """
     try:
         _validate_https_url(base_url)
-        target = ssrf._resolve_pinned_ip_sync(base_url)
+        target = await ssrf.resolve_pinned_ip(base_url)
     except ValueError as exc:
         egress_metrics.record_rejected(
             connector_type,
@@ -163,14 +228,7 @@ def build_pinned_httpx2_transport(
             ssrf._classify_reject_reason(exc, base_url),
         )
         raise
-    httpx2, httpcore2 = _load_httpx2_modules()
-    backend_class = _build_pinned_backend_class(httpcore2, connector_type)
-    pin_backend = backend_class({target.host: target.ips})
-    transport = httpx2.AsyncHTTPTransport(verify=True, trust_env=False, http2=False)
-    transport._pin_backend = pin_backend
-    transport._pool._network_backend = pin_backend
-    egress_metrics.record_pinned(connector_type, target.host)
-    return transport
+    return _build_transport_from_target(target, connector_type)
 
 
-__all__ = ["build_pinned_httpx2_transport"]
+__all__ = ["build_pinned_httpx2_transport_async"]

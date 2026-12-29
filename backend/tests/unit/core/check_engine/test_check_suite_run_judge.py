@@ -497,6 +497,42 @@ def test_judge_callable_dispatches_a_decision_model_definition_with_its_org_id(
     assert captured[0]["identity"].vendor == "jev"
 
 
+def test_judge_callable_refuses_a_stored_decision_model_config_without_hosted_egress_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pre-opt-in stored decision_model config is refused before any credential load."""
+    org = uuid.uuid4()
+    loader_calls: list[tuple[Any, ...]] = []
+
+    async def _loader(*args: Any, **kwargs: Any) -> Any:
+        loader_calls.append(args)
+        raise AssertionError("credential resolution must not run without the hosted-egress opt-in")
+
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_backends.load_decision_model_credentials", _loader)
+    config = {
+        "field": "output",
+        "answer_contract": "typed_questions",
+        "backing": {"kind": "decision_model", "vendor": "jev"},
+        "questions": [{"id": "q", "type": "noul", "weight": 1.0, "required": True}],
+        "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+    }
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    definition = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=org,
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config=config,
+    )
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, definition)
+
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "allow_hosted_egress" in exc_info.value.detail
+    assert not loader_calls
+
+
 def test_judge_callable_caches_each_built_backend_across_calls() -> None:
     """A second call for the same backend id reuses the cached judge.
 

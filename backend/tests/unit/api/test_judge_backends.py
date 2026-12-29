@@ -507,6 +507,75 @@ async def test_patch_decision_model_rejects_an_invalid_base_url_and_leaves_row_u
     assert row.base_url == "https://old.example.test"
 
 
+async def _decision_rows_by_name(maker: async_sessionmaker[AsyncSession], name: str) -> list[TypedJudgeBackend]:
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG_A)
+        stmt = select(TypedJudgeBackend).where(TypedJudgeBackend.name == name)
+        return list((await session.execute(stmt)).scalars())
+
+
+@pytest.mark.asyncio
+async def test_create_active_second_decision_model_is_409_and_leaves_it_inactive(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    async with _client(maker) as client:
+        first = await _make_decision_model(client, name="First Active", status="active")
+        second = await client.post(
+            _BASE,
+            json={
+                "name": "Second Active",
+                "kind": "decision_model",
+                "credential_secret_key": "jev-key",
+                "status": "active",
+            },
+        )
+    assert first["status"] == "active"
+    assert second.status_code == 409
+    assert "only one active decision_model judge backend is allowed" in second.text
+    created = await _decision_rows_by_name(maker, "Second Active")
+    assert len(created) == 1
+    assert created[0].status == "inactive"
+    first_row = await _load_row(maker, first["id"])
+    assert first_row is not None
+    assert first_row.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_activating_a_second_decision_model_is_409_and_keeps_the_first_active(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    async with _client(maker) as client:
+        first = await _make_decision_model(client, name="First Active", status="active")
+        second = await _make_decision_model(client, name="Second Inactive")
+        activated = await client.post(f"{_BASE}/{second['id']}/activate")
+    assert activated.status_code == 409
+    assert "only one active decision_model judge backend is allowed" in activated.text
+    second_row = await _load_row(maker, second["id"])
+    assert second_row is not None
+    assert second_row.status == "inactive"
+    first_row = await _load_row(maker, first["id"])
+    assert first_row is not None
+    assert first_row.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_patching_a_second_decision_model_active_is_409_and_keeps_the_first_active(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    async with _client(maker) as client:
+        first = await _make_decision_model(client, name="First Active", status="active")
+        second = await _make_decision_model(client, name="Second Inactive")
+        patched = await client.patch(f"{_BASE}/{second['id']}", json={"status": "active"})
+    assert patched.status_code == 409
+    assert "only one active decision_model judge backend is allowed" in patched.text
+    second_row = await _load_row(maker, second["id"])
+    assert second_row is not None
+    assert second_row.status == "inactive"
+    first_row = await _load_row(maker, first["id"])
+    assert first_row is not None
+    assert first_row.status == "active"
+
+
 @pytest.mark.asyncio
 async def test_duplicate_name_is_409(maker: async_sessionmaker[AsyncSession]) -> None:
     async with _client(maker) as client:
