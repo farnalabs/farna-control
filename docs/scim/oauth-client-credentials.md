@@ -137,6 +137,9 @@ provider getting tokens. Refused requests share a per-source-address limit and
 lockout; successful ones are counted per client, as are requests with an access
 token.
 
+Rejected User and Group writes made with an access token appear in the Users
+page warnings like any other. Requests to the token endpoint do not.
+
 Create, rotate, revoke, token issuance, refused token requests and requests
 using a revoked, rotated or no longer authorised client are written to the
 audit log. SCIM writes made with an access token record `scim_client_id`.

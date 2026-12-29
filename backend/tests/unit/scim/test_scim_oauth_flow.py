@@ -35,9 +35,11 @@ from farna.db.models.account import Account
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.notification import Notification
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.scim_oauth_client import ScimOAuthClient
+from farna.db.models.scim_rejected_write import ScimRejectedWrite
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.token_family import TokenFamily
@@ -61,6 +63,8 @@ _TABLES = [
     AuditChainHead.__table__,
     TokenFamily.__table__,
     OrgApiKey.__table__,
+    ScimRejectedWrite.__table__,
+    Notification.__table__,
     ScimOAuthClient.__table__,
 ]
 
@@ -704,3 +708,69 @@ def test_a_failed_scim_write_names_the_client(env: _Env) -> None:
 
     [failed] = [event for event in env.events() if event.payload_json.get("path") == _USERS and event.payload_json["outcome"] != "success"]
     assert failed.payload_json["scim_client_id"] == client_id
+
+
+# ── rejected writes from an OAuth client ──────────────────────────────
+
+
+def _rejected(env: _Env) -> list[ScimRejectedWrite]:
+    async def _read() -> list[ScimRejectedWrite]:
+        async with env.factory() as session, session.begin():
+            return list((await session.execute(select(ScimRejectedWrite))).scalars())
+
+    return asyncio.run(_read())
+
+
+def _bad_create(env: _Env, bearer: str) -> int:
+    body = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"]}
+    return env.client.post(_USERS, json=body, headers={"Authorization": f"Bearer {bearer}"}).status_code
+
+
+def test_a_rejected_write_by_an_oauth_client_is_recorded(env: _Env) -> None:
+    created = env.create()
+    token = env.token(created["client"]["client_id"], created["client_secret"])
+
+    assert _bad_create(env, token) == 400
+
+    [row] = _rejected(env)
+    assert (row.organisation_id, row.method, row.status_code) == (ORG_ID, "POST", 400)
+
+
+def test_a_write_refused_for_a_revoked_client_is_not_recorded(env: _Env) -> None:
+    created = env.create()
+    token = env.token(created["client"]["client_id"], created["client_secret"])
+    env.client.delete(f"{_CLIENTS}/{created['client']['id']}")
+
+    assert _bad_create(env, token) == 401
+    assert not _rejected(env)
+
+
+@pytest.mark.parametrize(
+    "token_arguments",
+    [{"secret_key": "f" * 32}, {"organisation_id": _OTHER_ORG_ID}],
+    ids=["forged", "other-org"],
+)
+def test_a_write_with_an_unacceptable_token_is_not_recorded(env: _Env, token_arguments: dict[str, Any]) -> None:
+    created = env.create()
+    arguments: dict[str, Any] = {"secret_key": VALID_32, "client_id": created["client"]["client_id"], "organisation_id": ORG_ID, "generation": 1}
+
+    assert _bad_create(env, mint_access_token(**{**arguments, **token_arguments})) == 401
+    assert not _rejected(env)
+
+
+def test_a_throttled_oauth_write_raises_the_organisation_warning(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("farna.api.scim.rejected_writes._surface_written", {})
+    created = env.create()
+    token = env.token(created["client"]["client_id"], created["client_secret"])
+    with patch.object(ScimRateLimitMiddleware, "_consume_requests", new=AsyncMock(return_value=30)):
+        assert _bad_create(env, token) == 429
+
+    [row] = _rejected(env)
+    assert row.status_code == 429
+
+
+def test_the_token_endpoint_is_never_recorded_as_a_rejected_write(env: _Env) -> None:
+    created = env.create()
+
+    assert _grant(env, created["client"]["client_id"], "guess") == 401
+    assert not _rejected(env)
