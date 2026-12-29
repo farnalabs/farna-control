@@ -1561,6 +1561,8 @@ def _recovered_pr_outcome(
     keys: dict[str, str],
     branch: str,
     commit_sha: str | None,
+    input_sha256: str | None = None,
+    agent_reported: Mapping[str, str] | None = None,
 ) -> FindFixOutcome:
     pr = _result_pull_request(existing, existing=True)
     observed["branch"] = branch
@@ -1574,8 +1576,8 @@ def _recovered_pr_outcome(
         status=STATUS_PR_OPENED,
         summary="existing pull request reused; no duplicate created",
         observed=observed,
-        agent_reported={},
-        input_sha256=_request_hash(request),
+        agent_reported=dict(agent_reported or {}),
+        input_sha256=input_sha256 or _request_hash(request),
         operation_key=keys["run"],
         records=updated,
         trail=trail,
@@ -2061,11 +2063,15 @@ async def _existing_pr_recovery(
     trail: _AuditTrail,
     keys: dict[str, str],
     branch_record: OperationRecord | None,
+    stored_input_sha256: str | None = None,
+    stored_agent_reported: Mapping[str, str] | None = None,
 ) -> FindFixOutcome | None:
+    recovery_input_sha256 = stored_input_sha256 or _request_hash(request)
+    recovery_claims = dict(stored_agent_reported or {})
     pr_record = _find_record(records, keys["pr"])
     if pr_record is not None:
         trail.add(AuditEventType.RECOVERY, {"recovery_action": "pr_create_already_recorded", "branch": branch})
-        trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": _request_hash(request)})
+        trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": recovery_input_sha256})
         pr = _pr_from_record(pr_record)
         observed["branch"] = branch
         observed["commit_sha"] = branch_record.identifier if branch_record is not None else None
@@ -2077,8 +2083,8 @@ async def _existing_pr_recovery(
             status=STATUS_PR_OPENED,
             summary="existing pull request recorded; no duplicate run or pull request created",
             observed=observed,
-            agent_reported={},
-            input_sha256=_request_hash(request),
+            agent_reported=recovery_claims,
+            input_sha256=recovery_input_sha256,
             operation_key=keys["run"],
             records=records,
             trail=trail,
@@ -2088,7 +2094,7 @@ async def _existing_pr_recovery(
     existing = await _find_existing_open_pr(adapter, branch=branch, request=request)
     if existing is None:
         return None
-    trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": _request_hash(request)})
+    trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": recovery_input_sha256})
     return _recovered_pr_outcome(
         existing=existing,
         request=request,
@@ -2098,6 +2104,8 @@ async def _existing_pr_recovery(
         keys=keys,
         branch=branch,
         commit_sha=branch_record.identifier if branch_record is not None else None,
+        input_sha256=recovery_input_sha256,
+        agent_reported=recovery_claims,
     )
 
 
@@ -2271,6 +2279,8 @@ async def execute_find_and_fix_job(
     request: FindFixInput,
     run_agent: Callable[[FindFixContext], FindFixProposal | Mapping[str, Any] | Awaitable[FindFixProposal | Mapping[str, Any]]],
     records: Sequence[OperationRecord] = (),
+    stored_input_sha256: str | None = None,
+    stored_agent_reported: Mapping[str, str] | None = None,
 ) -> FindFixOutcome:
     """Run one find-and-fix job with safety, evidence and idempotency guards."""
     provider, branch, keys, trail = _validate_execution_contract(adapter, request)
@@ -2303,6 +2313,8 @@ async def execute_find_and_fix_job(
         trail=trail,
         keys=keys,
         branch_record=branch_record,
+        stored_input_sha256=stored_input_sha256,
+        stored_agent_reported=stored_agent_reported,
     )
     if recovery is not None:
         return recovery

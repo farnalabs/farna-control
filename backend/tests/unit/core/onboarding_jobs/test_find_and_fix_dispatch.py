@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-import tempfile
+import os
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from jsonschema import Draft202012Validator
+from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
 
 from farna.connectors.code_source import CodeSource, CodeSourceNotFoundError, CodeSourceProvider
 from farna.core.library_service import onboarding_find_fix
@@ -37,10 +39,13 @@ from farna.core.onboarding_jobs.find_and_fix_runtime import (
     resolve_find_fix_agent,
     resolve_find_fix_sandbox,
     run_find_and_fix_onboarding_job,
+    stored_outcome_context_from_outputs,
 )
 from farna.core.onboarding_jobs.idempotency import OperationRecord, operation_key
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.runtime_provider import ExecResult
+from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxPolicy, build_sandbox_request
 from farna.core.workspace_paths import WorkspacePathValidationError
 
 _VALID_32 = "a" * 32
@@ -74,6 +79,10 @@ def _run_git(root: Path, *args: str) -> None:
     import subprocess
 
     subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, timeout=60)  # noqa: S603, S607 - fixed git argv in test helper
+
+
+def _realpath(path: Path) -> str:
+    return os.path.realpath(str(path))
 
 
 @dataclass
@@ -428,7 +437,44 @@ def test_response_text_and_json_extraction_variants() -> None:
         _extract_json_object("{not valid}")
 
 
-async def test_local_git_sandbox_lifecycle(tmp_path: Path) -> None:
+@dataclass
+class _RecordingSandbox:
+    """Test double for ProcessSandbox: records the policy/command and returns a fixed result."""
+
+    result: ExecResult = field(default_factory=lambda: ExecResult(exit_code=0, stdout="ok", stderr="", duration_ms=1))
+    calls: list[tuple[SandboxPolicy, list[str], str]] = field(default_factory=list)
+
+    async def discover(self) -> Any:
+        return SimpleNamespace(path="fake-executor", tier="fake", needs_dacl_augmentation=False)
+
+    async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+        del abort_event
+        self.calls.append((policy, list(command), container_id))
+        return self.result
+
+
+@dataclass
+class _BlockingSandbox:
+    """Test double for ProcessSandbox that blocks until cancelled."""
+
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    cancelled: bool = False
+
+    async def discover(self) -> Any:
+        return SimpleNamespace(path="fake-executor", tier="fake", needs_dacl_augmentation=False)
+
+    async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+        del policy, command, container_id, abort_event
+        self.started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return ExecResult(exit_code=0, stdout="late", stderr="", duration_ms=1)
+
+
+async def test_local_git_sandbox_lifecycle(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
     _run_git(tmp_path, "init", "-q")
     _run_git(tmp_path, "checkout", "-q", "-b", "main")
     _run_git(tmp_path, "config", "user.email", "test@example.com")
@@ -437,7 +483,7 @@ async def test_local_git_sandbox_lifecycle(tmp_path: Path) -> None:
     (tmp_path / "src" / "calc.py").write_text("def divide(a, b):\n    return a / b\n", encoding="utf-8")
     _run_git(tmp_path, "add", ".")
     _run_git(tmp_path, "commit", "-q", "-m", "initial")
-    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=make_fake_sandbox(tmp_path_factory.mktemp("mxc-fake")))
     assert sandbox.worktree_path == str(tmp_path)
     assert await sandbox.is_clean()
     await sandbox.prepare(branch="onboarding/test", base_ref="main")
@@ -502,52 +548,29 @@ async def test_local_git_sandbox_timeout_branches(tmp_path: Path, monkeypatch: p
 
     process = _SlowProcess()
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
-    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=1)
+    git_sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=1)
     with pytest.raises(FindFixError, match="timed out"):
-        await sandbox._git("status", wait_seconds=0.01)
+        await git_sandbox._git("status", wait_seconds=0.01)
 
-    async def _timed_out(coro: Any, **kwargs: Any) -> Any:
-        del kwargs
-        coro.close()
-        raise TimeoutError
-
-    monkeypatch.setattr(asyncio, "wait_for", _timed_out)
-    observation = await sandbox.run_command("pytest")
+    blocking = _BlockingSandbox()
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, blocking))
+    task = asyncio.create_task(sandbox.run_command("pytest", timeout_seconds=0.05))
+    await blocking.started.wait()
+    observation = await task
     assert observation.exit_code == 124
     assert "timed out" in observation.output
-    assert process.killed is True
-    assert process.waited is True
+    assert blocking.cancelled is True
 
 
-async def test_local_git_sandbox_cancelled_command_reaps_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    class _BlockingProcess:
-        returncode = None
-
-        def __init__(self) -> None:
-            self.killed = False
-            self.waited = False
-
-        async def communicate(self) -> tuple[bytes, bytes]:
-            await asyncio.sleep(60)
-            return b"", b""
-
-        def kill(self) -> None:
-            self.killed = True
-
-        async def wait(self) -> int:
-            self.waited = True
-            return 0
-
-    process = _BlockingProcess()
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
-    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+async def test_local_git_sandbox_cancelled_command_reaps_process(tmp_path: Path) -> None:
+    blocking = _BlockingSandbox()
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, blocking))
     task = asyncio.create_task(sandbox.run_command("pytest", timeout_seconds=5))
-    await asyncio.sleep(0)
+    await blocking.started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert process.killed is True
-    assert process.waited is True
+    assert blocking.cancelled is True
 
 
 async def test_local_git_sandbox_cancelled_git_reaps_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -593,36 +616,80 @@ async def test_local_git_sandbox_refuses_disallowed_commands(tmp_path: Path) -> 
             await sandbox.run_command(command)
 
 
-async def test_local_git_sandbox_scrubs_command_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
+async def test_local_git_sandbox_runs_commands_through_os_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _forbidden_exec(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("agent-proposed commands must not spawn an unsandboxed host process")
 
-    class _Process:
-        returncode = 0
-
-        async def communicate(self) -> tuple[bytes, bytes]:
-            return b"ok", b""
-
-        async def wait(self) -> int:
-            return 0
-
-    async def _fake_exec(*args: Any, **kwargs: Any) -> Any:
-        captured["args"] = args
-        captured["env"] = kwargs["env"]
-        return _Process()
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
-    monkeypatch.setenv("SECRET_KEY", "s" * 40)
-    monkeypatch.setenv("FERNET_KEY", "f" * 40)
-    monkeypatch.setenv("DATABASE_URL", "postgresql://secret")
-    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    recording = _RecordingSandbox()
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, recording))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _forbidden_exec)
     observation = await sandbox.run_command("python3 --version")
     assert observation.exit_code == 0
-    env = captured["env"]
-    for forbidden in ("SECRET_KEY", "FERNET_KEY", "DATABASE_URL"):
-        assert forbidden not in env
-    assert "PATH" in env
-    assert env["HOME"] == tempfile.gettempdir()
-    assert captured["args"] == ("python3", "--version")
+    assert observation.output == "ok"
+    assert len(recording.calls) == 1
+    policy, command, container_id = recording.calls[0]
+    expected_root = _realpath(tmp_path)
+    assert command == ["python3", "--version"]
+    assert policy.workspace_dir == expected_root
+    assert policy.control_dir is None
+    assert policy.temp_dir is not None
+    assert policy.temp_dir != expected_root
+    assert not policy.temp_dir.startswith(expected_root + os.sep)
+    assert policy.allow_network is False
+    assert dict(policy.extra_env)["HOME"] == policy.temp_dir
+    assert dict(policy.extra_env)["TMPDIR"] == policy.temp_dir
+    assert dict(policy.extra_env)["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert policy.command_timeout_seconds == 5.0
+    assert container_id.startswith("farna-control-find-fix-")
+
+
+async def test_local_git_sandbox_scrubs_command_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _EnvProbeSandbox:
+        async def discover(self) -> Any:
+            return SimpleNamespace(path="fake-executor", tier="fake", needs_dacl_augmentation=False)
+
+        async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+            del abort_event
+            request = build_sandbox_request(policy, command, container_id=container_id, platform="linux")
+            return ExecResult(exit_code=0, stdout=json.dumps(request), stderr="", duration_ms=1)
+
+    monkeypatch.setenv("SECRET_KEY", "host-secret-key-value")
+    monkeypatch.setenv("FERNET_KEY", "host-fernet-key-value")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:host-db-password@db.internal/app")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _EnvProbeSandbox()))
+    observation = await sandbox.run_command("python3 --version")
+    assert observation.exit_code == 0
+    request = json.loads(observation.output)
+    env_entries = request["process"]["env"]
+    assert request["process"]["inheritDefaultEnv"] is False
+    assert any(entry.startswith("PATH=") for entry in env_entries)
+    for forbidden in ("SECRET_KEY=", "FERNET_KEY=", "DATABASE_URL="):
+        assert all(not entry.startswith(forbidden) for entry in env_entries)
+    for leaked in ("host-secret-key-value", "host-fernet-key-value", "host-db-password"):
+        assert leaked not in observation.output
+    expected_root = _realpath(tmp_path)
+    readwrite_paths = request["filesystem"]["readwritePaths"]
+    assert expected_root in readwrite_paths
+    assert len(readwrite_paths) == 2
+    scratch = next(path for path in readwrite_paths if path != expected_root)
+    assert not scratch.startswith(expected_root + os.sep)
+    assert request["process"]["cwd"] == expected_root
+    env_map = {entry.split("=", 1)[0]: entry.split("=", 1)[1] for entry in env_entries if "=" in entry}
+    assert env_map["HOME"] == scratch
+    assert env_map["TMPDIR"] == scratch
+
+
+async def test_local_git_sandbox_fails_closed_when_os_sandbox_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FARNA_CONTROL_MXC_EXECUTOR", raising=False)
+    monkeypatch.setenv("PATH", "")
+    sandbox = _LocalGitSandbox(
+        tmp_path,
+        timeout_seconds=5,
+        sandbox=ProcessSandbox(install_root=str(tmp_path / "missing-mxc-executor")),
+    )
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.run_command("python3 --version")
+    assert exc_info.value.error_code == "find_fix_sandbox_unavailable"
 
 
 async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
@@ -671,8 +738,8 @@ async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
 
     with (
         patch(
-            "farna.core.onboarding_jobs.find_and_fix_runtime.load_find_fix_operation_records",
-            AsyncMock(return_value=()),
+            "farna.core.onboarding_jobs.find_and_fix_runtime._load_find_fix_persisted_state",
+            AsyncMock(return_value=((), (None, {}))),
         ),
         patch(
             "farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter",
@@ -1258,6 +1325,24 @@ def test_operation_records_from_stored_outputs_filter_and_dedupe() -> None:
     assert not operation_records_from_stored_outputs(["not-a-mapping"])  # type: ignore[arg-type]  # intentional non-mapping input
 
 
+def test_stored_outcome_context_from_outputs_extracts_hash_and_claims() -> None:
+    raw = {
+        "empty": {"evidence": {"input_sha256": ""}, "agent_reported": {}},
+        "not-mapping": "skip",
+        "bad-evidence": {"evidence": "not-a-mapping", "agent_reported": {"ignored": "yes"}},
+        "node": {
+            "evidence": {"input_sha256": "a" * 64},
+            "agent_reported": {"summary": "fixed", "bad-number": 3, "nested": {"x": 1}},
+        },
+        "later": {"evidence": {"input_sha256": "b" * 64}, "agent_reported": {"summary": "later"}},
+    }
+    extracted_hash, claims = stored_outcome_context_from_outputs(raw)
+    assert extracted_hash == "a" * 64
+    assert claims == {"summary": "fixed"}
+    assert stored_outcome_context_from_outputs(None) == (None, {})
+    assert stored_outcome_context_from_outputs(["not-a-mapping"]) == (None, {})  # type: ignore[arg-type]  # intentional non-mapping input
+
+
 async def test_load_find_fix_operation_records_reads_persisted_outputs() -> None:
     class _Session:
         def begin(self) -> Any:
@@ -1620,6 +1705,74 @@ async def test_run_job_replays_recorded_pr_without_resolving_dependencies() -> N
     assert outcome.status == "pr_opened"
     assert outcome.observed["pull_request"]["url"] == pr_url
     assert outcome.observed["pull_request"]["existing"] is True
+
+
+async def test_run_job_replay_preserves_stored_context_hash_and_claims() -> None:
+    run_id = uuid.uuid4()
+    input_payload = {
+        "provider": "github",
+        "owner": "acme",
+        "repository": "repo",
+        "workspace": "/worktrees/find-fix",
+    }
+    pr_url = "https://forge.test/pull/42"
+    run_key = operation_key(job=JobKind.FIND_AND_FIX, target="github:acme/repo", operation="run.create", run_id=str(run_id))
+    pr_key = operation_key(job=JobKind.FIND_AND_FIX, target="github:acme/repo", operation="pr.create", run_id=str(run_id))
+    stored_hash = "c" * 64
+    stored_claims = {"summary": "fixed the divide bug", "reported_tests": "pytest passed"}
+    stored_outputs = {
+        "find-and-fix": {
+            "status": "pr_opened",
+            "summary": "bug fixed",
+            "observed": {"pull_request": {"url": pr_url}},
+            "agent_reported": stored_claims,
+            "evidence": {
+                "input_sha256": stored_hash,
+                "operation_key": run_key,
+                "operation_records": [
+                    {"key": run_key, "operation": "run.create", "identifier": str(run_id)},
+                    {"key": pr_key, "operation": "pr.create", "identifier": pr_url},
+                ],
+                "audit_events": [],
+            },
+        }
+    }
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", AsyncMock(return_value=stored_outputs)),
+    ):
+        outcome = await run_find_and_fix_onboarding_job(
+            run_id=str(run_id),
+            org_id=uuid.uuid4(),
+            input_payload=input_payload,
+            policy=_policy(),
+            session_factory=_Factory(),
+            connector_hub=None,
+            model_backend_hub=None,
+            graph_json={"nodes": []},
+        )
+    assert outcome.status == "pr_opened"
+    assert outcome.input_sha256 == stored_hash
+    assert outcome.agent_reported == stored_claims
+    assert outcome.observed["pull_request"]["url"] == pr_url
+    hashed_events = [audit for audit in outcome.audits if audit.event_type.value == "input_hashed"]
+    assert len(hashed_events) == 1
+    assert dict(hashed_events[0].details)["input_sha256"] == stored_hash
 
 
 async def test_resolve_workspace_root_requires_exact_allowlisted_folder_and_writable(tmp_path: Path) -> None:

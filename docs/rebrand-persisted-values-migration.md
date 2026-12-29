@@ -93,7 +93,7 @@ a provenance header inside their `content_json`:
 ```
 
 The built-in set has grown since. `_seed_data.py` is the source of truth for
-the current count (twelve collections at the FAR-2941 catalogue pass), and
+the current count (thirteen collections), and
 every one of them carries the header.
 
 The header is not the `library_primitives.source` column. That column already

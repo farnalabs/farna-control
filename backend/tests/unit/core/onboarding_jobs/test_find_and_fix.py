@@ -1833,6 +1833,7 @@ def test_find_fix_failure_codes_are_registered() -> None:
         "find_fix_invalid_run_id",
         "find_fix_git_timeout",
         "find_fix_git_failed",
+        "find_fix_sandbox_unavailable",
         "find_fix_invalid_branch",
         "find_fix_prepare_failed",
         "find_fix_wrong_branch",

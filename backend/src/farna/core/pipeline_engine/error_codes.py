@@ -1324,6 +1324,12 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="A git operation in the find-and-fix sandbox failed.",
     ),
+    "find_fix_sandbox_unavailable": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The OS-sandboxed local runner could not execute the find-and-fix test/check command (executor missing, unusable, or the sandbox failed); the command was refused rather than run unsandboxed.",
+    ),
     "find_fix_invalid_branch": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,

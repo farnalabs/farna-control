@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import shlex
+import shutil
 import tempfile
 import time
 import uuid
@@ -47,6 +48,12 @@ from farna.core.onboarding_jobs.find_and_fix import (
 from farna.core.onboarding_jobs.idempotency import OPERATIONS, OperationRecord, operation_key
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pricing import get_pricing
+from farna.core.runtime_provider import RuntimeProviderError
+from farna.core.runtime_provider.process_sandbox import (
+    ProcessSandbox,
+    SandboxExecutorUnavailableError,
+    SandboxPolicy,
+)
 from farna.core.team_visibility import connector_team_mismatch, model_backend_team_mismatch
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
 from farna.db.crud.run_node_outputs import read_run_outputs
@@ -145,11 +152,37 @@ class _LocalCodeSourceAdapter:
 
 
 class _LocalGitSandbox:
-    def __init__(self, root: Path, *, timeout_seconds: int, default_branch: str = "main") -> None:
+    """Local workspace sandbox for one find-and-fix job.
+
+    Boundary:
+
+    - Trusted, fixed workspace mechanics (``git`` plumbing with hooks disabled,
+      status/commit inspection, and writing validated repository-relative files)
+      operate directly on the selected host workspace.
+    - Agent-proposed test and check commands are untrusted repository-derived
+      input. ``run_command`` executes them through the OS-sandboxed
+      :class:`ProcessSandbox` (Microsoft Execution Containers) against the same
+      workspace path: the sandbox grants read-write access to the workspace
+      only, denies network by default, receives only the explicit child
+      environment allowlist (never host credentials), and enforces a bounded
+      timeout with process-tree termination. There is no unsandboxed host
+      fallback: an unavailable or unusable executor fails closed with a typed
+      ``find_fix_sandbox_unavailable`` error.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        *,
+        timeout_seconds: int,
+        default_branch: str = "main",
+        sandbox: ProcessSandbox | None = None,
+    ) -> None:
         self._root = root
         self._timeout = max(1, timeout_seconds)
         self._default_branch = default_branch
         self._branch = ""
+        self._sandbox = sandbox or ProcessSandbox()
 
     @property
     def worktree_path(self) -> str:
@@ -223,24 +256,47 @@ class _LocalGitSandbox:
         if timeout_seconds is not None:
             timeout = max(0.001, min(float(timeout_seconds), timeout))
         started = time.monotonic()
-        process = await asyncio.create_subprocess_exec(
-            *tokens,
-            cwd=str(self._root),
-            env=_scrubbed_command_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        scratch_dir = await asyncio.to_thread(tempfile.mkdtemp, prefix="farna-control-find-fix-tmp-")
+        policy = SandboxPolicy(
+            workspace_dir=str(self._root.resolve()),
+            temp_dir=scratch_dir,
+            allow_network=False,
+            command_timeout_seconds=timeout,
+            extra_env=(
+                ("HOME", scratch_dir),
+                ("TMPDIR", scratch_dir),
+                ("TEMP", scratch_dir),
+                ("TMP", scratch_dir),
+                ("PYTHONDONTWRITEBYTECODE", "1"),
+            ),
         )
+        container_id = f"farna-control-find-fix-{uuid.uuid4().hex[:16]}"
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-            exit_code = int(process.returncode or 0)
-            output = (stdout + stderr).decode("utf-8", errors="replace")
-        except TimeoutError:
-            await _reap_process(process)
-            exit_code = 124
-            output = "command timed out"
-        except asyncio.CancelledError:
-            await _reap_process(process)
-            raise
+            try:
+                result = await asyncio.wait_for(
+                    self._sandbox.run(policy, tokens, container_id=container_id),
+                    timeout=timeout,
+                )
+            except TimeoutError:
+                exit_code = 124
+                output = "command timed out"
+            except SandboxExecutorUnavailableError as exc:
+                raise FindFixError(
+                    f"the OS sandbox for find-and-fix commands is unavailable: {exc}",
+                    error_code="find_fix_sandbox_unavailable",
+                ) from exc
+            except RuntimeProviderError as exc:
+                raise FindFixError(
+                    f"the OS sandbox for find-and-fix commands failed: {exc}",
+                    error_code="find_fix_sandbox_unavailable",
+                ) from exc
+            except asyncio.CancelledError:
+                raise
+            else:
+                exit_code = int(result.exit_code)
+                output = (result.stdout or "") + (result.stderr or "")
+        finally:
+            await asyncio.to_thread(shutil.rmtree, scratch_dir, True)
         return CommandObservation(
             exit_code=exit_code,
             output=output[-_MAX_COMMAND_OUTPUT_BYTES:],
@@ -622,8 +678,31 @@ def operation_records_from_stored_outputs(outputs: Mapping[str, Any] | None) -> 
     return tuple(records.values())
 
 
-async def load_find_fix_operation_records(*, run_id: str, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> tuple[OperationRecord, ...]:
-    """Load idempotency records persisted in the run's node output evidence."""
+def stored_outcome_context_from_outputs(outputs: Mapping[str, Any] | None) -> tuple[str | None, dict[str, str]]:
+    """Extract the stored context hash and agent claims from persisted node outputs."""
+    if not isinstance(outputs, Mapping):
+        return None, {}
+    for output in outputs.values():
+        if not isinstance(output, Mapping):
+            continue
+        evidence = output.get("evidence")
+        if not isinstance(evidence, Mapping):
+            continue
+        raw_hash = evidence.get("input_sha256")
+        input_sha256 = raw_hash if isinstance(raw_hash, str) and raw_hash else None
+        raw_claims = output.get("agent_reported")
+        claims = {key: value for key, value in raw_claims.items() if isinstance(key, str) and isinstance(value, str)} if isinstance(raw_claims, Mapping) else {}
+        if input_sha256 is not None or claims:
+            return input_sha256, claims
+    return None, {}
+
+
+async def _load_find_fix_persisted_state(
+    *,
+    run_id: str,
+    org_id: uuid.UUID,
+    session_factory: Callable[[], Any],
+) -> tuple[tuple[OperationRecord, ...], tuple[str | None, dict[str, str]]]:
     try:
         parsed_run_id = uuid.UUID(str(run_id))
     except (ValueError, AttributeError, TypeError) as exc:
@@ -631,17 +710,37 @@ async def load_find_fix_operation_records(*, run_id: str, org_id: uuid.UUID, ses
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
         outputs = await read_run_outputs(session, run_id=parsed_run_id, organisation_id=org_id)
-    return operation_records_from_stored_outputs(outputs)
+    return operation_records_from_stored_outputs(outputs), stored_outcome_context_from_outputs(outputs)
 
 
-async def _replay_recorded_outcome(request: FindFixInput, records: tuple[OperationRecord, ...]) -> FindFixOutcome:
+async def load_find_fix_operation_records(*, run_id: str, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> tuple[OperationRecord, ...]:
+    """Load idempotency records persisted in the run's node output evidence."""
+    records, _context = await _load_find_fix_persisted_state(run_id=run_id, org_id=org_id, session_factory=session_factory)
+    return records
+
+
+async def _replay_recorded_outcome(
+    request: FindFixInput,
+    records: tuple[OperationRecord, ...],
+    *,
+    stored_input_sha256: str | None = None,
+    stored_agent_reported: Mapping[str, str] | None = None,
+) -> FindFixOutcome:
     adapter = cast(Any, SimpleNamespace(provider=request.source.provider))
     sandbox = cast(Any, SimpleNamespace(worktree_path=None))
 
     async def _unexpected_agent(_context: FindFixContext) -> dict[str, Any]:
         raise FindFixError("recorded recovery unexpectedly invoked the agent", error_code="find_fix_recovery_error")
 
-    return await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=_unexpected_agent, records=records)
+    return await execute_find_and_fix_job(
+        adapter,
+        sandbox,
+        request=request,
+        run_agent=_unexpected_agent,
+        records=records,
+        stored_input_sha256=stored_input_sha256,
+        stored_agent_reported=stored_agent_reported,
+    )
 
 
 async def run_find_and_fix_onboarding_job(
@@ -658,10 +757,24 @@ async def run_find_and_fix_onboarding_job(
     pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> FindFixOutcome:
     request = build_find_fix_input(run_id=run_id, input_payload=input_payload, policy=policy)
-    effective_records = tuple(records) if records is not None else await load_find_fix_operation_records(run_id=run_id, org_id=org_id, session_factory=session_factory)
+    stored_input_sha256: str | None = None
+    stored_agent_reported: dict[str, str] = {}
+    if records is not None:
+        effective_records = tuple(records)
+    else:
+        effective_records, (stored_input_sha256, stored_agent_reported) = await _load_find_fix_persisted_state(
+            run_id=run_id,
+            org_id=org_id,
+            session_factory=session_factory,
+        )
     pr_key = operation_key(job=JobKind.FIND_AND_FIX, target=_target_label(request.source), operation="pr.create", run_id=request.run_id)
     if any(record.key == pr_key and record.operation == "pr.create" for record in effective_records):
-        return await _replay_recorded_outcome(request, effective_records)
+        return await _replay_recorded_outcome(
+            request,
+            effective_records,
+            stored_input_sha256=stored_input_sha256,
+            stored_agent_reported=stored_agent_reported,
+        )
     adapter = await resolve_code_source_adapter(
         request,
         org_id=org_id,
@@ -689,4 +802,5 @@ __all__ = [
     "resolve_find_fix_agent",
     "resolve_find_fix_sandbox",
     "run_find_and_fix_onboarding_job",
+    "stored_outcome_context_from_outputs",
 ]
