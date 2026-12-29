@@ -535,3 +535,43 @@ def test_new_default_workspace_builds_expected_row() -> None:
     assert workspace.description == DEFAULT_WORKSPACE_DESCRIPTION
     assert workspace.visibility == "org"
     assert workspace.id is not None
+
+
+@pytest.mark.asyncio
+async def test_pipeline_list_without_workspace_and_clone_with_workspace_branch(client: AsyncClient) -> None:
+    listed = await client.get("/api/v1/pipelines")
+    assert listed.status_code == 200
+    assert not listed.json()["items"]
+
+    with (
+        patch("farna.api.routes.pipelines.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.api.routes.pipelines._clone_pipeline_into_org", new=AsyncMock(side_effect=HTTPException(404, "missing"))),
+    ):
+        clone = await client.post(
+            f"/api/v1/pipelines/{uuid.uuid4()}/clone",
+            json={"workspace_id": str(uuid.uuid4()), "name": "Copy"},
+        )
+    assert clone.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_demo_pipeline_seed_resolves_default_workspace() -> None:
+    from types import SimpleNamespace
+
+    from farna.db import seed_demo
+
+    org = SimpleNamespace(id=_ORG_ID)
+    account = SimpleNamespace(id=_ACCOUNT_ID)
+    existing = SimpleNamespace(id=uuid.uuid4(), description="desc", graph_nodes_json=[])
+    result = AsyncMock()
+    result.scalar_one_or_none = lambda: existing
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    with patch(
+        "farna.db.crud.workspace.ensure_default_workspace",
+        new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4())),
+    ) as ensure_default:
+        pipeline = await seed_demo._get_or_create_pipeline(session, org, account, "Demo", "desc", [])
+
+    ensure_default.assert_awaited_once_with(session, org_id=org.id, created_by=account.id)
+    assert pipeline is existing
