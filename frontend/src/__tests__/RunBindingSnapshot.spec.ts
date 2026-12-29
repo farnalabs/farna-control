@@ -114,6 +114,13 @@ describe('RunBindingSnapshot', () => {
     expect(identity.find('[data-testid="run-binding-snapshot-minted-at"]').text()).toContain('2026-12-21T10:00:00+00:00')
   })
 
+  it('separates the snapshot identity label from its digest with a single space', () => {
+    const wrapper = mountSnapshot()
+
+    const digest = wrapper.find('[data-testid="run-binding-snapshot-digest"]')
+    expect(digest.text()).toContain('Snapshot identity: sha256:')
+  })
+
   it('renders the snapshot identity and slot model identity provenance without collapsing classes', () => {
     const wrapper = mountSnapshot()
 
