@@ -490,7 +490,7 @@ async function executeCopy() {
 
     const { data } = await api.POST('/api/v1/pipelines/{pipeline_id}/clone', {
       params: { path: { pipeline_id: selectedPipeline.value.id } },
-      body: { name: displayName.value || undefined, workspace_id: workspaceId },
+      body: { name: displayName.value, workspace_id: workspaceId },
     })
     if (!data) throw new Error(t('views.CopyPipelineWizard.failed_to_copy_pipeline'))
     result.value = data
