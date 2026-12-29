@@ -822,8 +822,6 @@ class PipelineCreate(TeamVisibilityMixin):
     description: str | None = Field(None, max_length=2000)
     visibility: str = Field(default="org", pattern=r"^(org|team)$")
     owner_team_id: uuid.UUID | None = None
-    # FAR-3678 (ADR 077 §10): explicit workspace_id is required on REST/MCP
-    # create; the route rejects an omitted value with workspace_required.
     workspace_id: uuid.UUID | None = Field(None, description="Workspace this pipeline belongs to (required).")
     max_concurrent_runs: int = Field(default=5, ge=1)
     lock_wait_timeout_seconds: int = Field(default=300, ge=30, le=3600)

@@ -133,14 +133,6 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(2000))
     folder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("pipeline_folders.id", ondelete=_ONDELETE_SET_NULL), index=True)
-    # ADR 077 §4.2 / FAR-3678: the workspace container this pipeline belongs
-    # to. Expand-only staging: the migration adds the column nullable, backfills
-    # every row to the organisation's Default workspace and enforces non-null
-    # with a DB CHECK (ck_pipelines_workspace_id_required) so the previous
-    # release can still insert while the contract release adds NOT NULL. Every
-    # writer (REST create, MCP create, clone, CLI apply, library install,
-    # onboarding, templates, import, demo seed) stamps a workspace in the same
-    # transaction; an explicit workspace_id is required on REST and MCP.
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
     # FAR-1161: accountability owners — DISTINCT from owner_team_id (the

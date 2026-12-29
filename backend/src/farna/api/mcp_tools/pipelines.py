@@ -2878,7 +2878,7 @@ async def resource_pipelines() -> str:
     org_id = _ctx_org_id_val()
     async with _session(org_id) as s:
         result = await list_pipelines(s, page=1, page_size=50, team_id=_ctx_team_id_val(), organisation_id=org_id)
-    lines = [f"- {p.name} (id={p.id}, visibility={p.visibility})" for p in result.items]
+    lines = [f"- {p.name} (id={p.id}, visibility={p.visibility}, workspace_id={p.workspace_id})" for p in result.items]
     return f"Pipelines ({result.total} total):\n" + "\n".join(lines)
 
 
@@ -2923,6 +2923,7 @@ async def resource_pipeline_detail(pipeline_id: str) -> str:
         f"Description: {pipeline.description or '(none)'}",
         f"Status: {'active' if pipeline.graph_nodes_json else 'inactive'}",
         f"Visibility: {pipeline.visibility}",
+        f"Workspace: {pipeline.workspace_id}",
         f"Business owner: {_owner_id_str(getattr(pipeline, 'business_owner_id', None)) or '(none)'}",
         f"Reliability owner: {_owner_id_str(getattr(pipeline, 'reliability_owner_id', None)) or '(none)'}",
         f"Created: {pipeline.created_at.isoformat()}",

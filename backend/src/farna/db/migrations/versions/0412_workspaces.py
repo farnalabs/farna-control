@@ -165,7 +165,7 @@ def _backfill_pipelines(bind: sa.Connection) -> int:
         if not rows:
             return total
         total += len(rows)
-        after_id = str(rows[-1][0])
+        after_id = str(max(str(row[0]) for row in rows))
 
 
 def _create_workspaces_table() -> None:

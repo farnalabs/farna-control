@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -320,3 +321,120 @@ async def test_pipeline_create_requires_explicit_workspace_and_list_filters(clie
     clone_missing = await client.post(f"/api/v1/pipelines/{created.json()['id']}/clone", json={"name": "Copy"})
     assert clone_missing.status_code == 422
     assert clone_missing.json()["code"] == "workspace_required"
+
+
+@pytest.mark.asyncio
+async def test_workspace_validation_rejects_explicit_nulls_and_blank_names(client: AsyncClient) -> None:
+    create_null_name = await client.post("/api/v1/workspaces", json={"name": None})
+    assert create_null_name.status_code == 422
+
+    create_numeric_name = await client.post("/api/v1/workspaces", json={"name": 123})
+    assert create_numeric_name.status_code == 422
+
+    blank = await client.post("/api/v1/workspaces", json={"name": "   "})
+    assert blank.status_code == 422
+
+    created = await client.post("/api/v1/workspaces", json={"name": "  Trimmed  "})
+    assert created.status_code == 201
+    assert created.json()["name"] == "Trimmed"
+    ws_id = created.json()["id"]
+
+    null_name = await client.patch(f"/api/v1/workspaces/{ws_id}", json={"name": None})
+    assert null_name.status_code == 422
+
+    null_visibility = await client.patch(f"/api/v1/workspaces/{ws_id}", json={"visibility": None})
+    assert null_visibility.status_code == 422
+
+    blank_name = await client.patch(f"/api/v1/workspaces/{ws_id}", json={"name": "   "})
+    assert blank_name.status_code == 422
+
+    numeric_name = await client.patch(f"/api/v1/workspaces/{ws_id}", json={"name": 123})
+    assert numeric_name.status_code == 422
+
+    cleared_description = await client.patch(f"/api/v1/workspaces/{ws_id}", json={"description": None})
+    assert cleared_description.status_code == 200
+    assert cleared_description.json()["description"] is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_update_denials_conflicts_and_owner_validation(client: AsyncClient) -> None:
+    with (
+        patch("farna.api.routes.workspaces.append_audit_event", new=AsyncMock()),
+        patch("farna.api.routes.workspaces.append_audit_event_isolated", new=AsyncMock()) as audit,
+    ):
+        first = await client.post("/api/v1/workspaces", json={"name": "First"})
+        second = await client.post("/api/v1/workspaces", json={"name": "Second"})
+        assert first.status_code == 201
+        assert second.status_code == 201
+        first_id = first.json()["id"]
+
+        team_private = await client.patch(f"/api/v1/workspaces/{first_id}", json={"visibility": "team"})
+        assert team_private.status_code == 422
+        assert team_private.json()["code"] == "team_private_workspace_unavailable"
+        assert audit.await_count >= 1
+
+        missing = await client.patch(f"/api/v1/workspaces/{uuid.uuid4()}", json={"name": "Missing"})
+        assert missing.status_code == 404
+
+        conflict = await client.patch(f"/api/v1/workspaces/{first_id}", json={"name": " second "})
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "workspace_name_conflict"
+
+        invalid_owner = await client.patch(f"/api/v1/workspaces/{first_id}", json={"owner_team_id": str(uuid.uuid4())})
+        assert invalid_owner.status_code == 404
+
+        valid_owner = await client.patch(f"/api/v1/workspaces/{first_id}", json={"owner_team_id": str(_TEAM_ID)})
+        assert valid_owner.status_code == 200, valid_owner.text
+        assert valid_owner.json()["owner_team_id"] == str(_TEAM_ID)
+
+
+@pytest.mark.asyncio
+async def test_workspace_integrity_errors_map_to_conflicts(client: AsyncClient) -> None:
+    with patch("farna.api.routes.workspaces.append_audit_event", new=AsyncMock()), patch("farna.api.routes.workspaces.append_audit_event_isolated", new=AsyncMock()):
+        with patch(
+            "farna.api.routes.workspaces.create_workspace",
+            new=AsyncMock(side_effect=IntegrityError("insert", {}, Exception("uq_workspaces_org_name"))),
+        ):
+            name_race = await client.post("/api/v1/workspaces", json={"name": "Race"})
+        assert name_race.status_code == 409
+        assert name_race.json()["code"] == "workspace_name_conflict"
+
+        with patch(
+            "farna.api.routes.workspaces.create_workspace",
+            new=AsyncMock(side_effect=IntegrityError("insert", {}, Exception("other_constraint"))),
+        ):
+            other_create = await client.post("/api/v1/workspaces", json={"name": "Other"})
+        assert other_create.status_code == 409
+
+        created = await client.post("/api/v1/workspaces", json={"name": "Target"})
+        assert created.status_code == 201
+        ws_id = created.json()["id"]
+
+        with patch(
+            "farna.api.routes.workspaces.update_workspace_loaded",
+            new=AsyncMock(side_effect=IntegrityError("update", {}, Exception("uq_workspaces_org_name"))),
+        ):
+            name_update = await client.patch(f"/api/v1/workspaces/{ws_id}", json={"name": "Renamed"})
+        assert name_update.status_code == 409
+        assert name_update.json()["code"] == "workspace_name_conflict"
+
+        with patch(
+            "farna.api.routes.workspaces.update_workspace_loaded",
+            new=AsyncMock(side_effect=IntegrityError("update", {}, Exception("other_constraint"))),
+        ):
+            other_update = await client.patch(f"/api/v1/workspaces/{ws_id}", json={"name": "Renamed 2"})
+        assert other_update.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_workspace_get_forbidden_and_delete_missing(client: AsyncClient) -> None:
+    created = await client.post("/api/v1/workspaces", json={"name": "Forbidden"})
+    assert created.status_code == 201
+    ws_id = created.json()["id"]
+    with patch("farna.api.routes.workspaces.workspace_is_open", new=AsyncMock(return_value=False)):
+        forbidden = await client.get(f"/api/v1/workspaces/{ws_id}")
+    assert forbidden.status_code == 403
+    assert forbidden.json()["code"] == "workspace_access_denied"
+
+    missing_delete = await client.delete(f"/api/v1/workspaces/{uuid.uuid4()}")
+    assert missing_delete.status_code == 404

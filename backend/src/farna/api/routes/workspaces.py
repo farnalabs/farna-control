@@ -66,6 +66,8 @@ class WorkspaceCreate(BaseModel):
     @field_validator("name", mode="before")
     @classmethod
     def _strip_name(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Workspace name must not be null")
         if isinstance(value, str):
             stripped = value.strip()
             if not stripped:
@@ -83,11 +85,20 @@ class WorkspaceUpdate(BaseModel):
     @field_validator("name", mode="before")
     @classmethod
     def _strip_name(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Workspace name must not be null")
         if isinstance(value, str):
             stripped = value.strip()
             if not stripped:
                 raise ValueError("Workspace name must not be empty or whitespace-only")
             return stripped
+        return value
+
+    @field_validator("visibility", mode="before")
+    @classmethod
+    def _reject_null_visibility(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("Workspace visibility must not be null")
         return value
 
 
@@ -229,8 +240,7 @@ async def create_workspace_endpoint(
             status_code=status.HTTP_409_CONFLICT,
             detail={"error": _CODE_NAME_CONFLICT, "detail": _MSG_NAME_CONFLICT},
         )
-    if workspace is None:  # pragma: no cover - the conflict branches raise above
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Workspace creation returned no row")
+    assert workspace is not None
     return WorkspaceResponse.model_validate(workspace)
 
 
@@ -337,8 +347,7 @@ async def update_workspace_endpoint(
             status_code=status.HTTP_409_CONFLICT,
             detail={"error": _CODE_NAME_CONFLICT, "detail": _MSG_NAME_CONFLICT},
         )
-    if workspace is None:  # pragma: no cover - the conflict branches raise above
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_WORKSPACE_NOT_FOUND)
+    assert workspace is not None
     return WorkspaceResponse.model_validate(workspace)
 
 

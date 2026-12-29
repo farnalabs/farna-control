@@ -1246,6 +1246,7 @@ def test_widened_arms_are_recorded_order_independently(predicate: str, expected_
 # zero rows instead of the ``DBAPIError`` the 0351 predicate raised.
 _BEHAVIOURAL_TABLES: tuple[str, ...] = (
     "pipelines",
+    "workspaces",
     "runs",
     "connector_instances",
     "model_backends",
@@ -1254,7 +1255,7 @@ _BEHAVIOURAL_TABLES: tuple[str, ...] = (
     "policy_decisions",
     "ticket_to_pr_deliveries",
 )
-_TEAM_SCOPED_TABLES: frozenset[str] = frozenset({"pipelines", "connector_instances", "model_backends", "system_maps"})
+_TEAM_SCOPED_TABLES: frozenset[str] = frozenset({"pipelines", "workspaces", "connector_instances", "model_backends", "system_maps"})
 _ORG_SCOPED_TABLES: frozenset[str] = frozenset({"runs", "onboarding_progress", "policy_decisions", "ticket_to_pr_deliveries"})
 
 # Rows seeded per behavioural table. Every table except ``onboarding_progress``
@@ -1265,6 +1266,7 @@ _ORG_SCOPED_TABLES: frozenset[str] = frozenset({"runs", "onboarding_progress", "
 # from this map rather than from a hard-coded alias list.
 _BEHAVIOURAL_ROW_ALIASES: dict[str, tuple[str, ...]] = {
     "pipelines": ("a1", "a2", "b1", "b2"),
+    "workspaces": ("a1", "a2", "b1", "b2"),
     "runs": ("a1", "a2", "b1", "b2"),
     "connector_instances": ("a1", "a2", "b1", "b2"),
     "model_backends": ("a1", "a2", "b1", "b2"),
@@ -1276,6 +1278,7 @@ _BEHAVIOURAL_ROW_ALIASES: dict[str, tuple[str, ...]] = {
 
 _ROW_SELECTS: dict[str, str] = {
     "pipelines": "SELECT id::text FROM pipelines WHERE id = ANY(:ids)",
+    "workspaces": "SELECT id::text FROM workspaces WHERE id = ANY(:ids)",
     "runs": "SELECT id::text FROM runs WHERE id = ANY(:ids)",
     "connector_instances": "SELECT id::text FROM connector_instances WHERE id = ANY(:ids)",
     "model_backends": "SELECT id::text FROM model_backends WHERE id = ANY(:ids)",
@@ -1290,7 +1293,7 @@ _ACCOUNT_INSERT = "INSERT INTO accounts (id, email, display_name, auth_provider,
 _ORG_MEMBERSHIP_INSERT = "INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:id, :aid, :oid, 'operator')"
 _TEAM_INSERT = "INSERT INTO teams (id, organisation_id, name, account_id, notification_endpoints, settings) VALUES (:id, :oid, :name, :aid, '[]'::jsonb, '{}'::jsonb)"
 _TEAM_MEMBERSHIP_INSERT = "INSERT INTO team_memberships (id, organisation_id, team_id, account_id, role) VALUES (:id, :oid, :tid, :aid, 'operator')"
-_WORKSPACE_INSERT = "INSERT INTO workspaces (id, organisation_id, name, visibility) VALUES (:id, :oid, :name, 'org')"
+_WORKSPACE_INSERT = "INSERT INTO workspaces (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, :name, :visibility, :owner_team_id)"
 _PIPELINE_INSERT = "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, owner_team_id, workspace_id) VALUES (:id, :oid, :name, :aid, 'team', :tid, :wid)"
 _SNAPSHOT_INSERT = (
     "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
@@ -1331,6 +1334,8 @@ class TenantSeed:
     team_a2: uuid.UUID
     team_b1: uuid.UUID
     team_b2: uuid.UUID
+    workspace_a: uuid.UUID
+    workspace_b: uuid.UUID
     rows: dict[str, dict[str, uuid.UUID]]  # table -> {"a1","a2","b1","b2"}
 
     def ids(self, table: str) -> list[uuid.UUID]:
@@ -1348,7 +1353,13 @@ async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
             await conn.execute(text(_ORGANISATION_INSERT), {"id": str(ids[org_key]), "name": f"RLS Gate Org {label}", "slug": f"{slug}-{label.lower()}"})
             await conn.execute(
                 text(_WORKSPACE_INSERT),
-                {"id": str(ids["workspace_a" if org_key == "org_a" else "workspace_b"]), "oid": str(ids[org_key]), "name": "Default"},
+                {
+                    "id": str(ids["workspace_a" if org_key == "org_a" else "workspace_b"]),
+                    "oid": str(ids[org_key]),
+                    "name": "Default",
+                    "visibility": "org",
+                    "owner_team_id": None,
+                },
             )
         for account_key, org_key in (("account_a1", "org_a"), ("account_a2", "org_a"), ("account_b1", "org_b"), ("account_b2", "org_b")):
             await conn.execute(text(_ACCOUNT_INSERT), {"id": str(ids[account_key]), "email": f"{slug}-{account_key}@example.com", "name": f"{slug}-{account_key}"})
@@ -1368,6 +1379,16 @@ async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
             org_id = str(ids[org_key])
             team_id = str(ids[team_key])
             account_id = str(ids[owner_key])
+            await conn.execute(
+                text(_WORKSPACE_INSERT),
+                {
+                    "id": str(rows["workspaces"][alias]),
+                    "oid": org_id,
+                    "name": f"{slug}-workspace-{alias}",
+                    "visibility": "team",
+                    "owner_team_id": team_id,
+                },
+            )
             await conn.execute(
                 text(_PIPELINE_INSERT),
                 {
@@ -1429,6 +1450,8 @@ async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
         team_a2=ids["team_a2"],
         team_b1=ids["team_b1"],
         team_b2=ids["team_b2"],
+        workspace_a=ids["workspace_a"],
+        workspace_b=ids["workspace_b"],
         rows=rows,
     )
 
@@ -1443,6 +1466,7 @@ async def _cleanup_tenant_world(db_engine: AsyncEngine, seed: TenantSeed) -> Non
             "DELETE FROM runs WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM pipeline_snapshots WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM pipelines WHERE organisation_id = ANY(:orgs)",
+            "DELETE FROM workspaces WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM connector_instances WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM model_backends WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM system_maps WHERE organisation_id = ANY(:orgs)",
@@ -1617,6 +1641,69 @@ async def test_org_scoped_positive_control(
     b_ids = _org_row_ids(rls_tenant_seed, table, "b")
     assert visible == a_ids, f"{table}: expected exactly org A's rows in an org-A context, got {sorted(visible)}"
     assert not (visible & b_ids), f"{table}: cross-org leak inside a member context"
+
+
+async def test_workspace_rls_org_visible_cross_org_and_team_arms(
+    db_engine: AsyncEngine,
+    non_superuser_role: str,
+    rls_tenant_seed: TenantSeed,
+) -> None:
+    """Prove every workspace arm: org-visible, cross-org, member, admin and execution context."""
+    seed = rls_tenant_seed
+    ids = [
+        seed.workspace_a,
+        seed.workspace_b,
+        seed.rows["workspaces"]["a1"],
+        seed.rows["workspaces"]["a2"],
+        seed.rows["workspaces"]["b1"],
+        seed.rows["workspaces"]["b2"],
+    ]
+    visible_ids = [str(value) for value in ids]
+
+    org_visible = await _visible_row_ids(
+        db_engine,
+        non_superuser_role,
+        "workspaces",
+        ids,
+        RlsContext(label="org-a-member", org=seed.org_a, user_id=seed.account_a2, org_role="operator"),
+    )
+    assert str(seed.workspace_a) in org_visible
+    assert str(seed.rows["workspaces"]["a2"]) in org_visible
+    assert str(seed.rows["workspaces"]["a1"]) not in org_visible
+    assert str(seed.workspace_b) not in org_visible
+    assert not (org_visible & {str(seed.rows["workspaces"]["b1"]), str(seed.rows["workspaces"]["b2"])})
+
+    admin_visible = await _visible_row_ids(
+        db_engine,
+        non_superuser_role,
+        "workspaces",
+        ids,
+        RlsContext(label="org-a-admin", org=seed.org_a, user_id=seed.account_a2, org_role="admin"),
+    )
+    assert {str(seed.workspace_a), str(seed.rows["workspaces"]["a1"]), str(seed.rows["workspaces"]["a2"])} <= admin_visible
+    assert str(seed.workspace_b) not in admin_visible
+
+    execution_visible = await _visible_row_ids(
+        db_engine,
+        non_superuser_role,
+        "workspaces",
+        ids,
+        RlsContext(label="org-a-execution", org=seed.org_a, execution_context=True),
+    )
+    assert {str(seed.workspace_a), str(seed.rows["workspaces"]["a1"]), str(seed.rows["workspaces"]["a2"])} <= execution_visible
+    assert str(seed.workspace_b) not in execution_visible
+
+    cross_org = await _visible_row_ids(
+        db_engine,
+        non_superuser_role,
+        "workspaces",
+        ids,
+        RlsContext(label="org-b", org=seed.org_b, user_id=seed.account_b2, org_role="operator"),
+    )
+    assert str(seed.workspace_b) in cross_org
+    assert str(seed.rows["workspaces"]["b2"]) in cross_org
+    assert not (cross_org & {str(seed.workspace_a), str(seed.rows["workspaces"]["a1"]), str(seed.rows["workspaces"]["a2"])})
+    assert set(visible_ids) >= cross_org
 
 
 async def test_legacy_predicate_raises_on_an_unset_org_context(

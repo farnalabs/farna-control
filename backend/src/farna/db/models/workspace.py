@@ -27,8 +27,6 @@ class Workspace(SoftDeleteMixin, OrgScoped):  # SoftDeleteMixin FIRST (house pat
             "visibility = 'org' OR owner_team_id IS NOT NULL",
             name="ck_workspaces_team_owner",
         ),
-        # Case-insensitive uniqueness per organisation among live rows. The
-        # partial predicate lets a soft-deleted workspace release its name.
         Index(
             "uq_workspaces_org_name",
             "organisation_id",

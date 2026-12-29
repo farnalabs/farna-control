@@ -134,6 +134,7 @@ _FORCE_RLS_TABLES: tuple[str, ...] = (
     "webhook_payloads",
     "environment_profiles",
     "cost_components",
+    "workspaces",
 )
 
 

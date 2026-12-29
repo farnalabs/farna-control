@@ -83,11 +83,7 @@ async def ensure_default_workspace(
         created_by=created_by,
     )
     try:
-        if isinstance(session, AsyncSession):
-            async with session.begin_nested():
-                session.add(workspace)
-                await session.flush()
-        else:  # lightweight mock sessions in unit tests expose no savepoint
+        async with session.begin_nested():
             session.add(workspace)
             await session.flush()
     except IntegrityError:
@@ -170,7 +166,7 @@ async def list_workspaces(
     page: int = 1,
     page_size: int = 20,
 ) -> PageResult[Workspace]:
-    """List live workspaces open to the caller (newest names first)."""
+    """List live workspaces open to the caller (alphabetical by name)."""
     base = select(Workspace).where(Workspace.organisation_id == org_id, Workspace.deleted_at.is_(None))
     count_base = select(func.count()).select_from(Workspace).where(Workspace.organisation_id == org_id, Workspace.deleted_at.is_(None))
     if org_role != "admin":
@@ -229,8 +225,6 @@ async def update_workspace_loaded(session: AsyncSession, workspace: Workspace, u
     """Apply validated updates to a workspace already resolved under RLS."""
     apply_updates(workspace, updates)
     await session.flush()
-    # ``updated_at`` is an onupdate server-side timestamp; flush expires the
-    # attribute, so reload it here while the async session is still live.
     await session.refresh(workspace)
     return workspace
 
