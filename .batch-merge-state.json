@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "12d19a2bdd8e2e5b86fcd6c6183010ece19d79a8",
+  "batch_head_sha": "cb844365101103571e60b7b2dafa08d474be3b0a",
   "batch_id": "1798560572-2bf31cc1",
   "branch": "batch/1798560572-2bf31cc1",
   "checkpointed_at": "2026-12-29T16:09:45Z",
@@ -10,7 +10,7 @@
   "continuation_run_id": "d45b4620-de5f-4b54-8461-4b1cfd0ab801",
   "created_at": "2026-12-29T16:09:33Z",
   "deterministic_repair": {
-    "at": "2026-12-29T18:17:44Z",
+    "at": "2026-12-29T18:24:59Z",
     "attempt": 1,
     "attempted_transforms": [],
     "changed_paths": [],
@@ -445,31 +445,60 @@
       "group_total": 2,
       "partial": false,
       "sha": "12d19a2bdd8e2e5b86fcd6c6183010ece19d79a8"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend non-unit suites",
+      "group_total": 4,
+      "partial": false,
+      "sha": "cb844365101103571e60b7b2dafa08d474be3b0a"
     }
   ],
-  "repair_commit": "12d19a2bdd8e2e5b86fcd6c6183010ece19d79a8",
-  "repair_retries": {
-    "52580198993::job:Validation: backend non-unit suites": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ures:\\n\\n- `backend/src/farna/api/routes/admin_scim_clients.py:170`: threaded `set_rls_credential_scope_for_principal(session, principal)` into `list_clients`'s org-only transaction (fixes `test_any_credential_org_only_transactions_set_the_credential_scope`).\\n- `docs/product-map/build/runs.md:584`: renumbered the duplicate FAR-3683 behaviour id from `runs-35` to `runs-36` (FAR-1397 keeps `runs-35`), then regenerated `backend/tests/architecture/behaviour_bindings_baseline.json` and `docs/product-map/unbound-behaviours.md`, restoring the `library-collections-04/06` fingerprints from base.\\n\\nVerified `git diff --check`, `py_compile`, and behaviour-id uniqueness/drift checks; ruff is unavailable in this environment. Changes left uncommitted in the working tree.\",\"time\":{\"start\":1798568587136,\"end\":1798568588039}}}\n{\"type\":\"step_finish\",\"timestamp\":1798568588101,\"sessionID\":\"ses_d3cf79408ffeQ2p07hurP3mQC3\",\"part\":{\"id\":\"prt_2c30ab30a001b3g5CdLi3bz86l\",\"reason\":\"stop\",\"messageID\":\"msg_2c30a90410019N9T51KFPQUhUm\",\"sessionID\":\"ses_d3cf79408ffeQ2p07hurP3mQC3\",\"type\":\"step-finish\",\"tokens\":{\"total\":87501,\"input\":464,\"output\":219,\"reasoning\":802,\"cache\":{\"write\":0,\"read\":86016}},\"cost\":0}}\n"
+  "repair_commit": "cb844365101103571e60b7b2dafa08d474be3b0a",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
       },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
-      "group_key": "job:Validation: backend non-unit suites",
-      "last_failure_at": "2026-12-29T18:23:08Z",
-      "last_reason": "repair_failed_forbidden_paths",
-      "run_id": 52580198993,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
+      {
+        "jobs": [
+          "Validation: backend unit (shard 1/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 1/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend e2e slices"
+        ],
+        "key": "job:Validation: frontend e2e slices",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 2/4"
+        ],
+        "key": "job:Validation: integration shard 2/4",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend non-unit suites"
+    ],
+    "run_id": 52580198993
   },
   "run_id": 52580198993,
-  "updated_at": "2026-12-29T18:23:10Z",
+  "updated_at": "2026-12-29T18:32:27Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4962,
   "version": 1
