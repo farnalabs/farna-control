@@ -45,14 +45,7 @@ class FilesystemConnector(ConnectorBase):
         return ConnectorType.FILESYSTEM
 
     def _safe_path(self, relative: str) -> Path:
-        """Resolve relative path within base_path; raise on traversal or network paths.
-
-        A path whose first two characters are both separators (any mix of ``/``
-        and ``\\``) is a UNC, extended-length or device path on Windows (for
-        example ``//server/share``, ``\\\\server\\share`` or
-        ``//?/UNC/server/share``). Refuse it before constructing or resolving
-        the candidate: resolving a network path can contact the remote server.
-        """
+        """Resolve relative path within base_path; raise on traversal attempt."""
         if len(relative) >= 2 and relative[0] in "/\\" and relative[1] in "/\\":
             raise PathTraversalError(relative, self._base_path)
         candidate = (self._base_path / relative).resolve()
