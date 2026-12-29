@@ -307,8 +307,17 @@ async def _trigger_pipeline_impl(
         raise RuntimeError("_trigger_pipeline_impl: validate returned no error and no pipeline id")
     payload = input_payload or {}
 
-    async with _session(org_id) as s:
-        run_id, thread_id, run_err = await _create_manual_run(s, org_id, pid, pipeline_id, payload, work_item_refs)
+    try:
+        async with _session(org_id) as s:
+            run_id, thread_id, run_err = await _create_manual_run(s, org_id, pid, pipeline_id, payload, work_item_refs)
+    except WorkItemRefsCapExceededError as exc:
+        _log.info("trigger_pipeline work_item_refs_cap_exceeded pipeline=%s limit=%s submitted=%s", pipeline_id, exc.limit, exc.submitted)
+        return {
+            "error": "work_item_refs_cap_exceeded",
+            "detail": f"Too many work_item_refs: supplied {exc.submitted}, the cap is {exc.limit}",
+            "limit": exc.limit,
+            "submitted": exc.submitted,
+        }
     if run_err:
         return run_err
     if run_id is None:
@@ -358,14 +367,6 @@ async def trigger_pipeline(
         return {
             "error": "work_item_refs_required",
             "detail": "This pipeline requires work_item_refs but none were supplied",
-        }
-    except WorkItemRefsCapExceededError as exc:
-        _log.info("trigger_pipeline work_item_refs_cap_exceeded pipeline=%s limit=%s submitted=%s", pipeline_id, exc.limit, exc.submitted)
-        return {
-            "error": "work_item_refs_cap_exceeded",
-            "detail": f"Too many work_item_refs: supplied {exc.submitted}, the cap is {exc.limit}",
-            "limit": exc.limit,
-            "submitted": exc.submitted,
         }
     except SnapshotLockNotAvailableError:
         from farna.db.crud.pipeline_snapshot import SNAPSHOT_LOCK_ATTEMPTS

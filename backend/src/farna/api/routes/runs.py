@@ -115,7 +115,6 @@ from farna.db.crud.node_observation import observe_node
 from farna.db.crud.observability import get_otel_config
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
-    WorkItemRefsCapExceededError,
     WorkItemRefsRequiredError,
     count_active_runs_for_org,
     get_child_run_rollup,
@@ -1869,13 +1868,6 @@ def pipeline_not_runnable_http(exc: PipelineNotRunnableError) -> HTTPException:
     )
 
 
-def work_item_refs_cap_http(exc: WorkItemRefsCapExceededError) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        detail=f"Too many work_item_refs: supplied {exc.submitted}, the cap is {exc.limit}",
-    )
-
-
 def deployment_drain_http(exc: DeploymentDrainError) -> HTTPException:
     """Map a deployment-drain refusal to its own 409 response.
 
@@ -2066,10 +2058,6 @@ async def trigger_run(
             detail="This pipeline requires work_item_refs but none were supplied",
         ) from None
 
-    except WorkItemRefsCapExceededError as exc:
-        _log.info("runs.trigger_run work_item_refs_cap_exceeded limit=%s submitted=%s", exc.limit, exc.submitted)
-        raise work_item_refs_cap_http(exc) from None
-
     except SnapshotLockNotAvailableError as exc:
         _raise_snapshot_lock_unavailable(exc)
 
@@ -2195,10 +2183,6 @@ async def trigger_rerun(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="This pipeline requires work_item_refs but the source run carried none",
         ) from None
-
-    except WorkItemRefsCapExceededError as exc:
-        _log.info("runs.trigger_rerun work_item_refs_cap_exceeded limit=%s submitted=%s", exc.limit, exc.submitted)
-        raise work_item_refs_cap_http(exc) from None
 
     except StorageExhaustedError:
         raise
