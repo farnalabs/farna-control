@@ -27,7 +27,7 @@ Usage::
 The command exits 0 only when every conformance check passes and the committed
 receipt verifies. A failed command, a version mismatch, a missing toolchain or a
 tampered receipt fails closed with exit 1. The receipt never claims the governed
-ticket-to-PR run (WIZ-05) or the TypeScript workspace rules projection
+ticket-to-PR run (WIZ-05) or the TypeScript Instance rules projection
 (RULES-04); both are recorded as unavailable with their reasons.
 """
 
@@ -100,7 +100,7 @@ UNCLAIMED_FIELDS: Final[tuple[tuple[str, str], ...]] = (
     ),
     (
         "typescript_workspace_rules_projection",
-        "The TypeScript workspace rules projection fixture is a separate v1 acceptance item tracked by RULES-04; this proof cell does not execute or claim it.",
+        "The TypeScript Instance rules projection fixture is a separate v1 acceptance item tracked by RULES-04; this proof cell does not execute or claim it.",
     ),
 )
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")

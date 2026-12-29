@@ -2,7 +2,7 @@
 
 The built-in runner works inside host folders that an administrator has
 explicitly allowlisted for the organisation. A run can only see and modify the
-folder it selects (or its own ephemeral workspace when none is selected) — never
+folder it selects (or its own ephemeral run directory when none is selected) — never
 the host filesystem root or sibling folders.
 
 ## Default workspace folder
