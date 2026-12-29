@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "2f7dfc7035856abb66372382c2327909247750d5",
-  "batch_head_sha": "606629295ba17e36c3810fb33bb911e87ad72ce6",
+  "batch_head_sha": "75c364294ebcf401657a4629f741e55be8689461",
   "batch_id": "1798513832-2dfc5521",
   "branch": "batch/1798513832-2dfc5521",
   "checkpointed_at": "2026-12-29T03:10:47Z",
@@ -17,7 +17,7 @@
   ],
   "continuation_run_id": "34279c1b-e808-49b8-ac67-7ddbf966d0f7",
   "created_at": "2026-12-29T03:10:32Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-29T03:18:35Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -145,13 +145,7 @@
       ],
       "number": 4931,
       "title": "feat(FAR-794): close work-item refs gaps \u2014 admission cap, legacy reported normalisation and backfill"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "far-2917-forge-required-checks",
       "head_sha": "6ec7481101885afd4f9810d6d93b899ea59421ae",
@@ -167,8 +161,14 @@
       "title": "feat(FAR-2917): required-check publish and read for Gitea, Forgejo and GitLab"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-29T03:17:43Z",
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 52439913076,
+  "updated_at": "2026-12-29T03:19:05Z",
+  "validation_pr_number": 4933,
   "version": 1
 }
