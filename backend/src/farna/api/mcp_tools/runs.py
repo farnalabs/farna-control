@@ -104,6 +104,7 @@ from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
 
@@ -348,6 +349,18 @@ def _org_deleted_or_budget_error_response(exc: OrgDeletedError | BudgetReservati
     return _org_deleted_error_response(exc)
 
 
+def _binding_refusal_response(exc: BindingRefusedError | FloorComponentAbsentError) -> dict[str, Any]:
+    """Map an execution-binding or policy-floor refusal to its structured tool envelope."""
+    if isinstance(exc, FloorComponentAbsentError):
+        # FLOOR-04: an absent policy-floor component refuses the run before any
+        # job starts with its named failure code and one sentence; the enclosing
+        # transaction unwinds so no snapshot or run is left behind.
+        _log.warning("trigger_pipeline refused — floor component absent code=%s", exc.error_code)
+        return {"error": "floor_component_absent", "error_code": exc.error_code, "detail": exc.sentence}
+    _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
+    return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
+
+
 @mcp.tool(
     description=(
         "Fire a pipeline run and return immediately with run_id. Poll get_run_status to track progress. "
@@ -430,9 +443,8 @@ async def trigger_pipeline(
         # with the refusal — a refused trigger never leaves a dangling snapshot.
         _log.warning("trigger_pipeline refused — binding unbound slot=%s", getattr(exc, "slot", "unknown"))
         return {"error": "binding_unbound", "detail": str(exc)}
-    except BindingRefusedError as exc:
-        _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
-        return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
+    except (BindingRefusedError, FloorComponentAbsentError) as exc:
+        return _binding_refusal_response(exc)
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: mint-time per-node environment-profile validation refusal is a
         # structured validation error (never a generic tool failure). Caught at the

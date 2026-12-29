@@ -51,6 +51,7 @@ from farna.db.crud.variant_group import (
 )
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 _CODE_VARIANTS_CREATE_GROUP = "variants.create_group"
@@ -692,7 +693,7 @@ async def run_variant(
         raise pipeline_not_runnable_http(exc) from None
     except BudgetReservationExceededError as exc:
         raise budget_reservation_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except WorkItemRefsCapExceededError as exc:
         raise work_item_refs_cap_http(exc) from None
@@ -827,7 +828,7 @@ async def run_batch(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise

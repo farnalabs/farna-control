@@ -18,6 +18,7 @@ from farna.composition_root.selection import (
 )
 from farna.core.runtime_provider import RuntimeProvider
 from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import (
     BindingDecision,
     BindingRefusedError,
@@ -149,6 +150,32 @@ async def test_manual_run_maps_an_unbound_slot_at_create_run_to_409() -> None:
     assert profile_id is not None
 
 
+async def test_manual_run_maps_floor_component_absence_at_create_run_to_409() -> None:
+    pipeline_id = uuid.uuid4()
+    snapshot = SimpleNamespace(id=uuid.uuid4(), graph_json={"nodes": [], "edges": []})
+    pipeline = SimpleNamespace(id=pipeline_id, owner_team_id=None)
+    principal = SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4())
+    error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+    with (
+        patch.object(run_application_module, "get_pipeline", AsyncMock(return_value=pipeline)),
+        patch.object(run_application_module, "create_snapshot_from_live_graph", AsyncMock(return_value=snapshot)),
+        patch.object(run_application_module, "_validate_run_input_basics", AsyncMock()),
+        patch.object(run_application_module, "_enforce_trigger_rate_limit", AsyncMock(return_value=None)),
+        patch.object(run_application_module, "enforce_principal_team_scope"),
+        patch.object(run_application_module, "create_run", AsyncMock(side_effect=error)),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await run_application_module.create_manual_run(
+            AsyncMock(),
+            principal,
+            run_application_module.ManualRunCommand(pipeline_id=pipeline_id, input_payload={}),
+        )
+
+    assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+    assert exc_info.value.detail == str(error)
+    assert error.error_code in exc_info.value.detail
+
+
 async def test_rerun_maps_a_binding_refusal_at_create_run_to_409() -> None:
     decision = BindingDecision(
         port="execution_environment",
@@ -186,6 +213,35 @@ async def test_rerun_maps_a_binding_refusal_at_create_run_to_409() -> None:
     assert "test-adapter" in exc_info.value.detail
     assert "execution_environment" in exc_info.value.detail
     assert "workspace.exec" in exc_info.value.detail
+
+
+async def test_rerun_maps_floor_component_absence_at_create_run_to_409() -> None:
+    pipeline_id = uuid.uuid4()
+    snapshot = SimpleNamespace(id=uuid.uuid4(), graph_json={"nodes": [], "edges": []})
+    source_run = SimpleNamespace(
+        id=uuid.uuid4(),
+        pipeline_id=pipeline_id,
+        snapshot_id=snapshot.id,
+        status="complete",
+        input_payload={},
+    )
+    pipeline = SimpleNamespace(id=pipeline_id, owner_team_id=None)
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=snapshot)))
+    principal = SimpleNamespace(organisation_id=uuid.uuid4(), account_id=uuid.uuid4())
+    error = FloorComponentAbsentError(FloorComponent.POLICY_ENFORCEMENT_POINT)
+    with (
+        patch.object(run_application_module, "get_pipeline", AsyncMock(return_value=pipeline)),
+        patch.object(run_application_module, "_require_rerun_team_gate", AsyncMock()),
+        patch.object(run_application_module, "_validate_run_input_basics", AsyncMock()),
+        patch.object(run_application_module, "create_run", AsyncMock(side_effect=error)),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await run_application_module.create_rerun_run(session, principal, source_run)
+
+    assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+    assert exc_info.value.detail == str(error)
+    assert error.error_code in exc_info.value.detail
 
 
 async def test_manual_run_maps_environment_profile_binding_error_to_422() -> None:

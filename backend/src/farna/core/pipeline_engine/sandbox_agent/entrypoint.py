@@ -93,6 +93,7 @@ from farna.core.pipeline_engine.sandbox_mode import (
     _validate_sandbox_mode_config,
     sandbox_jinja_environment,
 )
+from farna.floor_components import require_floor_components
 from farna.util.sandbox_render import render_template
 
 _WORK_ITEM_REFS_INPUT_PROP = "work_item_refs"
@@ -1117,6 +1118,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     *,
     config: _SandboxNodeConfig,
 ) -> dict[str, Any]:
+    # FLOOR-04: policy decision point, policy enforcement point and egress
+    # mediator absence fails closed FIRST — before route resolution selects a
+    # provider or builds a hub, and before any sandbox is created — so a
+    # refused dispatch leaks no route provider/hub and no job starts.
+    require_floor_components()
+
     # FAR-220: resolve git-sourced content refs BEFORE the config is
     # destructured / dispatched (covers both the Bundled Runner early-return
     # path and the legacy E2B render path below).

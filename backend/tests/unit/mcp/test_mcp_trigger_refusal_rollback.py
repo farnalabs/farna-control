@@ -285,6 +285,31 @@ class TestTriggerRefusalRollsBackSnapshot(_Ctx):
         assert snapshots == 0
         assert pins == 0
 
+    async def test_absent_floor_component_returns_named_code_without_committing(
+        self,
+        sqlite_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from farna.floor_components import (
+            FLOOR_COMPONENT_ABSENT_SENTENCES,
+            FLOOR_COMPONENT_FAILURE_CODES,
+            FloorComponent,
+            FloorComponentAbsentError,
+        )
+
+        refusal = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+        create_run = AsyncMock(side_effect=refusal)
+        with ExitStack() as stack:
+            for patcher in _patches(sqlite_factory, create_run):
+                stack.enter_context(patcher)
+            result = await trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+
+        assert result["error"] == "floor_component_absent"
+        assert result["error_code"] == FLOOR_COMPONENT_FAILURE_CODES[FloorComponent.POLICY_DECISION_POINT]
+        assert result["detail"] == FLOOR_COMPONENT_ABSENT_SENTENCES[FloorComponent.POLICY_DECISION_POINT]
+        snapshots, pins = await _committed_row_counts(sqlite_factory)
+        assert snapshots == 0
+        assert pins == 0
+
 
 async def test_mcp_session_warns_and_still_yields_when_user_context_is_invalid(
     sqlite_factory: async_sessionmaker[AsyncSession],
