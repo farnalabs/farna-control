@@ -685,6 +685,16 @@ class TestAuthoringEscalate:
         with pytest.raises(MCPAuthorizationError, match="warn"):
             mcp_checks._assert_gate_transition_scope("warn", "bogus", None)
 
+    def test_mcp_transition_scope_rejects_unsupported_transition(self) -> None:
+        from farna.api.mcp_tools import checks as mcp_checks
+        from farna.core.mcp.scope_validator import MCPAuthorizationError
+
+        with (
+            patch.object(mcp_checks, "_assert_gate_write_scope"),
+            pytest.raises(MCPAuthorizationError, match="Unsupported"),
+        ):
+            mcp_checks._apply_gate_transition("warn", "warn", None)
+
     def test_rest_update_reason_enforces_escalate_transitions(self) -> None:
         from types import SimpleNamespace
 

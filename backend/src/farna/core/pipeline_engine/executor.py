@@ -66,6 +66,7 @@ from farna.core.check_engine import (
 from farna.core.check_engine import (
     CheckResult as EngineCheckResult,
 )
+from farna.core.check_engine.policy_gate import POLICY_GATE_ACTION_VALUES
 from farna.core.connector_hub.locking import _uuid_to_lock_keys
 from farna.core.cost_controller.finalize import (
     FinalizeMetricSink,  # noqa: F401
@@ -916,9 +917,10 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
 
         Extracted from :meth:`_resolve_governed_gate` for cognitive-complexity
         budget (S3776). The pin's ``policy_gate_id`` must still match the live
-        row, its ``action`` must be in the closed decision vocabulary, and its
-        optional ``node_id`` (when parseable) overrides the live row's node.
-        Returns the ungoverned verdict on any pin-side rejection.
+        row, its ``action`` must be in the closed policy-gate action vocabulary
+        (``warn``/``escalate``/``block``), and its optional
+        ``node_id`` (when parseable) overrides the live row's node. Returns the
+        ungoverned verdict on any pin-side rejection.
 
         ``evaluation_mode`` (1749): a pin carrying a closed-vocabulary
         ``evaluation_mode`` FREEZES the mode the run started with — a live
@@ -937,7 +939,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             return _NO_GOVERNED_GATE
 
         pin_action = pin.get("action")
-        if pin_action not in ("warn", "block"):
+        if pin_action not in POLICY_GATE_ACTION_VALUES:
             # A malformed pin action can never drive a decision row. The
             # fingerprint (§3.3) makes this unreachable for verified pins;
             # case (ii) pins are trusted as-is, so fail open to warn here.

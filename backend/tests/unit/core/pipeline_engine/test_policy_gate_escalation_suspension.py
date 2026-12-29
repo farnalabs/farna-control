@@ -282,6 +282,33 @@ class TestGateNodeEscalation:
         assert captured[0]["review_id"] == review_id
         assert state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY] is not None
 
+    @pytest.mark.asyncio
+    async def test_approved_gate_node_escalation_exemption_attached_on_condition_skip(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The approved escalation's one-shot exemption rides on the early
+        return path too (condition skip), so a gate node that skips the gate
+        still propagates the run-scoped exemption to the rest of the state."""
+        review_id = "policy_gate_escalation_node_n1_skip"
+        escalation = _escalation(review_id=review_id)
+        record = AsyncMock()
+        monkeypatch.setattr(node_hitl, "record_policy_gate_escalation_resolution", record)
+        monkeypatch.setattr(node_hitl, "interrupt", MagicMock(side_effect=AssertionError("must not interrupt")))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge", "condition": "run_gate"})
+        state: dict[str, object] = {
+            "artifacts": [],
+            "run_gate": False,
+            "_run_id": str(_RUN_ID),
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "approved", "review_id": review_id},
+        }
+
+        result = await node_fn(state)
+
+        assert result["artifacts"][0]["status"] == "condition_skipped"
+        exemptions = result[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY]
+        assert isinstance(exemptions, list)
+        assert exemptions[0]["review_id"] == review_id
+        record.assert_awaited_once()
+
 
 class TestHumanModeEscalateParity:
     @pytest.mark.asyncio
@@ -734,10 +761,16 @@ class TestGateConfigEscalationStamp:
                 escalation=escalation.to_payload(),
             )
 
-        assert mgr.create_gate.await_args.kwargs["gate_config_json"] == {POLICY_GATE_ESCALATION_CONFIG_KEY: escalation.to_payload()}
+        assert mgr.create_gate.await_args.kwargs["gate_config_json"] == {
+            "human_only": True,
+            POLICY_GATE_ESCALATION_CONFIG_KEY: escalation.to_payload(),
+        }
 
     @pytest.mark.asyncio
-    async def test_non_policy_escalation_is_not_stamped(self) -> None:
+    async def test_guardrail_escalation_stamps_human_only_without_policy_context(self) -> None:
+        """FAR-1694 D7: a fired guardrail escalation carries an explicit
+        ``human_only: True`` stamp (so the shared resolver enforces the default
+        human-only rule) and NO policy-gate escalation context."""
         executor = PipelineExecutor(MagicMock())
         mgr = MagicMock()
         mgr.create_gate = AsyncMock()
@@ -764,7 +797,149 @@ class TestGateConfigEscalationStamp:
                 escalation={"tool": "git push", "guardrail": "g"},
             )
 
-        assert mgr.create_gate.await_args.kwargs["gate_config_json"] is None
+        assert mgr.create_gate.await_args.kwargs["gate_config_json"] == {"human_only": True}
+
+    @pytest.mark.asyncio
+    async def test_guardrail_escalation_review_id_stamps_human_only_without_payload(self) -> None:
+        """Prefix detection is the reliable fallback: even if the interrupt
+        escalation dict is absent, a guardrail escalation review id still
+        receives the ``human_only: True`` stamp."""
+        executor = PipelineExecutor(MagicMock())
+        mgr = MagicMock()
+        mgr.create_gate = AsyncMock()
+        with (
+            patch.object(executor, "_create_interrupt_gate_resolve_pipeline_name", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_capture_context", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_resolve_config", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_resolve_window", AsyncMock(return_value=None)),
+        ):
+            await executor._create_interrupt_gate_row(
+                MagicMock(),
+                mgr,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                review_id="guardrail_escalation_n1_x",
+                pipeline_id=uuid.uuid4(),
+                required_team_id=None,
+                completed_node_outputs=None,
+                condition_result=None,
+                subject=None,
+                subject_parent=None,
+                subject_leaf_key=None,
+                frozen_gated_check_modes=None,
+                escalation=None,
+            )
+
+        assert mgr.create_gate.await_args.kwargs["gate_config_json"] == {"human_only": True}
+
+    @pytest.mark.asyncio
+    async def test_escalation_stamp_fills_missing_human_only_and_preserves_explicit(self) -> None:
+        """An escalation config that lacks ``human_only`` gains the default
+        True; an explicitly supplied value is preserved (only absent/None is
+        defaulted)."""
+        escalation = _escalation(stage=ESCALATION_STAGE_POST_NODE)
+        for base_config, expected_human_only in (({"label": "Esc"}, True), ({"human_only": False}, False)):
+            executor = PipelineExecutor(MagicMock())
+            mgr = MagicMock()
+            mgr.create_gate = AsyncMock()
+            with (
+                patch.object(executor, "_create_interrupt_gate_resolve_pipeline_name", AsyncMock(return_value=None)),
+                patch.object(executor, "_create_interrupt_gate_capture_context", AsyncMock(return_value=None)),
+                patch.object(executor, "_create_interrupt_gate_resolve_config", AsyncMock(return_value=base_config)),
+                patch.object(executor, "_create_interrupt_gate_resolve_window", AsyncMock(return_value=None)),
+            ):
+                await executor._create_interrupt_gate_row(
+                    MagicMock(),
+                    mgr,
+                    org_id=_ORG_ID,
+                    run_id=_RUN_ID,
+                    review_id=escalation.review_id,
+                    pipeline_id=uuid.uuid4(),
+                    required_team_id=None,
+                    completed_node_outputs=None,
+                    condition_result=None,
+                    subject=None,
+                    subject_parent=None,
+                    subject_leaf_key=None,
+                    frozen_gated_check_modes=None,
+                    escalation=escalation.to_payload(),
+                )
+
+            stamped = mgr.create_gate.await_args.kwargs["gate_config_json"]
+            assert stamped["human_only"] is expected_human_only
+            assert stamped[POLICY_GATE_ESCALATION_CONFIG_KEY] == escalation.to_payload()
+
+    @pytest.mark.asyncio
+    async def test_non_escalation_gate_config_is_left_unchanged(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        mgr = MagicMock()
+        mgr.create_gate = AsyncMock()
+        base_config = {"human_only": False, "label": "Sign-off"}
+        with (
+            patch.object(executor, "_create_interrupt_gate_resolve_pipeline_name", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_capture_context", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_resolve_config", AsyncMock(return_value=base_config)),
+            patch.object(executor, "_create_interrupt_gate_resolve_window", AsyncMock(return_value=None)),
+        ):
+            await executor._create_interrupt_gate_row(
+                MagicMock(),
+                mgr,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                review_id="hitl_review_a_b",
+                pipeline_id=uuid.uuid4(),
+                required_team_id=None,
+                completed_node_outputs=None,
+                condition_result=None,
+                subject=None,
+                subject_parent=None,
+                subject_leaf_key=None,
+                frozen_gated_check_modes=None,
+                escalation=None,
+            )
+
+        assert mgr.create_gate.await_args.kwargs["gate_config_json"] == base_config
+
+    @pytest.mark.asyncio
+    async def test_escalation_interrupt_creates_claim_row_with_human_only_stamp(self) -> None:
+        """The executor's interrupt-gate creation (``_create_interrupt_gate``
+        -> ``create_gate``) creates the escalation's claim row carrying the
+        human_only stamp, so the shared resolver/claim-exists checks find it."""
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def _factory():
+            yield MagicMock()
+
+        hitl_manager = MagicMock()
+        hitl_manager.create_gate = AsyncMock()
+        escalation = _escalation(stage=ESCALATION_STAGE_POST_NODE)
+        executor = PipelineExecutor(MagicMock())
+        executor._session_factory = _factory  # type: ignore[assignment]
+        with (
+            patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+            patch("farna.core.pipeline_engine.executor.evaluate_gate_coalescing", new=AsyncMock(return_value="fresh")),
+            patch("farna.core.pipeline_engine.executor.get_pipeline", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.executor.build_hitl_review_context", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.executor.resolve_hitl_review_config", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.executor.resolve_review_window_for_gate", new=AsyncMock(return_value=3600)),
+            patch("farna.core.pipeline_engine.executor.HITLManager", return_value=hitl_manager),
+        ):
+            await executor._create_interrupt_gate(
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                review_id=escalation.review_id,
+                pipeline_id=uuid.uuid4(),
+                required_team_id=None,
+                escalation=escalation.to_payload(),
+            )
+
+        hitl_manager.create_gate.assert_awaited_once()
+        kwargs = hitl_manager.create_gate.await_args.kwargs
+        assert kwargs["review_id"] == escalation.review_id
+        assert kwargs["gate_config_json"]["human_only"] is True
+        assert kwargs["gate_config_json"][POLICY_GATE_ESCALATION_CONFIG_KEY] == escalation.to_payload()
 
 
 # ---------------------------------------------------------------------------

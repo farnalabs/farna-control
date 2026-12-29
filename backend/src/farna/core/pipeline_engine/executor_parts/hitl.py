@@ -54,6 +54,7 @@ from farna.core.check_engine.policy_gate_escalation import (
     policy_gate_escalation_exemption,
 )
 from farna.core.pipeline_engine.policy_gate_escalation import record_policy_gate_escalation_resolution
+from farna.db.crud.hitl_review_config import is_escalation_review_id
 
 from .support import _log, _ref, _StreamContext, _StreamState
 
@@ -63,6 +64,34 @@ _POST_NODE_ESCALATION_ACTIONS = ("approved", "deliver_manual", "rejected")
 def _post_node_escalation_terminal(reason: str) -> tuple[str, str, str]:
     """The terminal ``check_failed`` outcome for a rejected/invalid post-node escalation."""
     return ("check_failed", "check.blocked", reason)
+
+
+def _stamp_escalation_gate_config(
+    gate_config: dict[str, Any] | None,
+    *,
+    review_id: str,
+    escalation: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Apply the FAR-1694 escalation stamps to a claim's fire-time config.
+
+    An escalation gate is a REAL HITL gate and obeys the same default
+    ``human_only`` policy as every other gate (the escalations D7 rule). Its review id is
+    not topology-derived, so the snapshot/live resolver returns no config and
+    the fire-time stamp is the only config the human_only resolver reads. Stamp
+    an explicit ``human_only: True`` when the config carries none (preserving
+    any explicitly supplied value). A policy-gate escalation also stamps its
+    resume context onto the claim — a post-node escalation fires outside a
+    LangGraph node (the node does not re-execute on resume); the gate-node path
+    carries the pending state stamp too.
+    """
+    if not (is_escalation_review_id(review_id) or isinstance(escalation, dict)):
+        return gate_config
+    stamped = dict(gate_config) if isinstance(gate_config, dict) else {}
+    if stamped.get("human_only") is None:
+        stamped["human_only"] = True
+    if isinstance(escalation, dict) and escalation.get("kind") == POLICY_GATE_ESCALATION_KIND:
+        stamped[POLICY_GATE_ESCALATION_CONFIG_KEY] = escalation
+    return stamped
 
 
 async def resolve_post_node_policy_gate_escalation(
@@ -467,15 +496,14 @@ class HitlMixin(_ExecutorHost):
         if frozen_gated_check_modes and isinstance(gate_config, dict):
             gate_config = {**gate_config, _ref("_GATED_CHECK_MODES_KEY"): frozen_gated_check_modes}
 
-        # FAR-1694 S5: stamp a policy-gate escalation context onto the claim
-        # so the resume path can reconstruct it. A post-node escalation fires
-        # outside a LangGraph node (the node does not re-execute on resume);
-        # the gate-node path also carries the pending state stamp. Only the
-        # policy-gate kind is stamped here — the guardrail loop escalation's
-        # context rides on the node's own pending state.
-        if isinstance(escalation, dict) and escalation.get("kind") == POLICY_GATE_ESCALATION_KIND:
-            base_config = gate_config if isinstance(gate_config, dict) else {}
-            gate_config = {**base_config, POLICY_GATE_ESCALATION_CONFIG_KEY: escalation}
+        # FAR-1694 S5/D7: an escalation gate obeys the same human_only default
+        # as every HITL gate, and a policy-gate escalation also stamps its
+        # resume context onto the claim so the resume path can reconstruct it.
+        gate_config = _stamp_escalation_gate_config(
+            gate_config,
+            review_id=review_id,
+            escalation=escalation,
+        )
 
         await mgr.create_gate(
             session,
