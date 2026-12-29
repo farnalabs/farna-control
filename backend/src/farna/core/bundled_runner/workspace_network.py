@@ -93,6 +93,10 @@ class WorkspaceNetworkReport:
     network: str
     state: WorkspaceNetworkState
     detail: str
+    #: Engine bridge gateway address (``IPAM.Config[].Gateway``) when known.
+    #: Native launcher installs bind the host-side mediator to this on-link
+    #: address on the internal job network.
+    gateway: str = ""
 
     @property
     def available(self) -> bool:
@@ -176,6 +180,26 @@ def _open_boundary(boundary: Any | None) -> tuple[Any, bool]:
 class _NetworkObservation:
     exists: bool
     internal: bool | None
+    gateway: str = ""
+
+
+def _network_gateway(info: Any) -> str:
+    """Return the first non-empty ``IPAM.Config[].Gateway`` address, if any."""
+    if not isinstance(info, Mapping):
+        return ""
+    ipam = info.get("IPAM")
+    if not isinstance(ipam, Mapping):
+        return ""
+    configs = ipam.get("Config")
+    if not isinstance(configs, list):
+        return ""
+    for config in configs:
+        if not isinstance(config, Mapping):
+            continue
+        candidate = config.get("Gateway")
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return ""
 
 
 async def _observe_network(engine: Any, network: str, *, internal: bool) -> _NetworkObservation:
@@ -192,7 +216,11 @@ async def _observe_network(engine: Any, network: str, *, internal: bool) -> _Net
     info = await inspector(network)
     if info is None:
         return _NetworkObservation(exists=False, internal=None)
-    return _NetworkObservation(exists=True, internal=bool(isinstance(info, Mapping) and info.get("Internal") is True))
+    return _NetworkObservation(
+        exists=True,
+        internal=bool(isinstance(info, Mapping) and info.get("Internal") is True),
+        gateway=_network_gateway(info),
+    )
 
 
 def _is_usable_observation(observation: _NetworkObservation, *, internal: bool) -> bool:
@@ -236,8 +264,8 @@ async def inspect_workspace_network(
     if not observation.exists:
         return WorkspaceNetworkReport(network=network, state="missing", detail=f"network '{network}' is MISSING on the Docker engine - sandbox_agent runs will fail at container create until it exists")
     if not _is_usable_observation(observation, internal=internal):
-        return WorkspaceNetworkReport(network=network, state="misconfigured", detail=_misconfigured_detail(network))
-    return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' present on the Docker engine")
+        return WorkspaceNetworkReport(network=network, state="misconfigured", detail=_misconfigured_detail(network), gateway=observation.gateway)
+    return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' present on the Docker engine", gateway=observation.gateway)
 
 
 async def ensure_workspace_network(
@@ -272,8 +300,8 @@ async def ensure_workspace_network(
             return WorkspaceNetworkReport(network=network, state="unreachable", detail=f"could not inspect the Docker engine: {type(exc).__name__}: {exc}")
         if observation.exists:
             if not _is_usable_observation(observation, internal=internal):
-                return WorkspaceNetworkReport(network=network, state="misconfigured", detail=_misconfigured_detail(network))
-            return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' already present")
+                return WorkspaceNetworkReport(network=network, state="misconfigured", detail=_misconfigured_detail(network), gateway=observation.gateway)
+            return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' already present", gateway=observation.gateway)
         try:
             if internal:
                 await engine.create_network(network, internal=True)
@@ -293,13 +321,21 @@ async def ensure_workspace_network(
                     conflict_observation = None
                 if conflict_observation is not None and conflict_observation.exists:
                     if not _is_usable_observation(conflict_observation, internal=internal):
-                        return WorkspaceNetworkReport(network=network, state="misconfigured", detail=_misconfigured_detail(network))
-                    return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' already present (created concurrently)")
+                        return WorkspaceNetworkReport(network=network, state="misconfigured", detail=_misconfigured_detail(network), gateway=conflict_observation.gateway)
+                    return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' already present (created concurrently)", gateway=conflict_observation.gateway)
             return WorkspaceNetworkReport(network=network, state="failed", detail=f"could not create network '{network}': {type(exc).__name__}: {exc}")
+        gateway = ""
+        if internal:
+            try:
+                created_observation = await _observe_network(engine, network, internal=True)
+            except Exception:
+                created_observation = None
+            if created_observation is not None and created_observation.exists:
+                gateway = created_observation.gateway
     finally:
         if owns_engine:
             await _close_quietly(engine)
-    return WorkspaceNetworkReport(network=network, state="created", detail=f"created network '{network}'")
+    return WorkspaceNetworkReport(network=network, state="created", detail=f"created network '{network}'", gateway=gateway)
 
 
 async def _close_quietly(engine: Any) -> None:

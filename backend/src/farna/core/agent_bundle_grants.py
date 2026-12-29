@@ -16,6 +16,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import socket
@@ -350,7 +351,13 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:  
     settings = get_settings()
     explicit = str(getattr(settings, "agent_bundle_control_url", "") or "").strip()
     egress = str(getattr(settings, "egress_broker_url", "") or "").strip()
-    raw = explicit or egress or str(get_public_url(settings) or "").strip()
+    provider = (provider_type or "").strip().lower()
+    docker_broker = ""
+    if provider in _DOCKER_PROVIDERS:
+        from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV
+
+        docker_broker = os.environ.get(EGRESS_BROKER_URL_DOCKER_ENV, "").strip()
+    raw = explicit or docker_broker or egress or str(get_public_url(settings) or "").strip()
     if not raw:
         raise AgentBundleGrantError("agent_bundle_control_url_missing", "FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL or FARNA_CONTROL_PUBLIC_URL is not configured")
     parsed = urlsplit(raw)
@@ -359,7 +366,6 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:  
     if parsed.username is not None or parsed.password is not None:
         raise AgentBundleGrantError("agent_bundle_control_url_invalid", "control URL must not carry credentials")
     host = parsed.hostname.lower()
-    provider = (provider_type or "").strip().lower()
     if _is_local_or_unspecified_host(host):
         if provider in _DOCKER_PROVIDERS:
             netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"

@@ -191,6 +191,17 @@ def test_quickstart_never_claims_tag_alone_moves_the_image() -> None:
             assert "TAG" not in line, f"the quickstart's start command implies TAG selects the image: {line!r}"
 
 
+def test_quickstart_executor_rollback_override_moves_both_pinned_services() -> None:
+    """The printed executor rollback override must move the mediator too."""
+    md = generate_quickstart_md("0.4.0", "v0.4.0")
+    override_line = next(line for line in md.splitlines() if "printf 'services:" in line and "egress-mediator" in line)
+
+    assert "farna-control:" in override_line
+    assert "egress-mediator:" in override_line
+    assert override_line.count("ghcr.io/farnalabs/farna-control:%s") == 2
+    assert override_line.count('"$previous"') == 2
+
+
 def test_quickstart_names_only_files_the_bundle_ships() -> None:
     """Every path a printed command uses must exist in the extracted bundle."""
     md = generate_quickstart_md("0.4.0", "v0.4.0")
@@ -487,7 +498,8 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     services = overlay["services"]
     assert _APP_SERVICE in services
     assert services[_APP_SERVICE]["environment"]["FARNA_CONTROL_DOCKER_HOST"] == "tcp://docker-socket-proxy:2375"
-    assert services[_APP_SERVICE]["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:8000"
+    assert services[_APP_SERVICE]["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"] == "http://farna-control:80"
+    assert "FARNA_CONTROL_EGRESS_BROKER_URL" not in services[_APP_SERVICE]["environment"]
 
     for absent in ("backend", "saq-runner", "saq-system", "postgres", "redis"):
         assert absent not in services, f"the overlay must not re-define the packaged '{absent}' service"
@@ -500,9 +512,10 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     mediator = services["egress-mediator"]
     assert mediator["image"] == "ghcr.io/farnalabs/farna-control:v0.4.0"
     assert mediator["restart"] == "unless-stopped"
-    assert mediator["command"] == ["python", "-m", "farna.core.egress_mediator"]
+    assert mediator["entrypoint"] == ["python", "-m", "farna.core.egress_mediator"]
+    assert "command" not in mediator
     assert "ports" not in mediator
-    assert mediator["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:8000"
+    assert mediator["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:80"
     assert mediator["environment"]["FERNET_KEY"]
     assert set(mediator["networks"]) == {"default", "farna-runner-mediated"}
 

@@ -311,6 +311,10 @@ class DoctorProbes:
     runner_workspace_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
     # READ-ONLY inspect of the internal mediated job network.
     runner_mediated_network: Callable[[], "WorkspaceNetworkReport"] | None = field(default=None)
+    # Native launcher: health of the host-side mediator bound to the internal
+    # network's bridge gateway. Called only while the launcher is running and
+    # the mediated network reported a gateway address.
+    runner_mediator_health: Callable[[str], bool] | None = field(default=None)
     # The OS-sandboxed local runner status, or None when not wired.
     local_runner_status: Callable[[], Any] | None = field(default=None)
 
@@ -1076,6 +1080,7 @@ def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorP
     if not active:
         return CheckResult("runner-network", True, "runner workspace-network probe not wired - check skipped")
     results: list[tuple[str, CheckResult]] = []
+    mediated_report: WorkspaceNetworkReport | None = None
     for label, probe in active:
         try:
             report = probe()
@@ -1088,7 +1093,29 @@ def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorP
             phrase = "workspace-network" if label == "workspace" else "mediated-network"
             results.append((label, CheckResult("runner-network", False, f"runner {phrase} probe failed: {type(exc).__name__}")))
             continue
+        if label == "mediated":
+            mediated_report = report
         results.append((label, _runner_network_result(report)))
+    if mediated_report is not None and mediated_report.state in ("present", "created") and mediated_report.gateway and probes.launcher_running() and probes.runner_mediator_health is not None:
+        gateway = mediated_report.gateway
+        try:
+            healthy = probes.runner_mediator_health(gateway)
+        except Exception:
+            _log.warning("runner_mediator_health probe failed", exc_info=True)
+            healthy = False
+        if healthy:
+            results.append(("mediator", CheckResult("runner-network", True, f"egress mediator healthy on {gateway}:3128")))
+        else:
+            results.append(
+                (
+                    "mediator",
+                    CheckResult(
+                        "runner-network",
+                        False,
+                        f"egress mediator is not healthy on {gateway}:3128 - mediated Docker jobs will fail closed",
+                    ),
+                )
+            )
     if len(results) == 1:
         return results[0][1]
     detail = "; ".join(f"{label}: {result.detail}" for label, result in results)
@@ -1136,6 +1163,32 @@ def _runner_mediated_network_probe() -> "WorkspaceNetworkReport":
     from farna.core.bundled_runner.workspace_network import inspect_mediated_network
 
     return inspect_mediated_network()
+
+
+def _runner_mediator_health_probe(gateway: str) -> bool:
+    """Probe the native host-side mediator bound to the internal bridge gateway."""
+    import http.client
+    import json
+    from ipaddress import ip_address
+
+    from farna.core.egress_mediation import MEDIATOR_HEALTH_PATH, MEDIATOR_SERVICE_NAME
+
+    try:
+        address = ip_address(gateway)
+    except ValueError:
+        return False
+    host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    connection = http.client.HTTPConnection(host, port=3128, timeout=3.0)
+    try:
+        connection.request("GET", MEDIATOR_HEALTH_PATH)
+        response = connection.getresponse()
+        status = response.status
+        body = json.loads(response.read())
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+    return status == http.client.OK and isinstance(body, dict) and body.get("service") == MEDIATOR_SERVICE_NAME and body.get("status") == "ok"
 
 
 def _provider_reachability_probe(data_dir: Path, state: Any) -> list[dict[str, Any]]:
@@ -2061,6 +2114,7 @@ def default_probes(data_dir: Path, state: Any) -> DoctorProbes:
         launcher_running=partial(_probe_launcher_running, data_dir),
         runner_workspace_network=_runner_workspace_network_probe,
         runner_mediated_network=_runner_mediated_network_probe,
+        runner_mediator_health=_runner_mediator_health_probe,
         local_runner_status=_local_runner_status_probe,
     )
 

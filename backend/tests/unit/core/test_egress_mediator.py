@@ -18,6 +18,7 @@ from farna.core import egress_mediator
 from farna.core.egress_broker import (
     EGRESS_AUDIENCE_GENERAL,
     EGRESS_AUDIENCE_MODEL,
+    EGRESS_BROKER_URL_DOCKER_ENV,
     EGRESS_BROKER_URL_ENV,
     ERROR_CODE_BROKER_UNAVAILABLE,
     ERROR_CODE_TOKEN_DENIED,
@@ -846,7 +847,53 @@ async def test_plain_http_proxy_request_is_rewritten_and_relayed(monkeypatch: py
         await _stop_server(upstream)
 
 
-async def test_broker_origin_is_allowed_outside_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_broker_origin_allows_only_the_broker_proxy_post_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = _broker()
+    token = _mint(broker, policy=_selected("allowed.test:443"))
+    resolved: list[str] = []
+    seen: list[bytes] = []
+
+    async def _resolve(url: str) -> SimpleNamespace:
+        resolved.append(url)
+        return SimpleNamespace(ips=("93.184.216.34",))
+
+    async def _answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            request_head = await reader.readuntil(b"\r\n\r\n")
+            seen.append(request_head)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            await writer.drain()
+        finally:
+            writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+
+    monkeypatch.setattr(egress_mediator, "resolve_pinned_ip", _resolve)
+    upstream, upstream_port = await _start_upstream(_answer)
+    mediator, server, port = await _start_mediator(broker)
+    connect_calls = _connect_instance_to_loopback(mediator, monkeypatch, upstream_port)
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        try:
+            request = b"POST http://broker.internal:8000/api/v1/egress/broker/run-1/proxy/OPENCODE_API_KEY/v1/chat HTTP/1.1\r\n" + f"Proxy-Authorization: {_basic_header(_RUN_ID, token)}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
+            writer.write(request)
+            await writer.drain()
+            raw = await asyncio.wait_for(reader.read(), timeout=5)
+        finally:
+            writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+        assert raw.endswith(b"ok")
+        assert not resolved
+        assert connect_calls == [(("broker.internal",), 8000)]
+        assert len(seen) == 1
+        assert seen[0].startswith(b"POST /api/v1/egress/broker/run-1/proxy/OPENCODE_API_KEY/v1/chat HTTP/1.1\r\n")
+    finally:
+        await _stop_server(server)
+        await _stop_server(upstream)
+
+
+async def test_broker_origin_allows_the_pinned_agent_bundle_get(monkeypatch: pytest.MonkeyPatch) -> None:
     broker = _broker()
     token = _mint(broker, policy=_selected("allowed.test:443"))
     resolved: list[str] = []
@@ -855,10 +902,10 @@ async def test_broker_origin_is_allowed_outside_allowlist(monkeypatch: pytest.Mo
         resolved.append(url)
         return SimpleNamespace(ips=("93.184.216.34",))
 
-    async def _echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            data = await reader.read(1024)
-            writer.write(data)
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
             await writer.drain()
         finally:
             writer.close()
@@ -866,28 +913,49 @@ async def test_broker_origin_is_allowed_outside_allowlist(monkeypatch: pytest.Mo
                 await writer.wait_closed()
 
     monkeypatch.setattr(egress_mediator, "resolve_pinned_ip", _resolve)
-    upstream, upstream_port = await _start_upstream(_echo)
+    upstream, upstream_port = await _start_upstream(_answer)
     mediator, server, port = await _start_mediator(broker)
     connect_calls = _connect_instance_to_loopback(mediator, monkeypatch, upstream_port)
     try:
-        reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        try:
-            writer.write(b"CONNECT broker.internal:8000 HTTP/1.1\r\n" + f"Proxy-Authorization: {_basic_header(_RUN_ID, token)}\r\n\r\n".encode())
-            await writer.drain()
-            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
-            assert head == b"HTTP/1.1 200 Connection established\r\n\r\n"
-            writer.write(b"broker")
-            await writer.drain()
-            assert await asyncio.wait_for(reader.readexactly(6), timeout=5) == b"broker"
-        finally:
-            writer.close()
-            with contextlib.suppress(OSError):
-                await writer.wait_closed()
+        raw = await _exchange(
+            port,
+            b"GET http://broker.internal:8000/api/v1/agent-versions/11111111-1111-1111-1111-111111111111/bundle HTTP/1.1\r\n" + f"Proxy-Authorization: {_basic_header(_RUN_ID, token)}\r\nHost: broker.internal:8000\r\n\r\n".encode(),
+        )
+        assert raw.endswith(b"ok")
         assert not resolved
         assert connect_calls == [(("broker.internal",), 8000)]
     finally:
         await _stop_server(server)
         await _stop_server(upstream)
+
+
+async def test_broker_origin_denies_tunnel_and_non_broker_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = _broker()
+    token = _mint(broker, policy=_selected("allowed.test:443"))
+    connect_calls: list[tuple[tuple[str, ...], int]] = []
+
+    async def _connect(addresses: tuple[str, ...], port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        connect_calls.append((addresses, port))
+        raise AssertionError("broker exemption must not open an upstream for a disallowed request")
+
+    mediator, server, port = await _start_mediator(broker)
+    monkeypatch.setattr(mediator, "_connect", _connect)
+    auth = _basic_header(_RUN_ID, token)
+    requests = [
+        b"CONNECT broker.internal:8000 HTTP/1.1\r\n" + f"Proxy-Authorization: {auth}\r\n\r\n".encode(),
+        b"POST http://broker.internal:8000/api/v1/admin/other HTTP/1.1\r\n" + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\nContent-Length: 0\r\n\r\n".encode(),
+        b"GET http://broker.internal:8000/api/v1/egress/broker/run-1/proxy/OPENCODE_API_KEY/v1/models HTTP/1.1\r\n" + f"Proxy-Authorization: {auth}\r\nHost: broker.internal:8000\r\n\r\n".encode(),
+    ]
+    try:
+        for request in requests:
+            raw = await _exchange(port, request)
+            status_code, headers, body = _decode_response(raw)
+            assert status_code == HTTPStatus.FORBIDDEN
+            assert headers["x-farna-error-code"] == ERROR_CODE_DESTINATION_DENIED
+            assert body["error_code"] == ERROR_CODE_DESTINATION_DENIED
+        assert not connect_calls
+    finally:
+        await _stop_server(server)
 
 
 async def test_connect_fails_over_between_addresses_and_refuses_when_all_fail(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1009,11 +1077,17 @@ async def test_run_mediator_serves_configured_host_and_port(monkeypatch: pytest.
         return "http://resolved-broker:8000"
 
     monkeypatch.delenv(EGRESS_BROKER_URL_ENV, raising=False)
+    monkeypatch.delenv(EGRESS_BROKER_URL_DOCKER_ENV, raising=False)
     monkeypatch.setattr(egress_mediator, "resolve_egress_broker_base_url", _resolve)
     with pytest.raises(asyncio.CancelledError):
         await run_mediator()
     assert captured["broker_origin"] == "http://resolved-broker:8000"
     assert resolved_providers == ["docker"]
+
+    monkeypatch.setenv(EGRESS_BROKER_URL_DOCKER_ENV, "http://docker-broker:8080")
+    with pytest.raises(asyncio.CancelledError):
+        await run_mediator()
+    assert captured["broker_origin"] == "http://docker-broker:8080"
 
 
 def test_main_configures_logging_and_suppresses_keyboard_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:

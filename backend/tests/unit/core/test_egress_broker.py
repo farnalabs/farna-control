@@ -562,6 +562,20 @@ class TestResolveBrokerBaseUrl:
         assert module.resolve_egress_broker_base_url("e2b") == "http://localhost:9000"
         assert module.resolve_egress_broker_base_url("runner_docker") == "http://localhost:9000"
 
+    def test_docker_specific_override_does_not_leak_to_other_providers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core import egress_broker as module
+
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER", "http://backend:8000")
+        monkeypatch.setattr(
+            "farna.settings.get_settings",
+            lambda: SimpleNamespace(egress_broker_url="", public_url="https://control.example.com"),
+        )
+        assert module.resolve_egress_broker_base_url("runner_docker") == "http://backend:8000"
+        assert module.resolve_egress_broker_base_url("e2b") == "https://control.example.com"
+        assert module.resolve_egress_broker_base_url("kubernetes") == "https://control.example.com"
+
     def test_docker_loopback_public_url_rewrites_to_host_gateway(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
 

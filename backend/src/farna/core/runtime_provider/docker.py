@@ -355,9 +355,11 @@ class DockerRuntimeProvider(RuntimeProvider):
     def _resolve_network_mode(self, spec: WorkspaceSpec) -> str:
         """Resolve the container network mode from the spec's egress policy.
 
-        ``none`` is opt-in per profile; the default (outbound permitted —
-        the tier's purpose) attaches the dedicated workspace bridge, never
-        the compose/backend network that hosts the Docker endpoint.
+        Mediated Docker jobs attach the internal mediated job network, while
+        an explicit unmediated or broker-less Docker job attaches the
+        dedicated workspace bridge. ``none`` is opt-in per profile; outbound
+        permitted jobs use mediation when it applies and the bridge otherwise;
+        never the compose/backend network that hosts the Docker endpoint.
 
         Defense-in-depth (FAR-1020): the network name is validated here
         even though CRUD and dispatch already validate it — a value written
@@ -543,9 +545,10 @@ class DockerRuntimeProvider(RuntimeProvider):
         ``spec.allow_root_user`` is set), read-only rootfs + tmpfs workdir/tmp
         with adequate sizing, dropped caps + no-new-privileges + explicit
         seccomp and AppArmor profiles (FAR-1037), 1.0 CPU / 1 GiB resources,
-        dedicated workspace bridge network (``none`` opt-in per profile),
-        structured labels from ``spec.workspace_metadata`` + the machine
-        deployment-identity label.
+        the internal mediated job network by default (or the dedicated
+        workspace bridge for unmediated/broker-less jobs; ``none`` opt-in per
+        profile), structured labels from ``spec.workspace_metadata`` + the
+        machine deployment-identity label.
         """
         # Fail closed before anything exists: no container is created unless the
         # mediator that carries its traffic is healthy.

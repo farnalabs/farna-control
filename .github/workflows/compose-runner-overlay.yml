@@ -134,10 +134,10 @@ jobs:
               sys.exit(f"unexpected app Docker endpoint: {endpoint!r}")
 
           pinned = [key for key, value in config.get("networks", {}).items() if value.get("name") == key]
-          if len(pinned) != 1:
-              sys.exit(f"expected one name-pinned workspace network; got {pinned!r}")
+          if set(pinned) != {"modulo-runner-workspace", "farna-runner-mediated"}:
+              sys.exit(f"expected the name-pinned workspace and mediated networks; got {pinned!r}")
 
-          print(pinned[0])
+          print("modulo-runner-workspace")
           PY
           WS_NETWORK="$(cat ws-network.txt)"
           echo "workspace network: ${WS_NETWORK}"

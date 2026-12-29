@@ -7,8 +7,12 @@ the internal mediated job network.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
 
+from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
 from farna.launcher import entry as entry_module
 
 
@@ -30,3 +34,46 @@ def test_boot_ensure_delegates_to_both_runner_network_ensures(monkeypatch: pytes
     entry_module._ensure_runner_workspace_network()
 
     assert calls == ["ensure", "ensure-mediated"]
+
+
+def test_native_boot_registers_host_mediator_on_the_bridge_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER", "")
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATOR_URL", "")
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL", "")
+    supervisor = MagicMock()
+    report = WorkspaceNetworkReport(
+        network="farna-runner-mediated",
+        state="present",
+        detail="mediated present",
+        gateway="172.29.0.1",
+    )
+
+    entry_module._add_egress_mediator_child(
+        supervisor,
+        {"FERNET_KEY": "fernet-key-value"},
+        SimpleNamespace(api_port=18000),
+        report,
+    )
+
+    spec = supervisor.add.call_args.args[0]
+    assert spec.name == "egress-mediator"
+    assert spec.argv_builder() == [entry_module.sys.executable, "-B", "-m", "farna.core.egress_mediator"]
+    env = spec.env_builder({"BASE": "kept"})
+    assert env["BASE"] == "kept"
+    assert env["FERNET_KEY"] == "fernet-key-value"
+    assert env["FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST"] == "172.29.0.1"
+    assert env["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://host.docker.internal:18000"
+    assert env["FARNA_CONTROL_EGRESS_BROKER_CONNECT_HOST"] == "127.0.0.1"
+    assert entry_module.os.environ["FARNA_CONTROL_EGRESS_MEDIATOR_URL"] == "http://172.29.0.1:3128"
+    assert entry_module.os.environ["FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"] == "http://host.docker.internal:18000"
+
+
+def test_native_boot_skips_mediator_when_network_probe_has_no_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    supervisor = MagicMock()
+    report = WorkspaceNetworkReport(network="farna-runner-mediated", state="unreachable", detail="engine down")
+
+    entry_module._add_egress_mediator_child(supervisor, {}, SimpleNamespace(api_port=18000), report)
+
+    supervisor.add.assert_not_called()

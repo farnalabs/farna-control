@@ -102,15 +102,20 @@ mediator and internal network on that engine (see
 must run it and make it reachable at `FARNA_CONTROL_EGRESS_MEDIATOR_URL`
 (default `http://egress-mediator:3128`, health at `/health`) with the same
 token-signing key as the control plane. The mediator resolves the job-facing
-broker origin the same way the Docker job side does: `FARNA_CONTROL_EGRESS_BROKER_URL`
-when set, otherwise `FARNA_CONTROL_PUBLIC_URL` with a loopback URL rewritten
-to `host.docker.internal:<port>` for Docker. The mediator must therefore be
-able to reach that job-facing origin (for a local loopback deployment, attach
-it with a `host.docker.internal` host-gateway mapping or set an explicit URL
-reachable from both); the origin is the one private destination the mediator
-permits. When the mediator is absent or unhealthy, broker-enabled Docker
-dispatch fails closed with `egress.mediator_unavailable` until the operator
-starts it or explicitly sets `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`.
+broker origin from `FARNA_CONTROL_EGRESS_BROKER_URL` first, then
+`FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`, otherwise `FARNA_CONTROL_PUBLIC_URL`
+with a loopback URL rewritten to `host.docker.internal:<port>` for Docker. The
+mediator must therefore be able to reach that job-facing origin (for a local
+loopback deployment, attach it with a `host.docker.internal` host-gateway
+mapping or set an explicit URL reachable from both). The origin is the one
+private destination the mediator permits, and the exemption is narrowed to
+plain-HTTP `POST` requests under `/api/v1/egress/broker/<run_id>/proxy/` and
+the pinned `GET /api/v1/agent-versions/<uuid>/bundle` fetch; `CONNECT` to the
+broker origin and every other path are refused, so the control-plane API is
+not exposed as an opaque tunnel. When the mediator is
+absent or unhealthy, broker-enabled Docker dispatch fails closed with
+`egress.mediator_unavailable` until the operator starts it or explicitly sets
+`FARNA_CONTROL_EGRESS_MEDIATION=unmediated`.
 Setting the mode to `unmediated` restores the previous unrestricted workspaces
 network route and is not a bounded-egress configuration. The Kubernetes tier
 (T3) remains the alternative where the customer's own NetworkPolicy, RBAC and

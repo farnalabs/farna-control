@@ -79,6 +79,7 @@ _NON_SETTINGS_ENV: dict[str, tuple[str, ...]] = {
         "src/farna/core/error_tracking/__init__.py",
     ),
     "FARNA_CONTROL_DOCKER_HOST": ("src/farna/core/runtime_provider/docker.py",),
+    "FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER": ("src/farna/core/egress_broker.py",),
 }
 
 #: The values an operator supplies in ``deploy/compose/.env`` for the compose's

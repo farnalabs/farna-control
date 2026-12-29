@@ -124,19 +124,25 @@ other host, so the VM needs its own mediator attached to
 `python -m farna.core.egress_mediator` from the same release image with the
 same `FERNET_KEY` as the control plane, no provider credential and no Docker
 socket. Make its `/health` reachable from the control plane via
-`FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`, and make its
-`FARNA_CONTROL_EGRESS_BROKER_URL` origin reachable from the VM (set an explicit
-URL both the mediator and jobs can reach; the Docker loopback rewrite to
-`host.docker.internal` is for local Docker, not a remote VM). If you publish
-the mediator port for the health probe, firewall it to the control-plane host
-only. Without mediation, set `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`
-explicitly (not a bounded-egress configuration).
+`FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`, and make its plain-HTTP
+`FARNA_CONTROL_EGRESS_BROKER_URL` origin reachable from the VM (set the global
+value on the mediator and `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER` on the
+control plane to a URL both can reach; the Docker loopback rewrite to
+`host.docker.internal` is for local Docker, not a remote VM). The broker
+exemption applies only to `POST` requests under
+`/api/v1/egress/broker/<run_id>/proxy/`; `CONNECT` to the broker origin is
+refused. If you publish the mediator port for the health probe, firewall it to
+the control-plane host only. Without mediation, set
+`FARNA_CONTROL_EGRESS_MEDIATION=unmediated` explicitly (not a bounded-egress
+configuration).
 
 A desktop/native launcher install owned by the control plane also ensures both
-networks at boot on the engine it is configured against (FAR-3050, FAR-3369),
-but do not rely on that here: the deployment described above owns no launcher
-on this host, and the filtered proxy it reaches by default denies `/networks/*`,
-so a launcher-side ensure cannot create them through that endpoint either.
+networks at boot on the engine it is configured against and starts the
+host-side mediator bound to the internal network's bridge gateway (FAR-3050,
+FAR-3369). Do not rely on that here: the deployment described above owns no
+launcher on this host, and the filtered proxy it reaches by default denies
+`/networks/*`, so a launcher-side ensure cannot create them through that
+endpoint either.
 
 ### Step 4 – TLS for the endpoint (NON-OPTIONAL for non-loopback)
 

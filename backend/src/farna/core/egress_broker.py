@@ -55,6 +55,11 @@ SEALED_EGRESS_OUTBOUND = "outbound"
 EGRESS_BROKER_TOKEN_ENV = "FARNA_CONTROL_EGRESS_BROKER_TOKEN"
 EGRESS_BROKER_AUDIENCE_ENV = "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE"
 EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
+#: Docker-provider-only broker origin. Compose/native Docker jobs need a
+#: Docker-reachable name while E2B/Kubernetes keep the provider-agnostic
+#: explicit/public URL; setting the global variable to a compose service name
+#: would leak an unresolvable hostname into those sandboxes.
+EGRESS_BROKER_URL_DOCKER_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"
 EGRESS_BROKER_PROXY_PATH_TEMPLATE = "/api/v1/egress/broker/{run_id}/proxy"
 
 #: Upper bound on the in-memory denial ledger (the authoritative record is the
@@ -853,18 +858,25 @@ def _rewrite_loopback_egress_url(resolved: str, provider: str) -> str:
 def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
     """Resolve the control-plane base URL job containers use to reach the broker.
 
-    An explicit ``FARNA_CONTROL_EGRESS_BROKER_URL`` setting wins. Otherwise the
+    For Docker providers ``FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`` is checked
+    first (a compose/native Docker-reachable origin). Otherwise an explicit
+    ``FARNA_CONTROL_EGRESS_BROKER_URL`` setting wins. If neither is set the
     public URL is used; for a local Docker workspace the loopback default is
     rewritten to ``host.docker.internal`` (the Docker provider maps that name to
     the host gateway) so the container reaches the control plane.
     """
+    provider = (provider_type or "").strip().lower()
+    docker_provider = provider in {"runner_docker", "docker", "local_docker"}
+    if docker_provider:
+        docker_explicit = os.environ.get(EGRESS_BROKER_URL_DOCKER_ENV, "").strip()
+        if docker_explicit:
+            return docker_explicit.rstrip("/")
     explicit, resolved = _explicit_or_public_egress_urls()
     if explicit:
         return resolved.rstrip("/")
     if not resolved:
         resolved = os.environ.get("FARNA_CONTROL_PUBLIC_URL", "") or "http://localhost:8000"
     resolved = resolved.rstrip("/")
-    provider = (provider_type or "").strip().lower()
     return _rewrite_loopback_egress_url(resolved, provider)
 
 

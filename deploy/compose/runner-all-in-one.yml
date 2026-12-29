@@ -44,9 +44,11 @@
 #      rename it - the environment profile's `workspace_network` expects that
 #      exact engine-side name.
 #
-# Workspaces join only the workspace network. They never join the default
-# compose network and never resolve the proxy (see
-# docs/security/bundled-runner-trust-boundary.md). The proxy stays on `default`.
+# Mediated workspaces join only the internal mediated job network and reach
+# the egress mediator; unmediated workspaces join only the workspace bridge.
+# Neither joins the default compose network or resolves the proxy directly
+# (see docs/security/bundled-runner-trust-boundary.md). The proxy stays on
+# `default`.
 #
 # CI guard scope: no `privileged: true`, no host network/pid/ipc, no
 # `cap_add`, and the proxy publishes no host ports - asserted by
@@ -92,7 +94,9 @@ services:
   farna-control:
     environment:
       FARNA_CONTROL_DOCKER_HOST: tcp://docker-socket-proxy:2375
-      FARNA_CONTROL_EGRESS_BROKER_URL: http://farna-control:8000
+      # Docker-provider only: E2B/Kubernetes job envs must keep resolving the
+      # public control-plane URL, not a compose-internal service name.
+      FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER: http://farna-control:80
     # Start the endpoint before the app. `service_started` only orders startup;
     # the proxy has no healthcheck of its own and is ready immediately.
     depends_on:
@@ -106,12 +110,17 @@ services:
     # the SAME release image as the all-in-one app (the packaging step pins the
     # tag on both services). No database, Docker socket or provider credential.
     image: ghcr.io/farnalabs/farna-control:${TAG:?TAG is required - set the Farna Control version you intend to run}
-    command: ["python", "-m", "farna.core.egress_mediator"]
+    # The release image entrypoint is the all-in-one supervisord bootstrap;
+    # override it so this container runs only the mediator process.
+    entrypoint: ["python", "-m", "farna.core.egress_mediator"]
     restart: unless-stopped
     environment:
       FERNET_KEY: ${FERNET_KEY:?FERNET_KEY is required - see .env.prod.example for how to generate a valid Fernet key}
       FERNET_KEY_OLD: ${FERNET_KEY_OLD:-}
-      FARNA_CONTROL_EGRESS_BROKER_URL: http://farna-control:8000
+      # The mediator is the only component that needs the Docker-reachable
+      # broker origin; all-in-one nginx listens on port 80, not uvicorn's
+      # loopback port 8000.
+      FARNA_CONTROL_EGRESS_BROKER_URL: http://farna-control:80
     networks:
       - default
       - farna-runner-mediated

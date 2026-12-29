@@ -24,10 +24,10 @@ from farna.launcher.state import LauncherState
 from tests.unit.launcher.test_launcher_shared import all_pass_probes
 
 
-def _report(state: str, detail: str = "detail text") -> Any:
+def _report(state: str, detail: str = "detail text", gateway: str = "") -> Any:
     from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
 
-    return WorkspaceNetworkReport(network="modulo-runner-workspace", state=state, detail=detail)
+    return WorkspaceNetworkReport(network="modulo-runner-workspace", state=state, detail=detail, gateway=gateway)
 
 
 def _probes(**overrides: Any) -> DoctorProbes:
@@ -113,6 +113,91 @@ def test_probe_crash_fails_with_the_exception_type_only(tmp_path: Path) -> None:
     assert "user:pass" not in result.detail
 
 
+def test_native_running_mediator_health_is_checked_on_the_mediated_gateway(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda gateway: gateway == "172.29.0.1",
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert "egress mediator healthy on 172.29.0.1:3128" in result.detail
+
+
+def test_native_running_unhealthy_mediator_fails_the_runner_network_check(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda _gateway: False,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "not healthy on 172.29.0.1:3128" in result.detail
+
+
+def test_mediator_health_probe_rejects_an_invalid_gateway() -> None:
+    assert doctor_module._runner_mediator_health_probe("not-an-ip") is False
+
+
+def test_mediator_health_probe_checks_service_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+
+    class _Response:
+        def __init__(self, payload: Any, status_code: int = 200) -> None:
+            self.status = status_code
+            self._body = payload
+
+        def read(self) -> bytes:
+            return self._body
+
+    class _Connection:
+        def __init__(self, payload: Any, status_code: int = 200, error: BaseException | None = None) -> None:
+            self._response = _Response(payload, status_code)
+            self._error = error
+            self.closed = False
+
+        def request(self, _method: str, _path: str) -> None:
+            if self._error is not None:
+                raise self._error
+
+        def getresponse(self) -> _Response:
+            return self._response
+
+        def close(self) -> None:
+            self.closed = True
+
+    healthy = b'{"service": "farna-egress-mediator", "status": "ok"}'
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_args, **_kwargs: _Connection(healthy))
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is True
+
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_args, **_kwargs: _Connection(b'{"service": "other", "status": "ok"}'))
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
+
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_args, **_kwargs: _Connection(b"{}", error=OSError("refused")))
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
+
+    monkeypatch.setattr(http.client, "HTTPConnection", lambda *_args, **_kwargs: _Connection(b"not-json"))
+    assert doctor_module._runner_mediator_health_probe("172.29.0.1") is False
+
+
+def test_mediator_health_is_not_probed_while_the_native_launcher_is_stopped(tmp_path: Path) -> None:
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda _gateway: False,
+        launcher_running=lambda: False,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert "not healthy" not in result.detail
+
+
 def test_check_is_registered_and_has_a_crash_name() -> None:
     """A crash in this check must be reported under its own row name."""
     assert check_runner_workspace_network in doctor_module._CHECKS
@@ -124,6 +209,7 @@ def test_default_probes_wires_the_inspect_probe(tmp_path: Path) -> None:
 
     assert probes.runner_workspace_network is not None
     assert probes.runner_mediated_network is not None
+    assert probes.runner_mediator_health is not None
 
 
 def test_both_networks_present_pass_the_runner_network_check(tmp_path: Path) -> None:

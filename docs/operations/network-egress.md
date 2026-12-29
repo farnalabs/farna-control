@@ -42,14 +42,21 @@ deployment-run egress mediator (`python -m farna.core.egress_mediator`, port
 and optionally `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`). The mediator
 authenticates the job's per-run general-egress token, enforces the sealed
 destination policy, resolves and pins public addresses, and refuses private,
-loopback, link-local and metadata addresses (except the model-broker origin
-the job calls, which the mediator resolves from `FARNA_CONTROL_EGRESS_BROKER_URL`
-or the `FARNA_CONTROL_PUBLIC_URL` fallback). The control plane probes `/health` before container create and before
-minting an egress token, and fails closed with `egress.mediator_unavailable`
-when the mediator is missing or unhealthy. The compose runner overlays start
-the mediator on the app release image and create the internal job network for a
-single-host stack; a remote Docker engine needs its own mediator and internal
-network on that engine (see `docs/operations/bundled-runner-rented-compute.md`).
+loopback, link-local and metadata addresses. The only exception is the exact
+plain-HTTP model-broker origin the job calls, resolved from
+`FARNA_CONTROL_EGRESS_BROKER_URL` (then
+`FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`, then
+`FARNA_CONTROL_PUBLIC_URL`); even there only `POST` requests under
+`/api/v1/egress/broker/<run_id>/proxy/` and the pinned
+`GET /api/v1/agent-versions/<uuid>/bundle` fetch bypass the public-address
+check; `CONNECT` to the broker origin is refused. The control plane probes `/health`
+before container create and before minting an egress token, and fails closed
+with `egress.mediator_unavailable` when the mediator is missing or unhealthy.
+The compose runner overlays start the mediator on the app release image and
+create the internal job network for a single-host stack; the native launcher
+starts a host-side mediator bound to that network's bridge gateway; a remote
+Docker engine needs its own mediator and internal network on that engine (see
+`docs/operations/bundled-runner-rented-compute.md`).
 Setting `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` is the explicit opt-out
 that restores the previous unrestricted Docker network route.
 

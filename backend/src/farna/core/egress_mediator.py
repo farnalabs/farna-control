@@ -28,6 +28,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -36,6 +37,7 @@ from urllib.parse import unquote, urlsplit
 
 from farna.core.egress_broker import (
     EGRESS_AUDIENCE_GENERAL,
+    EGRESS_BROKER_URL_DOCKER_ENV,
     EGRESS_BROKER_URL_ENV,
     ERROR_CODE_TOKEN_DENIED,
     SEALED_EGRESS_OUTBOUND,
@@ -52,8 +54,20 @@ from farna.core.ssrf import resolve_pinned_ip
 _log = logging.getLogger(__name__)
 
 EGRESS_MEDIATOR_LISTEN_HOST_ENV = "FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST"
+#: Optional host override for reaching the broker origin from the mediator
+#: process (native launcher: the compose-internal broker name is mapped to
+#: loopback; compose leaves this unset and resolves the service name normally).
+EGRESS_BROKER_CONNECT_HOST_ENV = "FARNA_CONTROL_EGRESS_BROKER_CONNECT_HOST"
 DEFAULT_LISTEN_HOST = "0.0.0.0"  # noqa: S104 # nosec B104 - reachable only on the networks the deployment attaches
 LISTEN_PORT = 3128
+#: Only the two job-facing control-plane routes may bypass the
+#: public-destination and allowlist checks on the broker origin: the model
+#: broker proxy POST and the pinned agent-bundle GET. CONNECT is deliberately
+#: not exempt: an opaque tunnel to the control-plane API would let a job reach
+#: any API route on the shared origin.
+_BROKER_PROXY_PATH_PREFIX = "/api/v1/egress/broker/"
+_BROKER_PROXY_PATH_MARKER = "/proxy/"
+_AGENT_BUNDLE_PATH_RE = re.compile(r"^/api/v1/agent-versions/[0-9a-fA-F-]{36}/bundle$")
 
 ERROR_CODE_DESTINATION_DENIED = "egress.destination_denied"
 ERROR_CODE_DESTINATION_UNREACHABLE = "egress.destination_unreachable"
@@ -111,6 +125,8 @@ class _Destination:
     port: int
     #: Rewritten request head for plain HTTP; empty for ``CONNECT``.
     head: bytes = field(default=b"", repr=False)
+    method: str = ""
+    path: str = ""
 
     @property
     def key(self) -> str:
@@ -192,12 +208,19 @@ def _http_destination(request: _Request) -> _Destination:
     if not host or parsed.scheme != "http" or "@" in parsed.netloc:
         raise _bad_request("the destination is not a plain http address")
     path = parsed.path or "/"
+    path_only = path
     if parsed.query:
         path = f"{path}?{parsed.query}"
     named_by_connection = {name.strip().lower() for name in request.header("connection").split(",")}
     kept = [(name, value) for name, value in request.headers if name.lower() not in _DROPPED_REQUEST_HEADERS | named_by_connection]
     lines = [f"{request.method} {path} HTTP/1.1", f"Host: {parsed.netloc}", *(f"{name}: {value}" for name, value in kept), "Connection: close", "", ""]
-    return _Destination(host=host, port=port, head="\r\n".join(lines).encode("latin-1"))
+    return _Destination(
+        host=host,
+        port=port,
+        head="\r\n".join(lines).encode("latin-1"),
+        method=request.method,
+        path=path_only,
+    )
 
 
 def _proxy_credentials(request: _Request) -> tuple[str, str]:
@@ -338,9 +361,22 @@ class EgressMediator:
         finally:
             await _close(upstream_writer)
 
+    def _is_broker_origin_exempt(self, destination: _Destination) -> bool:
+        """Whether a request may use the broker-origin private-address exemption."""
+        if destination.key != self._broker_origin:
+            return False
+        if destination.method == "POST":
+            return destination.path.startswith(_BROKER_PROXY_PATH_PREFIX) and _BROKER_PROXY_PATH_MARKER in destination.path
+        if destination.method == "GET":
+            return _AGENT_BUNDLE_PATH_RE.fullmatch(destination.path) is not None
+        return False
+
     async def _open_upstream(self, destination: _Destination, claims: EgressTokenClaims) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         if destination.key == self._broker_origin:
-            return await self._connect((destination.host,), destination.port)
+            if not self._is_broker_origin_exempt(destination):
+                raise _denied(REASON_NOT_APPROVED)
+            connect_host = os.environ.get(EGRESS_BROKER_CONNECT_HOST_ENV, "").strip() or destination.host
+            return await self._connect((connect_host,), destination.port)
         return await self._connect(await self._approved_addresses(destination, claims), destination.port)
 
     @staticmethod
@@ -415,6 +451,9 @@ def _configured_broker_origin() -> str:
     explicit = os.environ.get(EGRESS_BROKER_URL_ENV, "").strip()
     if explicit:
         return explicit
+    docker_explicit = os.environ.get(EGRESS_BROKER_URL_DOCKER_ENV, "").strip()
+    if docker_explicit:
+        return docker_explicit
     return resolve_egress_broker_base_url("docker")
 
 

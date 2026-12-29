@@ -984,10 +984,10 @@ def _workspace_spec_for_dispatch(
     Hardening (ADR 029 / plan D4): non-root user, read-only rootfs + tmpfs
     workdir (adequate $HOME sizing), dropped caps + no-new-privileges, 1.0
     CPU / 1 GiB (fixed committed value), structured labels mapped to
-    container Labels (run/org/node id), the dedicated workspace
-    bridge network (never the compose/backend network), and the egress
-    default permitted (the tier's purpose) with the per-profile ``none``
-    opt-in.
+    container Labels (run/org/node id), the internal mediated job network by
+    default (or the dedicated workspace bridge for unmediated/broker-less
+    jobs; never the compose/backend network), and the egress default
+    permitted (the tier's purpose) with the per-profile ``none`` opt-in.
 
     Egress resolution (FAR-1085): uses :func:`resolve_egress` with the TIER
     the profile's provider resolves to (FAR-1051 — previously hardcoded to

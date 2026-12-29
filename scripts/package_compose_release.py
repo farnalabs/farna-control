@@ -161,9 +161,11 @@ def validate_runner_overlay(content: str) -> str:
     expected_endpoint = "tcp://docker-socket-proxy:2375"
     if app_env.get("FARNA_CONTROL_DOCKER_HOST") != expected_endpoint:
         raise ValueError(f"Bundled Runner overlay must set FARNA_CONTROL_DOCKER_HOST={expected_endpoint} on 'farna-control'")
-    expected_broker = "http://farna-control:8000"
-    if app_env.get("FARNA_CONTROL_EGRESS_BROKER_URL") != expected_broker:
-        raise ValueError(f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL={expected_broker} on 'farna-control'")
+    expected_broker = "http://farna-control:80"
+    if app_env.get("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER") != expected_broker:
+        raise ValueError(f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER={expected_broker} on 'farna-control'")
+    if "FARNA_CONTROL_EGRESS_BROKER_URL" in app_env:
+        raise ValueError("Bundled Runner overlay must not set the provider-global FARNA_CONTROL_EGRESS_BROKER_URL on 'farna-control'")
 
     mediator = services["egress-mediator"]
     mediator_image = mediator.get("image")
@@ -173,6 +175,9 @@ def validate_runner_overlay(content: str) -> str:
         raise ValueError("Bundled Runner overlay must not publish the egress mediator port")
     if mediator.get("restart") != "unless-stopped":
         raise ValueError("Bundled Runner overlay must restart the egress mediator unless stopped")
+    expected_mediator_argv = ["python", "-m", "farna.core.egress_mediator"]
+    if mediator.get("entrypoint") != expected_mediator_argv or mediator.get("command"):
+        raise ValueError("Bundled Runner overlay must override the egress-mediator entrypoint to run only the mediator")
     mediator_env = mediator.get("environment") or {}
     if "FERNET_KEY" not in mediator_env or not mediator_env.get("FERNET_KEY"):
         raise ValueError("Bundled Runner overlay must pass FERNET_KEY to the egress mediator")
@@ -184,8 +189,8 @@ def validate_runner_overlay(content: str) -> str:
 
     networks = data.get("networks") or {}
     pinned = [key for key, value in networks.items() if isinstance(value, dict) and value.get("name") == key]
-    if not pinned:
-        raise ValueError("Bundled Runner overlay must declare its workspace network with an explicit 'name:' pin")
+    if set(pinned) != {"modulo-runner-workspace", "farna-runner-mediated"}:
+        raise ValueError("Bundled Runner overlay must declare both the workspace and mediated networks with explicit 'name:' pins")
     mediated_network = networks.get("farna-runner-mediated") or {}
     if mediated_network.get("internal") is not True or mediated_network.get("name") != "farna-runner-mediated":
         raise ValueError("Bundled Runner overlay must declare farna-runner-mediated as an internal name-pinned network")
@@ -375,7 +380,7 @@ files:
 ```bash
 previous=v0.3.0
 override="$(mktemp).yml"
-printf 'services:\n  farna-control:\n    image: ghcr.io/farnalabs/farna-control:%s\n' "$previous" > "$override"
+printf 'services:\\n  farna-control:\\n    image: ghcr.io/farnalabs/farna-control:%s\\n  egress-mediator:\\n    image: ghcr.io/farnalabs/farna-control:%s\\n' "$previous" "$previous" > "$override"
 docker compose -f docker-compose.prod.yml -f runner-all-in-one.yml -f "$override" up -d
 ```
 

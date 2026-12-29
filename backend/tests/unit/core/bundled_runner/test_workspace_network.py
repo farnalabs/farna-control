@@ -56,6 +56,7 @@ class _FakeNetworkEngine:
 
     exists: bool = False
     internal: bool = True
+    gateway: str = ""
     inspect_error: BaseException | None = None
     create_error: BaseException | None = None
     #: What the engine reports on a re-inspect after a create conflict.
@@ -72,7 +73,12 @@ class _FakeNetworkEngine:
         if self.inspect_error is not None:
             raise self.inspect_error
         exists = self.exists_after_conflict if self.exists_after_conflict is not None and self.create_calls else self.exists
-        return {"Name": name, "Internal": self.internal} if exists else None
+        if not exists:
+            return None
+        payload: dict[str, Any] = {"Name": name, "Internal": self.internal}
+        if self.gateway:
+            payload["IPAM"] = {"Config": [{"Gateway": self.gateway}]}
+        return payload
 
     async def network_exists(self, name: str) -> bool:
         return await self.network_inspect(name) is not None
@@ -259,6 +265,15 @@ async def test_inspect_reports_internal_mediated_network_present() -> None:
     report = await inspect_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
 
     assert report.state == "present"
+
+
+async def test_mediated_network_report_carries_bridge_gateway() -> None:
+    engine = _FakeNetworkEngine(exists=True, internal=True, gateway="172.29.0.1")
+
+    report = await inspect_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
+
+    assert report.state == "present"
+    assert report.gateway == "172.29.0.1"
 
 
 def test_mediated_network_boot_helper_creates_internal_network(monkeypatch: pytest.MonkeyPatch) -> None:

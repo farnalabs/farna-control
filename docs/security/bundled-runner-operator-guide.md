@@ -296,12 +296,18 @@ image reference in another repository survives and is not reported as drift.
   an unmediated tier.
 - **Running the mediator.** On a single-host compose stack the runner overlay
   starts `egress-mediator` on the same release image with the same `FERNET_KEY`
-  and creates the internal `farna-runner-mediated` network; the app and its
-  workers set `FARNA_CONTROL_EGRESS_BROKER_URL=http://backend:8000` (repo
-  checkout) or `http://farna-control:8000` (all-in-one), and the mediator is
-  attached to both that app network and the internal job network. The proxy
-  and mediator publish no host ports. Outside that shape (for example a remote
-  Docker engine) your deployment must run
+  and creates the internal `farna-runner-mediated` network. The overlay
+  overrides the all-in-one image entrypoint so the container runs only
+  `python -m farna.core.egress_mediator`. The app and workers set the
+  Docker-specific `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER=http://backend:8000`
+  (repo checkout) or `http://farna-control:80` (all-in-one, through nginx;
+  uvicorn's 8000 is loopback-only in that image); the mediator sets the global
+  `FARNA_CONTROL_EGRESS_BROKER_URL` to the same origin and is attached to both
+  that app network and the internal job network. The proxy and mediator publish
+  no host ports. The native launcher starts the host-side mediator itself,
+  bound to the internal network's bridge gateway, and sets the mediator URL and
+  Docker broker origin for its API/workers/mediator children. Outside those
+  shapes (for example a remote Docker engine) your deployment must run
   `python -m farna.core.egress_mediator` (listens on `:3128`, override the
   listen address with `FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST`) with the same
   `FERNET_KEY` signing key as the control plane, on an engine that can reach
@@ -309,12 +315,16 @@ image reference in another repository survives and is not reported as drift.
   entry for `egress-mediator` (or an explicit `FARNA_CONTROL_EGRESS_MEDIATOR_URL`).
   Make it reachable by the backend at `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`
   and by jobs at `FARNA_CONTROL_EGRESS_MEDIATOR_URL`. The mediator resolves the
-  broker origin the job calls: it uses `FARNA_CONTROL_EGRESS_BROKER_URL` when
-  set, otherwise the shared `FARNA_CONTROL_PUBLIC_URL` fallback with a Docker
-  loopback URL rewritten to `host.docker.internal:<port>`. Make sure the
-  mediator can reach that exact job-facing origin; it is the only private
-  destination the mediator exempts. Its health endpoint is `/health`. To opt
-  out deliberately, set `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` (not a
+  broker origin the job calls: `FARNA_CONTROL_EGRESS_BROKER_URL` first, then
+  `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`, otherwise the shared
+  `FARNA_CONTROL_PUBLIC_URL` fallback with a Docker loopback URL rewritten to
+  `host.docker.internal:<port>`. Make sure the mediator can reach that exact
+  plain-HTTP job-facing origin. It is the only private destination the mediator
+  exempts, and only for `POST` requests under
+  `/api/v1/egress/broker/<run_id>/proxy/` and the pinned
+  `GET /api/v1/agent-versions/<uuid>/bundle` fetch; `CONNECT` to the broker
+  origin and all other paths are refused. Its health endpoint is `/health`. To opt out
+  deliberately, set `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` (not a
   bounded-egress configuration).
 - Per-profile opt-out on any tier: `network_policy: none` →
   `--network=none` (loopback only).

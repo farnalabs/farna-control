@@ -97,7 +97,7 @@ services:
     # or provider credential is mounted. The app image is built by `backend`
     # in the base compose file.
     image: farna-control-backend:latest
-    command: ["python", "-m", "farna.core.egress_mediator"]
+    entrypoint: ["python", "-m", "farna.core.egress_mediator"]
     restart: unless-stopped
     environment:
       FERNET_KEY: '${FERNET_KEY:?FERNET_KEY is required - generate one (openssl rand -base64 32) and put FERNET_KEY=<value> in .env at the repo root}'
@@ -113,19 +113,19 @@ services:
       # documented 4-step env chain (FARNA_CONTROL_DOCKER_HOST -> DOCKER_HOST ->
       # local socket). Raw socket is a documented operator override.
       FARNA_CONTROL_DOCKER_HOST: tcp://docker-socket-proxy:2375
-      FARNA_CONTROL_EGRESS_BROKER_URL: http://backend:8000
+      FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER: http://backend:8000
       FERNET_KEY_OLD: ${FERNET_KEY_OLD:-}
 
   saq-runner:
     environment:
       FARNA_CONTROL_DOCKER_HOST: tcp://docker-socket-proxy:2375
-      FARNA_CONTROL_EGRESS_BROKER_URL: http://backend:8000
+      FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER: http://backend:8000
       FERNET_KEY_OLD: ${FERNET_KEY_OLD:-}
 
   saq-system:
     environment:
       FARNA_CONTROL_DOCKER_HOST: tcp://docker-socket-proxy:2375
-      FARNA_CONTROL_EGRESS_BROKER_URL: http://backend:8000
+      FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER: http://backend:8000
       FERNET_KEY_OLD: ${FERNET_KEY_OLD:-}
 
   bundled-runner:

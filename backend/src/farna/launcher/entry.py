@@ -946,9 +946,10 @@ def _run_foreground(
             settings = _build_settings()
             _add_saq_children(supervisor, settings, composed)
             # FAR-3050: a native install owns its Docker engine, so it must own
-            # the runner workspace network too (compose declares it in the
-            # overlay). Best-effort and idempotent — see the helper.
-            _ensure_runner_workspace_network()
+            # the runner workspace and mediated networks too (compose declares
+            # them in the overlay). Best-effort and idempotent - see the helper.
+            mediated_report = _ensure_runner_workspace_network()
+            _add_egress_mediator_child(supervisor, composed, launcher_state, mediated_report)
             # Foreground: announce the URL once the API lifespan reports ready.
             # Detached: the grandchild's stdout is the launcher log, so the
             # waiting parent prints instead (see ``_start_detached``).
@@ -1076,7 +1077,7 @@ def _establish_docker_endpoint() -> None:
         _log.debug("entry.docker_endpoint_announce_failed", exc_info=True)
 
 
-def _ensure_runner_workspace_network() -> None:
+def _ensure_runner_workspace_network() -> Any:
     """Ensure the Bundled Runner networks exist (FAR-3050, FAR-3369).
 
     Compose installs declare the workspace bridge and the internal mediated
@@ -1089,7 +1090,8 @@ def _ensure_runner_workspace_network() -> None:
     network already exists with the required shape, and NEITHER raises, so a
     missing or stopped Docker engine cannot stop the launcher booting
     Postgres, Redis and the API. Outcomes are logged here and reported by
-    ``farna-control doctor``.
+    ``farna-control doctor``. Returns the mediated-network report so the boot
+    can start the host-side mediator bound to that internal network's gateway.
     """
     from farna.core.bundled_runner.workspace_network import (
         ensure_mediated_network_at_boot,
@@ -1097,7 +1099,77 @@ def _ensure_runner_workspace_network() -> None:
     )
 
     ensure_workspace_network_at_boot()
-    ensure_mediated_network_at_boot()
+    return ensure_mediated_network_at_boot()
+
+
+def _add_egress_mediator_child(supervisor: Any, composed: dict[str, str], launcher_state: Any, mediated_report: Any) -> None:
+    """Register the native host-side egress mediator.
+
+    The internal job network has no default gateway, so a host process must
+    bind to that network's on-link bridge gateway for job containers to reach
+    it. The mediator reaches the control-plane API on loopback via the broker
+    connect-host override; the job reaches the broker through the mediator
+    using a synthetic Docker broker origin that is never resolved by the job.
+    Compose deployments configure the equivalent service themselves and never
+    run this launcher path.
+    """
+    from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV, EGRESS_BROKER_URL_ENV
+    from farna.core.egress_mediation import (
+        EGRESS_MEDIATOR_PROBE_URL_ENV,
+        EGRESS_MEDIATOR_URL_ENV,
+        EgressMediationMisconfiguredError,
+        EgressMediationMode,
+        egress_mediation_mode,
+    )
+    from farna.core.egress_mediator import (
+        EGRESS_BROKER_CONNECT_HOST_ENV,
+        EGRESS_MEDIATOR_LISTEN_HOST_ENV,
+        LISTEN_PORT,
+    )
+    from farna.launcher.supervisor import ChildSpec
+
+    if mediated_report is None:
+        return
+    try:
+        if egress_mediation_mode() is EgressMediationMode.UNMEDIATED:
+            return
+    except EgressMediationMisconfiguredError as exc:
+        _log.error("entry.egress_mediator_config_invalid error=%s", exc)
+        return
+    gateway = str(getattr(mediated_report, "gateway", "") or "").strip()
+    api_port = getattr(launcher_state, "api_port", 0)
+    if not getattr(mediated_report, "available", False) or not gateway or not isinstance(api_port, int) or api_port <= 0:
+        _log.error(
+            "entry.egress_mediator_unavailable gateway=%s api_port=%s detail=%s",
+            gateway,
+            api_port,
+            getattr(mediated_report, "detail", ""),
+        )
+        return
+    broker_url = f"http://host.docker.internal:{api_port}"
+    mediator_url = f"http://{gateway}:{LISTEN_PORT}"
+    os.environ[EGRESS_BROKER_URL_DOCKER_ENV] = broker_url
+    os.environ[EGRESS_MEDIATOR_URL_ENV] = mediator_url
+    os.environ[EGRESS_MEDIATOR_PROBE_URL_ENV] = mediator_url
+
+    def _env_builder(base: dict[str, str]) -> dict[str, str]:
+        env = dict(base)
+        for key in ("FERNET_KEY", "FERNET_KEY_OLD"):
+            if composed.get(key):
+                env[key] = composed[key]
+        env[EGRESS_BROKER_URL_ENV] = broker_url
+        env[EGRESS_BROKER_CONNECT_HOST_ENV] = "127.0.0.1"
+        env[EGRESS_MEDIATOR_LISTEN_HOST_ENV] = gateway
+        return env
+
+    supervisor.add(
+        ChildSpec(
+            name="egress-mediator",
+            argv_builder=lambda: [sys.executable, "-B", "-m", "farna.core.egress_mediator"],
+            env_builder=_env_builder,
+            shutdown_priority=0,
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
