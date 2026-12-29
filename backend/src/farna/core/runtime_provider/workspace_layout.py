@@ -5,7 +5,6 @@ import posixpath
 CONTROL_HOME = "/home/user"
 WORKSPACE_MOUNT = "/workspace"
 WORKSPACE_DIR_ENV = "FARNA_CONTROL_WORKSPACE_DIR"
-#: Container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps).
 TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path
 
 BRIDGE_CMD_FILENAME = ".modulo_bridge_cmd.sh"
