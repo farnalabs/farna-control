@@ -57,6 +57,9 @@ SYSTEM_MAPS_ACCESS_PERMISSION = "system_maps_access"
 SYSTEM_MAPS_READ_PERMISSION = "system_maps.read"
 # Shared by every route module that gates "using the assistant".
 ASSISTANT_USE_PERMISSION = "assistant.use"
+# Shared by every route module that creates a pipeline (route-level constant
+# imports this rather than re-declaring the literal).
+PIPELINE_CREATE_PERMISSION = "pipeline.create"
 # KEYS-01 / O-03: the dedicated admin override for managing a user-scoped API
 # key owned by a different account. Owner self-management rides the runner
 # floor of api_key.update / api_key.revoke plus the owner match; the general

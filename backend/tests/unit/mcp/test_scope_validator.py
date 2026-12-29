@@ -577,6 +577,9 @@ class TestConstants:
             "get_hitl_review",
             "get_pipeline_reviews",
             "get_run_output",
+            # FAR-1397: run-frozen authored parameter values, mirroring
+            # GET /api/v1/runs/{run_id}/authored-values (run.status).
+            "get_run_authored_values",
             "create_pipeline",
             "update_pipeline_graph",
             "create_model_backend",
