@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from farna.canonical_json import canonical_json_bytes
+from farna.canonical_json import canonical_json, canonical_json_bytes, sha256_hex
 from farna.credential_redaction import is_sensitive_key, mask_secret_values_in_text
 from farna.db.crud.agent_version import canonical_json_text
 from farna.db.models.snapshot_agent_pin import RESOLVED_AGENT_VERSION_FIELD
@@ -76,8 +76,9 @@ def _strip_url(match: re.Match[str]) -> str:
     head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
     tail = rest[len(head) :]
     host = head.rpartition("@")[2]
-    if ":" in host and not _HOST_PORT_RE.fullmatch(host) and tail.startswith("#") and "@" in tail:
-        rest = tail.partition("@")[2]
+    fragment, at, after = tail.partition("@")
+    if ":" in host and not _HOST_PORT_RE.fullmatch(host) and tail.startswith("#") and at and "=" not in fragment:
+        rest = after
         head = _URL_DELIMITER_RE.split(rest, maxsplit=1)[0]
         tail = rest[len(head) :]
     path = tail if tail.startswith("/") else ""
@@ -261,19 +262,12 @@ def _resolved_entries(version: Any, key: str) -> list[Mapping[str, Any]]:
     return [entry for entry in entries if isinstance(entry, Mapping)]
 
 
-def _in_utf16_key_order(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {key: _in_utf16_key_order(value[key]) for key in sorted(value, key=lambda name: name.encode("utf-16-be"))}
-    return [_in_utf16_key_order(item) for item in value] if isinstance(value, list) else value
-
-
 def _matches_resolved_digest(version: Any) -> bool:
     expected: str | None = getattr(version, "resolved_digest", None)
     if not expected:
         return True
     resolved = getattr(version, "resolved_json", None)
-    bundle_order = json.dumps(_in_utf16_key_order(resolved), ensure_ascii=False, separators=(",", ":"))
-    return any(hashlib.sha256(text.encode("utf-8")).hexdigest() == expected for text in (bundle_order, canonical_json_text(resolved)))
+    return expected in (sha256_hex(canonical_json(resolved)), sha256_hex(canonical_json_text(resolved)))
 
 
 def _skill_records(version: Any, files: Mapping[str, str]) -> list[dict[str, Any]]:

@@ -27,6 +27,10 @@ from typing import Any
 
 import yaml
 
+from farna.canonical_json import canonical_json as _canonical_json
+from farna.canonical_json import sha256_hex
+from farna.canonical_json import sort_value as _sort_value
+from farna.canonical_json import utf16_key as _utf16_key
 from farna.core.agent_composition import (
     GUIDANCE_ALWAYS_MAX_BYTES,
     HARNESS_TARGETS,
@@ -72,42 +76,29 @@ class RunnerBundle:
     bundle_digest: str
 
 
-def _utf16_key(value: str) -> bytes:
-    return value.encode("utf-16-be")
-
-
-def _sort_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        for key in value:
-            if not isinstance(key, str):
-                raise AgentBundleError("agent_canonical_json_invalid", "canonical JSON object keys must be strings")
-        return {key: _sort_value(value[key]) for key in sorted(value, key=_utf16_key)}
-    if isinstance(value, (list, tuple)):
-        return [_sort_value(item) for item in value]
-    if value is None or isinstance(value, (str, int, bool)):
-        return value
-    raise AgentBundleError("agent_canonical_json_invalid", "canonical JSON values must be JSON primitives")
+def _sorted_value(value: Any) -> Any:
+    try:
+        return _sort_value(value)
+    except TypeError as exc:
+        raise AgentBundleError("agent_canonical_json_invalid", str(exc)) from exc
 
 
 def canonical_json(value: Any) -> str:
     """Return compact canonical JSON matching farna-bootstrapper key ordering and escaping."""
-    return json.dumps(_sort_value(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    try:
+        return _canonical_json(value)
+    except TypeError as exc:
+        raise AgentBundleError("agent_canonical_json_invalid", str(exc)) from exc
 
 
 def canonical_json_file(value: Any) -> str:
     """Return canonical JSON for a source file: sorted keys, two-space indent and one trailing newline."""
-    return f"{json.dumps(_sort_value(value), ensure_ascii=False, indent=2, allow_nan=False)}\n"
+    return f"{json.dumps(_sorted_value(value), ensure_ascii=False, indent=2, allow_nan=False)}\n"
 
 
 def canonical_json_bytes(value: Any) -> bytes:
     """Return canonical JSON encoded as UTF-8 without a BOM."""
     return canonical_json(value).encode("utf-8")
-
-
-def sha256_hex(value: str | bytes) -> str:
-    """Return the lower-case SHA-256 hex digest of UTF-8 text or raw bytes."""
-    data = value.encode("utf-8") if isinstance(value, str) else value
-    return hashlib.sha256(data).hexdigest()
 
 
 def _validate_identity(identity: AgentIdentity) -> None:
