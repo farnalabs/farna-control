@@ -303,16 +303,17 @@ async def _slug_collisions(
 
 
 def _published_connector_requirements(bundle: dict[str, Any]) -> list[dict[str, Any]]:
-    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    grouped: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     requirements: list[dict[str, Any]] = []
     for entry in _build_connector_checklist(bundle):
         group_key = "requirement_group" if entry.get("requirement_group") else "alternative_group"
         group = entry.get(group_key)
         if isinstance(group, str) and group:
-            grouped.setdefault((group_key, group), []).append(entry)
+            bucket = grouped.setdefault(group, (group_key, []))
+            bucket[1].append(entry)
         else:
             requirements.append(entry)
-    for (group_key, group), members in grouped.items():
+    for group, (group_key, members) in grouped.items():
         requirements.append(
             {
                 "connector_type_id": " | ".join(str(member.get("connector_type_id") or "") for member in members),

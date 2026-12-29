@@ -277,13 +277,7 @@ def _unmet_tier_backend_requirements(
 
 
 def _checklist_group(entry: dict[str, Any]) -> str | None:
-    """Return an entry's alternative-requirement group, if it declares one.
-
-    The Deliver a Ticket starter declares ``alternative_group`` while the Find
-    and Fix starter declares ``requirement_group``; both mean "one of these
-    connector types satisfies the requirement".
-    """
-    for key in ("alternative_group", "requirement_group"):
+    for key in ("requirement_group", "alternative_group"):
         group = entry.get(key)
         if isinstance(group, str) and group.strip():
             return group.strip()

@@ -92,11 +92,11 @@ a provenance header inside their `content_json`:
 "trust_header": {"source": "modulo", "verified": true}
 ```
 
-The built-in set has grown since. `_seed_data.py` is the source of truth for
-the current count (fourteen collections), including the Find and Fix onboarding
-collection whose content is defined in `onboarding_find_fix.py` and the Deliver
-a Ticket starter registered from `onboarding_deliver_ticket.py`; every built-in
-collection carries the header.
+The built-in set has grown since. The current count (fourteen collections) is
+seeded in `_seed_data.py`, including the Find and Fix onboarding collection
+whose content is defined in `onboarding_find_fix.py`, plus the Deliver a Ticket
+starter registered from `onboarding_deliver_ticket.py` through
+`library_service/__init__.py`; every built-in collection carries the header.
 
 The header is not the `library_primitives.source` column. That column already
 holds `farna_control` for built-ins (`_make_native` in

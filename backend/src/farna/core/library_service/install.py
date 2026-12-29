@@ -2390,13 +2390,6 @@ def _add_connector_entry(
 
 
 def _requirement_group(declaration: dict[str, Any]) -> tuple[str, Any]:
-    """Return the (entry key, group) for a connector declaration.
-
-    The Deliver a Ticket starter declares ``alternative_group`` while the Find
-    and Fix starter declares ``requirement_group``; both mean "one of these
-    connector types satisfies the requirement", so each entry keeps the key its
-    declaration used.
-    """
     if declaration.get("requirement_group"):
         return "requirement_group", declaration.get("requirement_group")
     return "alternative_group", declaration.get("alternative_group")
