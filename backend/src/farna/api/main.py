@@ -73,6 +73,7 @@ from farna.api.routes.admin_rate_limits import router as admin_rate_limits_route
 from farna.api.routes.admin_rotation import router as admin_rotation_router
 from farna.api.routes.admin_run_retention import router as admin_run_retention_router
 from farna.api.routes.admin_runtime_config import router as admin_runtime_config_router
+from farna.api.routes.admin_scim_sync import router as admin_scim_sync_router
 from farna.api.routes.admin_sso import router as admin_sso_router
 from farna.api.routes.admin_system_audit import router as admin_system_audit_router
 from farna.api.routes.admin_system_config import router as admin_system_config_router
@@ -166,6 +167,7 @@ from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.routes.workspace_rules import router as workspace_rules_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
+from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware
 from farna.auth.sso import SsoCallbackError
 from farna.core import boot_timing
 from farna.core.events.event_bus import configure_event_bus
@@ -1542,6 +1544,9 @@ app.add_middleware(AuthRateLimitMiddleware)  # type: ignore[arg-type]
 # unthrottled online guessing oracle. Registered innermost-to-outermost like
 # its siblings; it is a no-op unless the SCIM surface is enabled.
 app.add_middleware(ScimRateLimitMiddleware)  # type: ignore[arg-type]
+# FAR-3656: outside the SCIM limiter, so a throttled provider write is recorded
+# like any other rejected one.
+app.add_middleware(ScimRejectedWriteMiddleware)
 app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 DeprecationHeaderMiddleware.deprecate(
     "/api/v1/system-admin/config",
@@ -1572,6 +1577,7 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(admin_router)
+app.include_router(admin_scim_sync_router)
 app.include_router(admin_dev_mode_router)
 app.include_router(admin_email_router)
 app.include_router(admin_feature_flags_router)
@@ -1791,6 +1797,7 @@ _SERVE_SPA_ENV = SERVE_SPA_ENV
 _FRONTEND_DIST_ENV = FRONTEND_DIST_ENV
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _ASSETS_PREFIX = "/assets/"
+_CACHE_CONTROL_HEADER = "Cache-Control"
 # Matches farna.api.routes.library._MAX_UPLOAD_SIZE (50 MB) — the native
 # single-port path must never accept MORE than the Docker path accepts.
 _UPLOAD_LIMIT_BYTES = 50 * 1024 * 1024
@@ -1802,9 +1809,9 @@ class _SpaCacheHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         response = await call_next(request)
         if request.url.path.startswith(_ASSETS_PREFIX):
-            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            response.headers[_CACHE_CONTROL_HEADER] = "public, max-age=31536000, immutable"
         elif response.headers.get("content-type", "").startswith("text/html"):
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            response.headers[_CACHE_CONTROL_HEADER] = "no-cache, must-revalidate"
         return response
 
 
@@ -1926,7 +1933,7 @@ def _init_once_mount_spa(app: FastAPI, env: Mapping[str, str] | None = None) -> 
         return Response(
             content=render_runtime_config_js(payload),
             media_type="application/javascript",
-            headers={"Cache-Control": "no-cache, must-revalidate"},
+            headers={_CACHE_CONTROL_HEADER: "no-cache, must-revalidate"},
         )
 
     if assets_dir.is_dir():

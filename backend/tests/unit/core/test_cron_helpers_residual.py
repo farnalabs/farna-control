@@ -508,7 +508,7 @@ async def test_polling_pre_fire_gate_backpressure_skips():
 
 
 async def test_run_poll_fire_paused_race_backstop_skips():
-    trigger = _make_trigger()
+    trigger = _make_trigger(config_json={"snapshot_id": str(uuid.uuid4())})
     session = _MockSession([_mock_result(scalar_one_or_none=SimpleNamespace(records=[{"a": 1}], total=1))])
     connector = MagicMock()
     connector.query = AsyncMock(return_value=SimpleNamespace(records=[{"a": 1}], total=1))
@@ -533,7 +533,7 @@ async def test_run_poll_fire_archived_pipeline_is_a_typed_skip():
     """FAR-1528: a condition-met poll whose pipeline is archived must skip
     quietly (typed reason, no TriggerEvent) instead of failing the fire job on
     every poll cycle."""
-    trigger = _make_trigger()
+    trigger = _make_trigger(config_json={"snapshot_id": str(uuid.uuid4())})
     session = _MockSession([_mock_result(scalar_one_or_none=SimpleNamespace(records=[{"a": 1}], total=1))])
     connector = MagicMock()
     connector.query = AsyncMock(return_value=SimpleNamespace(records=[{"a": 1}], total=1))

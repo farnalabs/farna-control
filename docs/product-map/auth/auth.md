@@ -170,7 +170,7 @@ in `auth/jwt-auth.md` (§ Token-claim contract).
 
 SSO account linking refuses to bind an identity to an existing privileged
 account (`is_system_admin` or `is_break_glass`) unless that account already
-carries the matching `sso_subject` (an explicit pre-link); otherwise the link
+carries the matching `sso_subject` from the same provider; otherwise the link
 fails closed and the account must use its local password. This closes the
 in-product path where an org admin (`sso.manage`) points a provider at an IdP
 they control and asserts the system admin's email
@@ -181,6 +181,23 @@ account (removed ones included) is in the provider's organisation, or when the
 identity is already linked and the account is a member of that organisation
 (FAR-3688). Otherwise the sign-in fails generically, is audited as
 `sso_link_refused`, and consumes no invitation.
+
+A link records its issuing provider in `accounts.sso_provider_key` (migration
+`0411_account_sso_provider_key`: `db:<sso_providers row id>` or
+`env:<protocol>[:<slug>]`), and "already linked" means same subject from that
+provider (FAR-3693). A link from before 0411 has no provider recorded: it is
+honoured only with exactly one tenant organisation (reserved organisations
+excluded) and exactly one provider of the protocol, unchanged since the account
+last signed in; otherwise the single-organisation ownership rule above re-binds it, or
+the sign-in is refused. SSO never reactivates a system-admin or break-glass
+account's deactivated membership. Changing a provider's client ID, discovery or
+metadata URL, metadata XML or SP entity ID, and creating or deleting a provider,
+mark the affected system-admin and break-glass links `revoked`
+(`db/crud/sso_provider.py`); content served behind an unchanged URL is not
+detected. Proven by
+`backend/tests/unit/auth/test_sso_provider_binding.py`,
+`backend/tests/unit/auth/test_sso_provider_binding_db.py` and
+`backend/tests/integration/test_sso_provider_binding_rls.py`.
 
 ## QA History
 - 2026-12-25: **KEYS-05 key lifecycle automation**: added per-key rotation policy metadata (`rotation_interval_days`, `rotation_due_at`, `expiry_notice_sent_at`, migration `0404_api_key_lifecycle_policy`), scheduled rotation with per-key commit-before-email delivery and compensation on delivery failure plus expiry notices (`auth/key_lifecycle.py`), SCIM deprovisioning-triggered key revocation with `account_decommissioned` (`db/crud/api_key.py` wired into the SCIM deactivate/delete seam), the read-only orphaned-key report plus reconciliation (per-field provenance keyed by emitted field name, metadata-only, active-owner negative case), and the MCP surface (`create_api_key` rotation interval, `set_api_key_rotation_policy`, `get_orphaned_api_keys`). Added unit and real-Postgres integration proofs.

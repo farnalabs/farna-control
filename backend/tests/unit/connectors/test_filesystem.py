@@ -1,5 +1,7 @@
 """Unit tests for FilesystemConnector."""
 
+from pathlib import PureWindowsPath
+
 import pytest
 
 from farna.connectors.base import ConnectorPayload, ConnectorQuery
@@ -124,3 +126,41 @@ async def test_read_directory_as_file_raises(connector, tmp_path):
     (tmp_path / "sub").mkdir()
     with pytest.raises(IsADirectoryError, match="Cannot read directory as file"):
         await connector.query(ConnectorQuery(resource="file", filters={"path": "sub"}))
+
+
+class _WindowsStylePath:
+    def __init__(self, real):
+        self._real = real
+
+    def __str__(self):
+        return str(PureWindowsPath(self._real))
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def __lt__(self, other):
+        return self._real < other._real
+
+    def as_posix(self):
+        return PureWindowsPath(self._real).as_posix()
+
+    @property
+    def parent(self):
+        return self._real.parent
+
+    def iterdir(self):
+        return (_WindowsStylePath(child) for child in self._real.iterdir())
+
+
+async def test_returned_paths_use_forward_slashes_and_round_trip(connector, tmp_path, monkeypatch):
+    safe_path = connector._safe_path
+    monkeypatch.setattr(connector, "_safe_path", lambda relative: _WindowsStylePath(safe_path(relative)))
+    expected = (tmp_path.resolve() / "sub" / "a.txt").as_posix()
+
+    written = await connector.write(ConnectorPayload(resource="file", data={"path": "sub/a.txt", "content": "x"}))
+    listed = await connector.query(ConnectorQuery(resource="directory", filters={"path": "sub"}))
+    read = await connector.query(ConnectorQuery(resource="file", filters={"path": written["path"]}))
+
+    assert written["path"] == expected
+    assert [record["path"] for record in listed.records] == [expected]
+    assert [record["path"] for record in read.records] == [expected]
