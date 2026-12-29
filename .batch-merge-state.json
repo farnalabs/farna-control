@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "bebec52008caab844f5cc75dc084eaa0b64cabf9",
+  "batch_head_sha": "c514721973f22221e9f26f2a4b7a1ce00bdd99be",
   "batch_id": "1798574008-26b50bbe",
   "branch": "batch/1798574008-26b50bbe",
   "checkpointed_at": "2026-12-29T19:53:42Z",
@@ -93,13 +93,7 @@
       ],
       "number": 4939,
       "title": "feat(FAR-3564): deliver a ticket starter workflow"
-    }
-  ],
-  "options": {
-    "batch_size": 25,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3568-runner-preflight-snapshot",
       "head_sha": "7906fbeea54d1d99dd7a783033f0cf706c13cab7",
@@ -126,7 +120,13 @@
       ],
       "number": 4901,
       "title": "feat(FAR-2922): release-scoped signed evidence pack with sign-off policy and index rows"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 25,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3668-credential-scope",
       "head_sha": "ef146be4eee17f921ab41b17277666341d5eb1a4",
@@ -406,6 +406,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T19:59:19Z",
+  "updated_at": "2026-12-29T20:00:25Z",
   "version": 1
 }
