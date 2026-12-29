@@ -1779,6 +1779,7 @@ async def self_report_journeys_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             lifecycle_map = await get_lifecycle_map(session, lifecycle_map_id)
             if lifecycle_map is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_LIFECYCLE_MAP_NOT_FOUND)

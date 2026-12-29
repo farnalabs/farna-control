@@ -36,7 +36,7 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.models.team_visibility import TeamVisibilityMixin
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
 from farna.api.team_scope import validate_owner_team_for_create, validate_team_transition_for_update
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.connectors.base import ON_UNKNOWN_MODES, ConnectorPermissionError
 from farna.connectors.code_source import (
@@ -946,6 +946,7 @@ async def connector_health_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         ci = await get_connector_instance(session, connector_id)
         if ci is None or ci.organisation_id != principal.organisation_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Connector not found")
@@ -1065,6 +1066,7 @@ async def _run_code_source_operation(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         ci = await get_connector_instance(session, connector_id)
         if ci is None or ci.organisation_id != principal.organisation_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_CONNECTOR_NOT_FOUND)

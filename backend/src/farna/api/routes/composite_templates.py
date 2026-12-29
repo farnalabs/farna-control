@@ -23,7 +23,7 @@ from farna.api.dependencies import (
 )
 from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolve_and_reject_mask_sentinels
 from farna.api.pagination_params import validate_page
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.agent_resolution import validate_node_agent_version_bindings
 from farna.core.audit_coverage import audited
@@ -52,7 +52,7 @@ from farna.db.crud.composite_template import (
     update_composite_template,
 )
 from farna.db.models.composite_template import CompositeTemplate
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 
 _MSG_COMPOSITE_TEMPLATE_NOT_FOUND = "Composite template not found"
 _PERM_PIPELINE_UPDATE = "pipeline.update"
@@ -210,6 +210,8 @@ async def list_composite_templates_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await list_composite_templates(
                 session,
                 org_id=principal.organisation_id,
@@ -402,6 +404,8 @@ async def get_composite_template_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             template = await get_composite_template(session, template_id)
     except ProgrammingError:
         logger.exception(_CODE_GET_COMPOSITE_TEMPLATE_ENDPOINT)
@@ -686,6 +690,8 @@ async def get_composite_editor_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             template = await get_composite_template(session, template_id)
     except ProgrammingError:
         logger.exception("composite_templates.get_composite_editor_endpoint")

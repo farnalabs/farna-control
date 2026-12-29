@@ -14,7 +14,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.pagination_params import invalid_cursor_http_exception
 from farna.api.routes._agent_api_errors import handle_agent_errors
-from farna.auth.dependencies import get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import SNIPPET_LIST_PERMISSION, SNIPPET_MANAGE_PERMISSION
 from farna.core.agent_snippet_service import (
@@ -158,6 +158,7 @@ async def list_snippets_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         try:
             page = await list_snippets(
                 session,
@@ -199,6 +200,7 @@ async def create_snippet_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         snippet, version, tags = await create_snippet_service(
             session,
             org_id=principal.organisation_id,
@@ -233,6 +235,7 @@ async def get_snippet_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         snippet = await get_snippet_or_404(session, snippet_id, org_id=principal.organisation_id)
         return await _single_snippet_response(session, snippet, org_id=principal.organisation_id)
 
@@ -253,6 +256,7 @@ async def update_snippet_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         snippet = await get_snippet_or_404(session, snippet_id, org_id=principal.organisation_id)
         updated = await update_snippet_service(
             session,
@@ -280,6 +284,7 @@ async def delete_snippet_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         snippet = await get_snippet_or_404(session, snippet_id, org_id=principal.organisation_id)
         await delete_snippet_service(
             session,
@@ -302,6 +307,7 @@ async def list_snippet_versions_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         await get_snippet_or_404(session, snippet_id, org_id=principal.organisation_id)
         try:
             page = await list_snippet_versions(
@@ -340,6 +346,7 @@ async def create_snippet_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         snippet = await get_snippet_or_404(session, snippet_id, org_id=principal.organisation_id)
         version = await create_snippet_version_service(
             session,
@@ -366,6 +373,7 @@ async def get_snippet_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         await get_snippet_or_404(session, snippet_id, org_id=principal.organisation_id)
         row = await _lookup_version(session, snippet_id=snippet_id, version=version, org_id=principal.organisation_id)
         if row is None:
@@ -407,6 +415,7 @@ async def set_snippet_tags_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         snippet = await get_snippet_or_404(session, snippet_id, org_id=principal.organisation_id)
         tags = await set_snippet_tags_service(
             session,

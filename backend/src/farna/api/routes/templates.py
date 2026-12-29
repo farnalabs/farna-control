@@ -20,7 +20,7 @@ from farna.api.dependencies import (
 )
 from farna.api.pagination_params import validate_page
 from farna.api.routes._connector_team_gate import enforce_connector_team_gate
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.library_service.install import (
@@ -147,6 +147,7 @@ async def list_templates_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await list_templates(
                 session,
                 org_id=principal.organisation_id,

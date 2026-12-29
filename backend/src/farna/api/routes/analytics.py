@@ -606,8 +606,9 @@ async def _resolve_scoped_team_ids(
 ) -> tuple[uuid.UUID, ...] | None:
     """Resolve the caller's team boundary for analytics reads (#1795).
 
-    An org admin is NOT team-scoped (returns ``None`` = unconstrained).
-    Every other caller gets the tuple of their OWN team-membership ids,
+    An org admin and an org-scoped teamless API key are NOT team-scoped
+    (return ``None`` = unconstrained). Every other caller gets the tuple of
+    their OWN team-membership ids,
     resolved inside a session pinned to the caller's org (the membership read
     needs the org RLS context). ``fail closed``: a DB failure is a 503, never
     an unconstrained boundary — a missing boundary would silently broaden the
@@ -620,9 +621,9 @@ async def _resolve_scoped_team_ids(
     and ``require_feature``; a browser JWT carries ``team_id=None``, so the
     intersection is inert there), but ``GET /api/v1/analytics/triage-fallback-rate``
     uses ``require_permission_any_credential`` and
-    ``require_feature_any_credential``, so a team-scoped ``mk_`` API key (or a
-    team-bound OAuth token) carrying ``team_id`` can reach that route and the
-    intersection is live on it. The clamp makes the invariant hold regardless
+    ``require_feature_any_credential``, so an org-scoped teamless ``mk_`` API
+    key is team-blind there, while a team-scoped key or team-bound OAuth token
+    carrying ``team_id`` is intersected. The clamp makes the invariant hold regardless
     of WHICH dependency guards a route: a credential bound to team A can never
     resolve team B's rows, even when the account behind it belongs to both. An
     intersection that empties the set is a genuine "no team" boundary (org-level

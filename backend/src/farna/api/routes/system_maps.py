@@ -69,7 +69,7 @@ from farna.api.schemas.system_maps import (
     SystemMapUpdate,
 )
 from farna.api.team_scope import evaluate_team_gate, validate_owner_team_for_create
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import SYSTEM_MAPS_ACCESS_PERMISSION, SYSTEM_MAPS_READ_PERMISSION
 from farna.core.audit_coverage import audited
@@ -299,6 +299,7 @@ async def list_system_maps_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             offset = (page - 1) * page_size
             maps = await repository.list_maps_by_org(
@@ -377,6 +378,7 @@ async def create_system_map_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
 
             system_map = await repository.create_map(
@@ -499,6 +501,7 @@ async def update_system_map_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Validate team transition if visibility or owner_team_id changes
             if "visibility" in updates or "owner_team_id" in updates:
@@ -581,6 +584,7 @@ async def delete_system_map_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             deleted = await repository.soft_delete_map(
                 session,
                 organisation_id=principal.organisation_id,
@@ -897,6 +901,7 @@ async def create_system_map_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -1052,6 +1057,7 @@ async def publish_system_map_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -1154,6 +1160,7 @@ async def archive_system_map_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -1368,6 +1375,7 @@ async def restore_system_map_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -1465,6 +1473,7 @@ async def delete_system_map_revision_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -1913,6 +1922,7 @@ async def create_attribution_binding_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)
@@ -2072,6 +2082,7 @@ async def delete_attribution_binding_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
 
             # Verify map exists
             system_map = await repository.get_map_by_id(session, organisation_id=principal.organisation_id, map_id=map_id)

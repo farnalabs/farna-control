@@ -62,6 +62,7 @@ from farna.auth.api_key import (
     create_api_key,
 )
 from farna.auth.dependencies import (
+    apply_principal_credential_scope,
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
     resolve_role_from_membership,
@@ -631,6 +632,7 @@ async def create_service_account_key_endpoint(  # NOSONAR S3776 - one key-mint e
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             account, _membership = await _load_service_account(session, service_account_id, principal.organisation_id)
             _assert_not_decommissioned(account)
 

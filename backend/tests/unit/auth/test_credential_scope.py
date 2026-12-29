@@ -55,10 +55,15 @@ _REQUIRED_DISCOVERY_MODULES = frozenset(
         "farna.api.routes.admin_housekeeping",
         "farna.api.routes.admin_run_retention",
         "farna.api.routes.agent_activity",
+        "farna.api.routes.agent_bundles",
         "farna.api.routes.analytics",
         "farna.api.routes.audit",
+        "farna.api.routes.checks",
+        "farna.api.routes.compliance",
+        "farna.api.routes.costs",
         "farna.api.routes.dashboard",
         "farna.api.routes.detection_only",
+        "farna.api.routes.deployment",
         "farna.api.routes.errors",
         "farna.api.routes.evidence",
         "farna.api.routes.feedback",
@@ -67,6 +72,7 @@ _REQUIRED_DISCOVERY_MODULES = frozenset(
         "farna.api.routes.library",
         "farna.api.routes.lifecycle_maps",
         "farna.api.routes.model_backends",
+        "farna.api.routes.pipelines",
         "farna.api.routes.run_ws",
         "farna.api.routes.runners",
         "farna.api.routes.runs",
@@ -133,7 +139,8 @@ class TestCredentialScopeDerivation:
         ("key", "expected"),
         [
             (SimpleNamespace(run_id=_ORG_ID, name="any"), True),
-            (SimpleNamespace(run_id=None, name="run:abc:node:n1"), True),
+            (SimpleNamespace(run_id=None, name="run:00000000-0000-0000-0000-000000000101:node:n1"), True),
+            (SimpleNamespace(run_id=None, name="run:abc:node:n1"), False),
             (SimpleNamespace(run_id=None, name="run:abc"), False),
             (SimpleNamespace(run_id=None, name="other"), False),
             (SimpleNamespace(run_id=None, name=None), False),
@@ -400,6 +407,35 @@ def test_every_request_path_run_reader_binds_user_context_and_credential_scope()
                     offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing direct apply_principal_credential_scope")
 
     assert not offenders, f"run-reader transactions missing unconditional principal context: {offenders}"
+
+
+def test_every_any_credential_route_transaction_binds_credential_scope() -> None:
+    offenders: set[str] = set()
+    routes_dir = _SRC_DIR / "api" / "routes"
+    for path in sorted(routes_dir.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        lines = source.splitlines()
+        funcs = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        any_funcs: set[str] = set()
+        for name, node in funcs.items():
+            start = min([node.lineno] + [dec.lineno for dec in node.decorator_list])
+            segment = "\n".join(lines[start - 1 : node.end_lineno])
+            if not any(marker in segment for marker in _ANY_CREDENTIAL_AUTH_MARKERS):
+                continue
+            any_funcs.add(name)
+            if "set_rls_org(" in segment and "apply_principal_credential_scope(" not in segment:
+                offenders.add(f"{path.name}:{node.lineno}:{name}")
+        for name in any_funcs:
+            for child in ast.walk(funcs[name]):
+                if not (isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id in funcs and child.func.id not in any_funcs):
+                    continue
+                helper = funcs[child.func.id]
+                helper_segment = "\n".join(lines[helper.lineno - 1 : helper.end_lineno])
+                if "set_rls_org(" in helper_segment and "apply_principal_credential_scope(" not in helper_segment:
+                    offenders.add(f"{path.name}:{helper.lineno}:{helper.name}")
+
+    assert not offenders, f"any-credential route transactions missing credential scope: {sorted(offenders)}"
 
 
 def test_mcp_session_binds_both_contexts_before_yielding() -> None:

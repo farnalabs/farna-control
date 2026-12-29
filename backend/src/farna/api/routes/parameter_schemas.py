@@ -18,7 +18,7 @@ from farna.api.db_error_handling import (
 )
 from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
 from farna.api.pagination_params import validate_page
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.parameter_validation import ValidationErrorItem
@@ -236,6 +236,7 @@ async def list_parameter_schemas_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await list_schemas(session, org_id=principal.organisation_id, page=page, limit=page_size)
     except IntegrityError:
         logger.exception("parameter_schemas.list_parameter_schemas_endpoint")

@@ -679,6 +679,7 @@ async def list_runner_workspace_folders_route(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             folders = await list_runner_workspace_folders(session, principal.organisation_id)
     except WorkspacePathValidationError as exc:
         _log.exception(_CODE_RUNNERS_WORKSPACES)
@@ -709,6 +710,7 @@ async def get_runner_workspace_capability(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             folders = await list_runner_workspace_folders(session, principal.organisation_id)
     except WorkspacePathValidationError as exc:
         _log.exception(_CODE_RUNNERS_WORKSPACES)

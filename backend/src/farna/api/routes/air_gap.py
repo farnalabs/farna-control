@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
+from farna.auth.dependencies import apply_principal_credential_scope
 from farna.auth.jwt import TenantPrincipal
 from farna.core.air_gap import (
     AIR_GAP_CAPABLE_CONNECTOR_TYPES,
@@ -56,7 +57,7 @@ from farna.core.air_gap import (
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_org, set_rls_user_context
 
 router = APIRouter(prefix="/api/v1/admin/air-gap", tags=["admin-air-gap"])
 
@@ -162,6 +163,8 @@ async def get_air_gap_readiness(
     ]
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         incompatible = await _count_incompatible(session, principal.organisation_id)
     return AirGapReadinessResponse(
         enabled=is_air_gap_mode_enabled(),

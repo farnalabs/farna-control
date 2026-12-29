@@ -15,7 +15,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.pagination_params import invalid_cursor_http_exception
 from farna.api.routes._agent_api_errors import handle_agent_errors
-from farna.auth.dependencies import get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.core.agent_version_service import (
     archive_agent_version_service,
@@ -385,6 +385,7 @@ async def list_agent_versions_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         await _require_agent(session, agent_id, org_id=principal.organisation_id)
         try:
             page = await list_agent_versions(
@@ -441,6 +442,7 @@ async def create_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         version, children = await create_draft_version_service(
             session,
             org_id=principal.organisation_id,
@@ -465,6 +467,7 @@ async def get_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         version = await get_agent_version(session, version_id, org_id=principal.organisation_id)
         if version is None or version.agent_id != agent_id:
             raise AgentNotFoundError("Agent version not found")
@@ -491,6 +494,7 @@ async def update_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         version, children = await update_draft_version_service(
             session,
             org_id=principal.organisation_id,
@@ -519,6 +523,7 @@ async def publish_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         version = await publish_agent_version_service(
             session,
             org_id=principal.organisation_id,
@@ -547,6 +552,7 @@ async def archive_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         version = await archive_agent_version_service(
             session,
             org_id=principal.organisation_id,
@@ -571,6 +577,7 @@ async def preview_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         resolution = await preview_agent_version_service(
             session,
             org_id=principal.organisation_id,
@@ -598,6 +605,7 @@ async def export_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         result = await export_agent_version_service(
             session,
             org_id=principal.organisation_id,

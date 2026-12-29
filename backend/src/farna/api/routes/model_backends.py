@@ -829,6 +829,7 @@ async def list_model_backends_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await list_model_backends(
                 session,
                 org_id=principal.organisation_id,
@@ -1164,6 +1165,7 @@ async def _create_backend_in_transaction(
         await set_mutation_row_lock_timeout(session)
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
 
         # FAR-2880: the CLIENT-SUPPLIED ``owner_team_id`` used to be persisted
         # unchecked on this any-credential route. Validate it inside the write
@@ -2007,6 +2009,7 @@ async def recheck_model_backend_health_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             mb = await get_model_backend(session, backend_id)
             if mb is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model backend not found")

@@ -26,7 +26,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
 )
 from farna.api.pagination_params import validate_page
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
@@ -191,6 +191,8 @@ async def list_schemas_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             result = await list_schemas(session, org_id=principal.organisation_id, cursor=None, limit=page_size, folder_id=folder_id)
     except IntegrityError:
         logger.exception("schemas.list_schemas_endpoint")
@@ -305,6 +307,8 @@ async def create_schema_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             schema = await create_schema(
                 session,
                 org_id=principal.organisation_id,
@@ -415,6 +419,8 @@ async def update_schema_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             await _assert_owns_schema(session, schema_id, principal)
             schema = await update_schema(session, schema_id, updates)
     except IntegrityError:
@@ -623,6 +629,8 @@ async def list_schema_versions_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             schema = await get_schema(session, schema_id)
             if schema is None or schema.organisation_id != principal.organisation_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_SCHEMA_NOT_FOUND)
@@ -685,6 +693,8 @@ async def create_schema_version_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await apply_principal_credential_scope(session, principal)
             await _assert_owns_schema(session, schema_id, principal)
             sv = await create_schema_version(
                 session,

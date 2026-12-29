@@ -30,6 +30,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -136,7 +137,15 @@ def is_run_scoped_api_key(key: object) -> bool:
     if isinstance(run_id, uuid.UUID):
         return True
     name = getattr(key, "name", None)
-    return isinstance(name, str) and name.startswith("run:") and ":node:" in name
+    return (
+        isinstance(name, str)
+        and re.fullmatch(
+            r"run:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:node:.+",
+            name,
+            re.IGNORECASE,
+        )
+        is not None
+    )
 
 
 def is_internal_run_scoped_api_key_like() -> ColumnElement[bool]:

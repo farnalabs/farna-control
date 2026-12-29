@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.routes._agent_api_errors import handle_agent_errors
-from farna.auth.dependencies import get_current_tenant_user_or_api_key
+from farna.auth.dependencies import apply_principal_credential_scope, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import SNIPPET_LIST_PERMISSION, SNIPPET_MANAGE_PERMISSION
 from farna.core.agent_snippet_service import create_folder_service, delete_folder_service, update_folder_service
@@ -54,6 +54,7 @@ async def list_snippet_folders_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         folders = await list_snippet_folders(session, org_id=principal.organisation_id)
     return [SnippetFolderResponse.model_validate(folder) for folder in folders]
 
@@ -73,6 +74,7 @@ async def create_snippet_folder_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         folder = await create_folder_service(
             session,
             org_id=principal.organisation_id,
@@ -95,6 +97,7 @@ async def get_snippet_folder_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         folder = await get_snippet_folder(session, folder_id, org_id=principal.organisation_id)
         if folder is None:
             raise AgentNotFoundError("Snippet folder not found")
@@ -119,6 +122,7 @@ async def update_snippet_folder_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         folder = await update_folder_service(
             session,
             org_id=principal.organisation_id,
@@ -145,6 +149,7 @@ async def delete_snippet_folder_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        await apply_principal_credential_scope(session, principal)
         await delete_folder_service(
             session,
             org_id=principal.organisation_id,
