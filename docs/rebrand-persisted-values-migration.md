@@ -92,9 +92,14 @@ a provenance header inside their `content_json`:
 "trust_header": {"source": "modulo", "verified": true}
 ```
 
-The built-in set has grown since. `_seed_data.py` is the source of truth for
-the current count; every built-in collection carries the header, including the
-Deliver a Ticket starter added after the FAR-2941 catalogue pass.
+The built-in set has grown since. The current count is the length of
+`_BUILTIN_PRIMITIVES` in `backend/src/farna/core/library_service/_seed_data.py`,
+which holds the primitives seeded from `_seed_data.py` plus the onboarding
+starter registration (`_register_onboarding_deliver_ticket_primitives` in
+`backend/src/farna/core/library_service/__init__.py`, which appends the
+primitives built by `onboarding_deliver_ticket.py`); every built-in collection
+carries the header, including the Deliver a Ticket starter added after the
+FAR-2941 catalogue pass.
 
 The header is not the `library_primitives.source` column. That column already
 holds `farna_control` for built-ins (`_make_native` in
