@@ -9,18 +9,22 @@ adds the partial index ``ix_runs_reconcile_candidate_page`` on
 so the page is served from an index range scan instead of scanning the ``runs``
 table per organisation per tick.
 
-The index is built non-concurrently (a plain ``CREATE INDEX``): the
+The index is built non-concurrently (a plain ``CREATE INDEX``) because the
 single-transaction Alembic migration environment cannot run ``CONCURRENTLY``
 (it cannot execute inside a transaction block, and the upgrade runs as one
-transaction). A concurrent/online build was considered and is not possible in
-this environment.
+transaction); a concurrent/online build was considered and is not possible in
+this environment. The plain build holds a SHARE lock on ``runs`` (blocking
+INSERT/UPDATE/DELETE on the table) for the duration of one full heap scan of
+``runs`` plus the B-tree build of the rows matching the status predicate. The
+partial predicate limits what is written into the index (smaller index, less
+write amplification); it does not reduce the build scan, which reads the whole
+heap and evaluates the predicate per row. The same constraint is recorded by
+migrations 0378, 0380 and 0381.
 
-The plain build takes a SHARE lock on ``runs`` for the duration of the build,
-briefly blocking writes to the table inside the release-command upgrade. That
-window is accepted because the index is PARTIAL over the active-status set: only
-rows matching the ``REDISPATCHABLE_STATUSES`` predicate enter the index, so the
-build touches the active-row fraction of ``runs`` rather than the whole table,
-and it is a one-time cost inside the upgrade rather than a recurring one.
+No production table-size or build-time measurement was taken for this change.
+The one-time lock window coincides with the release-command upgrade and follows
+the same accepted house pattern as 0378/0380; it should be revisited with an
+online build path if ``runs`` grows enough for the lock window to matter.
 
 Revision ID: 0408_runs_reconcile_candidate_page_index
 Revises: 0407_runs_family_child_owner_unresolved
