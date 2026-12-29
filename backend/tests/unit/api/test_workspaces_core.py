@@ -46,6 +46,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
+from farna.db.models.workspace import Workspace
 from farna.settings import Settings
 
 _VALID_32 = "b" * 32
@@ -438,3 +439,99 @@ async def test_workspace_get_forbidden_and_delete_missing(client: AsyncClient) -
 
     missing_delete = await client.delete(f"/api/v1/workspaces/{uuid.uuid4()}")
     assert missing_delete.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_require_workspace_open_denies_team_private_non_member(maker: async_sessionmaker[AsyncSession], seeded: None) -> None:
+    async with maker() as s, s.begin():
+        team_ws = await create_workspace(s, org_id=_ORG_ID, name="Hidden Team WS", visibility="team", owner_team_id=_TEAM_ID)
+        with pytest.raises(HTTPException) as denied:
+            await require_workspace_open(
+                s,
+                workspace_id=team_ws.id,
+                org_id=_ORG_ID,
+                account_id=_OTHER_ACCOUNT_ID,
+                org_role="operator",
+            )
+    assert denied.value.status_code == 403
+    assert denied.value.detail == {
+        "error": "workspace_access_denied",
+        "detail": "Workspace is not open to this caller",
+    }
+
+
+class _FakeScalarResult:
+    def __init__(self, value: Workspace | None) -> None:
+        self._value = value
+
+    def scalar_one_or_none(self) -> Workspace | None:
+        return self._value
+
+
+class _FakeSavepoint:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: object) -> bool:
+        return False
+
+
+class _DefaultWorkspaceConflictSession:
+    def __init__(self, lookups: list[Workspace | None]) -> None:
+        self._lookups = list(lookups)
+        self.added: list[Workspace] = []
+        self.flush_calls = 0
+
+    def add(self, workspace: Workspace) -> None:
+        self.added.append(workspace)
+
+    async def execute(self, statement: object) -> _FakeScalarResult:
+        return _FakeScalarResult(self._lookups.pop(0))
+
+    async def flush(self) -> None:
+        self.flush_calls += 1
+        raise IntegrityError("INSERT", {}, Exception("uq_workspaces_org_name"))
+
+    def begin_nested(self) -> _FakeSavepoint:
+        return _FakeSavepoint()
+
+
+@pytest.mark.asyncio
+async def test_ensure_default_workspace_returns_concurrent_winner_after_savepoint_conflict() -> None:
+    winner = Workspace(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        name=DEFAULT_WORKSPACE_NAME,
+        description="Default workspace",
+        visibility="org",
+    )
+    session = _DefaultWorkspaceConflictSession([None, winner])
+
+    result = await ensure_default_workspace(session, org_id=_ORG_ID, created_by=_ACCOUNT_ID)
+
+    assert result is winner
+    assert session.flush_calls == 1
+    assert len(session.added) == 1
+
+
+@pytest.mark.asyncio
+async def test_ensure_default_workspace_reraises_conflict_without_winner() -> None:
+    session = _DefaultWorkspaceConflictSession([None, None])
+
+    with pytest.raises(IntegrityError):
+        await ensure_default_workspace(session, org_id=_ORG_ID, created_by=_ACCOUNT_ID)
+
+    assert session.flush_calls == 1
+    assert len(session.added) == 1
+
+
+def test_new_default_workspace_builds_expected_row() -> None:
+    from farna.db.crud.workspace import DEFAULT_WORKSPACE_DESCRIPTION, new_default_workspace
+
+    workspace = new_default_workspace(_ORG_ID, _ACCOUNT_ID)
+    assert workspace.organisation_id == _ORG_ID
+    assert workspace.created_by == _ACCOUNT_ID
+    assert workspace.name == DEFAULT_WORKSPACE_NAME
+    assert workspace.description == DEFAULT_WORKSPACE_DESCRIPTION
+    assert workspace.visibility == "org"
+    assert workspace.id is not None
