@@ -22,8 +22,9 @@ from farna.core.hitl_manager import (
     NotTeamMemberError,
     RunNotAwaitingError,
 )
-from farna.core.hitl_manager.revision import compute_gate_revision
+from farna.core.hitl_manager.revision import revision_for_snapshot
 from farna.db.models.hitl_claim import HitlClaim
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.team_membership import TeamMembership
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -297,17 +298,31 @@ async def test_create_gate_without_stamp_leaves_gate_config_null():
 
 async def test_create_gate_stamps_resolved_revision_from_run():
     """FAR-2837 / FAR-3694: the gate records the composite revision it was
-    raised for — the digest of the run's ``input_hash`` and frozen
-    ``snapshot_id``."""
+    raised for — the digest of the run's ``input_hash`` and the governance
+    fingerprint of its frozen snapshot."""
     input_hash = "a" * 64
-    snapshot_id = uuid.uuid4()
+    snapshot = PipelineSnapshot(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_version=1,
+        graph_json={"nodes": [{"id": "n1", "agent_prompt": "base"}], "edges": []},
+        connector_bindings_json=[],
+        schema_pins_json=[],
+        prompt_pins_json=[],
+        model_backend_pins_json=[],
+        config_json={},
+        run_context_defaults={},
+        default_autonomy_level="manual_approval",
+        max_autonomy_level="manual_approval",
+    )
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.add = MagicMock()
     session.flush = AsyncMock()
     claim_result = MagicMock()
     claim_result.scalar_one_or_none.return_value = None  # no existing gate
     run_result = MagicMock()
-    run_result.one_or_none.return_value = (input_hash, snapshot_id)
+    run_result.one_or_none.return_value = (input_hash, snapshot)
 
     async def _execute(stmt: Any) -> Any:
         # Dispatch on statement shape: the claim lookup vs the run read.
@@ -323,7 +338,7 @@ async def test_create_gate_stamps_resolved_revision_from_run():
 
     await HITLManager().create_gate(session, run_id=_RUN, review_id=_GATE, pipeline_id=_PIPELINE, org_id=_ORG)
     added = session.add.call_args[0][0]
-    assert added.revision == compute_gate_revision(input_hash, snapshot_id)
+    assert added.revision == revision_for_snapshot(input_hash, snapshot)
     assert len(added.revision) == 64
 
 

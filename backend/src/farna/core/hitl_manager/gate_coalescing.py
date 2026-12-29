@@ -13,8 +13,9 @@ every 15 minutes, so the pile grows fast).
   section below) already exists on ANOTHER LIVE run
   (``awaiting_human``/``hitl_parked``) of the same pipeline for the
   same work item (same ``_coalesce_key`` stamp, same gate id) and the gate
-  revision (composite digest of ``runs.input_hash`` and the run's frozen
-  ``snapshot_id``; FAR-3694) is UNCHANGED:
+  revision (composite digest of ``runs.input_hash`` and a governance-content
+  fingerprint of the run's frozen snapshot, so two snapshot rows with identical
+  governance content compare equal; FAR-3694) is UNCHANGED:
   the existing gate decides for the work item. The duplicate run does NOT
   raise a gate; the executor terminalises it ``failed``/``executor_superseded``
   (the house supersession code, ``run.superseded`` spec — silent severity, no
@@ -93,7 +94,7 @@ from farna.core.hitl_manager.evidence import (
     gate_node_id,
     revision_from_gate,
 )
-from farna.core.hitl_manager.revision import compute_gate_revision
+from farna.core.hitl_manager.revision import revision_for_snapshot
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     COALESCE_CANDIDATE_LIMIT,
@@ -103,6 +104,7 @@ from farna.db.crud.run import (
     unpark_parked_run,
 )
 from farna.db.models.hitl_claim import HitlClaim
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import AWAITING_HUMAN_STATUS, HITL_PARKED_STATUS, Run
 
 _log = logging.getLogger(__name__)
@@ -189,11 +191,21 @@ async def evaluate_gate_coalescing(
     # rather than an unbounded wait. The shared ``unpark_parked_run`` stays
     # unbounded — FAR-1601.
     await set_mutation_row_lock_timeout(session)
-    run_row = (await session.execute(select(Run.input_payload, Run.input_hash, Run.snapshot_id).where(Run.id == run_id, Run.organisation_id == org_id))).first()
+    run_row = (
+        await session.execute(
+            select(Run.input_payload, Run.input_hash, PipelineSnapshot)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
+            .where(
+                Run.id == run_id,
+                Run.organisation_id == org_id,
+                PipelineSnapshot.organisation_id == org_id,
+            )
+        )
+    ).first()
     if run_row is None:
         return "raise"
-    run_payload, run_hash, run_snapshot_id = run_row[0], run_row[1], run_row[2]
-    run_revision = compute_gate_revision(run_hash, run_snapshot_id)
+    run_payload, run_hash, run_snapshot = run_row[0], run_row[1], run_row[2]
+    run_revision = revision_for_snapshot(run_hash, run_snapshot)
     entity_key = read_coalesce_key(run_payload)
     if not entity_key:
         # Non-webhook (or replay) runs carry no coalesce key — never coalesced.

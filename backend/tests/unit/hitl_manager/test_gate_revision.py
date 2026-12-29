@@ -2,59 +2,172 @@
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 
-from farna.core.hitl_manager.revision import compute_gate_revision
+import pytest
+
+from farna.core.hitl_manager.revision import (
+    GOVERNANCE_SNAPSHOT_FIELDS,
+    compute_gate_revision,
+    revision_for_snapshot,
+    snapshot_governance_fingerprint,
+)
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 
 INPUT_HASH = "a" * 64
-SNAPSHOT_ID = uuid.UUID("00000000-0000-0000-0000-000000000011")
-OTHER_SNAPSHOT_ID = uuid.UUID("00000000-0000-0000-0000-000000000022")
+FINGERPRINT_A = "f" * 64
+FINGERPRINT_B = "e" * 64
+ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+
+
+def _snapshot(*, snapshot_id: uuid.UUID | None = None, version: int = 1, **overrides: object) -> PipelineSnapshot:
+    values: dict[str, object] = {
+        "id": snapshot_id or uuid.uuid4(),
+        "organisation_id": ORG_ID,
+        "pipeline_id": PIPELINE_ID,
+        "snapshot_version": version,
+        "account_id": None,
+        "graph_json": {"nodes": [], "edges": []},
+        "environment_profile_id": None,
+        "environment_profile_pins_json": None,
+        "agent_pins_json": None,
+        "connector_bindings_json": [],
+        "schema_pins_json": [],
+        "prompt_pins_json": [],
+        "model_backend_pins_json": [],
+        "composite_bindings_json": None,
+        "parameter_bindings_json": None,
+        "guardrail_pins_json": None,
+        "guardrail_pins_fingerprint": None,
+        "policy_gate_pins_json": None,
+        "policy_gate_pins_fingerprint": None,
+        "tag": None,
+        "notes": None,
+        "version_kind": "run",
+        "created_kind": "run",
+        "draft": False,
+        "channel": "none",
+        "default_autonomy_level": "manual_approval",
+        "max_autonomy_level": "manual_approval",
+        "config_json": {},
+        "run_context_defaults": {},
+        "stdout_retention_config": None,
+    }
+    values.update(overrides)
+    return PipelineSnapshot(**values)
+
+
+def _changed_value(field: str, current: object) -> object:
+    if field == "default_autonomy_level":
+        return "fully_autonomous"
+    if field == "max_autonomy_level":
+        return "notify_on_complete"
+    if isinstance(current, dict):
+        return {**current, "changed": True}
+    if isinstance(current, list):
+        return [*current, {"changed": True}]
+    if isinstance(current, str):
+        return f"{current}-changed"
+    return {"changed": True}
 
 
 def test_revision_is_a_64_char_sha256_hex_digest() -> None:
-    revision = compute_gate_revision(INPUT_HASH, SNAPSHOT_ID)
-    assert revision == hashlib.sha256(f"{INPUT_HASH}:{SNAPSHOT_ID}".encode()).hexdigest()
+    revision = compute_gate_revision(INPUT_HASH, FINGERPRINT_A)
+    assert revision is not None
     assert len(revision) == 64
+    assert all(character in "0123456789abcdef" for character in revision)
 
 
-def test_revision_changes_when_only_the_snapshot_changes() -> None:
-    first = compute_gate_revision(INPUT_HASH, SNAPSHOT_ID)
-    second = compute_gate_revision(INPUT_HASH, OTHER_SNAPSHOT_ID)
-    assert first is not None
-    assert second is not None
-    assert first != second
+def test_revision_changes_when_only_the_snapshot_fingerprint_changes() -> None:
+    assert compute_gate_revision(INPUT_HASH, FINGERPRINT_A) != compute_gate_revision(INPUT_HASH, FINGERPRINT_B)
 
 
 def test_revision_changes_when_only_the_input_hash_changes() -> None:
-    first = compute_gate_revision(INPUT_HASH, SNAPSHOT_ID)
-    second = compute_gate_revision("b" * 64, SNAPSHOT_ID)
-    assert first is not None
-    assert second is not None
-    assert first != second
-
-
-def test_revision_accepts_uuid_and_string_snapshot_equivalently() -> None:
-    assert compute_gate_revision(INPUT_HASH, SNAPSHOT_ID) == compute_gate_revision(INPUT_HASH, str(SNAPSHOT_ID))
+    assert compute_gate_revision(INPUT_HASH, FINGERPRINT_A) != compute_gate_revision("b" * 64, FINGERPRINT_A)
 
 
 def test_revision_is_deterministic() -> None:
-    assert compute_gate_revision(INPUT_HASH, SNAPSHOT_ID) == compute_gate_revision(INPUT_HASH, SNAPSHOT_ID)
+    assert compute_gate_revision(INPUT_HASH, FINGERPRINT_A) == compute_gate_revision(INPUT_HASH, FINGERPRINT_A)
+
+
+def test_revision_encoding_is_injective_across_delimiters() -> None:
+    assert compute_gate_revision("ab", "c") != compute_gate_revision("a", "bc")
+    assert compute_gate_revision("a:b", "c") != compute_gate_revision("a", "b:c")
 
 
 def test_missing_input_hash_returns_none() -> None:
-    assert compute_gate_revision(None, SNAPSHOT_ID) is None
-    assert compute_gate_revision("", SNAPSHOT_ID) is None
+    assert compute_gate_revision(None, FINGERPRINT_A) is None
+    assert compute_gate_revision("", FINGERPRINT_A) is None
 
 
-def test_missing_snapshot_returns_none() -> None:
+def test_missing_snapshot_fingerprint_returns_none() -> None:
     assert compute_gate_revision(INPUT_HASH, None) is None
     assert compute_gate_revision(INPUT_HASH, "") is None
 
 
 def test_none_never_equals_a_computed_revision() -> None:
-    revision = compute_gate_revision(INPUT_HASH, SNAPSHOT_ID)
+    revision = compute_gate_revision(INPUT_HASH, FINGERPRINT_A)
     assert revision is not None
     assert compute_gate_revision(INPUT_HASH, None) != revision
-    assert compute_gate_revision(None, SNAPSHOT_ID) != revision
-    assert compute_gate_revision(None, None) != revision
+    assert compute_gate_revision(None, FINGERPRINT_A) != revision
+
+
+def test_fingerprint_is_a_64_char_hex_digest() -> None:
+    fingerprint = snapshot_governance_fingerprint(_snapshot())
+    assert len(fingerprint) == 64
+    assert all(character in "0123456789abcdef" for character in fingerprint)
+
+
+def test_distinct_snapshot_rows_with_identical_governance_content_share_a_fingerprint() -> None:
+    first = _snapshot(snapshot_id=uuid.uuid4(), version=1)
+    second = _snapshot(snapshot_id=uuid.uuid4(), version=2)
+    assert first.id != second.id
+    assert first.snapshot_version != second.snapshot_version
+    assert snapshot_governance_fingerprint(first) == snapshot_governance_fingerprint(second)
+
+
+def test_identity_and_lifecycle_fields_do_not_change_the_fingerprint() -> None:
+    baseline = snapshot_governance_fingerprint(_snapshot())
+    renamed = _snapshot(
+        snapshot_id=uuid.uuid4(),
+        version=9,
+        organisation_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        account_id=uuid.uuid4(),
+        tag="release-tag",
+        notes="operator note",
+        version_kind="edit",
+        created_kind="edit",
+        draft=True,
+        channel="canary",
+    )
+    assert snapshot_governance_fingerprint(renamed) == baseline
+
+
+def test_key_order_does_not_change_the_fingerprint() -> None:
+    first = _snapshot(graph_json={"nodes": [{"id": "n1", "x": 1, "y": 2}], "edges": []})
+    second = _snapshot(graph_json={"edges": [], "nodes": [{"y": 2, "x": 1, "id": "n1"}]})
+    assert snapshot_governance_fingerprint(first) == snapshot_governance_fingerprint(second)
+
+
+@pytest.mark.parametrize("field", GOVERNANCE_SNAPSHOT_FIELDS)
+def test_every_governance_field_changes_the_fingerprint(field: str) -> None:
+    baseline = _snapshot()
+    changed = _snapshot(**{field: _changed_value(field, getattr(baseline, field))})
+    assert snapshot_governance_fingerprint(changed) != snapshot_governance_fingerprint(baseline)
+
+
+def test_revision_for_snapshot_binds_input_hash_and_governance() -> None:
+    first = _snapshot(snapshot_id=uuid.uuid4(), version=1)
+    second = _snapshot(snapshot_id=uuid.uuid4(), version=2)
+    revision = revision_for_snapshot(INPUT_HASH, first)
+    assert revision is not None
+    assert revision == revision_for_snapshot(INPUT_HASH, second)
+    changed = _snapshot(snapshot_id=uuid.uuid4(), version=3, graph_json={"nodes": [{"id": "changed"}], "edges": []})
+    assert revision_for_snapshot(INPUT_HASH, changed) != revision
+    assert revision_for_snapshot("b" * 64, first) != revision
+
+
+def test_revision_for_missing_snapshot_is_none() -> None:
+    assert revision_for_snapshot(INPUT_HASH, None) is None
