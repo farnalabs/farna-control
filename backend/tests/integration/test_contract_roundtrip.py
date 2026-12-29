@@ -651,8 +651,8 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     },
     {
         "path": "/api/v1/admin/telemetry",
-        "method": "get",
-        "operation_id": "get_telemetry_status_api_v1_admin_telemetry_get",
+        "method": "put",
+        "operation_id": "set_telemetry_status_api_v1_admin_telemetry_put",
     },
     {
         "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock",
