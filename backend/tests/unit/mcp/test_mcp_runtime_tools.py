@@ -347,12 +347,13 @@ class TestCreatePipeline(_AuthContext):
         pipeline.max_concurrent_runs = 5
         pipeline.default_autonomy_level = "manual_approval"
         pipeline.created_at = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        pipeline.workspace_id = uuid.uuid4()
 
         mock_sesh = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         mock_session.return_value = _make_session_context(mock_sesh)
         mock_db_create_pipeline.return_value = pipeline
 
-        result = await create_pipeline(name="test", description="desc")
+        result = await create_pipeline(name="test", description="desc", workspace_id=str(uuid.uuid4()))
 
         assert result["id"] == str(pipeline.id)
         assert result["name"] == "test"
@@ -377,7 +378,7 @@ class TestCreatePipeline(_AuthContext):
         mock_session.return_value = _make_session_context(mock_sesh)
         mock_db_create_pipeline.side_effect = ProgrammingError("stmt", {}, Exception("boom"))
 
-        result = await create_pipeline(name="test")
+        result = await create_pipeline(name="test", workspace_id=str(uuid.uuid4()))
 
         assert result["error"] == "migration_required"
 

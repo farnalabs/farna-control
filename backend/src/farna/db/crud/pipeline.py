@@ -43,6 +43,7 @@ from farna.db.crud.pipeline_owner import ACCOUNTABILITY_OWNER_FIELDS, validate_a
 from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 from farna.db.crud.run import count_active_runs_for_pipeline, get_dialect_name
 from farna.db.crud.team_scope import team_scope_clause
+from farna.db.crud.workspace import ensure_default_workspace, require_workspace_open
 from farna.db.models.check import Check
 from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
@@ -287,6 +288,8 @@ class CreatePipelineOptions(TypedDict, total=False):
     description: str | None
     visibility: str
     owner_team_id: uuid.UUID | None
+    workspace_id: uuid.UUID | None
+    org_role: str | None
     max_concurrent_runs: int
     lock_wait_timeout_seconds: int
     node_timeout_seconds: int
@@ -320,6 +323,7 @@ async def create_pipeline(
     description = options.get("description")
     visibility = options.get("visibility", "org")
     owner_team_id = options.get("owner_team_id")
+    workspace_id = options.get("workspace_id")
     max_concurrent_runs = options.get("max_concurrent_runs", 5)
     lock_wait_timeout_seconds = options.get("lock_wait_timeout_seconds", 300)
     node_timeout_seconds = options.get("node_timeout_seconds", 300)
@@ -363,6 +367,17 @@ async def create_pipeline(
             visibility=visibility,
             owner_team_id=owner_team_id,
         )
+    if workspace_id is not None:
+        await require_workspace_open(
+            session,
+            workspace_id=workspace_id,
+            org_id=org_id,
+            account_id=account_id,
+            org_role=options.get("org_role"),
+        )
+    else:
+        default_workspace = await ensure_default_workspace(session, org_id=org_id, created_by=account_id)
+        workspace_id = default_workspace.id
     pipeline = Pipeline(
         organisation_id=org_id,
         name=name,
@@ -370,6 +385,7 @@ async def create_pipeline(
         description=description,
         visibility=visibility,
         owner_team_id=owner_team_id,
+        workspace_id=workspace_id,
         business_owner_id=business_owner_id,
         reliability_owner_id=reliability_owner_id,
         max_concurrent_runs=max_concurrent_runs,
@@ -583,6 +599,7 @@ async def list_pipelines(
     include_archived: bool = False,
     include_deleted: bool = False,
     folder_id: uuid.UUID | None = None,
+    workspace_id: uuid.UUID | None = None,
     team_id: uuid.UUID | None = None,
     organisation_id: uuid.UUID | None = None,
 ) -> PageResult[Pipeline]:
@@ -594,6 +611,8 @@ async def list_pipelines(
         base = base.where(Pipeline.archived_at.is_(None))
     if folder_id is not None:
         base = base.where(Pipeline.folder_id == folder_id)
+    if workspace_id is not None:
+        base = base.where(Pipeline.workspace_id == workspace_id)
     if team_id is not None:
         # A team-scoped caller sees its own team's pipelines plus org-level
         # pipelines (no owner team) — the same boundary the MCP guard applies.
@@ -629,6 +648,8 @@ async def list_pipelines(
             count_where.append(Pipeline.archived_at.is_(None))
         if folder_id is not None:
             count_where.append(Pipeline.folder_id == folder_id)
+        if workspace_id is not None:
+            count_where.append(Pipeline.workspace_id == workspace_id)
         if team_id is not None:
             count_where.append(team_scope_clause(Pipeline.owner_team_id, team_id))
         count_stmt = select(func.count()).select_from(Pipeline).where(*count_where)
@@ -1031,6 +1052,9 @@ class _CloneSourceSnapshot:
     # tripped state - the clone starts with a fresh, untripped breaker).
     circuit_breaker_threshold: Decimal | None = None
     config_json: dict[str, Any] = dataclass_field(default_factory=dict)
+    # FAR-3678: source workspace (None for legacy stand-ins); an explicit
+    # workspace_id argument on clone_pipeline overrides this target.
+    workspace_id: uuid.UUID | None = None
 
 
 async def clone_pipeline(
@@ -1041,6 +1065,7 @@ async def clone_pipeline(
     account_id: uuid.UUID,
     org_role: str | None = None,
     new_name: str | None = None,
+    workspace_id: uuid.UUID | None = None,
     _read_session_factory: Callable[[], AsyncSession] | None = None,
     _on_step_a_held: Callable[[], Awaitable[None]] | None = None,
     _on_step_a_committed: Callable[[], Awaitable[None]] | None = None,
@@ -1090,6 +1115,15 @@ async def clone_pipeline(
     if _on_step_a_committed is not None:
         await _on_step_a_committed()
 
+    target_workspace_id = workspace_id if workspace_id is not None else snapshot.workspace_id
+    if workspace_id is not None:
+        await require_workspace_open(
+            session,
+            workspace_id=workspace_id,
+            org_id=org_id,
+            account_id=account_id,
+            org_role=org_role,
+        )
     cloned = await _clone_pipeline_config(
         session,
         snapshot,
@@ -1097,6 +1131,7 @@ async def clone_pipeline(
         account_id=account_id,
         pipeline_id=pipeline_id,
         new_name=new_name,
+        workspace_id=target_workspace_id,
     )
     edge_count = await _clone_edges(
         session,
@@ -1136,6 +1171,7 @@ async def _clone_pipeline_config(
     account_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     new_name: str | None,
+    workspace_id: uuid.UUID | None = None,
 ) -> Pipeline:
     """Build and flush the cloned ``Pipeline`` row from the plain-data snapshot.
 
@@ -1168,6 +1204,7 @@ async def _clone_pipeline_config(
         description=snapshot.description,
         visibility=snapshot.visibility,
         owner_team_id=snapshot.owner_team_id,
+        workspace_id=workspace_id,
         max_concurrent_runs=snapshot.max_concurrent_runs,
         lock_wait_timeout_seconds=snapshot.lock_wait_timeout_seconds,
         node_timeout_seconds=snapshot.node_timeout_seconds,
@@ -1654,6 +1691,7 @@ async def _read_clone_source_snapshot(
                 description=source.description,
                 visibility=source.visibility,
                 owner_team_id=source.owner_team_id,
+                workspace_id=getattr(source, "workspace_id", None),
                 max_concurrent_runs=source.max_concurrent_runs,
                 lock_wait_timeout_seconds=source.lock_wait_timeout_seconds,
                 node_timeout_seconds=source.node_timeout_seconds,

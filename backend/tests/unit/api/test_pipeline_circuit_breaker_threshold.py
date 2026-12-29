@@ -365,7 +365,7 @@ class TestRestSurface:
         create = AsyncMock(return_value=(_response_pipeline(Decimal("40.000000")), False))
         _enter(_route_patches(create_pipeline_idempotent=create))
 
-        resp = client.post("/api/v1/pipelines", json={"name": "p", "circuit_breaker_threshold": 40})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "p", "circuit_breaker_threshold": 40})
 
         assert resp.status_code == 201, resp.text
         assert create.await_args.kwargs["circuit_breaker_threshold"] == 40.0
@@ -377,7 +377,7 @@ class TestRestSurface:
         create = AsyncMock(return_value=(_response_pipeline(None), False))
         _enter(_route_patches(create_pipeline_idempotent=create))
 
-        resp = client.post("/api/v1/pipelines", json={"name": "p"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "p"})
 
         assert resp.status_code == 201, resp.text
         assert create.await_args.kwargs["circuit_breaker_threshold"] is None
@@ -385,7 +385,7 @@ class TestRestSurface:
 
     @pytest.mark.parametrize("bad", [0, -10, 0.0000001, 1e9, "lots", True])
     def test_create_rejects_invalid_threshold(self, client: TestClient, bad: object) -> None:
-        resp = client.post("/api/v1/pipelines", json={"name": "p", "circuit_breaker_threshold": bad})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "p", "circuit_breaker_threshold": bad})
 
         assert resp.status_code == 422, resp.text
 
@@ -570,7 +570,7 @@ class TestRestThresholdPermission:
         create = AsyncMock(return_value=(_response_pipeline(Decimal("40.000000")), False))
         _enter(_route_patches(create_pipeline_idempotent=create))
 
-        resp = client.post("/api/v1/pipelines", json={"name": "p", "circuit_breaker_threshold": 40})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "p", "circuit_breaker_threshold": 40})
 
         assert resp.status_code == 201, resp.text
         assert create.await_args.kwargs["circuit_breaker_threshold"] == 40
@@ -590,7 +590,7 @@ class TestRestThresholdPermission:
             )
         )
 
-        resp = client.post("/api/v1/pipelines", json={"name": "p", "circuit_breaker_threshold": 40})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "p", "circuit_breaker_threshold": 40})
 
         assert resp.status_code == 403, resp.text
         assert "cost.manage" in resp.json()["detail"]
@@ -646,7 +646,7 @@ class TestMcpTools:
             patch("farna.api.mcp_server._session", return_value=_session_cm(AsyncMock())),
             patch(f"{_CRUD}create_pipeline", new=db_create),
         ):
-            result = await mcp_create_pipeline(name="p", circuit_breaker_threshold=30)
+            result = await mcp_create_pipeline(name="p", circuit_breaker_threshold=30, workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
 
         assert db_create.await_args.kwargs["circuit_breaker_threshold"] == 30
         assert result["circuit_breaker_threshold"] == 30.0
@@ -656,7 +656,7 @@ class TestMcpTools:
 
         session_factory = MagicMock()
         with patch("farna.api.mcp_server._session", new=session_factory):
-            result = await mcp_create_pipeline(name="p", circuit_breaker_threshold=0)
+            result = await mcp_create_pipeline(name="p", circuit_breaker_threshold=0, workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
 
         assert result["error"] == "validation_failed"
         assert result["field"] == "circuit_breaker_threshold"
@@ -677,6 +677,7 @@ class TestMcpTools:
                 name="p",
                 default_autonomy_level="manual_approval",
                 max_autonomy_level="fully_autonomous",
+                workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             )
 
         assert db_create.await_args.kwargs["max_autonomy_level"] == "fully_autonomous"
@@ -692,6 +693,7 @@ class TestMcpTools:
                 name="p",
                 default_autonomy_level="fully_autonomous",
                 max_autonomy_level="manual_approval",
+                workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             )
 
         assert result["error"] == "invalid_max_autonomy_level"
@@ -955,7 +957,7 @@ class TestMcpTools:
             ),
             patch(f"{_CRUD}create_pipeline", new=db_create),
         ):
-            result = await mcp_create_pipeline(name="p", circuit_breaker_threshold=30)
+            result = await mcp_create_pipeline(name="p", circuit_breaker_threshold=30, workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
 
         assert result["error"] == "permission_denied"
         assert result["field"] == "circuit_breaker_threshold"

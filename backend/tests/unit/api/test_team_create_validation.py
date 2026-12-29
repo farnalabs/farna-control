@@ -43,6 +43,7 @@ _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _CREATE_BODY = {
+    "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     "name": "Sprint Pipeline",
     "visibility": "team",
     "owner_team_id": str(_TEAM_ID),

@@ -195,6 +195,7 @@ from farna.db.crud.pipeline_snapshot_versioning import (
     tag_snapshot,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+from farna.db.crud.workspace import require_workspace_open
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -821,6 +822,9 @@ class PipelineCreate(TeamVisibilityMixin):
     description: str | None = Field(None, max_length=2000)
     visibility: str = Field(default="org", pattern=r"^(org|team)$")
     owner_team_id: uuid.UUID | None = None
+    # FAR-3678 (ADR 077 §10): explicit workspace_id is required on REST/MCP
+    # create; the route rejects an omitted value with workspace_required.
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this pipeline belongs to (required).")
     max_concurrent_runs: int = Field(default=5, ge=1)
     lock_wait_timeout_seconds: int = Field(default=300, ge=30, le=3600)
     node_timeout_seconds: int = Field(default=300, ge=1)
@@ -1258,6 +1262,8 @@ class PipelineResponse(BaseModel):
     archived_at: datetime | None = None
     owner_team_id: uuid.UUID | None = None
     folder_id: uuid.UUID | None = None
+    # FAR-3678: workspace container id (ADR 077).
+    workspace_id: uuid.UUID | None = None
     # FAR-1161: accountability owners — ids only, matching created_by /
     # owner_team_id / folder_id (no embedded related-entity summary pattern
     # exists on this response). Additive, backward-compatible.
@@ -1378,6 +1384,11 @@ class PipelineResponse(BaseModel):
     @field_validator("environment_profile_id", mode="before")
     @classmethod
     def _coerce_environment_profile_id(cls, value: Any) -> Any:
+        return value if isinstance(value, uuid.UUID | str) else None
+
+    @field_validator("workspace_id", mode="before")
+    @classmethod
+    def _coerce_workspace_id(cls, value: Any) -> Any:
         return value if isinstance(value, uuid.UUID | str) else None
 
     model_config = {"from_attributes": True, "populate_by_name": True}
@@ -3515,6 +3526,7 @@ async def list_pipelines_endpoint(
     cursor: Annotated[str | None, Query()] = None,
     include_archived: Annotated[bool, Query()] = False,
     folder_id: Annotated[uuid.UUID | None, Query()] = None,
+    workspace_id: Annotated[uuid.UUID | None, Query()] = None,
     # any_credential: declarative apply (FAR-681) lists pipelines with mk_ org
     # API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential(_CODE_PIPELINE_LIST),
@@ -3523,6 +3535,14 @@ async def list_pipelines_endpoint(
     try:
         async with session.begin():
             await _set_rls_context(session, principal)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             result = await list_pipelines(
                 session,
                 page=page,
@@ -3530,6 +3550,7 @@ async def list_pipelines_endpoint(
                 cursor=cursor,
                 include_archived=include_archived,
                 folder_id=folder_id,
+                workspace_id=workspace_id,
                 # ADR 070 §5 / FAR-681: a team-scoped key's own team boundary is
                 # not the DB policy's (``rls_team_isolation`` filters on the KEY
                 # OWNER's memberships), so the list must clamp explicitly - the
@@ -3602,6 +3623,11 @@ async def create_pipeline_endpoint(
             may_manage_cost=_may_manage_cost(principal),
         ):
             raise CircuitBreakerThresholdChangeDenied(previous=None, new=new_threshold)
+        if req.workspace_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"error": "workspace_required", "detail": "workspace_id is required"},
+            )
         async with session.begin():
             await _set_rls_context(session, principal)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
@@ -3614,6 +3640,8 @@ async def create_pipeline_endpoint(
                 description=req.description,
                 visibility=req.visibility,
                 owner_team_id=req.owner_team_id,
+                workspace_id=req.workspace_id,
+                org_role=principal.org_role,
                 max_concurrent_runs=req.max_concurrent_runs,
                 lock_wait_timeout_seconds=req.lock_wait_timeout_seconds,
                 node_timeout_seconds=req.node_timeout_seconds,
@@ -5730,6 +5758,8 @@ class PipelineCloneRequest(BaseModel):
         max_length=255,
         description="Overrides the default 'Copy of {original_name}' name",
     )
+    # FAR-3678 (ADR 077 §10): the copy target workspace is explicit.
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace the copied pipeline belongs to (required).")
 
 
 def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
@@ -5844,6 +5874,7 @@ async def _clone_pipeline_into_org(
     account_id: uuid.UUID,
     org_role: str | None,
     requested_name: str | None,
+    workspace_id: uuid.UUID | None,
     principal: TenantPrincipal,
 ) -> tuple[Any, str]:
     """Clone a pipeline within an org, validating the source and target name.
@@ -5900,6 +5931,7 @@ async def _clone_pipeline_into_org(
             account_id=account_id,
             org_role=org_role,
             new_name=requested_name,
+            workspace_id=workspace_id,
             _on_step_a_committed=_in_txn_team_gate,
         )
     except IntegrityError as exc:
@@ -6000,6 +6032,11 @@ async def clone_pipeline_endpoint(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only organisation members and admins can clone pipelines",
         )
+    if req.workspace_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": "workspace_required", "detail": "workspace_id is required"},
+        )
 
     try:
         async with session.begin():
@@ -6023,6 +6060,7 @@ async def clone_pipeline_endpoint(
                 account_id=principal.account_id,
                 org_role=principal.org_role,
                 requested_name=req.name,
+                workspace_id=req.workspace_id,
                 principal=principal,
             )
     except ProgrammingError as exc:

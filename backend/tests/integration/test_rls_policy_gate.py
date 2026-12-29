@@ -168,7 +168,8 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # Migration 0399 adds the ten Farna Agents tables (snippets/versions/tags and
 # agent versions/children), all org-scoped with RLS (126 = 116 + 10).
 # Migration 0408 adds ``scim_rejected_writes``, org-scoped with RLS (127 = 126 + 1).
-_EXPECTED_TENANT_TABLE_COUNT = 127
+# Migration 0412 (FAR-3678) adds ``workspaces``, team-scoped with RLS (128 = 127 + 1).
+_EXPECTED_TENANT_TABLE_COUNT = 128
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
@@ -1289,7 +1290,8 @@ _ACCOUNT_INSERT = "INSERT INTO accounts (id, email, display_name, auth_provider,
 _ORG_MEMBERSHIP_INSERT = "INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:id, :aid, :oid, 'operator')"
 _TEAM_INSERT = "INSERT INTO teams (id, organisation_id, name, account_id, notification_endpoints, settings) VALUES (:id, :oid, :name, :aid, '[]'::jsonb, '{}'::jsonb)"
 _TEAM_MEMBERSHIP_INSERT = "INSERT INTO team_memberships (id, organisation_id, team_id, account_id, role) VALUES (:id, :oid, :tid, :aid, 'operator')"
-_PIPELINE_INSERT = "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, owner_team_id) VALUES (:id, :oid, :name, :aid, 'team', :tid)"
+_WORKSPACE_INSERT = "INSERT INTO workspaces (id, organisation_id, name, visibility) VALUES (:id, :oid, :name, 'org')"
+_PIPELINE_INSERT = "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, owner_team_id, workspace_id) VALUES (:id, :oid, :name, :aid, 'team', :tid, :wid)"
 _SNAPSHOT_INSERT = (
     "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
     "snapshot_version, graph_json, connector_bindings_json, schema_pins_json, "
@@ -1336,7 +1338,7 @@ class TenantSeed:
 
 
 async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
-    ids = {name: uuid.uuid4() for name in ("org_a", "org_b", "account_a1", "account_a2", "account_b1", "account_b2", "team_a1", "team_a2", "team_b1", "team_b2")}
+    ids = {name: uuid.uuid4() for name in ("org_a", "org_b", "workspace_a", "workspace_b", "account_a1", "account_a2", "account_b1", "account_b2", "team_a1", "team_a2", "team_b1", "team_b2")}
     rows: dict[str, dict[str, uuid.UUID]] = {table: {alias: uuid.uuid4() for alias in aliases} for table, aliases in _BEHAVIOURAL_ROW_ALIASES.items()}
     snapshots = {alias: uuid.uuid4() for alias in ("a1", "a2", "b1", "b2")}
     slug = f"rls-gate-{ids['org_a'].hex[:10]}"
@@ -1344,6 +1346,10 @@ async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
     async with db_engine.connect() as conn, conn.begin():
         for org_key, label in (("org_a", "A"), ("org_b", "B")):
             await conn.execute(text(_ORGANISATION_INSERT), {"id": str(ids[org_key]), "name": f"RLS Gate Org {label}", "slug": f"{slug}-{label.lower()}"})
+            await conn.execute(
+                text(_WORKSPACE_INSERT),
+                {"id": str(ids["workspace_a" if org_key == "org_a" else "workspace_b"]), "oid": str(ids[org_key]), "name": "Default"},
+            )
         for account_key, org_key in (("account_a1", "org_a"), ("account_a2", "org_a"), ("account_b1", "org_b"), ("account_b2", "org_b")):
             await conn.execute(text(_ACCOUNT_INSERT), {"id": str(ids[account_key]), "email": f"{slug}-{account_key}@example.com", "name": f"{slug}-{account_key}"})
             await conn.execute(text(_ORG_MEMBERSHIP_INSERT), {"id": str(uuid.uuid4()), "aid": str(ids[account_key]), "oid": str(ids[org_key])})
@@ -1362,7 +1368,17 @@ async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
             org_id = str(ids[org_key])
             team_id = str(ids[team_key])
             account_id = str(ids[owner_key])
-            await conn.execute(text(_PIPELINE_INSERT), {"id": str(rows["pipelines"][alias]), "oid": org_id, "name": f"{slug}-pipeline-{alias}", "aid": account_id, "tid": team_id})
+            await conn.execute(
+                text(_PIPELINE_INSERT),
+                {
+                    "id": str(rows["pipelines"][alias]),
+                    "oid": org_id,
+                    "name": f"{slug}-pipeline-{alias}",
+                    "aid": account_id,
+                    "tid": team_id,
+                    "wid": str(ids["workspace_a" if org_key == "org_a" else "workspace_b"]),
+                },
+            )
             await conn.execute(text(_SNAPSHOT_INSERT), {"id": str(snapshots[alias]), "pid": str(rows["pipelines"][alias]), "oid": org_id})
             await conn.execute(
                 text(_RUN_INSERT),

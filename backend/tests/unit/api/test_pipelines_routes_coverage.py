@@ -1317,7 +1317,12 @@ def test_clone_viewer_denied(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     _install_auth("viewer")
     try:
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
     finally:
         _install_auth("admin")
 
@@ -1331,7 +1336,12 @@ def test_clone_source_missing_returns_404(client: tuple[TestClient, AsyncMock]) 
     ):
         _rls_started = _start_rls()
         try:
-            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+            resp = http.post(
+                f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+                json={
+                    "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                },
+            )
         finally:
             _stop_all(_rls_started)
 
@@ -1347,7 +1357,7 @@ def test_clone_name_taken_returns_422(client: tuple[TestClient, AsyncMock]) -> N
     ):
         _rls_started = _start_rls()
         try:
-            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"name": "Dup"})
+            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Dup"})
         finally:
             _stop_all(_rls_started)
 
@@ -1365,7 +1375,12 @@ def test_clone_source_disappears_returns_404(client: tuple[TestClient, AsyncMock
     ):
         _rls_started = _start_rls()
         try:
-            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+            resp = http.post(
+                f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+                json={
+                    "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                },
+            )
         finally:
             _stop_all(_rls_started)
 
@@ -1384,7 +1399,12 @@ def test_clone_happy_path_returns_201(client: tuple[TestClient, AsyncMock]) -> N
     ):
         _rls_started = _start_rls()
         try:
-            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+            resp = http.post(
+                f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+                json={
+                    "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                },
+            )
         finally:
             _stop_all(_rls_started)
 

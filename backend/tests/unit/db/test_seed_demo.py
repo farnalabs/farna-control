@@ -116,6 +116,7 @@ _SEED_TABLES = {
     "org_memberships",
     "schemas",
     "schema_versions",
+    "workspaces",
     "pipelines",
     "pipeline_snapshots",
     "runs",

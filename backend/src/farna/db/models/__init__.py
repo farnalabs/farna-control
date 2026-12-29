@@ -143,6 +143,7 @@ from farna.db.models.variant_batch_state import VariantBatchState
 from farna.db.models.variant_group import VariantGroup
 from farna.db.models.web_vital_event import WebVitalEvent
 from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
+from farna.db.models.workspace import Workspace
 
 __all__ = [
     "SCHEMA_RELEASE_ROW_ID",
@@ -288,6 +289,7 @@ __all__ = [
     "WebVitalEvent",
     "WebhookDedupHash",
     "WebhookPayload",
+    "Workspace",
     "can_transition",
     "canonical_hash",
     "compute_definition_checksum",

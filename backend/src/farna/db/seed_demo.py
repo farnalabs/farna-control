@@ -962,11 +962,15 @@ async def _get_or_create_pipeline(
     # guard keeps that structural if that ever changes.
     reject_declared_policy_gates(graph_nodes, surface="Demo pipeline seed")
 
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(session, org_id=org.id, created_by=account.id)
     result = await session.execute(select(Pipeline).where(Pipeline.organisation_id == org.id, Pipeline.name == name))
     pipeline = result.scalar_one_or_none()
     if pipeline is None:
         pipeline = Pipeline(
             organisation_id=org.id,
+            workspace_id=workspace.id,
             name=name,
             description=description,
             account_id=account.id,
