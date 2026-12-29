@@ -1974,6 +1974,29 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "patch",
         "operation_id": "update_team_endpoint_api_v1_teams__team_id__patch",
     },
+    {
+        # FAR-3646 moved the response snapshot ahead of the best-effort audit
+        # write on the team create handler; pinned against ``TeamResponse``.
+        "path": "/api/v1/teams",
+        "method": "post",
+        "operation_id": "create_team_endpoint_api_v1_teams_post",
+        "status": "201",
+    },
+    {
+        # Same FAR-3646 sweep on the add-member handler; pinned against
+        # ``MembershipResponse``.
+        "path": "/api/v1/teams/{team_id}/members",
+        "method": "post",
+        "operation_id": "add_member_endpoint_api_v1_teams__team_id__members_post",
+        "status": "201",
+    },
+    {
+        # Same FAR-3646 sweep on the member role change handler; pinned against
+        # ``MembershipResponse``.
+        "path": "/api/v1/teams/{team_id}/members/{membership_id}",
+        "method": "patch",
+        "operation_id": "change_member_role_endpoint_api_v1_teams__team_id__members__membership_id__patch",
+    },
 )
 
 
@@ -4154,6 +4177,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "account_id": "00000000-0000-0000-0000-0000000000b2",
         "created_at": "2026-01-02T03:04:05Z",
         "scim_managed": True,
+    },
+    "post /api/v1/teams": {
+        "id": "00000000-0000-0000-0000-0000000000b1",
+        "name": "Platform",
+        "description": "Owns CI",
+        "account_id": "00000000-0000-0000-0000-0000000000b2",
+        "created_at": "2026-01-02T03:04:05Z",
+        "scim_managed": False,
+    },
+    "/api/v1/teams/{team_id}/members": {
+        "id": "00000000-0000-0000-0000-0000000000b3",
+        "team_id": "00000000-0000-0000-0000-0000000000b1",
+        "user_id": "00000000-0000-0000-0000-0000000000b2",
+        "role": "viewer",
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/teams/{team_id}/members/{membership_id}": {
+        "id": "00000000-0000-0000-0000-0000000000b3",
+        "team_id": "00000000-0000-0000-0000-0000000000b1",
+        "user_id": "00000000-0000-0000-0000-0000000000b2",
+        "role": "operator",
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
     # FAR-3177 service-account lifecycle round-trip payloads (required keys +
