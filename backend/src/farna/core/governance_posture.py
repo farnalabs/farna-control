@@ -507,41 +507,37 @@ def _runtime_tier(provider_type: str | None) -> str | None:
     return egress_tier_for_provider_type(normalized) or normalized
 
 
-def _egress_posture_record(parsed: _ParsedBindingSnapshot) -> ProvenanceRecord:
-    if parsed.config is None:
-        return _unavailable(FIELD_EGRESS_POSTURE, _egress_missing_reason(parsed.missing_code))
-    if parsed.egress_profile_malformed:
-        return _unavailable(FIELD_EGRESS_POSTURE, REASON_MALFORMED_EGRESS_PROFILE)
-    if parsed.profile is None:
-        return _unavailable(FIELD_EGRESS_POSTURE, REASON_NO_EGRESS_PROFILE)
+def _frozen_mediation_state(parsed: _ParsedBindingSnapshot) -> tuple[bool, str | None, str | None, bool, str | None, str | None]:
+    """Return ``(ok, mode, network, mediated, error, reason)`` from the frozen decision."""
     if parsed.egress_mediation_malformed:
-        return _unavailable(FIELD_EGRESS_POSTURE, REASON_MALFORMED_EGRESS_MEDIATION)
+        return False, None, None, False, None, REASON_MALFORMED_EGRESS_MEDIATION
     if parsed.egress_mediation is None:
-        return _unavailable(FIELD_EGRESS_POSTURE, REASON_NO_FROZEN_EGRESS_MEDIATION)
+        return False, None, None, False, None, REASON_NO_FROZEN_EGRESS_MEDIATION
     raw_mode = parsed.egress_mediation.get("mode")
     raw_network = parsed.egress_mediation.get("network")
-    valid_mode = raw_mode is None or isinstance(raw_mode, str)
-    valid_network = raw_network is None or isinstance(raw_network, str)
-    if not valid_mode or not valid_network:
-        return _unavailable(FIELD_EGRESS_POSTURE, REASON_MALFORMED_EGRESS_MEDIATION)
+    if (raw_mode is not None and not isinstance(raw_mode, str)) or (raw_network is not None and not isinstance(raw_network, str)):
+        return False, None, None, False, None, REASON_MALFORMED_EGRESS_MEDIATION
+    mode = (raw_mode or "required").strip().lower()
+    if mode not in {"required", "unmediated"}:
+        return True, mode, None, False, "FARNA_CONTROL_EGRESS_MEDIATION must be 'required' or 'unmediated'", None
+    if mode == "unmediated":
+        return True, mode, None, False, None, None
+    from farna.util import WorkspaceNetworkValidationError, validate_workspace_network
+
+    try:
+        network = validate_workspace_network(raw_network) or "farna-runner-mediated"
+    except WorkspaceNetworkValidationError:
+        return True, mode, None, False, "FARNA_CONTROL_EGRESS_MEDIATED_NETWORK is not a usable network name", None
+    return True, mode, network, (parsed.runtime_tier or "unknown") == "docker", None, None
+
+
+def _egress_posture_from_frozen(parsed: _ParsedBindingSnapshot) -> ProvenanceRecord:
+    ok, mode, network, mediated, mediation_error, reason = _frozen_mediation_state(parsed)
+    if not ok:
+        return _unavailable(FIELD_EGRESS_POSTURE, reason or REASON_NO_FROZEN_EGRESS_MEDIATION)
     provider_type = parsed.provider_type
     network_policy = parsed.network_policy
     tier = parsed.runtime_tier or "unknown"
-    mode = (raw_mode or "required").strip().lower()
-    mediation_error: str | None = None
-    mediated = False
-    network: str | None = None
-    if mode not in {"required", "unmediated"}:
-        mediation_error = "FARNA_CONTROL_EGRESS_MEDIATION must be 'required' or 'unmediated'"
-    elif mode == "required":
-        from farna.util import WorkspaceNetworkValidationError, validate_workspace_network
-
-        try:
-            network = validate_workspace_network(raw_network) or "farna-runner-mediated"
-        except WorkspaceNetworkValidationError:
-            mediation_error = "FARNA_CONTROL_EGRESS_MEDIATED_NETWORK is not a usable network name"
-        else:
-            mediated = tier == "docker"
     from farna.core.pipeline_engine.egress import EgressPosture, EgressResolution, resolve_egress
 
     resolution = resolve_egress(
@@ -573,6 +569,16 @@ def _egress_posture_record(parsed: _ParsedBindingSnapshot) -> ProvenanceRecord:
         "node_egress_overrides_included": False,
     }
     return _derived(FIELD_EGRESS_POSTURE, value, METHOD_EGRESS_POSTURE)
+
+
+def _egress_posture_record(parsed: _ParsedBindingSnapshot) -> ProvenanceRecord:
+    if parsed.config is None:
+        return _unavailable(FIELD_EGRESS_POSTURE, _egress_missing_reason(parsed.missing_code))
+    if parsed.egress_profile_malformed:
+        return _unavailable(FIELD_EGRESS_POSTURE, REASON_MALFORMED_EGRESS_PROFILE)
+    if parsed.profile is None:
+        return _unavailable(FIELD_EGRESS_POSTURE, REASON_NO_EGRESS_PROFILE)
+    return _egress_posture_from_frozen(parsed)
 
 
 def _unavailable_source_records(reason: str) -> dict[str, ProvenanceRecord]:

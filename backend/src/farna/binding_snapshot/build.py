@@ -683,10 +683,11 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
     return fields, frozen_backends, backend_ids
 
 
-def freeze_egress_mediation(provider_type: str | None) -> dict[str, Any]:
+def freeze_egress_mediation(provider_type: Any) -> dict[str, Any]:
     """Capture the deployment's egress-mediation settings for a run snapshot."""
+    resolved_provider = getattr(provider_type, "provider_type", provider_type)
     return {
-        "provider_type": provider_type,
+        "provider_type": resolved_provider,
         "mode": os.environ.get("FARNA_CONTROL_EGRESS_MEDIATION", "").strip().lower() or None,
         "network": os.environ.get("FARNA_CONTROL_EGRESS_MEDIATED_NETWORK", "").strip() or None,
     }
@@ -717,7 +718,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     every other unbound slot, never claiming the reference capability surface.
     """
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
-    frozen_egress_mediation = freeze_egress_mediation(frozen_profile.provider_type if frozen_profile is not None else None)
+    frozen_egress_mediation = freeze_egress_mediation(frozen_profile)
     resolved_policy_pin = policy_bundle_pin if policy_bundle_pin is not None else control_plane_policy_bundle_pin()
     model_fields, frozen_backends, _backend_ids = _model_fields(
         graph_json=graph_json,
