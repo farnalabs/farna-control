@@ -72,6 +72,8 @@ SECRET_USE_PERMISSION = "secret.use"
 SNIPPET_LIST_PERMISSION = "snippet.list"
 SNIPPET_MANAGE_PERMISSION = "snippet.manage"
 RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
+# Shared by the route modules that gate pipeline creation.
+PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
