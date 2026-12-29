@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "170e64e5da9f054ae39818bd68be119af016188f",
+  "batch_head_sha": "70bffb16df0c0fde9f95cc90554770bf1bfb238a",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
-  "checkpointed_at": "2026-12-29T23:04:46Z",
+  "checkpointed_at": "2026-12-29T23:04:50Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-29T23:04:50Z",
+      "head_sha": "70bffb16df0c0fde9f95cc90554770bf1bfb238a",
+      "included_count": 1,
+      "pending_count": 27,
+      "pr_number": 4939
+    }
+  ],
   "created_at": "2026-12-29T23:04:32Z",
   "dispatched_at": null,
   "excluded": [
@@ -101,12 +109,7 @@
       "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
       "head_sha": "33f62bba4ea184f58bff830cdc8151a2c718e35e",
@@ -120,7 +123,13 @@
       ],
       "number": 4939,
       "title": "feat(FAR-3564): deliver a ticket starter workflow"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3568-runner-preflight-snapshot",
       "head_sha": "7906fbeea54d1d99dd7a783033f0cf706c13cab7",
@@ -467,6 +476,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-29T23:04:46Z",
+  "updated_at": "2026-12-29T23:04:50Z",
   "version": 1
 }
