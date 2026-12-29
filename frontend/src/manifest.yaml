@@ -6166,6 +6166,9 @@ elements:
       - testid: library-wizard-model-backend
         type: select
         dynamic_testid: false
+      - testid: library-wizard-model-backends-retry
+        type: button
+        dynamic_testid: false
       - testid: library-wizard-create
         type: button
         dynamic_testid: false
