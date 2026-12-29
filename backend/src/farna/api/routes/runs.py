@@ -1080,6 +1080,7 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
         "dispatch_phase": _str_or_none(getattr(run, "dispatch_phase", None)),
         "claim_count": _int_or_none(getattr(run, "claim_count", None)),
         "enqueue_failed_at": _iso_or_none(getattr(run, "enqueue_failed_at", None)),
+        "execution_attempt_count": _int_or_none(getattr(run, "execution_attempt_count", None)) or 0,
         "capacity": capacity,
         "warnings_count": warnings_count,
         # FAR-147: legacy agent verdict (read-only, does not affect work_intact)
@@ -1520,6 +1521,7 @@ class RunResponse(BaseModel):
     dispatch_phase: str | None = None
     claim_count: int | None = None
     enqueue_failed_at: datetime | None = None
+    execution_attempt_count: int = 0
     work_item_refs: list[dict[str, Any]] | None = None
     child_runs: list[dict[str, Any]] | None = None
     capacity: dict[str, Any] | None = None
@@ -1858,6 +1860,7 @@ def _build_run_response(
         dispatch_phase=_str_or_none(getattr(run, "dispatch_phase", None)),
         claim_count=_int_or_none(getattr(run, "claim_count", None)),
         enqueue_failed_at=_dt_or_none(getattr(run, "enqueue_failed_at", None)),
+        execution_attempt_count=_int_or_none(getattr(run, "execution_attempt_count", None)) or 0,
         work_item_refs=ctx.work_item_refs,
         child_runs=ctx.child_runs,
         capacity=ctx.capacity,

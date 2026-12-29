@@ -86,6 +86,7 @@ from farna.db.crud.org_membership import (
     create_membership,
     deactivate_org_membership,
     get_membership_by_account_and_org,
+    has_membership_outside_org,
     list_members_for_org_page,
     set_org_membership_role,
 )
@@ -278,8 +279,6 @@ _DB_BACKSTOP_DECISION: dict[str, str] = {
 logger = logging.getLogger(__name__)
 
 
-_PERM_SYSTEM_CONFIG_MANAGE = "system.config.manage"
-
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
 
@@ -320,6 +319,42 @@ def _require_org_operator(current_user: TenantPrincipal) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Insufficient permissions",
         ) from None
+
+
+def _is_protected_from(account: Any, current_user: TenantPrincipal) -> bool:
+    """True when ``account`` is a system admin and the caller is not one."""
+    return getattr(account, "is_system_admin", False) is True and not current_user.is_system_admin
+
+
+def _reject_system_admin_target(account: Any, current_user: TenantPrincipal) -> None:
+    """Raise 403 when a non-system-admin targets a system admin account."""
+    if _is_protected_from(account, current_user):
+        logger.warning(
+            "admin.system_admin_target_refused",
+            extra={"actor_id": str(current_user.account_id), "target_id": str(account.id)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a system admin can modify a system admin account",
+        )
+
+
+def _reject_shared_account_reset(shared_account: bool, current_user: TenantPrincipal, user_id: uuid.UUID) -> None:
+    """Raise 403 when an org admin resets an account that other organisations also use.
+
+    A password belongs to the account, not to one membership, so only a system
+    admin may replace it once the account has a membership elsewhere (removed
+    memberships count: they can be restored).
+    """
+    if shared_account and not current_user.is_system_admin:
+        logger.warning(
+            "admin.shared_account_reset_refused",
+            extra={"actor_id": str(current_user.account_id), "target_id": str(user_id)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a system admin can reset the password of this account",
+        )
 
 
 def _reject_active_org_deletion(
@@ -929,7 +964,13 @@ async def _create_or_adopt_account(
             account = existing
             # SECURITY (#1185): only allow password hash overwrite for
             # accounts that have NO existing password (SSO/SCIM JIT).
-            if account.password_hash is not None:
+            # The account belongs to someone else (it is not a member of this
+            # org), so only a system admin may set a password on it.
+            if account.password_hash is not None or not current_user.is_system_admin:
+                logger.warning(
+                    "admin.account_adoption_refused",
+                    extra={"actor_id": str(current_user.account_id), "target_id": str(account.id)},
+                )
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=("EMAIL_ACCOUNT_EXISTS: An account with this email exists in another organisation. Password-based adoption is not allowed."),
@@ -1541,6 +1582,7 @@ async def admin_update_user(
                     detail=_MSG_BREAK_GLASS_ACCOUNTS_CANNOT,
                 )
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             # FAR-533 (gh-1794): is_active is PER-ORG. Each branch below is a
             # no-op when its flag is not requested.
@@ -1824,6 +1866,7 @@ async def admin_deactivate_user(
             # account in ANOTHER org must surface as 404, not as a 422 that
             # discloses its existence and kind.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             await assert_not_last_admin(
                 session,
@@ -1927,6 +1970,7 @@ async def admin_reactivate_user(
             # (matching admin_update_user): a service account in ANOTHER org
             # surfaces as 404, never a kind-disclosing 422.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             # FAR-533 (gh-1794): reactivation is PER-ORG — clear the
             # deactivated_at tombstone on the CALLER'S-ORG membership only and
@@ -2016,6 +2060,8 @@ async def admin_reset_password(
 
     try:
         async with session.begin():
+            # Read BEFORE the org scope is bound: it spans every organisation.
+            shared_account = await has_membership_outside_org(session, user_id, current_user.organisation_id)
             await set_rls_org(session, current_user.organisation_id)
             account = await get_account_by_id(session, user_id)
             if account is None:
@@ -2039,6 +2085,8 @@ async def admin_reset_password(
             # (matching admin_update_user): a service account in ANOTHER org
             # surfaces as 404, never a kind-disclosing 422.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
+            _reject_shared_account_reset(shared_account, current_user, user_id)
 
             temporary_password = secrets.token_urlsafe(18)[:24]
             account.password_hash = hash_password(temporary_password)
@@ -4843,7 +4891,7 @@ class TelemetryStatusResponse(BaseModel):
 @router.get("/telemetry")
 @handle_db_errors("admin.get_telemetry_status")
 async def get_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
-    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_PERM_SYSTEM_CONFIG_MANAGE)],
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> TelemetryStatusResponse:
     """Return the current telemetry opt-in status."""
     from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
@@ -4858,7 +4906,7 @@ async def get_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
 @handle_db_errors("admin.set_telemetry_status")
 async def set_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
     req: TelemetryToggleRequest,
-    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_PERM_SYSTEM_CONFIG_MANAGE)],
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> TelemetryStatusResponse:
     """Enable or disable OTel telemetry (opt-in only, no dark patterns).
 
@@ -4936,7 +4984,7 @@ class SnapshotLockReleaseResponse(BaseModel):
 async def get_pipeline_snapshot_lock(
     pipeline_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_PERM_SYSTEM_CONFIG_MANAGE)],
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> SnapshotLockStatusResponse:
     """Report whether this pipeline's snapshot advisory lock is held, and by whom.
 
@@ -4954,7 +5002,7 @@ async def get_pipeline_snapshot_lock(
 async def release_pipeline_snapshot_lock(
     pipeline_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_PERM_SYSTEM_CONFIG_MANAGE)],
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> SnapshotLockReleaseResponse:
     """Terminate the backend(s) holding this pipeline's snapshot advisory lock.
 

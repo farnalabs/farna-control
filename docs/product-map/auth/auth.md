@@ -87,8 +87,9 @@ clients.
       flag for forced password change on first login
       <!-- behaviour: auth-07 | tests: backend/tests/unit/auth/test_login_endpoint.py::test_me_reports_must_change_password, backend/tests/unit/api/test_auth_routes_coverage.py::test_me_happy_path_returns_live_role -->
 - [x] Invitation enrollment handles four account-resolution branches: new account,
-      SSO rejection (409), local account without password adopts password, local
-      account with password reports existing_account=true
+      SSO rejection (409), local account without password adopts password (only
+      when signed in as it), local account with password reports
+      existing_account=true (only with its current password or a session of it)
       <!-- behaviour: auth-08 | tests: backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_new_account_creates_membership, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_non_local_account_returns_409, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_passwordless_account_adopts_password, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_existing_local_account_keeps_password -->
 - [x] Password change clears `must_change_password`, invalidates refresh-token
       families, and records an audit event
@@ -174,6 +175,12 @@ fails closed and the account must use its local password. This closes the
 in-product path where an org admin (`sso.manage`) points a provider at an IdP
 they control and asserts the system admin's email
 (`backend/src/farna/auth/sso.py` `_upsert_sso_identity`).
+
+SSO links or relinks any other existing account only when every membership of the
+account (removed ones included) is in the provider's organisation, or when the
+identity is already linked and the account is a member of that organisation
+(FAR-3688). Otherwise the sign-in fails generically, is audited as
+`sso_link_refused`, and consumes no invitation.
 
 ## QA History
 - 2026-12-25: **KEYS-05 key lifecycle automation**: added per-key rotation policy metadata (`rotation_interval_days`, `rotation_due_at`, `expiry_notice_sent_at`, migration `0404_api_key_lifecycle_policy`), scheduled rotation with per-key commit-before-email delivery and compensation on delivery failure plus expiry notices (`auth/key_lifecycle.py`), SCIM deprovisioning-triggered key revocation with `account_decommissioned` (`db/crud/api_key.py` wired into the SCIM deactivate/delete seam), the read-only orphaned-key report plus reconciliation (per-field provenance keyed by emitted field name, metadata-only, active-owner negative case), and the MCP surface (`create_api_key` rotation interval, `set_api_key_rotation_policy`, `get_orphaned_api_keys`). Added unit and real-Postgres integration proofs.

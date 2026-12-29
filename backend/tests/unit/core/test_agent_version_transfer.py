@@ -652,7 +652,7 @@ async def test_seeded_harness_example_materializes_as_draft(session: AsyncSessio
     assert version.status == "draft"
     assert version.version_no == 1
     assert len(list((await session.execute(select(AgentVersionSnippet))).scalars())) == 2
-    assert len(list((await session.execute(select(AgentVersionFile))).scalars())) == 1
+    assert not list((await session.execute(select(AgentVersionFile))).scalars())
 
 
 async def test_materialize_reuses_existing_snippet_rows_without_duplicates(session: AsyncSession) -> None:

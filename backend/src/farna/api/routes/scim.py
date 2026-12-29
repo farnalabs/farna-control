@@ -143,6 +143,8 @@ from farna.db.crud.scim import (
     scim_get_group_by_external_id,
     scim_get_user,
     scim_get_user_by_external_id,
+    scim_has_local_password,
+    scim_is_system_admin,
     scim_list_group_members,
     scim_list_groups,
     scim_list_users,
@@ -228,6 +230,8 @@ _SCIM_CLIENT_KIND = "scim"
 _SCIM_MACHINE_ACCOUNT_ID = uuid.UUID(int=0)
 #: FAR-3232: recorded on a refused event so the trail says WHY it was refused.
 _REASON_BREAK_GLASS_PROTECTED = "break_glass_protected"
+_REASON_SYSTEM_ADMIN_PROTECTED: Final = "system_admin_protected"
+_REASON_LOCAL_ACCOUNT_PROTECTED: Final = "local_account_protected"
 #: Human-consumable SCIM help documentation advertised by ServiceProviderConfig.
 _SCIM_DOCUMENTATION_URI = "https://farna.dev/docs/scim-provisioning"
 
@@ -353,6 +357,25 @@ def _require_human_scim_user(account: Account | None, user_id: uuid.UUID, reques
     return account
 
 
+def _refuse_system_admin_mutation(request: Request, account: Account) -> None:
+    """Refuse (403, audited) a SCIM write to a system admin account.
+
+    The account stays readable; only its changes, deactivation and deletion are
+    refused.
+    """
+    if scim_is_system_admin(account):
+        bind_audit_resource(request, account.id)
+        bind_audit_reason(request, _REASON_SYSTEM_ADMIN_PROTECTED)
+        raise _scim_error(status.HTTP_403_FORBIDDEN, f"User {account.id} cannot be modified through SCIM")
+
+
+def _refuse_user_create(request: Request, account: Account, reason: str, user_name: str) -> HTTPException:
+    """Publish the audit reason and return the generic create-collision 409."""
+    bind_audit_resource(request, account.id)
+    bind_audit_reason(request, reason)
+    return _user_create_collision_error(user_name)
+
+
 def _invalid_group_member_error(value: str) -> HTTPException:
     """The one 400 ``invalidValue`` every rejected SCIM group member returns.
 
@@ -408,23 +431,26 @@ async def _assert_user_create_allowed(
 ) -> None:
     """Refuse a SCIM user create that collides with a protected existing account.
 
-    A break-glass collision must neither re-activate nor disclose the account:
-    it gets the same 409 an ordinary existing account gets, with no mutation.
-    A visible membership (live or deactivated ``active=false``, i.e. not
-    SCIM-deleted) in this org is also a 409. Both use the
-    identical message (:func:`_user_create_collision_error`), so the response
+    A break-glass or system admin collision must neither re-activate nor
+    disclose the account: it gets the same 409 an ordinary existing account
+    gets, with no mutation. So does a local-password account that is not a
+    member of this org, which SCIM never adopts. A visible membership (live or
+    deactivated ``active=false``, i.e. not SCIM-deleted) in this org is also a
+    409. All use the identical message (:func:`_user_create_collision_error`), so the response
     never reveals which kind of collision occurred. Read-only: no row is
     written here.
     """
     existing = await get_account_by_email(session, user_name)
     if existing is None:
         return
+    # Server-side audit only: the reason and target never reach the client.
     if _is_break_glass(existing):
-        # Server-side audit only: the reason and target never reach the client.
-        bind_audit_resource(request, existing.id)
-        bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
-        raise _user_create_collision_error(user_name)
+        raise _refuse_user_create(request, existing, _REASON_BREAK_GLASS_PROTECTED, user_name)
+    if scim_is_system_admin(existing):
+        raise _refuse_user_create(request, existing, _REASON_SYSTEM_ADMIN_PROTECTED, user_name)
     membership = await get_membership_by_account_and_org(session, existing.id, org_id)
+    if membership is None and scim_has_local_password(existing):
+        raise _refuse_user_create(request, existing, _REASON_LOCAL_ACCOUNT_PROTECTED, user_name)
     if membership is not None and not scim_membership_is_deleted(membership):
         raise _user_create_collision_error(user_name)
 
@@ -1680,6 +1706,9 @@ async def _revive_tombstoned_external_id_user(
     updated from the re-push. A collision with a different protected or visible
     account still returns the generic 409.
     """
+    # The externalId owner may not be the account that holds ``user_name``.
+    if scim_is_system_admin(existing):
+        raise _refuse_user_create(request, existing, _REASON_SYSTEM_ADMIN_PROTECTED, user_name)
     await _assert_user_create_allowed(session, request, org_id, user_name)
     account = await scim_revive_user(
         session,
@@ -1994,6 +2023,7 @@ async def replace_user(
             bind_audit_resource(request, user_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
+            _refuse_system_admin_mutation(request, account)
 
             if not req.active:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
@@ -2128,6 +2158,7 @@ async def patch_user(
             bind_audit_resource(request, user_id)
             account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
+            _refuse_system_admin_mutation(request, account)
             external_id = _stored_external_id(account)
 
             outcome = apply_user_patch_operations(
@@ -2286,6 +2317,7 @@ async def delete_user(
             if _account_is_scim_deleted(account):
                 deleted = True
             else:
+                _refuse_system_admin_mutation(request, account)
                 await assert_not_last_admin(
                     session,
                     org_id=principal.organisation_id,
