@@ -97,7 +97,7 @@ _CODE_RELEASE_PACK_EXPORT = "audit.manage"
 _ENTITLEMENT_AUDIT_EVIDENCE = "audit_evidence"
 
 
-async def _require_audit_evidence_entitlement(ctx: PlanContext = Depends(get_plan_context_any_credential)) -> None:
+def _require_audit_evidence_entitlement(ctx: PlanContext = Depends(get_plan_context_any_credential)) -> None:
     """Require the ``audit_evidence`` entitlement for a JWT OR ``mk_`` key caller.
 
     The same decision as :func:`farna.api.dependencies.require_entitlement` but
