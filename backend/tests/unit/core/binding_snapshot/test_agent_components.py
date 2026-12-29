@@ -136,6 +136,17 @@ def test_metadata_matching_the_published_digest_is_recorded(serialise: Any) -> N
     assert server["tool_definitions_digest"] == f"sha256:{TOOLS_HASH}"
 
 
+def test_metadata_with_a_non_integer_number_still_matches_the_text_digest() -> None:
+    version = _version()
+    version.resolved_json["provenance"] = {"ratio": 1.5}
+    version.resolved_digest = sha256_hex(canonical_json_text(version.resolved_json))
+
+    server = _only_node(version)["mcp_servers"][0]
+
+    assert server["mcp_server_id"] == "server-1"
+    assert server["tool_definitions_digest"] == f"sha256:{TOOLS_HASH}"
+
+
 def test_metadata_not_matching_the_published_digest_drops_only_mcp_details() -> None:
     intact = _only_node(_versioned(None))
 
@@ -216,6 +227,7 @@ def test_config_digest_changes_with_host_path_or_argument(first: dict[str, Any],
         (_stdio("alice:fake-one@db.example:5432"), _stdio("alice:fake-two@db.example:5432")),
         (_stdio("--db=alice:fake=one@db.example"), _stdio("--db=alice:fake=two@db.example")),
         (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:two#x@mcp.example/rpc")),
+        (_http("https://h:bad#x@fake-one"), _http("https://h:bad#x@fake-two")),
         (_http("https://alice:one?x@mcp.example/rpc"), _http("https://alice:two?x@mcp.example/rpc")),
         (_http("https://alice:one/x@mcp.example/rpc"), _http("https://alice:two/x@mcp.example/rpc")),
     ],
@@ -234,6 +246,7 @@ def test_config_digest_changes_with_host_path_or_argument(first: dict[str, Any],
         "bare-userinfo",
         "bare-userinfo-flag",
         "url-hash",
+        "url-hash-at",
         "url-question",
         "url-slash",
     ],
@@ -255,7 +268,7 @@ def test_config_digest_ignores_further_secret_forms(first: dict[str, Any], secon
         (_stdio("npm:package-one@1.0.0"), _stdio("npm:package-two@1.0.0")),
         (_stdio("registry:5000/one@sha256:abc"), _stdio("registry:5000/two@sha256:abc")),
         (_stdio("image:1@sha256:abc"), _stdio("other:1@sha256:abc")),
-        (_http("https://alice:one#x@mcp.example/rpc"), _http("https://alice:one#x@other.example/rpc")),
+        (_http("https://alice:one@mcp.example/rpc"), _http("https://alice:one@other.example/rpc")),
     ],
     ids=[
         "no-auth",

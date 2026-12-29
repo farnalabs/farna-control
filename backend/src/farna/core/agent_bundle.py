@@ -21,12 +21,13 @@ import hashlib
 import json
 import posixpath
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import yaml
 
+from farna.canonical_json import CanonicalJSONError, canonical_json_utf16, canonical_json_utf16_file, utf16_key
 from farna.core.agent_composition import (
     GUIDANCE_ALWAYS_MAX_BYTES,
     HARNESS_TARGETS,
@@ -72,31 +73,21 @@ class RunnerBundle:
     bundle_digest: str
 
 
-def _utf16_key(value: str) -> bytes:
-    return value.encode("utf-16-be")
-
-
-def _sort_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        for key in value:
-            if not isinstance(key, str):
-                raise AgentBundleError("agent_canonical_json_invalid", "canonical JSON object keys must be strings")
-        return {key: _sort_value(value[key]) for key in sorted(value, key=_utf16_key)}
-    if isinstance(value, (list, tuple)):
-        return [_sort_value(item) for item in value]
-    if value is None or isinstance(value, (str, int, bool)):
-        return value
-    raise AgentBundleError("agent_canonical_json_invalid", "canonical JSON values must be JSON primitives")
+def _bundled_json(render: Callable[[Any], str], value: Any) -> str:
+    try:
+        return render(value)
+    except CanonicalJSONError as exc:
+        raise AgentBundleError("agent_canonical_json_invalid", str(exc)) from exc
 
 
 def canonical_json(value: Any) -> str:
     """Return compact canonical JSON matching farna-bootstrapper key ordering and escaping."""
-    return json.dumps(_sort_value(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return _bundled_json(canonical_json_utf16, value)
 
 
 def canonical_json_file(value: Any) -> str:
     """Return canonical JSON for a source file: sorted keys, two-space indent and one trailing newline."""
-    return f"{json.dumps(_sort_value(value), ensure_ascii=False, indent=2, allow_nan=False)}\n"
+    return _bundled_json(canonical_json_utf16_file, value)
 
 
 def canonical_json_bytes(value: Any) -> bytes:
@@ -257,7 +248,7 @@ def _rule_file(snippet: ResolvedSnippet) -> str:
 
 def _assert_native_directories_disjoint(guidance: Sequence[ResolvedSnippet]) -> None:
     directories = [str(entry.config_json["directory"]) for entry in guidance if entry.config_json.get("emit") == "native"]
-    unique = sorted(set(directories), key=_utf16_key)
+    unique = sorted(set(directories), key=utf16_key)
     if len(unique) != len(directories):
         raise AgentBundleError("agent_guidance_directory_conflict", "two native guidance units write the same directory")
     for left_index, left in enumerate(unique):
@@ -272,11 +263,11 @@ def _mcp_resource_file(server: ResolvedMcpServer) -> str:
         if server.args:
             server_doc["args"] = list(server.args)
         if server.env_refs:
-            server_doc["env"] = {key: {"fromEnv": value} for key, value in sorted(server.env_refs.items(), key=lambda pair: _utf16_key(pair[0]))}
+            server_doc["env"] = {key: {"fromEnv": value} for key, value in sorted(server.env_refs.items(), key=lambda pair: utf16_key(pair[0]))}
     else:
         server_doc = {"type": "http", "url": server.endpoint}
         if server.header_refs:
-            server_doc["headers"] = {key: {"fromEnv": value} for key, value in sorted(server.header_refs.items(), key=lambda pair: _utf16_key(pair[0]))}
+            server_doc["headers"] = {key: {"fromEnv": value} for key, value in sorted(server.header_refs.items(), key=lambda pair: utf16_key(pair[0]))}
     return canonical_json_file({"kind": "mcp", "id": server.bundle_id, "server": server_doc})
 
 
@@ -394,7 +385,7 @@ def _validate_bundle_file_entry(file_entry: Any, previous: str, seen: set[str]) 
         raise AgentBundleError("agent_bundle_invalid", "bundle file entries must contain exactly path and content")
     path = _validate_bundle_path(file_entry["path"])
     _validate_bundle_content(file_entry["content"])
-    if previous and _utf16_key(previous) >= _utf16_key(path):
+    if previous and utf16_key(previous) >= utf16_key(path):
         raise AgentBundleError("agent_bundle_invalid", "bundle files must be sorted by path with no duplicates")
     if path.lower() in seen:
         raise AgentBundleError("agent_bundle_invalid", "bundle contains a case-colliding path")
@@ -436,7 +427,7 @@ def render_guidance_root(composition: ResolvedComposition, identity: AgentIdenti
     lines = [f"# {identity.display_name} guidance", "", _GUIDANCE_ROOT_HEADER, ""]
     always = sorted(
         (entry for entry in composition.guidance_snippets if entry.config_json.get("load") == "always"),
-        key=lambda entry: (0 if entry.config_json.get("safety") else 1, _utf16_key(entry.slug)),
+        key=lambda entry: (0 if entry.config_json.get("safety") else 1, utf16_key(entry.slug)),
     )
     for unit in always:
         display_name = unit.name if unit.name is not None else unit.slug
@@ -444,7 +435,7 @@ def render_guidance_root(composition: ResolvedComposition, identity: AgentIdenti
         lines.extend([f"## {display_name}", "", body, ""])
     scoped = sorted(
         (entry for entry in composition.guidance_snippets if entry.config_json.get("load") == "scoped"),
-        key=lambda entry: _utf16_key(entry.slug),
+        key=lambda entry: utf16_key(entry.slug),
     )
     if scoped:
         lines.extend(["## Scoped guidance", "", "Read a scoped file when your work touches one of its paths.", ""])
@@ -498,14 +489,14 @@ def _build_runner_bundle(composition: ResolvedComposition, identity: AgentIdenti
         resources.append(f"permission/{permission_id}")
     for entry in composition.files:
         _add_file(files, _bundle_path_for_internal(entry.path), entry.content)
-    skill_ids = sorted({entry.path.split("/")[1] for entry in composition.files if entry.path.startswith("skill/")}, key=_utf16_key)
+    skill_ids = sorted({entry.path.split("/")[1] for entry in composition.files if entry.path.startswith("skill/")}, key=utf16_key)
     for skill_id in skill_ids:
         if f"resources/skills/{skill_id}/SKILL.md" not in files:
             raise AgentBundleError("agent_file_skill_missing_skill_md", f"skill {skill_id} must include SKILL.md")
         resources.append(f"skill/{skill_id}")
-    command_ids = sorted({entry.path.split("/")[1][:-3] for entry in composition.files if entry.path.startswith("command/")}, key=_utf16_key)
+    command_ids = sorted({entry.path.split("/")[1][:-3] for entry in composition.files if entry.path.startswith("command/")}, key=utf16_key)
     resources.extend(f"command/{command_id}" for command_id in command_ids)
-    hook_ids = sorted({entry.path.split("/")[1][:-6] for entry in composition.files if entry.path.startswith("hook/")}, key=_utf16_key)
+    hook_ids = sorted({entry.path.split("/")[1][:-6] for entry in composition.files if entry.path.startswith("hook/")}, key=utf16_key)
     resources.extend(f"hook/{hook_id}" for hook_id in hook_ids)
     if len(resources) > MAX_PERSONA_RESOURCES:
         raise AgentBundleError("agent_bundle_too_many_resources", "persona resource count exceeds the source schema cap")
@@ -519,7 +510,7 @@ def _build_runner_bundle(composition: ResolvedComposition, identity: AgentIdenti
     }
     _add_file(files, f"personas/{identity.persona_id}.yaml", _yaml_document(persona_doc))
     _add_file(files, "config.jsonc", canonical_json_file({"schemaVersion": 1, "targets": {harness: {"active": identity.persona_id}}, "models": {model_class: {harness: model_id}}}))
-    bundle_files = [{"path": path, "content": files[path]} for path in sorted(files, key=_utf16_key)]
+    bundle_files = [{"path": path, "content": files[path]} for path in sorted(files, key=utf16_key)]
     bundle: dict[str, Any] = {
         "schemaVersion": BUNDLE_SCHEMA_VERSION,
         "agentId": identity.agent_id,
