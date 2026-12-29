@@ -86,6 +86,8 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "scim_rejected_writes",
         "secret_ref_grandfathers",
         "release_evidence_records",
+        "run_budget_reservations",
+        "daily_budget_reservations",
     }
 )
 
@@ -127,6 +129,23 @@ def test_release_evidence_records_migration_enables_and_forces_rls() -> None:
     assert "ALTER TABLE public.release_evidence_records ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.release_evidence_records FORCE ROW LEVEL SECURITY" in source
     assert "CREATE POLICY rls_org_isolation ON public.release_evidence_records" in source
+
+
+def test_run_budget_reservations_migration_enables_and_forces_rls() -> None:
+    """Migration 0413 owns RLS for the run budget reservation tables; FORCE must not be lost."""
+    migration = _load_version_module("0413_run_budget_reservations.py")
+    source = (_VERSIONS / "0413_run_budget_reservations.py").read_text(encoding="utf-8")
+    assert migration.revision == "0413_run_budget_reservations"
+    assert "ENABLE ROW LEVEL SECURITY" in source
+    assert "FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public." in source
+    assert "ALTER TABLE public.__TABLE__ ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.__TABLE__ FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.__TABLE__" in source
+    assert "run_budget_reservations" in source
+    assert "daily_budget_reservations" in source
+    assert "_install_rls_and_grants(_RUN_RESERVATION_TABLE)" in source
+    assert "_install_rls_and_grants(_DAILY_RESERVATION_TABLE)" in source
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:
