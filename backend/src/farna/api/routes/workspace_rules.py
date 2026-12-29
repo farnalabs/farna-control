@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import MSG_RUN_NOT_FOUND
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.run_scope import load_run_in_scope
+from farna.auth.dependencies import set_rls_credential_scope_for_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.composition_root.workspace_rules import build_workspace_rules_view
@@ -28,6 +29,7 @@ from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.detection_only import (
     DETECTION_ONLY_DISCLOSURE,
+    DETECTION_ONLY_LABEL,
     DetectionOnlyContractError,
     assert_detection_only_evidence,
 )
@@ -37,6 +39,8 @@ router = APIRouter(prefix="/api/v1", tags=["workspace-rules"])
 
 WORKSPACE_RULES_READ_PERMISSION = "workspace_rules.read"
 _MSG_DETECTION_ONLY_CONTRACT = "Detection-only output contract violated"
+_DetectionOnlyLabel = Literal["detection-only"]
+_DETECTION_ONLY_LABEL: _DetectionOnlyLabel = cast(_DetectionOnlyLabel, DETECTION_ONLY_LABEL)
 
 
 class WorkspaceRuleSourceFile(BaseModel):
@@ -54,7 +58,7 @@ class WorkspaceRuleRepositorySource(BaseModel):
     files: list[WorkspaceRuleSourceFile] = Field(default_factory=list)
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesCompiledArtefact(BaseModel):
@@ -68,7 +72,7 @@ class WorkspaceRulesCompiledArtefact(BaseModel):
     read_only: Literal[True] = True
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesDriftState(BaseModel):
@@ -90,7 +94,7 @@ class WorkspaceRulesProjectedFile(BaseModel):
     author: str
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesProvenance(BaseModel):
@@ -99,7 +103,7 @@ class WorkspaceRulesProvenance(BaseModel):
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     author: str
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesResponse(BaseModel):
@@ -115,7 +119,7 @@ class WorkspaceRulesResponse(BaseModel):
     provenance: WorkspaceRulesProvenance
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
     disclosure: str = Field(default=DETECTION_ONLY_DISCLOSURE)
 
 
@@ -130,7 +134,7 @@ class WorkspaceRulesRunSnapshotResponse(BaseModel):
     digest_provenance: Literal["derived", "unavailable"] = "unavailable"
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: Literal["detection-only"] = "detection-only"
+    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
     disclosure: str = Field(default=DETECTION_ONLY_DISCLOSURE)
 
 
@@ -153,6 +157,7 @@ async def get_workspace_rules(
     """Return the read-only compiled rule artefact, source and named drift state."""
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
+        await set_rls_credential_scope_for_principal(session, principal)
         row = await load_workspace_rules(session, organisation_id=principal.organisation_id)
         view = build_workspace_rules_view(
             repository_url=getattr(row, "repository_url", None),
