@@ -117,6 +117,8 @@ class FieldRedactionMode(StrEnum):
 # Fixed mask token — never derived from payload content, never reversible.
 REDACTION_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
 
+_FIELD_ABSENT_REASON = "field-absent"
+
 # System fields a guardrail may NEVER touch. These are author-independent and
 # are enforced regardless of what an author configures.
 GUARDRAIL_NEVER_TOUCH_FIELDS: frozenset[str] = frozenset(
@@ -353,7 +355,7 @@ def _apply_block_policy(
     present = value is not None and (not isinstance(value, (str, list, dict)) or bool(value))
     if present and raise_on_block:
         raise GuardrailBlockedError(guardrail_name, f"blocked field {path!r} present in payload")
-    return RedactionEntry(path=path, mode=policy.mode.value, applied=present, reason="present" if present else "field-absent")
+    return RedactionEntry(path=path, mode=policy.mode.value, applied=present, reason="present" if present else _FIELD_ABSENT_REASON)
 
 
 def _apply_drop_policy(redacted: dict[str, Any], policy: FieldRedactionPolicy, path: str) -> RedactionEntry:
@@ -363,7 +365,7 @@ def _apply_drop_policy(redacted: dict[str, Any], policy: FieldRedactionPolicy, p
         path=path,
         mode=policy.mode.value,
         applied=dropped,
-        reason="dropped" if dropped else "field-absent",
+        reason="dropped" if dropped else _FIELD_ABSENT_REASON,
     )
 
 
@@ -426,7 +428,7 @@ def _apply_one_redaction_policy(
         return RedactionEntry(path=path, mode=policy.mode.value, applied=False, reason="allowlist")
     found, value = resolve_static_path(redacted, path)
     if not found:
-        return RedactionEntry(path=path, mode=policy.mode.value, applied=False, reason="field-absent")
+        return RedactionEntry(path=path, mode=policy.mode.value, applied=False, reason=_FIELD_ABSENT_REASON)
     if policy.mode == FieldRedactionMode.BLOCK:
         return _apply_block_policy(value, policy, path, raise_on_block=raise_on_block, guardrail_name=guardrail_name)
     if policy.mode == FieldRedactionMode.DROP:

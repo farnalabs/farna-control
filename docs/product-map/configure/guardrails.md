@@ -141,7 +141,7 @@ compensation, and single-node self-correction. Built on the check engine
       removed shell globs must be re-expressed as anchored regexes (for example
       `^git\s+push\b` on `field: subject`)
       (`backend/tests/unit/core/guardrails/test_loop_action_descriptor.py`)
-      <!-- behaviour: guardrails-18 | tests: backend/tests/unit/core/guardrails/test_loop_action_descriptor.py -->
+      <!-- behaviour: guardrails-19 | tests: backend/tests/unit/core/guardrails/test_loop_action_descriptor.py -->
 - [x] The bridge handoff is newline-safe (FAR-664): the rendered agent command
       is written to a command FILE (`/home/user/.modulo_bridge_cmd.sh`) and the
       wrapped command invokes `bash <file>` after `--` – never the command

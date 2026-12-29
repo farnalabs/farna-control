@@ -74,6 +74,35 @@ def build_action_descriptor(
     )
 
 
+def _scan_quoted(command: str, index: int, quote: str, buf: list[str]) -> tuple[int, str | None]:
+    char = command[index]
+    buf.append(char)
+    if char == "\\" and quote == '"' and index + 1 < len(command):
+        buf.append(command[index + 1])
+        return index + 2, quote
+    if char == quote:
+        return index + 1, None
+    return index + 1, quote
+
+
+def _scan_escape(command: str, index: int, buf: list[str]) -> int:
+    buf.append(command[index])
+    if index + 1 < len(command):
+        buf.append(command[index + 1])
+        return index + 2
+    return index + 1
+
+
+def _segment_break(command: str, index: int) -> int | None:
+    char = command[index]
+    nxt = command[index + 1] if index + 1 < len(command) else ""
+    if char in ("&", "|") and nxt == char:
+        return index + 2
+    if char in {";", "\n", "\r"}:
+        return index + 2 if char == "\r" and nxt == "\n" else index + 1
+    return None
+
+
 def split_command_segments(command: str) -> list[str]:
     segments: list[str] = []
     buf: list[str] = []
@@ -81,37 +110,23 @@ def split_command_segments(command: str) -> list[str]:
     index = 0
     length = len(command)
     while index < length:
-        char = command[index]
-        nxt = command[index + 1] if index + 1 < length else ""
         if quote is not None:
-            buf.append(char)
-            if char == "\\" and quote == '"' and index + 1 < length:
-                buf.append(nxt)
-                index += 2
-                continue
-            if char == quote:
-                quote = None
-            index += 1
+            index, quote = _scan_quoted(command, index, quote, buf)
             continue
-        if char == "\\" and index + 1 < length:
-            buf.append(char)
-            buf.append(nxt)
-            index += 2
+        char = command[index]
+        if char == "\\":
+            index = _scan_escape(command, index, buf)
             continue
-        if char in ("'", '"', "`"):
+        if char in {"'", '"', "`"}:
             quote = char
             buf.append(char)
             index += 1
             continue
-        if char in ("&", "|") and nxt == char:
+        break_at = _segment_break(command, index)
+        if break_at is not None:
             segments.append("".join(buf))
             buf = []
-            index += 2
-            continue
-        if char in {";", "\n", "\r"}:
-            segments.append("".join(buf))
-            buf = []
-            index += 2 if char == "\r" and nxt == "\n" else 1
+            index = break_at
             continue
         buf.append(char)
         index += 1

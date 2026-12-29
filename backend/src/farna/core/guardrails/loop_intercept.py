@@ -442,6 +442,78 @@ def _redaction_policies(definitions: Sequence[CheckDefinition]) -> tuple[list[An
     return policies, ",".join(sorted(set(names)))
 
 
+async def _evaluate_within_budget(
+    engine: CheckEngine,
+    definitions: Sequence[CheckDefinition],
+    descriptor: ActionDescriptor,
+    result_summary: str,
+    config: LoopInterceptConfig,
+) -> _EventEvaluation:
+    budget_seconds = config.latency_budget_ms / 1000.0
+    guardrail_timeout = resolve_guardrail_timeout(definitions)
+    try:
+        return await asyncio.wait_for(
+            _evaluate_event(engine, definitions, descriptor, result_summary, guardrail_timeout),
+            timeout=budget_seconds,
+        )
+    except asyncio.CancelledError:
+        raise
+    except TimeoutError:
+        return _all_errored(definitions, "latency budget exceeded")
+    except Exception as exc:
+        return _all_errored(definitions, f"bridge error: {type(exc).__name__}")
+
+
+def _blocking_definitions(fired: Sequence[tuple[CheckDefinition, CheckResult]]) -> list[CheckDefinition]:
+    return [check_def for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.BLOCK]
+
+
+def _warned_names(fired: Sequence[tuple[CheckDefinition, CheckResult]]) -> list[str]:
+    return sorted({check_def.name for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.WARN})
+
+
+def _decide_outcome(
+    *,
+    tool_name: str,
+    direction: str,
+    args: dict[str, Any],
+    descriptor: ActionDescriptor,
+    definitions: Sequence[CheckDefinition],
+    evaluation: _EventEvaluation,
+    latency_ms: int,
+    config: LoopInterceptConfig,
+    payload: dict[str, Any],
+) -> tuple[LoopInterceptOutcome, list[LoopInterceptAuditRecord]]:
+    if evaluation.mechanism_error:
+        return _bridge_failure_outcome(tool_name, direction, latency_ms, evaluation.mechanism_error)
+    fired = list(evaluation.fired)
+    blocking = _blocking_definitions(fired)
+    muted_records = _muted_finding_records(tool_name, direction, fired)
+    if blocking:
+        outcome, records = _blocking_outcome(tool_name, direction, latency_ms, blocking[0], config)
+        return outcome, [*muted_records, *records]
+    in_scope_defs = [check_def for check_def in definitions if _guardrail_in_scope(check_def, descriptor)]
+    redaction_outcome = _redaction_outcome(
+        _RedactionContext(tool_name, direction, args, payload, latency_ms, config),
+        in_scope_defs,
+    )
+    if redaction_outcome is not None:
+        outcome, records = redaction_outcome
+        return outcome, [*muted_records, *records]
+    warned = _warned_names(fired)
+    if warned:
+        outcome, records = _warn_outcome(tool_name, direction, latency_ms, warned)
+        return outcome, [*muted_records, *records]
+    pass_outcome = LoopInterceptOutcome(
+        tool_name=tool_name,
+        direction=direction,
+        action="pass",
+        blocked=False,
+        latency_ms=latency_ms,
+    )
+    return pass_outcome, muted_records
+
+
 async def run_loop_interception(
     engine: CheckEngine,
     definitions: Sequence[CheckDefinition],
@@ -491,52 +563,30 @@ async def run_loop_interception(
     if direction == "after" and not config.intercept_tool_results:
         return replace(_pass_outcome(tool_name, direction, start), descriptor=descriptor), []
 
-    payload = descriptor_evaluation_payload(descriptor, result_summary=result_summary)
-    budget_seconds = config.latency_budget_ms / 1000.0
-    guardrail_timeout = resolve_guardrail_timeout(definitions)
-
-    try:
-        evaluation = await asyncio.wait_for(
-            _evaluate_event(engine, definitions, descriptor, result_summary, guardrail_timeout),
-            timeout=budget_seconds,
-        )
-    except asyncio.CancelledError:
-        raise
-    except TimeoutError:
-        evaluation = _all_errored(definitions, "latency budget exceeded")
-    except Exception as exc:
-        evaluation = _all_errored(definitions, f"bridge error: {type(exc).__name__}")
-
+    evaluation = await _evaluate_within_budget(engine, definitions, descriptor, result_summary, config)
     latency_ms = int((time.monotonic() - start) * 1000)
     summary = build_guardrail_summary(bound=len(definitions), definitions=definitions, results=evaluation.results)
-    outcomes = evaluation.outcomes
-
-    if evaluation.mechanism_error:
-        outcome, records = _bridge_failure_outcome(tool_name, direction, latency_ms, evaluation.mechanism_error)
-        return replace(outcome, descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), records
-
-    fired = list(evaluation.fired)
-    blocking = [check_def for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.BLOCK]
-    muted_records = _muted_finding_records(tool_name, direction, fired)
-    if blocking:
-        outcome, records = _blocking_outcome(tool_name, direction, latency_ms, blocking[0], config)
-        return replace(outcome, descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), [*muted_records, *records]
-
-    in_scope_defs = [check_def for check_def in definitions if _guardrail_in_scope(check_def, descriptor)]
-    redaction_outcome = _redaction_outcome(
-        _RedactionContext(tool_name, direction, args, payload, latency_ms, config),
-        in_scope_defs,
+    payload = descriptor_evaluation_payload(descriptor, result_summary=result_summary)
+    outcome, records = _decide_outcome(
+        tool_name=tool_name,
+        direction=direction,
+        args=args,
+        descriptor=descriptor,
+        definitions=definitions,
+        evaluation=evaluation,
+        latency_ms=latency_ms,
+        config=config,
+        payload=payload,
     )
-    if redaction_outcome is not None:
-        outcome, records = redaction_outcome
-        return replace(outcome, descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), [*muted_records, *records]
-
-    warned = sorted({check_def.name for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.WARN})
-    if warned:
-        outcome, records = _warn_outcome(tool_name, direction, latency_ms, warned)
-        return replace(outcome, descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), [*muted_records, *records]
-
-    return replace(_pass_outcome(tool_name, direction, start), descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), muted_records
+    return (
+        replace(
+            outcome,
+            descriptor=descriptor,
+            guardrail_outcomes=evaluation.outcomes,
+            guardrail_summary=summary,
+        ),
+        records,
+    )
 
 
 def _pass_outcome(
