@@ -2740,12 +2740,13 @@ async def replace_group(
                 external_id=req.externalId,
             )
 
-            # Replace all members: remove existing, add new
-            existing_members = await scim_list_group_members(session, group.id)
-            for em in existing_members:
-                await scim_remove_group_member(session, group.id, em.account_id)
+            # Apply only the difference, so an unchanged member list does not
+            # advance the Group's meta.lastModified.
+            existing_ids = {em.account_id for em in await scim_list_group_members(session, group.id)}
+            for stale_id in existing_ids.difference(member_ids):
+                await scim_remove_group_member(session, group.id, stale_id)
 
-            for member_id in member_ids:
+            for member_id in [m for m in member_ids if m not in existing_ids]:
                 await scim_add_group_member(
                     session,
                     org_id=principal.organisation_id,

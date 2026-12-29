@@ -1013,6 +1013,21 @@ async def scim_list_groups(
 # ── Group membership mapping ─────────────────────────────────────────
 
 
+async def _touch_group(session: AsyncSession, team_id: uuid.UUID) -> None:
+    """Advance the Group's ``meta.lastModified`` after a real membership change.
+
+    Membership rows live in their own table, so adding or removing one never
+    fires the team row's ``onupdate``. The refresh leaves the already-loaded
+    Group readable when the response is built after commit.
+    """
+    team = await get_team(session, team_id)
+    if team is None:
+        return
+    team.updated_at = func.current_timestamp()
+    await session.flush()
+    await session.refresh(team)
+
+
 async def scim_add_group_member(
     session: AsyncSession,
     *,
@@ -1033,7 +1048,9 @@ async def scim_add_group_member(
     existing = await get_membership_by_team_and_account(session, team_id, user_id)
     if existing is not None:
         return existing
-    return await add_team_member(session, org_id=org_id, team_id=team_id, account_id=user_id, role=role)
+    membership = await add_team_member(session, org_id=org_id, team_id=team_id, account_id=user_id, role=role)
+    await _touch_group(session, team_id)
+    return membership
 
 
 async def scim_remove_group_member(session: AsyncSession, team_id: uuid.UUID, user_id: uuid.UUID) -> bool:
@@ -1041,6 +1058,7 @@ async def scim_remove_group_member(session: AsyncSession, team_id: uuid.UUID, us
     if membership is None:
         return False
     await remove_team_member(session, membership.id)
+    await _touch_group(session, team_id)
     return True
 
 

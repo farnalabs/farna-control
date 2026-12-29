@@ -724,6 +724,7 @@ class TestScimGroupMembership:
                 AsyncMock(return_value=None),
             ),
             patch("farna.db.crud.scim.add_team_member", AsyncMock(return_value=created)) as add_team_member,
+            patch("farna.db.crud.scim.get_team", AsyncMock(return_value=None)) as get_team,
         ):
             from farna.db.crud.scim import scim_add_group_member
 
@@ -738,6 +739,9 @@ class TestScimGroupMembership:
         # FAR-3230: the role written must be one ck_team_memberships_role accepts.
         assert add_team_member.await_args.kwargs["role"] in _DB_VALID_TEAM_ROLES
         assert result is created
+        # A Group that no longer resolves has no timestamp to advance.
+        get_team.assert_awaited_once_with(mock_session, _TEAM_ID)
+        mock_session.refresh.assert_not_awaited()
 
     async def test_remove_member_missing_returns_false(self, mock_session: AsyncMock) -> None:
         with (
@@ -759,11 +763,13 @@ class TestScimGroupMembership:
                 AsyncMock(return_value=membership),
             ),
             patch("farna.db.crud.scim.remove_team_member", AsyncMock()) as remove_team_member,
+            patch("farna.db.crud.scim.get_team", AsyncMock()) as get_team,
         ):
             from farna.db.crud.scim import scim_remove_group_member
 
             result = await scim_remove_group_member(mock_session, _TEAM_ID, _ACCOUNT_ID)
         remove_team_member.assert_awaited_once_with(mock_session, membership.id)
+        mock_session.refresh.assert_awaited_once_with(get_team.return_value)
         assert result is True
 
     async def test_list_group_members(self, mock_session: AsyncMock) -> None:
