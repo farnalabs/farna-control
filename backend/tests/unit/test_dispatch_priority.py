@@ -243,3 +243,18 @@ async def test_higher_priority_helper_rejects_invalid_candidate_priority() -> No
     )
     with pytest.raises(QueuePriorityError, match="must be an integer between 0 and 9"):
         await dispatch._higher_priority_queue_ahead(cast(AsyncSession, session), uuid.uuid4(), _ORG)
+
+
+async def test_already_dispatched_pending_capacity_row_does_not_block(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    pipeline = _pipeline()
+    target = _run(pipeline=pipeline, priority=5, created_at=now)
+    dispatched = _run(pipeline=pipeline, priority=0, created_at=now + timedelta(minutes=1))
+    dispatched.dispatched_at = now + timedelta(seconds=30)
+    async with maker() as session:
+        session.add_all([pipeline, target, dispatched])
+        await session.flush()
+        ahead = await dispatch._higher_priority_queue_ahead(session, target.id, _ORG)
+    assert ahead is None

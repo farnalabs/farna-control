@@ -361,6 +361,7 @@ async def _higher_priority_queue_ahead(
             queued.id != run_id,
             queued.status == "pending",
             queued.error_code.in_(CAPACITY_MARKERS),
+            queued.dispatched_at.is_(None),
             queued.cancellation_requested.is_(False),
             better_key,
             queued_pipeline.deleted_at.is_(None),
