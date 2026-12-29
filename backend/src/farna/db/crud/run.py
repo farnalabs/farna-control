@@ -2649,8 +2649,7 @@ async def create_run(
             model_backend_pins_json=model_backend_pins_json,
             environment_profile_id=environment_profile_id,
             variant_config_snapshot=opts.variant_config_snapshot,
-            snapshot_id=snapshot_id,
-            snapshot_version=await _snapshot_version(session, snapshot_id),
+            snapshot_reference=(snapshot_id, await _snapshot_version(session, snapshot_id)),
             onboarding_source=session.info.get("_onboarding_source") if trigger_type == _MANUAL_TRIGGER_TYPE else None,
             connector_binding_resolver=opts.connector_binding_resolver,
         )

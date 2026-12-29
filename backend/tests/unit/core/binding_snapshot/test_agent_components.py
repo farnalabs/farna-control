@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from farna.binding_snapshot import mint
+from farna.binding_snapshot import ONBOARDING_RUN_SNAPSHOT_KEY, mint
 from farna.binding_snapshot.agent_components import build_agent_components, pinned_agent_version_ids
 from farna.binding_snapshot.build import build_slot_snapshots
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
@@ -267,3 +267,49 @@ async def test_mint_loads_the_pinned_versions(monkeypatch: pytest.MonkeyPatch) -
     loader.assert_awaited_once_with(session, org_id, {VERSION_ID})
     runtime = next(entry for entry in snapshots if entry.slot == "agent_runtime")
     assert runtime.binding_config["agent_components"]["nodes"][0]["status"] == "recorded"
+
+
+@pytest.mark.parametrize(
+    ("snapshot_id", "snapshot_version", "expected"),
+    [
+        ("snapshot-1", 2, ("snapshot-1", 2)),
+        ("   ", 2, (None, 2)),
+        (object(), "3", (None, None)),
+    ],
+)
+def test_resolve_run_snapshot_reference_normalises_values(snapshot_id: Any, snapshot_version: Any, expected: tuple[str | None, int | None]) -> None:
+    assert mint._resolve_run_snapshot_reference(snapshot_id=snapshot_id, snapshot_version=snapshot_version) == expected
+
+
+async def test_mint_resolves_snapshot_reference_for_onboarding_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("_load_check_model_backend_ids", "_load_conformance_agent_surfaces", "_load_conformance_connector_surfaces", "_load_runner_binding_backend_surfaces"):
+        monkeypatch.setattr(mint, name, AsyncMock(return_value=()))
+    monkeypatch.setattr(mint, "_load_model_backend_lookup", AsyncMock(return_value={}))
+    monkeypatch.setattr(mint, "load_workspace_rules", AsyncMock(return_value=None))
+    monkeypatch.setattr(mint, "load_agent_versions", AsyncMock(return_value={VERSION_ID: _version()}))
+    session = MagicMock()
+    session.flush = AsyncMock()
+    org_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+
+    snapshots = await mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=uuid.uuid4(),
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        graph_json=_graph(),
+        model_backend_pins_json=None,
+        environment_profile_id=None,
+        snapshot_reference=(snapshot_id, 3),
+        onboarding_source={"provider": "github", "repository": "org/repo"},
+    )
+
+    execution = next(entry for entry in snapshots if entry.slot == "execution_environment")
+    workflow = execution.binding_config[ONBOARDING_RUN_SNAPSHOT_KEY]["workflow"]
+    assert workflow == {
+        "state": "resolved",
+        "pipeline_id": str(pipeline_id),
+        "snapshot_id": str(snapshot_id),
+        "snapshot_version": 3,
+    }

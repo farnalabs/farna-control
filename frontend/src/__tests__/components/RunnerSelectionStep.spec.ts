@@ -440,6 +440,20 @@ describe('RunnerSelectionStep defensive branches', () => {
     expect(refused.find('[data-testid="first-run-wizard-runner-refused"]').exists()).toBe(true)
   })
 
+  it('ignores a non-string profile selection', async () => {
+    getMock.mockResolvedValue({
+      data: { items: [profile(), profile({ id: 'profile-2' })], total: 2 },
+      error: undefined,
+    })
+    postMock.mockResolvedValue({ data: readyPreflight(), error: undefined })
+    const wrapper = mountStep()
+    await settle()
+    expect(postMock).toHaveBeenCalledTimes(1)
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 42)
+    await settle()
+    expect(postMock).toHaveBeenCalledTimes(1)
+  })
+
   it('accepts a null profile selection and ignores a stale thrown preflight', async () => {
     getMock.mockResolvedValue({
       data: { items: [profile(), profile({ id: 'profile-2' })], total: 2 },

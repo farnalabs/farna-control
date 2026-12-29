@@ -511,7 +511,12 @@ def _resolve_run_snapshot_reference(*, snapshot_id: Any, snapshot_version: int |
     A missing reference stays ``(None, None)`` so the snapshot records it as
     unresolved instead of inventing a version.
     """
-    resolved_id = str(snapshot_id) if isinstance(snapshot_id, uuid.UUID) else (str(snapshot_id) if isinstance(snapshot_id, str) and snapshot_id.strip() else None)
+    if isinstance(snapshot_id, uuid.UUID):
+        resolved_id: str | None = str(snapshot_id)
+    elif isinstance(snapshot_id, str) and snapshot_id.strip():
+        resolved_id = str(snapshot_id)
+    else:
+        resolved_id = None
     resolved_version = snapshot_version if isinstance(snapshot_version, int) else None
     return resolved_id, resolved_version
 
@@ -545,8 +550,7 @@ async def mint_run_binding_snapshot_in_session(
     tracker_binding: Any = None,
     source_host_binding: Any = None,
     connector_binding_resolver: ConnectorBindingResolver | None = None,
-    snapshot_id: Any = None,
-    snapshot_version: int | None = None,
+    snapshot_reference: tuple[Any, int | None] = (None, None),
     onboarding_source: Mapping[str, Any] | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build and stage every slot snapshot row for one run (mint-time, same transaction)."""
@@ -596,8 +600,8 @@ async def mint_run_binding_snapshot_in_session(
         if resolved_source_host_binding is None:
             resolved_source_host_binding = resolved_source_host
     resolved_snapshot_id, resolved_snapshot_version = _resolve_run_snapshot_reference(
-        snapshot_id=snapshot_id,
-        snapshot_version=snapshot_version,
+        snapshot_id=snapshot_reference[0],
+        snapshot_version=snapshot_reference[1],
     )
     snapshots = build_slot_snapshots(
         graph_json=graph_json,
@@ -676,8 +680,10 @@ async def ensure_run_binding_snapshot_in_session(
                 model_backend_pins_json=getattr(snapshot, "model_backend_pins_json", None),
                 environment_profile_id=getattr(snapshot, "environment_profile_id", None),
                 variant_config_snapshot=getattr(run, "variant_config_snapshot", None),
-                snapshot_id=getattr(run, "snapshot_id", None),
-                snapshot_version=getattr(snapshot, "snapshot_version", None),
+                snapshot_reference=(
+                    getattr(run, "snapshot_id", None),
+                    getattr(snapshot, "snapshot_version", None),
+                ),
             )
     except IntegrityError:
         rows_after = await _select_run_slot_rows(session, org_id=org_id, run_id=run_id)

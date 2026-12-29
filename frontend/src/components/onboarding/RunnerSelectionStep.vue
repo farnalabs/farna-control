@@ -276,7 +276,7 @@ function resetPreflight(): void {
 }
 
 function chooseProfile(value: unknown): void {
-  selectedProfileId.value = value == null ? '' : String(value)
+  selectedProfileId.value = typeof value === 'string' ? value : ''
   resetPreflight()
   if (selectedProfileId.value) void runPreflight()
 }
